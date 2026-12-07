@@ -95,7 +95,7 @@
   const field = 'w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 outline-none focus:border-blue';
   const small = `w-full min-w-0 p-2 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue text-center ${noSpin}`;
   const label = 'block text-[11px] text-text2 mb-1';
-  const cap = 'block font-mono text-[10px] tracking-[0.08em] uppercase text-text2 mb-1';
+  const cap = 'block font-mono text-[11px] text-text2 mb-1';
   const iconBtn =
     'w-8 h-8 shrink-0 rounded-lg border border-border bg-transparent text-text2 cursor-pointer hover:text-text0 hover:border-text3 disabled:opacity-30 disabled:cursor-default flex items-center justify-center';
   // Phone: name + buttons, then time / zone / %FTP. sm+: one row.

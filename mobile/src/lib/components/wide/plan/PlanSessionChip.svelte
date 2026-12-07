@@ -60,7 +60,7 @@
 >
   <span aria-hidden="true" class="block w-full h-[3px] rounded-sm shrink-0" style="background: {zoneColor(s.zone)}; opacity: {past ? 0.4 : 1}"></span>
   <span class="w-full font-medium leading-[1.25] line-clamp-2 {size === 'md' ? 'text-[13px]' : 'text-[12px]'} {past && !s.completed ? 'text-text2' : 'text-text0'}">{s.title}</span>
-  <span class="w-full flex justify-between gap-1 font-mono {size === 'md' ? 'text-[11px]' : 'text-[10px]'} text-text2">
+  <span class="w-full flex justify-between gap-1 font-mono text-[11px] text-text2">
     <span class="truncate">{fmtDur(s.durationMin)}{s.tss ? ` · ${s.tss}` : ''}</span>
     {#if mark}<PlanDayMark {mark} size={size === 'md' ? 14 : 12} />{/if}
   </span>

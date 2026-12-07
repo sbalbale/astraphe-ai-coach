@@ -6,6 +6,7 @@
    */
   import { addDays, format, parseISO } from 'date-fns';
   import { api } from '$lib/api';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import type { WeightPayload } from '$lib/types/weight';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { cachedWeight, storeWeight } from '$lib/stores/bodyCache';
@@ -140,7 +141,7 @@
   const ticks = $derived(
     tickOffsets(range).map((o) => ({
       o,
-      label: o === 0 ? 'TODAY' : format(dayDate(o), 'd MMM').toUpperCase(),
+      label: o === 0 ? 'Today' : format(dayDate(o), 'd MMM'),
       shift: o === 0 && !xEnd ? '-100%' : o === -range ? '0' : '-50%'
     }))
   );
@@ -282,7 +283,7 @@
     if (!ok) return;
     hover = null;
     toast = {
-      text: `Deleted ${r1(K(e.weight_kg))} ${u} from ${format(dayDate(e.o), 'EEE d MMM')}.`,
+      text: `Deleted ${r1(K(e.weight_kg))} ${u} from ${format(dayDate(e.o), 'EEE d MMM')}`,
       undo: async () => {
         await api.weightRequest('POST', `/${e.id}/restore`);
       }
@@ -319,7 +320,7 @@
   }
 
   const seg = (on: boolean) =>
-    `h-[30px] px-2.5 border-0 rounded-lg text-[12px] font-medium cursor-pointer ${on ? 'bg-border text-text0' : 'bg-transparent text-text2'}`;
+    `h-7 px-2.5 border-0 rounded-lg text-[12px] font-medium cursor-pointer ${on ? 'bg-border text-text0' : 'bg-transparent text-text2'}`;
   const chartH = $derived(wide ? 320 : 200);
   const headVal = $derived(isFat ? (fatNow != null ? r1(fatNow) : '—') : now != null ? r1(K(now)) : '—');
   const chg = $derived.by(() => {
@@ -343,7 +344,7 @@
 {#snippet sideCol()}
   <dl class="m-0 grid grid-cols-2 gap-2">
     {#each cards as c (c.k)}
-      <div class="px-3.5 py-3 rounded-2xl bg-bg2 border border-border flex flex-col-reverse gap-[3px]">
+      <div class="px-3.5 py-3 rounded-2xl bg-bg2 border border-border flex flex-col-reverse gap-1">
         <dt class="text-[11px] text-text2">{c.k}</dt>
         <dd class="m-0 flex flex-col gap-0.5">
           <span class="text-[19px] font-medium" style="color: {c.c}">{c.v}</span>
@@ -360,7 +361,7 @@
         type="button"
         onclick={toggleGoal}
         aria-expanded={goalOpen}
-        class="h-[34px] px-3 rounded-[10px] border border-popover-border bg-transparent text-text0 text-[12px] font-medium cursor-pointer"
+        class="h-8 px-3 rounded-[10px] border border-popover-border bg-transparent text-text0 text-[12px] font-medium cursor-pointer"
       >{goal != null ? 'Edit' : 'Set a goal'}</button>
     </div>
     <span class="text-[13px] leading-[1.5] text-text1">{goalText}</span>
@@ -376,7 +377,7 @@
           class="flex-1 min-w-0 h-11 px-3 rounded-xl border border-popover-border bg-bg1 text-text0 text-[16px] font-medium outline-none"
         />
         <span class="text-[13px] text-text2">{u}</span>
-        <button type="submit" class="h-11 px-3.5 rounded-xl border-0 bg-blue text-on-accent text-[13px] font-semibold cursor-pointer">Save</button>
+        <button type="submit" class="h-11 px-3.5 rounded-xl border-0 bg-blue text-on-accent text-[13px] font-medium cursor-pointer">Save</button>
         {#if goal != null}
           <button type="button" onclick={clearGoal} class="h-11 px-3 rounded-xl border border-popover-border bg-transparent text-text1 text-[13px] font-medium cursor-pointer">Clear</button>
         {/if}
@@ -386,13 +387,13 @@
 
   <section aria-label="Weigh-ins" class="flex flex-col gap-1">
     <div class="flex justify-between items-baseline px-1 pt-1 pb-0.5">
-      <span class="font-mono text-[11px] tracking-[0.14em] text-text2">WEIGH-INS</span>
+      <span class="font-mono text-[11px] text-text2">Weigh-ins</span>
       <span class="text-[11px] text-text3">{entries.length} in the last year</span>
     </div>
     {#if toast}
       <div role="status" class="flex items-center gap-2.5 py-2 pr-2 pl-3 rounded-xl bg-accent-surface border border-accent-surface-border text-[13px]">
         <span class="flex-1">{toast.text}</span>
-        <button type="button" onclick={undo} class="h-8 px-2.5 border-0 bg-transparent text-blue text-[13px] font-semibold cursor-pointer">Undo</button>
+        <button type="button" onclick={undo} class="h-8 px-2.5 border-0 bg-transparent text-blue text-[13px] font-medium cursor-pointer">Undo</button>
       </div>
     {/if}
     {#each rows as r (r.e.id)}
@@ -427,12 +428,12 @@
     <!-- Headline -->
     <section aria-label="Current weight" class="flex justify-between items-end gap-3 px-1">
       <div class="flex flex-col gap-1">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-text2">{isFat ? 'BODY FAT · SMOOTHED' : 'TREND WEIGHT · TODAY'}</span>
+        <span class="font-mono text-[11px] text-text2">{isFat ? 'Body fat · smoothed' : 'Trend weight · today'}</span>
         <span class="font-display leading-none {wide ? 'text-[64px]' : 'text-[52px]'}">{headVal}<span class="text-[18px] text-text2"> {isFat ? '%' : u}</span></span>
         <span class="text-[13px]" style="color: {chg == null ? 'var(--text2)' : chg <= 0 ? 'var(--green)' : 'var(--amber)'}">{chgText}</span>
       </div>
       <div class="flex flex-col items-end gap-2">
-        <div role="radiogroup" aria-label="Units" class="flex gap-0.5 p-[3px] rounded-[10px] bg-bg2 border border-border">
+        <div role="radiogroup" aria-label="Units" class="flex gap-0.5 p-1 rounded-[10px] bg-bg2 border border-border">
           {#each ['lb', 'kg'] as const as id (id)}
             <button type="button" role="radio" aria-checked={u === id} onclick={() => { unit = id; draft = null; }} class={seg(u === id)}>{id}</button>
           {/each}
@@ -441,7 +442,7 @@
           type="button"
           onclick={openLog}
           aria-expanded={logOpen}
-          class="h-10 px-3.5 rounded-xl border-0 bg-blue text-on-accent text-[13px] font-semibold cursor-pointer"
+          class="h-10 px-3.5 rounded-xl border-0 bg-blue text-on-accent text-[13px] font-medium cursor-pointer"
         >+ Log weight</button>
       </div>
     </section>
@@ -449,8 +450,8 @@
     {#if logOpen}
       <form onsubmit={saveLog} class="flex flex-col gap-3 p-4 rounded-[20px] bg-accent-surface border border-accent-surface-border">
         <div class="flex justify-between items-center">
-          <span class="text-[15px] font-semibold">Log a weigh-in</span>
-          <button type="button" aria-label="Close" onclick={() => (logOpen = false)} class="w-9 h-9 rounded-full border-0 bg-border text-text0 cursor-pointer">×</button>
+          <span class="text-[15px] font-medium">Log a weigh-in</span>
+          <button type="button" aria-label="Close" onclick={() => (logOpen = false)} class="w-9 h-9 rounded-full border-0 bg-border text-text0 cursor-pointer flex items-center justify-center"><UiIcon name="close" size={16} /></button>
         </div>
         <div class="flex items-center gap-2">
           <button type="button" aria-label="Decrease" onclick={() => step(-0.1)} class="w-12 h-[52px] rounded-[14px] border border-accent-surface-border bg-transparent text-text0 text-[20px] cursor-pointer">−</button>
@@ -490,24 +491,24 @@
               role="radio"
               aria-checked={logDay === o}
               onclick={() => (logDay = o)}
-              class="flex-1 h-10 rounded-[11px] text-[13px] font-medium cursor-pointer border {logDay === o ? 'bg-bg0 border-blue text-text0' : 'bg-transparent border-accent-surface-border text-text1'}"
+              class="flex-1 h-10 rounded-xl text-[13px] font-medium cursor-pointer border {logDay === o ? 'bg-bg0 border-blue text-text0' : 'bg-transparent border-accent-surface-border text-text1'}"
             >{label}</button>
           {/each}
         </div>
         <span class="text-[12px] text-text1">Garmin weigh-ins (an Index scale, or entered in Garmin Connect) sync on their own. Log here for any other scale. Morning, after the bathroom, before eating is most consistent.</span>
-        <button type="submit" disabled={busy || fatInvalid} class="h-[46px] rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-semibold cursor-pointer disabled:opacity-60">Save {draftVal} {u}</button>
+        <button type="submit" disabled={busy || fatInvalid} class="h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-medium cursor-pointer disabled:opacity-60">Save {draftVal} {u}</button>
       </form>
     {/if}
 
     <!-- Chart -->
     <section aria-label="Weight chart" class="bg-bg2 border border-border rounded-[24px] pt-3.5 px-3.5 pb-3 flex flex-col gap-2.5">
       <div class="flex justify-between items-center gap-2 flex-wrap">
-        <div role="tablist" aria-label="Metric" class="flex gap-0.5 p-[3px] rounded-[10px] bg-bg1 border border-border">
+        <div role="tablist" aria-label="Metric" class="flex gap-0.5 p-1 rounded-[10px] bg-bg1 border border-border">
           {#each [['weight', 'Weight'], ['fat', 'Body fat']] as const as [id, label] (id)}
             <button type="button" role="tab" aria-selected={metric === id} onclick={() => { metric = id; hover = null; }} class={seg(metric === id)}>{label}</button>
           {/each}
         </div>
-        <div role="tablist" aria-label="Range" class="flex gap-0.5 p-[3px] rounded-[10px] bg-bg1 border border-border">
+        <div role="tablist" aria-label="Range" class="flex gap-0.5 p-1 rounded-[10px] bg-bg1 border border-border">
           {#each RANGES as r (r.days)}
             <button type="button" role="tab" aria-selected={range === r.days} onclick={() => { range = r.days; hover = null; }} class={seg(range === r.days)}>{r.label}</button>
           {/each}
@@ -549,7 +550,7 @@
             {/each}
           </div>
           {#if showGoal && goal != null}
-            <span aria-hidden="true" class="absolute right-1 -translate-y-[120%] font-mono text-[9px] text-green" style="top: {(Y(K(goal)) / 2).toFixed(1)}%">GOAL {r1(K(goal))}</span>
+            <span aria-hidden="true" class="absolute right-1 -translate-y-[120%] font-mono text-[9px] text-green" style="top: {(Y(K(goal)) / 2).toFixed(1)}%">Goal {r1(K(goal))}</span>
           {/if}
           {#if hover}
             {@const hv = isFat ? (hover.body_fat_pct ?? 0) : K(hover.weight_kg)}
@@ -571,7 +572,7 @@
           {#each ticks as t (t.o)}
             <span class="absolute top-0 whitespace-nowrap" style="left: {(X(t.o) / 10).toFixed(2)}%; transform: translateX({t.shift})">{t.label}</span>
           {/each}
-          {#if xEnd}<span class="absolute top-0 right-0 text-blue">PROJECTED</span>{/if}
+          {#if xEnd}<span class="absolute top-0 right-0 text-blue">Projected</span>{/if}
         </div>
         <div class="flex gap-3.5 flex-wrap text-[11px] text-text2">
           <span class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-text1"></span>Weigh-in</span>
@@ -583,8 +584,8 @@
     </section>
 
     <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-popover-border">
-      <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">COACH</span>
-      <span class="text-[13px] leading-[1.5] text-[#CFCCC4]">{coach}</span>
+      <span class="font-mono text-[11px] text-blue pt-0.5">Coach</span>
+      <span class="text-[13px] leading-[1.5] text-text1">{coach}</span>
     </div>
 
     {#if !wide}{@render sideCol()}{/if}

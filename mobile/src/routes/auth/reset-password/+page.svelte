@@ -143,7 +143,6 @@
   <AuthShell centered>
     <Spinner label="Verifying link" />
     <h1 class="font-display text-[36px] leading-[1.1] text-text0 mt-8 mb-2">Verifying your link…</h1>
-    <p class="text-[16px] text-text2">This only takes a moment.</p>
   </AuthShell>
 {:else}
   <AuthShell title="Set a new password" subtitle="Choose a strong password for your Astraphe account.">

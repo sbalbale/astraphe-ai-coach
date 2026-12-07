@@ -153,7 +153,7 @@
 </script>
 
 {#snippet sectionLabel(text: string)}
-  <span class="px-1 pt-1.5 font-mono text-[11px] tracking-[0.14em] text-text2">{text}</span>
+  <span class="px-1 pt-1.5 font-mono text-[11px] text-text2">{text}</span>
 {/snippet}
 
 <div class="flex flex-col gap-4 pb-6">
@@ -190,7 +190,7 @@
     </div>
 
     <div class="flex flex-col gap-2.5 min-w-0">
-      {@render sectionLabel('QUIET HOURS')}
+      {@render sectionLabel('Quiet hours')}
       <QuietHoursCard
         on={prefs.quiet.on}
         from={prefs.quiet.from}
@@ -201,7 +201,7 @@
         onchange={(from, to) => save({ ...prefs, quiet: { ...prefs.quiet, from, to } })}
       />
 
-      {@render sectionLabel('CHECK IT WORKS')}
+      {@render sectionLabel('Check it works')}
       <TestNotificationCard enabled={perm === 'granted'} {device} sending={testing} result={testResult} onsend={sendTest} />
 
       <span class="px-1 text-[11px] leading-normal text-text3">We send at most one debrief per workout and nothing during quiet hours. Every notification opens the exact chat, session or page it's about.</span>

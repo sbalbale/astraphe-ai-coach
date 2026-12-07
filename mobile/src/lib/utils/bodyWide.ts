@@ -20,25 +20,25 @@ function positive(v: unknown): number | null {
   return n !== null && n > 0 ? n : null;
 }
 
-/** "SUN → MON 2 NOV": the night that ends on the given wake day. */
+/** "Sun → Mon 2 Nov": the night that ends on the given wake day. */
 export function nightWindowLabel(day: string): string {
   const wake = parseISO(day);
   if (Number.isNaN(wake.getTime())) return '';
-  return `${format(subDays(wake, 1), 'EEE')} → ${format(wake, 'EEE d MMM')}`.toUpperCase();
+  return `${format(subDays(wake, 1), 'EEE')} → ${format(wake, 'EEE d MMM')}`;
 }
 
 const SOURCE_NAMES: Record<string, string> = {
   whoop: 'WHOOP',
-  garmin: 'GARMIN',
-  intervals_icu: 'INTERVALS.ICU',
-  healthkit: 'APPLE HEALTH',
-  apple_health: 'APPLE HEALTH',
-  manual: 'MANUAL',
-  strava: 'STRAVA'
+  garmin: 'Garmin',
+  intervals_icu: 'Intervals.icu',
+  healthkit: 'Apple Health',
+  apple_health: 'Apple Health',
+  manual: 'Manual',
+  strava: 'Strava'
 };
 
 /**
- * Devices behind a day's row ("WHOOP + GARMIN"), from `metric_sources` (field → source)
+ * Devices behind a day's row ("WHOOP + Garmin"), from `metric_sources` (field → source)
  * and `hrv_source`. Astraphe-computed scores aren't a device, so they're skipped.
  */
 export function sourcesLabel(row: Row): string {
@@ -47,7 +47,7 @@ export function sourcesLabel(row: Row): string {
     if (typeof raw !== 'string') return;
     const key = raw.trim().toLowerCase();
     if (!key || key.startsWith('astraphe')) return;
-    const name = SOURCE_NAMES[key] ?? key.toUpperCase();
+    const name = SOURCE_NAMES[key] ?? key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
     if (!found.includes(name)) found.push(name);
   };
   const ms = row?.metric_sources;

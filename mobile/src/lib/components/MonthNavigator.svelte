@@ -88,23 +88,23 @@
         <span class="font-display text-[26px] leading-none text-text0">{format(date, 'MMMM')}</span>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" class="text-text2 transition-transform {open ? 'rotate-180' : ''}"><path d="m6 9 6 6 6-6"></path></svg>
       </span>
-      <span class="font-mono text-[11px] tracking-[0.14em] uppercase {isCurrent && subtitle ? 'text-text2' : 'text-text2'}">{isCurrent && subtitle ? subtitle : format(date, 'yyyy')}</span>
+      <span class="font-mono text-[11px] text-text2">{isCurrent && subtitle ? subtitle : format(date, 'yyyy')}</span>
     </button>
     <button type="button" aria-label="Next month" disabled={!canNext} class="w-10 h-10 shrink-0 rounded-xl border-0 bg-transparent flex items-center justify-center {canNext ? 'text-text1 cursor-pointer' : 'text-text2/40 cursor-not-allowed'}" onclick={() => step(1)}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
     </button>
     {#if !isCurrent}
-      <button type="button" class="shrink-0 h-10 px-3.5 rounded-[14px] border-0 bg-blue text-[#0B1420] text-[13px] font-semibold cursor-pointer" onclick={jumpToCurrent}>{currentLabel}</button>
+      <button type="button" class="shrink-0 h-10 px-4 rounded-[14px] border-0 bg-blue text-on-accent text-[13px] font-medium cursor-pointer" onclick={jumpToCurrent}>{currentLabel}</button>
     {/if}
   </div>
 
   {#if open}
-    <div role="dialog" aria-label="Pick a month" class="absolute left-0 right-0 top-[calc(100%+8px)] z-40 rounded-[20px] border border-border bg-bg2 p-3.5 shadow-[0_16px_40px_rgba(0,0,0,0.5)]">
+    <div role="dialog" aria-label="Pick a month" class="absolute left-0 right-0 top-[calc(100%+8px)] z-40 rounded-[20px] border border-popover-border bg-popover p-4 shadow-[0_16px_40px_rgba(0,0,0,0.5)]">
       <div class="mb-3 flex items-center justify-between">
         <button type="button" aria-label="Previous year" class="w-9 h-9 rounded-lg border-0 bg-transparent text-text1 flex items-center justify-center cursor-pointer" onclick={() => (viewYear -= 1)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
         </button>
-        <span class="text-[15px] font-semibold">{viewYear}</span>
+        <span class="text-[15px] font-medium">{viewYear}</span>
         <button type="button" aria-label="Next year" disabled={!!max && `${viewYear + 1}-01` > max} class="w-9 h-9 rounded-lg border-0 bg-transparent flex items-center justify-center {max && `${viewYear + 1}-01` > max ? 'text-text2/40 cursor-not-allowed' : 'text-text1 cursor-pointer'}" onclick={() => (viewYear += 1)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
         </button>
@@ -118,7 +118,7 @@
             {disabled}
             aria-pressed={key === value}
             class="h-11 rounded-xl text-sm font-medium border {key === value
-              ? 'bg-blue text-[#0B1420] border-blue'
+              ? 'bg-blue text-on-accent border-blue'
               : key === currentKey
                 ? 'bg-bg1 text-text0 border-blue/70'
                 : disabled

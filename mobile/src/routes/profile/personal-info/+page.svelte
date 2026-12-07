@@ -168,7 +168,7 @@
     </div>
   </div>
 
-  <span class="mt-1 font-mono text-[11px] tracking-[0.14em] text-text2">BIOMETRICS</span>
+  <span class="mt-1 font-mono text-[11px] text-text2">Biometrics</span>
   <div class="grid grid-cols-2 gap-3">
     <div class="flex flex-col gap-1.5">
       {#if units === 'imperial'}
@@ -195,13 +195,13 @@
   <p class="m-0 text-xs leading-[1.45] text-text2">Weight updates automatically when a connected scale syncs.</p>
 
   {#if saved}
-    <p class="m-0 px-4 py-3 rounded-[14px] bg-teal-dim border border-teal/30 text-[13px] text-teal">Saved.</p>
+    <p class="m-0 px-4 py-3 rounded-[14px] bg-teal-dim border border-teal/30 text-[13px] text-teal">Saved</p>
   {/if}
   {#if saveError}
     <p class="m-0 px-4 py-3 rounded-[14px] bg-red-dim border border-red/30 text-[13px] text-red">{saveError}</p>
   {/if}
 
-  <button type="submit" disabled={saving} class="mt-4 h-14 rounded-[16px] border-0 bg-blue text-[#0B1420] text-base font-semibold cursor-pointer disabled:opacity-50">
+  <button type="submit" disabled={saving} class="mt-4 h-14 rounded-[16px] border-0 bg-blue text-[#0B1420] text-base font-medium cursor-pointer disabled:opacity-50">
     {saving ? 'Saving…' : 'Save'}
   </button>
 </form>

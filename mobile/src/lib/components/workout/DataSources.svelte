@@ -1,14 +1,17 @@
 <script lang="ts">
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
+
   let { workout }: { workout: any } = $props();
 
   let expanded = $state(false);
 
-  const SOURCE_META: Record<string, { label: string; color: string; icon: string }> = {
-    strava: { label: 'Strava', color: '#FC4C02', icon: 'S' },
-    whoop: { label: 'WHOOP', color: '#00C4CC', icon: 'W' },
-    garmin: { label: 'Garmin', color: '#009CDE', icon: 'G' },
-    healthkit: { label: 'HealthKit', color: '#FF2D55', icon: '♥' },
-    manual: { label: 'Manual', color: '#6B7280', icon: 'M' },
+  /** Name plus a monogram (or a line icon) for the tile beside it. */
+  const SOURCE_META: Record<string, { label: string; mono: string }> = {
+    strava: { label: 'Strava', mono: 'S' },
+    whoop: { label: 'WHOOP', mono: 'W' },
+    garmin: { label: 'Garmin', mono: 'G' },
+    healthkit: { label: 'HealthKit', mono: '' },
+    manual: { label: 'Manual', mono: 'M' },
   };
 
   const effectiveSourceIds = $derived.by((): Record<string, string | string[]> => {
@@ -48,18 +51,18 @@
 <div class="flex flex-col gap-1">
   <div class="mb-1 flex items-baseline justify-between">
     <h2 class="m-0 font-display font-normal text-[22px]">Data sources</h2>
-    {#if merged}<span class="font-mono text-[10px] tracking-[0.08em] text-text2 uppercase">⟷ Merged</span>{/if}
+    {#if merged}<span class="font-mono text-[11px] text-text2">Merged</span>{/if}
   </div>
 
   {#each sources as source (source)}
-    {@const meta = SOURCE_META[source] ?? { label: source, color: '#6B7280', icon: '?' }}
+    {@const meta = SOURCE_META[source] ?? { label: source, mono: source.charAt(0).toUpperCase() }}
     <div class="flex items-center gap-3 border-t border-border py-3">
-      <span aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-bg3 font-mono text-sm text-text1">{meta.icon}</span>
+      <span aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-bg3 font-mono text-sm text-text1">{#if source === 'healthkit'}<UiIcon name="heart" size={16} />{:else}{meta.mono}{/if}</span>
       <div class="flex min-w-0 flex-col gap-0.5">
         <span class="flex items-center gap-2 text-base font-medium">
           {meta.label}
           {#if source === primary}
-            <span class="rounded-lg border border-blue/40 bg-blue-dim px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-blue">Primary</span>
+            <span class="font-mono text-[11px] font-normal text-text2">Primary</span>
           {/if}
         </span>
         <span class="truncate text-[13px] text-text2">{SOURCE_PROVIDES[source] ?? ''}</span>

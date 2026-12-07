@@ -53,7 +53,7 @@ describe('formatting', () => {
 
   it('sums the week', () => {
     expect(weekSummary([{ projected_tss: 92, duration_minutes: 85 }, { projected_tss: 64, duration_minutes: 90 }])).toBe(
-      '156 TSS · 2H 55M PLANNED'
+      '156 TSS · 2h 55m planned'
     );
   });
 

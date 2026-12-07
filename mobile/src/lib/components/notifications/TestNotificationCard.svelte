@@ -22,7 +22,7 @@
   <button
     type="button"
     disabled={!enabled || sending}
-    class="min-h-11 px-4 rounded-xl text-sm font-semibold {enabled ? 'border-0 bg-blue text-on-accent cursor-pointer disabled:opacity-60' : 'border border-border bg-transparent text-text3 cursor-default'}"
+    class="min-h-11 px-4 rounded-xl text-sm font-medium {enabled ? 'border-0 bg-blue text-on-accent cursor-pointer disabled:opacity-60' : 'border border-border bg-transparent text-text3 cursor-default'}"
     onclick={onsend}
   >{sending ? 'Sending…' : 'Send a test notification'}</button>
   {#if result}

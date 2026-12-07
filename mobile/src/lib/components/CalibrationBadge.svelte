@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
 
   let showTooltip = $state(false);
   let badgeEl = $state<HTMLElement | null>(null);
@@ -22,7 +23,7 @@
   });
 </script>
 
-<button 
+<button
   bind:this={badgeEl}
   class="relative inline-flex items-center bg-transparent border-none p-0 cursor-help"
   onmouseenter={() => showTooltip = true}
@@ -31,7 +32,7 @@
   type="button"
 >
   <div class="calibration-pill">
-    <span class="warning-icon">⚠</span>
+    <span class="warning-icon"><UiIcon name="alert" size={12} /></span>
     <span class="label">Calibrating</span>
   </div>
 
@@ -48,31 +49,27 @@
     align-items: center;
     gap: 4px;
     padding: 2px 8px;
-    background: var(--glass2);
+    background: var(--bg2);
     border: 1px solid var(--border);
     border-radius: 99px;
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
     cursor: help;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease;
   }
 
   .calibration-pill:hover {
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--bg3);
     border-color: var(--amber);
   }
 
   .warning-icon {
+    display: inline-flex;
     color: var(--amber);
-    font-size: 10px;
   }
 
   .label {
     font-family: 'Inter', system-ui, sans-serif;
-    font-size: 9px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    font-size: 11px;
+    font-weight: 500;
     color: var(--text1);
   }
 
@@ -82,15 +79,15 @@
     left: 50%;
     transform: translateX(-50%);
     width: 200px;
-    padding: 10px 12px;
+    padding: 12px;
     background: var(--bg3);
     border: 1px solid var(--border);
     border-radius: 12px;
     color: var(--text0);
-    font-size: 11px;
+    font-size: 12px;
     line-height: 1.4;
     font-family: 'Inter', system-ui, sans-serif;
-    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
     z-index: 50;
     pointer-events: none;
     animation: fadeIn 0.15s ease-out;
@@ -100,6 +97,4 @@
     from { opacity: 0; transform: translateX(-50%) translateY(4px); }
     to { opacity: 1; transform: translateX(-50%) translateY(0); }
   }
-
-  /* JetBrains Mono for numbers if needed, though not used in this specific badge text */
 </style>

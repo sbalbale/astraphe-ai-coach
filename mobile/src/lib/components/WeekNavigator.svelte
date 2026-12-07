@@ -122,12 +122,12 @@
         <span class="font-display text-[26px] leading-none text-text0 whitespace-nowrap overflow-hidden text-ellipsis min-w-0">{isCurrent ? 'This week' : range}</span>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" class="shrink-0 text-text2 transition-transform {open ? 'rotate-180' : ''}"><path d="m6 9 6 6 6-6"></path></svg>
       </button>
-      <span class="flex items-center gap-1.5 font-mono text-[11px] tracking-[0.14em] uppercase text-text2">
+      <span class="flex items-center gap-1.5 font-mono text-[11px] text-text2">
         {#if isCurrent}
           {range} · so far
         {:else}
           {format(start, 'yyyy')} ·
-          <button type="button" class="border-0 bg-transparent p-0 font-mono text-[11px] tracking-[0.14em] uppercase text-blue cursor-pointer" onclick={jumpToCurrent}>{currentLabel}</button>
+          <button type="button" class="border-0 bg-transparent p-0 font-mono text-[11px] text-blue cursor-pointer" onclick={jumpToCurrent}>{currentLabel}</button>
         {/if}
       </span>
     </div>
@@ -137,17 +137,17 @@
   </div>
 
   {#if open}
-    <div role="dialog" aria-label="Pick a week" class="absolute left-0 right-0 top-[calc(100%+8px)] z-40 rounded-[20px] border border-border bg-bg2 p-3.5 shadow-[0_16px_40px_rgba(0,0,0,0.5)]">
+    <div role="dialog" aria-label="Pick a week" class="absolute left-0 right-0 top-[calc(100%+8px)] z-40 rounded-[20px] border border-popover-border bg-popover p-4 shadow-[0_16px_40px_rgba(0,0,0,0.5)]">
       <div class="mb-2 flex items-center justify-between">
         <button type="button" aria-label="Previous month" class="w-9 h-9 rounded-lg border-0 bg-transparent text-text1 flex items-center justify-center cursor-pointer" onclick={() => (viewMonth = addMonths(viewMonth, -1))}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
         </button>
-        <span class="text-[15px] font-semibold">{format(viewMonth, 'MMMM yyyy')}</span>
+        <span class="text-[15px] font-medium">{format(viewMonth, 'MMMM yyyy')}</span>
         <button type="button" aria-label="Next month" disabled={!!max && format(addMonths(viewMonth, 1), 'yyyy-MM-dd') > max} class="w-9 h-9 rounded-lg border-0 bg-transparent flex items-center justify-center {max && format(addMonths(viewMonth, 1), 'yyyy-MM-dd') > max ? 'text-text2/40 cursor-not-allowed' : 'text-text1 cursor-pointer'}" onclick={() => (viewMonth = addMonths(viewMonth, 1))}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
         </button>
       </div>
-      <div aria-hidden="true" class="grid grid-cols-7 pb-1 text-center font-mono text-[10px] tracking-[0.08em] text-text2">
+      <div aria-hidden="true" class="grid grid-cols-7 pb-1 text-center font-mono text-[11px] text-text2">
         {#each WEEKDAY_LETTERS as l, i (i)}<span class="py-1">{l}</span>{/each}
       </div>
       <div class="flex flex-col gap-1">
@@ -164,7 +164,7 @@
                 disabled={rowDisabled}
                 aria-label="Week of {format(row[0], 'd MMMM')}"
                 class="h-10 rounded-xl border-0 bg-transparent text-sm font-medium {selected
-                  ? 'text-[#0B1420]'
+                  ? 'text-on-accent'
                   : rowDisabled
                     ? 'text-text2/40 cursor-not-allowed'
                     : inMonth

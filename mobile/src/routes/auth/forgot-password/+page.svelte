@@ -45,7 +45,7 @@
     </p>
     <a
       href="/auth/signin"
-      class="inline-flex items-center justify-center w-full h-14 rounded-[18px] border border-border text-text0 text-[16px] font-semibold no-underline hover:border-text2/60 transition-colors"
+      class="inline-flex items-center justify-center w-full h-14 rounded-[18px] border border-border text-text0 text-[16px] font-medium no-underline hover:border-text2/60 transition-colors"
     >
       Back to sign in
     </a>

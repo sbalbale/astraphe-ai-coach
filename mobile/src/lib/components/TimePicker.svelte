@@ -24,7 +24,7 @@
   let vAlign = $state<'down' | 'up'>('down');
 
   const baseButton =
-    'w-full flex items-center justify-between gap-2 bg-glass2 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
+    'w-full flex items-center justify-between gap-2 bg-bg3 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
 
   function toggle() {
     if (disabled) return;
@@ -141,7 +141,7 @@
     <div
       bind:this={popoverEl}
       class={[
-        'absolute w-[210px] rounded-xl border border-border bg-[rgba(15,15,20,0.92)] backdrop-blur-xl shadow-[0_10px_30px_rgba(0,0,0,0.35)] p-2 z-50',
+        'absolute w-[210px] rounded-xl border border-popover-border bg-popover shadow-[0_8px_24px_rgba(0,0,0,0.35)] p-2 z-50',
         vAlign === 'up' ? 'bottom-[calc(100%+8px)]' : 'top-[calc(100%+8px)]',
         hAlign === 'right' ? 'right-0' : 'left-0',
         popoverClass
@@ -150,13 +150,13 @@
       aria-label="Time picker"
     >
       <div class="grid grid-cols-2 gap-2">
-        <div class="max-h-[220px] overflow-auto rounded-lg border border-border/50 bg-[rgba(255,255,255,0.04)] p-1">
+        <div class="max-h-[220px] overflow-auto rounded-lg border border-popover-border bg-bg2 p-1">
           {#each hours as hh (hh)}
             <button
               type="button"
               class={[
                 'w-full text-center px-2 py-2 rounded-lg text-[12px] font-mono tabular-nums transition-colors',
-                hh === parts.hh ? 'bg-blue text-bg0' : 'hover:bg-glass2 text-text0'
+                hh === parts.hh ? 'bg-blue text-bg0' : 'hover:bg-border text-text0'
               ].join(' ')}
               onclick={() => setHour(hh)}
             >
@@ -164,13 +164,13 @@
             </button>
           {/each}
         </div>
-        <div class="max-h-[220px] overflow-auto rounded-lg border border-border/50 bg-[rgba(255,255,255,0.04)] p-1">
+        <div class="max-h-[220px] overflow-auto rounded-lg border border-popover-border bg-bg2 p-1">
           {#each minutes as mm (mm)}
             <button
               type="button"
               class={[
                 'w-full text-center px-2 py-2 rounded-lg text-[12px] font-mono tabular-nums transition-colors',
-                mm === parts.mm ? 'bg-blue text-bg0' : 'hover:bg-glass2 text-text0'
+                mm === parts.mm ? 'bg-blue text-bg0' : 'hover:bg-border text-text0'
               ].join(' ')}
               onclick={() => setMinute(mm)}
             >

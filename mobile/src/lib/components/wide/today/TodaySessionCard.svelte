@@ -51,11 +51,11 @@
 
   const day = $derived(new Date(dayIso + 'T12:00:00'));
   const isToday = $derived(dayIso === todayIso);
-  const dayLabel = $derived(isToday ? 'TODAY' : format(day, 'EEE d MMM').toUpperCase());
+  const dayLabel = $derived(isToday ? 'Today' : format(day, 'EEE d MMM'));
   const kicker = $derived(
     workout
       ? [dayLabel, sportLabel(workout.sport), ZONE_RANGE_LABEL[workout.primary_zone] ?? ''].filter(Boolean).join(' · ')
-      : `${dayLabel} · REST`
+      : `${dayLabel} · Rest`
   );
   const bars = $derived(profileBars(workout));
   const canMove = $derived(!!workout && !workout.completed);
@@ -97,12 +97,12 @@
   }
 
   const ghost =
-    'h-[46px] px-[18px] rounded-[14px] border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer hover:border-text3 disabled:opacity-50 disabled:cursor-default';
+    'h-12 px-5 rounded-[14px] border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer hover:border-text3 disabled:opacity-50 disabled:cursor-default';
 </script>
 
-<section aria-label="Session" class="relative {menu ? 'z-[6]' : 'z-[4]'} bg-bg2 border border-border rounded-[28px] p-[26px] flex flex-col gap-[18px]">
+<section aria-label="Session" class="relative {menu ? 'z-[6]' : 'z-[4]'} bg-bg2 border border-border rounded-[28px] p-7 flex flex-col gap-4">
   <div class="flex justify-between items-center gap-4">
-    <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">{kicker}{provisional && isToday && workout ? ' · PROVISIONAL' : ''}</span>
+    <span class="font-mono text-[11px] text-blue">{kicker}{provisional && isToday && workout ? ' · provisional' : ''}</span>
     {#if workout}
       <a
         href={resolve(`/plan?session=${encodeURIComponent(workout.id)}`)}
@@ -133,10 +133,10 @@
     {/if}
   </div>
 
-  <div role="img" aria-label={workout ? `${workout.title} workout profile` : 'No session'} class="flex items-end gap-[3px] h-24">
+  <div role="img" aria-label={workout ? `${workout.title} workout profile` : 'No session'} class="flex items-end gap-1 h-24">
     {#each bars as b, i (i)}
       <span
-        class="block rounded-[5px]"
+        class="block rounded"
         style="flex: {b.grow} 1 0; height: {b.pct}%; background: {b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
         title={b.name || undefined}
       ></span>
@@ -160,9 +160,9 @@
       <div
         role="menu"
         aria-label="Move to"
-        class="absolute left-0 top-[54px] z-30 w-[340px] p-2 rounded-[18px] bg-popover border border-popover-border shadow-[0_18px_44px_rgba(0,0,0,0.5)] flex flex-col gap-0.5"
+        class="absolute left-0 top-14 z-30 w-[340px] p-2 rounded-[18px] bg-popover border border-popover-border shadow-[0_18px_44px_rgba(0,0,0,0.5)] flex flex-col gap-0.5"
       >
-        <span class="px-2.5 py-1.5 font-mono text-[10px] tracking-[0.14em] text-text2">MOVE TO</span>
+        <span class="px-2.5 py-1.5 font-mono text-[11px] text-text2">Move to</span>
         {#each moveTargets as t (t.iso)}
           <button
             type="button"
@@ -171,7 +171,7 @@
             class="flex items-center gap-2.5 p-2.5 border-0 rounded-xl bg-transparent text-text0 text-[14px] text-left cursor-pointer hover:bg-border disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent"
             onclick={() => pick(t.iso)}
           >
-            <span aria-hidden="true" class="flex-none w-1 h-[30px] rounded-sm" style="background: {t.zone ? `var(--zone-${t.zone})` : 'var(--bg3)'}"></span>
+            <span aria-hidden="true" class="flex-none w-1 h-8 rounded-sm" style="background: {t.zone ? `var(--zone-${t.zone})` : 'var(--bg3)'}"></span>
             <span class="flex-1 flex flex-col gap-px"><span>{t.label}</span><span class="text-[12px] text-text2">{t.hint}</span></span>
           </button>
         {/each}
@@ -185,8 +185,8 @@
   {#if toast}
     <div role="status" class="flex items-center gap-3 px-3.5 py-2.5 rounded-[14px] bg-accent-surface border border-accent-surface-border text-[13px]">
       <span class="flex-1">{toast}</span>
-      <button type="button" class="h-[30px] px-2.5 border-0 rounded-[9px] bg-transparent text-blue text-[13px] font-semibold cursor-pointer disabled:opacity-50" disabled={saving} onclick={onUndo}>Undo</button>
-      <button type="button" aria-label="Dismiss" class="w-[30px] h-[30px] border-0 rounded-[9px] bg-transparent text-text2 cursor-pointer" onclick={onDismissToast}>
+      <button type="button" class="h-8 px-2.5 border-0 rounded-lg bg-transparent text-blue text-[13px] font-medium cursor-pointer disabled:opacity-50" disabled={saving} onclick={onUndo}>Undo</button>
+      <button type="button" aria-label="Dismiss" class="w-8 h-8 border-0 rounded-lg bg-transparent text-text2 cursor-pointer" onclick={onDismissToast}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg>
       </button>
     </div>

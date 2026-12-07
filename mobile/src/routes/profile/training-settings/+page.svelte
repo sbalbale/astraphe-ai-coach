@@ -159,7 +159,7 @@
   <SubpageHeader title="Training settings" />
 
   <div class="flex flex-col gap-2">
-    <label for="sport" class="font-mono text-[11px] tracking-[0.14em] text-text2">MAIN SPORT</label>
+    <label for="sport" class="font-mono text-[11px] text-text2">Main sport</label>
     <SelectMenu
       id="sport"
       bind:value={sport}
@@ -169,7 +169,7 @@
     />
   </div>
 
-  <section aria-label="Performance anchors" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-1 flex flex-col">
+  <section aria-label="Performance anchors" class="bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col">
     {#each [
       { id: 'ftp', label: 'Cycling FTP', unit: 'W' },
       { id: 'lthr', label: 'Lactate threshold HR', unit: 'bpm' },
@@ -226,7 +226,7 @@
   </p>
 
   <div class="flex flex-col gap-2">
-    <label for="hrzone-method" class="font-mono text-[11px] tracking-[0.14em] text-text2">HEART-RATE ZONES</label>
+    <label for="hrzone-method" class="font-mono text-[11px] text-text2">Heart-rate zones</label>
     <SelectMenu
       id="hrzone-method"
       bind:value={hrZoneMethod}
@@ -239,7 +239,7 @@
 
   <div class="grid grid-cols-2 gap-3">
     <div class="flex flex-col gap-2">
-      <span class="font-mono text-[11px] tracking-[0.14em] text-text2">UNITS</span>
+      <span class="font-mono text-[11px] text-text2">Units</span>
       <div role="radiogroup" aria-label="Units" class="grid grid-cols-2 gap-0.5 p-1 rounded-[14px] bg-bg2 border border-border">
         {#each [['metric', 'Metric'], ['imperial', 'Imperial']] as [v, l] (v)}
           <button type="button" role="radio" aria-checked={units === v} class="h-10 rounded-[10px] border-0 text-[13px] font-medium cursor-pointer {units === v ? 'bg-bg3 text-text0' : 'bg-transparent text-text2'}" onclick={() => setUnits(v as Units)}>{l}</button>
@@ -247,7 +247,7 @@
       </div>
     </div>
     <div class="flex flex-col gap-2">
-      <span class="font-mono text-[11px] tracking-[0.14em] text-text2">TIME</span>
+      <span class="font-mono text-[11px] text-text2">Time</span>
       <div role="radiogroup" aria-label="Time format" class="grid grid-cols-2 gap-0.5 p-1 rounded-[14px] bg-bg2 border border-border">
         {#each [['12h', '12h'], ['24h', '24h']] as [v, l] (v)}
           <button type="button" role="radio" aria-checked={timeFormat === v} class="h-10 rounded-[10px] border-0 text-[13px] font-medium cursor-pointer {timeFormat === v ? 'bg-bg3 text-text0' : 'bg-transparent text-text2'}" onclick={() => (timeFormat = v)}>{l}</button>
@@ -257,13 +257,13 @@
   </div>
 
   {#if saved}
-    <p class="m-0 px-4 py-3 rounded-[14px] bg-teal-dim border border-teal/30 text-[13px] text-teal">Saved.</p>
+    <p class="m-0 px-4 py-3 rounded-[14px] bg-teal-dim border border-teal/30 text-[13px] text-teal">Saved</p>
   {/if}
   {#if saveError}
     <p class="m-0 px-4 py-3 rounded-[14px] bg-red-dim border border-red/30 text-[13px] text-red">{saveError}</p>
   {/if}
 
-  <button type="submit" disabled={saving} class="mt-2 h-14 rounded-[16px] border-0 bg-blue text-[#0B1420] text-base font-semibold cursor-pointer disabled:opacity-50">
+  <button type="submit" disabled={saving} class="mt-2 h-14 rounded-[16px] border-0 bg-blue text-[#0B1420] text-base font-medium cursor-pointer disabled:opacity-50">
     {saving ? 'Saving…' : 'Save changes'}
   </button>
 </form>

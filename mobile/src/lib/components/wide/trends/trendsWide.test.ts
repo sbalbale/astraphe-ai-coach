@@ -85,6 +85,6 @@ describe('zones', () => {
       { started_at: '2026-11-03T08:00:00', sport: 'Run' },
       { started_at: '2025-01-01T08:00:00', sport: 'Swim' }
     ];
-    expect(sportsLabel(w, new Date(2026, 9, 1))).toBe('BIKE + RUN');
+    expect(sportsLabel(w, new Date(2026, 9, 1))).toBe('Bike + Run');
   });
 });

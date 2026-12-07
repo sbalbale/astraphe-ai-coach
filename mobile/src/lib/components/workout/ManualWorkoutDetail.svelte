@@ -66,13 +66,13 @@
         </button>
       {/if}
       {#if onEdit}
-        <button type="button" class="h-11 px-4 rounded-[14px] border border-border bg-transparent text-[15px] font-semibold text-text0 cursor-pointer" onclick={onEdit}>Edit</button>
+        <button type="button" class="h-11 px-4 rounded-[14px] border border-border bg-transparent text-[15px] font-medium text-text0 cursor-pointer" onclick={onEdit}>Edit</button>
       {/if}
     </div>
   </div>
 
   <header class="flex flex-col gap-1.5">
-    <span class="font-mono text-[12px] tracking-[0.16em] text-blue uppercase">
+    <span class="font-mono text-[12px] text-blue">
       {sportLabel}{dayLabel ? ` · ${dayLabel}` : ''} · Logged by hand
     </span>
     <h1 class="m-0 font-display font-normal text-[38px] leading-[1.05] text-text0">{workout?.title || `${sportLabel} session`}</h1>
@@ -80,7 +80,7 @@
 
   <dl class="m-0 grid gap-2.5" style="grid-template-columns: repeat({tiles.length}, minmax(0, 1fr));">
     {#each tiles as t (t.k)}
-      <div class="bg-bg2 border border-border rounded-[18px] px-4 py-3.5 flex flex-col-reverse gap-0.5">
+      <div class="bg-bg2 border border-border rounded-[18px] px-4 py-4 flex flex-col-reverse gap-0.5">
         <dt class="text-[14px] text-text2">{t.k}</dt>
         <dd class="m-0 text-[22px] font-medium text-text0">{t.v}</dd>
       </div>

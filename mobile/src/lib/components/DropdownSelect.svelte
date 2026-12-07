@@ -31,7 +31,7 @@
   const label = $derived(selected?.label ?? 'Select');
 
   const baseButton =
-    'w-full flex items-center justify-between gap-2 bg-glass2 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
+    'w-full flex items-center justify-between gap-2 bg-bg3 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
 
   function toggle() {
     if (disabled) return;
@@ -107,7 +107,7 @@
     <div
       bind:this={popoverEl}
       class={[
-        'absolute top-[calc(100%+8px)] min-w-full rounded-xl border border-border bg-[rgba(15,15,20,0.92)] backdrop-blur-xl shadow-[0_10px_30px_rgba(0,0,0,0.35)] p-1 z-50',
+        'absolute top-[calc(100%+8px)] min-w-full rounded-xl border border-popover-border bg-popover shadow-[0_8px_24px_rgba(0,0,0,0.35)] p-1 z-50',
         align === 'right' ? 'right-0' : 'left-0',
         popoverClass
       ].join(' ')}
@@ -120,7 +120,7 @@
           type="button"
           class={[
             'w-full text-left px-2.5 py-2 rounded-lg text-[12px] font-mono transition-colors',
-            active ? 'bg-blue text-bg0' : 'hover:bg-glass2 text-text0'
+            active ? 'bg-blue text-bg0' : 'hover:bg-border text-text0'
           ].join(' ')}
           onclick={() => selectOpt(opt)}
         >

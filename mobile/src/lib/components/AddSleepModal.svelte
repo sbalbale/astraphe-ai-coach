@@ -109,10 +109,10 @@
   }
 </script>
 
-<Modal {show} title="Log Sleep" onClose={handleClose}>
+<Modal {show} title="Log sleep" onClose={handleClose}>
   <form onsubmit={handleSubmit} class="flex flex-col gap-4">
     {#if error}
-      <p class="text-[11px] text-red font-medium">{error}</p>
+      <p class="text-[12px] text-red font-medium">{error}</p>
     {/if}
 
     <div>
@@ -149,22 +149,22 @@
       </div>
     </div>
 
-    <div class="px-3 py-2.5 bg-glass2 border border-border rounded-xl">
-      <p class="text-[10px] text-text2 font-mono uppercase tracking-wide mb-0.5">Duration</p>
-      <p class="text-sm font-semibold text-text0 tabular-nums">{formatDuration(durationMin)}</p>
+    <div class="px-3 py-3 bg-bg3 border border-border rounded-xl">
+      <p class="text-[11px] text-text2 font-mono mb-0.5">Duration</p>
+      <p class="text-sm font-medium text-text0 tabular-nums">{formatDuration(durationMin)}</p>
       {#if durationMin > 0 && durationMin < 30}
-        <p class="text-[10px] text-red mt-1">Duration seems too short (min 30 min).</p>
+        <p class="text-[12px] text-red mt-1">Duration seems too short (min 30 min).</p>
       {:else if durationMin > 720}
-        <p class="text-[10px] text-red mt-1">Duration over 12 hours — check your times.</p>
+        <p class="text-[12px] text-red mt-1">Duration over 12 hours — check your times.</p>
       {/if}
     </div>
 
     <button
       type="submit"
       disabled={!canSubmit}
-      class="w-full py-3 bg-blue text-bg0 text-sm font-semibold rounded-xl hover:bg-blue/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-1"
+      class="w-full py-3 bg-blue text-bg0 text-sm font-medium rounded-xl hover:bg-blue/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-1"
     >
-      {saving ? 'Saving…' : 'Log Sleep'}
+      {saving ? 'Saving…' : 'Log sleep'}
     </button>
   </form>
 </Modal>

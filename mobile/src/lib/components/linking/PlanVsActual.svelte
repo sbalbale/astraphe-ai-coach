@@ -125,8 +125,8 @@
 {#if summary.length}
   <div class="grid gap-1.5" style="grid-template-columns: repeat({summary.length}, minmax(0, 1fr))">
     {#each summary as x (x.k)}
-      <div class="px-2.5 py-[9px] rounded-xl bg-bg1 flex flex-col gap-0.5">
-        <span class="text-[10px] text-text2">{x.k}</span>
+      <div class="px-2.5 py-2 rounded-xl bg-bg1 flex flex-col gap-0.5">
+        <span class="text-[11px] text-text2">{x.k}</span>
         <span class="text-[15px] font-medium whitespace-nowrap" style="color: {x.c}">{x.v}</span>
       </div>
     {/each}
@@ -136,13 +136,13 @@
 {#if showChart}
   <div class="flex justify-between items-center gap-2">
     {#if metrics.length > 1}
-      <div role="tablist" aria-label="Metric" class="flex gap-0.5 p-[3px] rounded-[10px] bg-bg1 border border-border">
+      <div role="tablist" aria-label="Metric" class="flex gap-0.5 p-1 rounded-[10px] bg-bg1 border border-border">
         {#each metrics as [id, label] (id)}
           <button
             type="button"
             role="tab"
             aria-selected={view === id}
-            class="h-[30px] px-2.5 border-0 rounded-lg text-[12px] font-medium whitespace-nowrap cursor-pointer {view === id ? 'bg-border text-text0' : 'bg-transparent text-text2'}"
+            class="h-7 px-2.5 border-0 rounded-lg text-[12px] font-medium whitespace-nowrap cursor-pointer {view === id ? 'bg-border text-text0' : 'bg-transparent text-text2'}"
             onclick={() => (picked = id as typeof picked)}
           >{label}</button>
         {/each}
@@ -150,7 +150,7 @@
     {:else}
       <span class="text-[13px] font-medium">Planned vs actual</span>
     {/if}
-    <span class="font-mono text-[9px] tracking-[0.06em] text-text3 text-right">{unitLabel}</span>
+    <span class="font-mono text-[11px] text-text3 text-right">{unitLabel}</span>
   </div>
 
   <div class="relative">
@@ -228,7 +228,7 @@
       {@const s = b.stats}
       <li class="flex gap-2.5 p-2.5 rounded-xl bg-bg1 text-text0 {s.secs ? '' : 'opacity-[0.55]'}">
           <span aria-hidden="true" class="shrink-0 w-1 self-stretch rounded-sm" style="background: {zoneVar(b.window?.zone ?? 0)}; opacity: {s.secs ? 1 : 0.35}"></span>
-          <span class="flex-1 min-w-0 flex flex-col gap-[5px]">
+          <span class="flex-1 min-w-0 flex flex-col gap-1">
             <span class="flex justify-between gap-2">
               <span class="text-[13px] font-medium truncate">{b.name}</span>
               <span class="font-mono text-[11px] text-text2 shrink-0">{blockTime(b)}</span>
@@ -253,9 +253,9 @@
 
   {#if hasStream}
     <div class="flex gap-3 flex-wrap items-center text-[11px] text-text2">
-      <span class="flex items-center gap-[5px]"><span aria-hidden="true" class="w-2.5 h-1 rounded-sm bg-green"></span>In target</span>
-      <span class="flex items-center gap-[5px]"><span aria-hidden="true" class="w-2.5 h-1 rounded-sm bg-amber"></span>Above</span>
-      <span class="flex items-center gap-[5px]"><span aria-hidden="true" class="w-2.5 h-1 rounded-sm" style="background: {FIT_COLOR.below}"></span>Below</span>
+      <span class="flex items-center gap-1"><span aria-hidden="true" class="w-2.5 h-1 rounded-sm bg-green"></span>In target</span>
+      <span class="flex items-center gap-1"><span aria-hidden="true" class="w-2.5 h-1 rounded-sm bg-amber"></span>Above</span>
+      <span class="flex items-center gap-1"><span aria-hidden="true" class="w-2.5 h-1 rounded-sm" style="background: {FIT_COLOR.below}"></span>Below</span>
     </div>
   {/if}
 {/if}

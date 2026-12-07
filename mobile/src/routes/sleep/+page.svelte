@@ -485,7 +485,7 @@
 />
 
 {#if viewport.wide && !showConnectPrompt && hasData}
-  <div class="flex-1 flex flex-col gap-[22px]">
+  <div class="flex-1 flex flex-col gap-6">
     <BodyScoreTabs active="sleep" day={n?.rawDate ?? todayStr} />
     <SleepWide
       night={nightData}
@@ -545,7 +545,7 @@
       <div class="flex items-baseline justify-between mb-5">
         <h2 class="m-0 font-display font-normal text-[28px] text-text0">Last 7 nights</h2>
         {#if avgSleepMin7d !== null}
-          <span class="font-mono text-[12px] tracking-[0.12em] text-text2">AVG {Math.floor(avgSleepMin7d / 60)}H {avgSleepMin7d % 60}M</span>
+          <span class="font-mono text-[12px] text-text2">Avg {Math.floor(avgSleepMin7d / 60)}h {avgSleepMin7d % 60}m</span>
         {/if}
       </div>
       <div class="flex items-end gap-2 h-[120px]">
@@ -575,7 +575,7 @@
   {:else}
     {@const effPct = nightData.inBedRaw > 0 ? Math.round((nightData.durationRaw / nightData.inBedRaw) * 100) : null}
     <!-- Score -->
-    <section aria-label="Sleep score" class="bg-bg2 border border-border rounded-[24px] px-5 py-[18px] flex gap-[18px] items-center">
+    <section aria-label="Sleep score" class="bg-bg2 border border-border rounded-[24px] px-5 py-5 flex gap-4 items-center">
       <div class="relative w-[112px] h-[112px] shrink-0">
         <svg width="112" height="112" viewBox="0 0 112 112" aria-hidden="true" class="block -rotate-90">
           <circle cx="56" cy="56" r="48" fill="none" stroke="var(--border)" stroke-width="8"></circle>
@@ -596,7 +596,7 @@
     {/if}
 
     <!-- Stages -->
-    <section aria-label="Sleep stages" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-3">
+    <section aria-label="Sleep stages" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3">
       <div class="flex justify-between items-center">
         <h2 class="m-0 font-display font-normal text-[22px]">Stages</h2>
         <div class="flex items-center gap-3">
@@ -615,7 +615,7 @@
             {/each}
           </svg>
         {:else}
-        <div aria-hidden="true" class="flex gap-[3px] h-2.5">
+        <div aria-hidden="true" class="flex gap-1 h-2.5">
           {#each [['deep', nightData.deep], ['rem', nightData.rem], ['light', nightData.light], ['awake', nightData.awake]] as [k, v] (k)}
             <span class="rounded-[3px]" style="flex: {Math.max(Number(v), 1)} 1 0; background: {stageColors[k as string]}"></span>
           {/each}
@@ -628,7 +628,7 @@
             { key: 'deep', name: 'Deep', pct: nightData.deep, mins: stageMins.deep },
             { key: 'rem', name: 'REM', pct: nightData.rem, mins: stageMins.rem }
           ] as s (s.key)}
-            <div class="flex flex-col gap-[3px]">
+            <div class="flex flex-col gap-1">
               <span class="flex items-center gap-1.5 text-[11px] text-text2"><span aria-hidden="true" class="w-2 h-2 rounded-[2px]" style="background: {stageColors[s.key]}"></span>{s.name}</span>
               <span class="text-[15px] font-medium">{formatHoursMinutesFromMinutes(s.mins)}</span>
               <span class="font-mono text-[11px] text-text2">{Math.round(s.pct)}%</span>
@@ -643,7 +643,7 @@
     {#if naps.length}
       <TotalSleepCard nightMin={nightData.durationRaw} {napMin} napCount={naps.length} />
       <section aria-label="Naps" class="flex flex-col gap-2">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-text2">{naps.length > 1 ? 'NAPS' : 'NAP'}</span>
+        <span class="font-mono text-[11px] text-text2">{naps.length > 1 ? 'Naps' : 'Nap'}</span>
         {#each naps as nap (nap?.id ?? nap?.started_at)}
           <div class="flex items-center justify-between px-4 py-3 rounded-[18px] bg-bg1 border border-border">
             <span class="font-mono text-[12px] text-text2">{nap.timeRange}</span>
@@ -654,7 +654,7 @@
     {/if}
 
     <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-border">
-      <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">TIP</span>
+      <span class="font-mono text-[11px] text-blue pt-0.5">Tip</span>
       <span class="text-[13px] leading-[1.45] text-text1">
         {#if analysisLoading && analysisText === null}Analyzing…{:else}
           {analysisText ??

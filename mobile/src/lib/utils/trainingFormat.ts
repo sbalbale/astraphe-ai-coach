@@ -55,12 +55,12 @@ export function hasAnyHrZone(w: W): boolean {
 }
 
 const SPORT_GLYPHS: Record<string, string> = {
-  bike: 'BIKE', cycling: 'BIKE', ride: 'BIKE', run: 'RUN', running: 'RUN', swim: 'SWIM', swimming: 'SWIM',
-  strength: 'GYM', strength_training: 'GYM', gym: 'GYM', row: 'ROW', rowing: 'ROW', mobility: 'MOB'
+  bike: 'Bike', cycling: 'Bike', ride: 'Bike', run: 'Run', running: 'Run', swim: 'Swim', swimming: 'Swim',
+  strength: 'Gym', strength_training: 'Gym', gym: 'Gym', row: 'Row', rowing: 'Row', mobility: 'Mob'
 };
 
 export function sportGlyph(sport: string | null | undefined): string {
-  return SPORT_GLYPHS[String(sport ?? '').toLowerCase()] ?? 'OTHER';
+  return SPORT_GLYPHS[String(sport ?? '').toLowerCase()] ?? 'Other';
 }
 
 /** "1h 05m" / "42m". */
@@ -92,15 +92,14 @@ export function positiveRounded(v: unknown): number | null {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
 }
 
-/** Wide list eyebrow: "WEEK 45 · THIS WEEK" / "WEEK 44". */
+/** Wide list eyebrow: "1 – 7 Nov · This week" / "25 Oct – 31 Oct". */
 export function weekEyebrow(weekStart: Date, isCurrentWeek: boolean): string {
-  // The week's dates, not a week number: "1 – 7 NOV · THIS WEEK", "25 OCT – 31 OCT".
   const end = addDays(weekStart, 6);
   const range =
     format(weekStart, 'MMM') === format(end, 'MMM')
       ? `${format(weekStart, 'd')} – ${format(end, 'd MMM')}`
       : `${format(weekStart, 'd MMM')} – ${format(end, 'd MMM')}`;
-  return `${range.toUpperCase()}${isCurrentWeek ? ' · THIS WEEK' : ''}`;
+  return `${range}${isCurrentWeek ? ' · This week' : ''}`;
 }
 
 // --- Splits table cells (units live in the column header, not the cell) ---

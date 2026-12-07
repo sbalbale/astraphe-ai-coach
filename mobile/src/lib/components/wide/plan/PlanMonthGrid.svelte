@@ -41,11 +41,11 @@
   function weekLabel(days: Date[]): string {
     const first = format(days[0], 'yyyy-MM-dd');
     const last = format(days[6], 'yyyy-MM-dd');
-    return todayIso >= first && todayIso <= last ? 'THIS WK' : '';
+    return todayIso >= first && todayIso <= last ? 'This wk' : '';
   }
 </script>
 
-<div aria-hidden="true" class="grid grid-cols-[repeat(7,minmax(0,1fr))_64px] gap-1.5 font-mono text-[10px] tracking-[0.1em] text-text2">
+<div aria-hidden="true" class="grid grid-cols-[repeat(7,minmax(0,1fr))_64px] gap-1.5 font-mono text-[11px] text-text2">
   {#each WEEKDAY_SHORT as d (d)}<span>{d}</span>{/each}<span class="text-right">TSS</span>
 </div>
 <div class="flex-1 min-h-0 flex flex-col gap-1.5">
@@ -88,7 +88,7 @@
             if (from && !past) ondrop(from, iso);
           }}
         >
-          <span class="font-mono text-[11px] {today ? 'font-bold text-blue' : inMonth ? 'font-medium text-text1' : 'font-medium text-text3'}">{format(d, 'd')}</span>
+          <span class="font-mono text-[11px] font-medium {today ? 'text-blue' : inMonth ? 'text-text1' : 'text-text3'}">{format(d, 'd')}</span>
           {#each items.slice(0, MAX_IN_CELL) as s (s.id)}
             <PlanSessionChip
               {s}
@@ -101,13 +101,13 @@
             />
           {/each}
           {#if items.length > MAX_IN_CELL}
-            <span class="font-mono text-[10px] text-text2">+{items.length - MAX_IN_CELL} more</span>
+            <span class="font-mono text-[11px] text-text2">+{items.length - MAX_IN_CELL} more</span>
           {/if}
         </div>
       {/each}
       <span class="flex flex-col items-end justify-center gap-0.5">
         <span class="font-mono text-[13px]">{t.tss}</span>
-        <span class="text-[10px] text-text2">{weekLabel(days)}</span>
+        <span class="text-[11px] text-text2">{weekLabel(days)}</span>
       </span>
     </div>
   {/each}

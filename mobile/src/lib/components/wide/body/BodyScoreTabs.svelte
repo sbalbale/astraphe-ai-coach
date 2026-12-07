@@ -109,9 +109,9 @@
   });
 
   const tiles = $derived([
-    { id: 'recovery' as const, name: 'RECOVERY', href: '/recovery', ...recovery },
-    { id: 'sleep' as const, name: 'SLEEP', href: '/sleep', ...sleep },
-    { id: 'strain' as const, name: 'STRAIN', href: '/strain', ...strain }
+    { id: 'recovery' as const, name: 'Recovery', href: '/recovery', ...recovery },
+    { id: 'sleep' as const, name: 'Sleep', href: '/sleep', ...sleep },
+    { id: 'strain' as const, name: 'Strain', href: '/strain', ...strain }
   ]);
 
   function pick(t: Tab, href: string) {
@@ -127,7 +127,7 @@
       type="button"
       role="tab"
       aria-selected={on}
-      class="rounded-[24px] p-5 flex gap-[18px] items-center text-left cursor-pointer text-text0 border transition-colors {on ? 'bg-accent-surface border-blue' : 'bg-bg2 border-border hover:border-popover-border'}"
+      class="rounded-[24px] p-5 flex gap-4 items-center text-left cursor-pointer text-text0 border transition-colors {on ? 'bg-accent-surface border-blue' : 'bg-bg2 border-border hover:border-popover-border'}"
       onclick={() => pick(t.id, t.href)}
     >
       <span class="relative flex-none w-[104px] h-[104px]">
@@ -140,8 +140,8 @@
         <span class="absolute inset-0 flex items-center justify-center font-display text-[38px] leading-none">{t.value}</span>
       </span>
       <span class="flex flex-col gap-1.5 min-w-0">
-        <span class="font-mono text-[11px] tracking-[0.14em] {on ? 'text-text0' : 'text-text2'}">{t.name}</span>
-        <span class="text-[13px] font-semibold" style="color: {t.color}">{t.state}</span>
+        <span class="font-mono text-[11px] {on ? 'text-text0' : 'text-text2'}">{t.name}</span>
+        <span class="text-[13px] font-medium" style="color: {t.color}">{t.state}</span>
         {#if t.blurb}<span class="text-[13px] leading-[1.45] text-text1">{t.blurb}</span>{/if}
       </span>
     </button>

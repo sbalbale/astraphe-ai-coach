@@ -134,7 +134,7 @@
   });
 
   const baseButton =
-    'w-full flex items-center justify-between gap-2 bg-glass2 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
+    'w-full flex items-center justify-between gap-2 bg-bg3 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
 
   const displayLabel = $derived(
     selectedDate ? format(selectedDate, 'MMM d, yyyy') : placeholder
@@ -199,7 +199,7 @@
     <div
       bind:this={popoverEl}
       class={
-        'absolute left-0 top-[calc(100%+8px)] w-[300px] max-w-[calc(100vw-32px)] rounded-[20px] border border-border bg-bg2 shadow-[0_16px_40px_rgba(0,0,0,0.5)] p-3.5 z-50 ' +
+        'absolute left-0 top-[calc(100%+8px)] w-[300px] max-w-[calc(100vw-32px)] rounded-[20px] border border-popover-border bg-popover shadow-[0_16px_40px_rgba(0,0,0,0.5)] p-4 z-50 ' +
         popoverClass
       }
       role="dialog"
@@ -217,7 +217,7 @@
 
         <button
           type="button"
-          class="h-9 px-2 rounded-lg border-0 bg-transparent text-[15px] font-semibold text-text0 cursor-pointer"
+          class="h-9 px-2 rounded-lg border-0 bg-transparent text-[15px] font-medium text-text0 cursor-pointer"
           aria-label="Select year"
           onclick={() => (yearMode = !yearMode)}
         >
@@ -240,7 +240,7 @@
           {#each years as y (y)}
             <button
               type="button"
-              class="h-11 rounded-xl border text-sm font-medium cursor-pointer {y === viewMonth.getFullYear() ? 'bg-blue text-[#0B1420] border-blue' : 'bg-bg1 text-text0 border-border'}"
+              class="h-11 rounded-xl border text-sm font-medium cursor-pointer {y === viewMonth.getFullYear() ? 'bg-blue text-on-accent border-blue' : 'bg-bg1 text-text0 border-border'}"
               onclick={() => setYear(y)}
             >
               {y}
@@ -250,7 +250,7 @@
       {:else}
         <div class="grid grid-cols-7 pb-1">
           {#each dow as d, i (i)}
-            <div class="text-[10px] text-text2 font-mono tracking-[0.08em] text-center py-1">{d}</div>
+            <div class="text-[11px] text-text2 font-mono text-center py-1">{d}</div>
           {/each}
         </div>
 
@@ -264,7 +264,7 @@
             <button
               type="button"
               class="relative h-10 rounded-xl text-sm font-medium border {isSelected
-                ? 'bg-blue text-[#0B1420] border-blue font-semibold'
+                ? 'bg-blue text-on-accent border-blue'
                 : isToday
                   ? 'bg-transparent border-blue/70 text-text0'
                   : 'bg-transparent border-transparent'} {isSelected
@@ -281,7 +281,7 @@
             >
               {format(d, 'd')}
               {#if markedSet.has(iso)}
-                <span aria-hidden="true" class="absolute left-1/2 bottom-1 h-1 w-1 -translate-x-1/2 rounded-full {isSelected ? 'bg-[#0B1420]' : 'bg-text2'}"></span>
+                <span aria-hidden="true" class="absolute left-1/2 bottom-1 h-1 w-1 -translate-x-1/2 rounded-full {isSelected ? 'bg-on-accent' : 'bg-text2'}"></span>
               {/if}
             </button>
           {/each}

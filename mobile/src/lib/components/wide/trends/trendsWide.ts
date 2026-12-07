@@ -137,14 +137,14 @@ export function splitInsight(pcts: number[], totalSecs: number): string {
 }
 
 const SPORT_LABELS: [RegExp, string][] = [
-  [/ride|bike|cycl/, 'BIKE'],
-  [/run/, 'RUN'],
-  [/swim/, 'SWIM'],
-  [/row/, 'ROW'],
-  [/strength|gym|weight/, 'GYM']
+  [/ride|bike|cycl/, 'Bike'],
+  [/run/, 'Run'],
+  [/swim/, 'Swim'],
+  [/row/, 'Row'],
+  [/strength|gym|weight/, 'Gym']
 ];
 
-/** "BIKE + RUN" from the sports trained since `since`, most frequent first (max 3). */
+/** "Bike + Run" from the sports trained since `since`, most frequent first (max 3). */
 export function sportsLabel(workouts: ZoneWorkout[], since: Date): string {
   const counts = new Map<string, number>();
   for (const w of workouts) {

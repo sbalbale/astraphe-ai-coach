@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import Spinner from '$lib/components/ui/Spinner.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import ManualWorkoutDetail from '$lib/components/workout/ManualWorkoutDetail.svelte';
   import { isManualWorkout } from '$lib/utils/manualWorkout';
@@ -815,7 +816,7 @@
                 zones={mergedHrZoneDefs}
               />
             {:else if selHero}
-              <div class="h-[150px] bg-bg1 animate-pulse"></div>
+              <div class="h-[152px] bg-bg1 animate-pulse"></div>
             {/if}
             <div class="absolute left-4 right-4 top-4 z-10 flex justify-between pointer-events-none">
               <button type="button" aria-label="Back to training" class="pointer-events-auto w-11 h-11 rounded-full bg-bg0/85 border border-border text-text0 flex items-center justify-center cursor-pointer" onclick={closeWorkout}>
@@ -836,12 +837,12 @@
           <div class="relative px-5 pb-10 bg-bg0 flex flex-col gap-3.5 {selHero ? '-mt-6 pt-5 rounded-t-[28px] border-t border-border' : 'pt-1'}">
             <header class="flex justify-between items-start gap-3">
               <div class="flex flex-col gap-1.5 min-w-0">
-                <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">{getWorkoutLabel(sel.sport)} · {format(new Date(sel.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'EEE d MMM · HH:mm' : 'EEE d MMM · h:mm a')}</span>
+                <span class="font-mono text-[11px] text-blue">{getWorkoutLabel(sel.sport)} · {format(new Date(sel.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'EEE d MMM · HH:mm' : 'EEE d MMM · h:mm a')}</span>
                 <h1 class="m-0 font-display font-normal text-[32px] leading-[1.05]">{sel.title || (getWorkoutLabel(sel.sport) + ' Session')}</h1>
               </div>
-              <span class="shrink-0 flex gap-3 pt-[18px]">
-                <span class="flex flex-col items-center"><span class="font-display text-[28px] leading-none">{selStrain ?? '--'}</span><span class="font-mono text-[9px] text-text2">STRAIN</span></span>
-                <span class="flex flex-col items-center"><span class="font-display text-[28px] leading-none">{selTss ?? '--'}</span><span class="font-mono text-[9px] text-text2">TSS</span></span>
+              <span class="shrink-0 flex gap-3 pt-5">
+                <span class="flex flex-col items-center"><span class="font-display text-[28px] leading-none">{selStrain ?? '--'}</span><span class="font-mono text-[11px] text-text2">Strain</span></span>
+                <span class="flex flex-col items-center"><span class="font-display text-[28px] leading-none">{selTss ?? '--'}</span><span class="font-mono text-[11px] text-text2">TSS</span></span>
               </span>
             </header>
 
@@ -877,16 +878,16 @@
               {/if}
               {#if hasPremiumAccess(authStore.tier)}
                 <section aria-label="Coach analysis" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg1 border border-dashed border-border">
-                  <span class="font-mono text-[10px] tracking-[0.12em] text-blue">COACH ANALYSIS</span>
+                  <span class="font-mono text-[11px] text-blue">Coach analysis</span>
                   {#if workoutAnalysisLoading && !workoutAnalysisMemo.has(selectedWorkout.id)}
-                    <p class="m-0 text-sm text-text2 animate-pulse">Analyzing workout…</p>
+                    <p class="m-0 flex items-center gap-2 text-sm text-text2"><Spinner size={16} label="Analyzing workout" />Analyzing workout…</p>
                   {:else}
-                    <p class="m-0 text-sm leading-[1.5] text-text1">{workoutAnalysisMemo.get(selectedWorkout.id) ?? 'Insight unavailable.'}</p>
+                    <p class="m-0 text-sm leading-[1.5] text-text1">{workoutAnalysisMemo.get(selectedWorkout.id) ?? 'Insight unavailable'}</p>
                   {/if}
                 </section>
               {:else}
                 <section aria-label="Analysis" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg1 border border-dashed border-border">
-                  <span class="font-mono text-[10px] tracking-[0.12em] text-blue">ANALYSIS</span>
+                  <span class="font-mono text-[11px] text-blue">Analysis</span>
                   <p class="m-0 text-sm leading-[1.5] text-text1">
                     This session added {Math.round(selectedWorkout.tss || 0)} TSS to your acute load. {selectedWorkout.tss > 80 ? 'Make recovery a priority tonight.' : 'A good aerobic contribution.'}
                   </p>
@@ -906,14 +907,14 @@
                 {/each}
               </dl>
 
-              <section aria-label="Heart-rate zones" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-3">
+              <section aria-label="Heart-rate zones" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3">
                 <div class="flex justify-between items-baseline">
                   <h2 class="m-0 font-display font-normal text-[22px]">Heart-rate zones</h2>
                   {#if hrZoneAnchorLabel(athleteStore.profile)}<span class="font-mono text-[11px] text-text2">{hrZoneAnchorLabel(athleteStore.profile)}</span>{/if}
                 </div>
                 {#if hasAnyHrZone(sel)}
                   {@const zp = getHrZonePcts(sel)}
-                  <div aria-hidden="true" class="flex gap-[3px] h-2.5">
+                  <div aria-hidden="true" class="flex gap-1 h-2.5">
                     {#each zp as p, i (i)}
                       {#if (p ?? 0) > 0}<span class="rounded-[3px]" style="flex: {p} 1 0; min-width: 4px; background: var(--zone-{i + 1})"></span>{/if}
                     {/each}
@@ -925,7 +926,7 @@
                       {@const zn = canonicalHrZoneShortName(zone) || zDef?.name}
                       <div class="grid grid-cols-[14px_1fr_auto_auto_auto] items-center gap-2.5 py-3 border-t border-border text-[15px]">
                         <span aria-hidden="true" class="h-2.5 w-2.5 rounded-[3px]" style="background: {HR_ZONE_HEX[zone]}"></span>
-                        <span class="min-w-0 truncate"><span class="font-semibold">Z{zone}</span>{#if zn}<span class="ml-1.5 text-text1">{zn}</span>{/if}</span>
+                        <span class="min-w-0 truncate"><span class="font-medium">Z{zone}</span>{#if zn}<span class="ml-1.5 text-text1">{zn}</span>{/if}</span>
                         <span class="font-mono text-xs text-text2">{formatZoneBpmRange(zDef)}</span>
                         <span class="w-9 text-right font-mono text-[13px] text-text1 tabular-nums">{pct == null ? '--' : `${Math.round(pct)}%`}</span>
                         <span class="w-12 text-right font-mono text-[13px] tabular-nums">{pct == null ? '--' : formatMMSS((selSecs * pct) / 100)}</span>
@@ -933,7 +934,7 @@
                     {/each}
                   </div>
                 {:else}
-                  <p class="m-0 text-[13px] text-text2">No zone data for this workout.</p>
+                  <p class="m-0 text-[13px] text-text2">No zone data for this workout</p>
                 {/if}
               </section>
             {/if}
@@ -947,7 +948,7 @@
                 {#if detailMissingPaceStream}
                   <p class="m-0 text-[13px] text-text2 leading-relaxed px-1">Pace stream unavailable for this activity (heart rate is still shown). Try refreshing imported data if streams were imported incorrectly.</p>
                 {/if}
-                <section aria-label="Power and heart rate" class="bg-bg2 border border-border rounded-[24px] p-[18px] min-h-[260px]">
+                <section aria-label="Power and heart rate" class="bg-bg2 border border-border rounded-[24px] p-5 min-h-[260px]">
                   <StreamCharts streams={detailStreams} laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} />
                 </section>
               {:else}
@@ -960,31 +961,31 @@
                 <div class="rounded-[24px] bg-bg2 animate-pulse" style="height: 160px;"></div>
               {:else if detailLaps.length >= 2 || showSplitsTable}
                 {#if detailLaps.length >= 2}
-                  <section aria-label="Laps" class="bg-bg2 border border-border rounded-[24px] p-[18px]">
+                  <section aria-label="Laps" class="bg-bg2 border border-border rounded-[24px] p-5">
                     <LapStrip laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} />
                   </section>
                 {/if}
                 {#if showSplitsTable}
                 {@const usePace = sel.sport === 'row' || sel.sport === 'run'}
                 {@const showWatts = detailSplits.splits.some((r) => Number(r.average_watts) > 0)}
-                  <section aria-label="Splits" class="bg-bg2 border border-border rounded-[24px] p-[18px] flex flex-col gap-3">
+                  <section aria-label="Splits" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3">
                     <h2 class="m-0 font-display font-normal text-[22px]">Splits</h2>
                     <div class="w-full overflow-x-auto">
                       <table class="w-full border-collapse text-[13px]">
                         <thead>
-                          <tr class="text-right font-mono text-[10px] tracking-[0.06em] text-text2">
-                            <th scope="col" class="py-1.5 text-left font-normal">LAP</th>
-                            <th scope="col" class="font-normal">TIME</th>
-                            <th scope="col" class="font-normal">DIST</th>
-                            <th scope="col" class="font-normal">{usePace ? 'PACE' : 'SPEED'}</th>
+                          <tr class="text-right font-mono text-[11px] text-text2">
+                            <th scope="col" class="py-1.5 text-left font-normal">Lap</th>
+                            <th scope="col" class="font-normal">Time</th>
+                            <th scope="col" class="font-normal">Dist</th>
+                            <th scope="col" class="font-normal">{usePace ? 'Pace' : 'Speed'}</th>
                             <th scope="col" class="font-normal">HR</th>
-                            {#if showWatts}<th scope="col" class="font-normal">WATTS</th>{/if}
+                            {#if showWatts}<th scope="col" class="font-normal">Watts</th>{/if}
                           </tr>
                         </thead>
                         <tbody>
                           {#each detailSplits.splits as r (r.split_number)}
                             <tr class="border-t border-border text-right font-mono text-xs tabular-nums">
-                              <th scope="row" class="py-[9px] text-left font-sans font-medium">{r.split_number}</th>
+                              <th scope="row" class="py-2 text-left font-sans font-medium">{r.split_number}</th>
                               <td>{splitTime(r.elapsed_time)}</td>
                               <td>{splitDistance(r.distance)}</td>
                               <td>{usePace ? splitPace(r.pace_seconds) : splitSpeed(r)}</td>
@@ -1003,7 +1004,7 @@
             {/if}
 
             {#if detailTab === 'data'}
-              <section aria-label="Data sources" class="bg-bg2 border border-border rounded-[24px] p-[18px] flex flex-col gap-4">
+              <section aria-label="Data sources" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-4">
                 <DataSources workout={selectedWorkout} />
                 {#if hasActivityDetailSource(sel)}
                   {#if sel.strava_activity_id && sel.strava_streams_fetched === false && !detailHydrating && !detailStreams}
@@ -1026,7 +1027,7 @@
       {:else}
         <div class="flex flex-col gap-3.5">
           <!-- This week -->
-          <section aria-label="This week" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-3.5">
+          <section aria-label="This week" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3.5">
             <WeekNavigator bind:value={weekPickerValue} max={format(new Date(), 'yyyy-MM-dd')} />
             <div class="grid grid-cols-3 gap-2">
               <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{weekTotals.tss}{#if weeklyTarget}<span class="text-xs text-text2 font-normal"> / {weeklyTarget}</span>{/if}</span><span class="text-[11px] text-text2">TSS</span></div>
@@ -1055,7 +1056,7 @@
 
           <!-- Activities -->
           <section aria-label="Activities" class="flex flex-col gap-2 {weekWorkouts.length === 0 ? 'hidden' : ''}">
-            <span class="font-mono text-[11px] tracking-[0.14em] text-text2">{isCurrentWeek ? 'RECENT ACTIVITIES' : 'ACTIVITIES'}</span>
+            <span class="font-mono text-[11px] text-text2">{isCurrentWeek ? 'Recent activities' : 'Activities'}</span>
             {#each weekWorkouts as w, i (w?.id ?? w?.started_at)}
               {@const tssVal = Number.isFinite(Number(w?.tss)) && Number(w.tss) > 0 ? Math.round(Number(w.tss)) : null}
               <button
@@ -1080,7 +1081,7 @@
 
           {#if loadInsight}
             <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-border">
-              <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">LOAD</span>
+              <span class="font-mono text-[11px] text-blue pt-0.5">Load</span>
               <span class="text-[13px] leading-[1.45] text-text1">{loadInsight}</span>
             </div>
           {/if}

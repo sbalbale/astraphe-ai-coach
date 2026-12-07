@@ -37,7 +37,7 @@
 
   const slept = $derived(asleepMin + napMin);
   const pct = $derived(need && need.total > 0 ? Math.round((slept / need.total) * 100) : null);
-  const label = 'font-mono text-[11px] tracking-[0.12em] uppercase';
+  const label = 'font-mono text-[11px]';
 
   // Tap the card to see what each night's need is made of (zero parts included).
   let open = $state(false);
@@ -58,7 +58,7 @@
   aria-label="Sleep need"
   class={inset
     ? 'flex flex-col px-3.5 py-3 rounded-[14px] bg-bg1'
-    : 'bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col'}
+    : 'bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col'}
 >
   <button
     type="button"

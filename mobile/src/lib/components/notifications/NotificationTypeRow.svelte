@@ -37,10 +37,10 @@
 
 <div class="flex flex-col py-3.5 {first ? '' : 'border-t border-rail-border'}">
   <div class="flex items-start gap-3.5">
-    <span class="flex-1 flex flex-col gap-[3px] min-w-0">
+    <span class="flex-1 flex flex-col gap-1 min-w-0">
       <span id="np-{meta.id}" class="text-[15px] font-medium">{meta.name}</span>
       <span class="text-[12px] leading-[1.45] text-text2">{meta.desc}</span>
-      <span class="font-mono text-[10px] tracking-[0.06em] text-text3 uppercase">Opens → {meta.opens}</span>
+      <span class="font-mono text-[11px] text-text3">Opens → {meta.opens}</span>
     </span>
     <ToggleSwitch label={meta.name} checked={prefs.on} {disabled} onchange={ontoggle} />
   </div>
@@ -48,7 +48,7 @@
     <div class="flex flex-col gap-2 pt-2.5">
       {#if opts}
         <div class="flex items-center gap-2.5">
-          <span class="w-[58px] shrink-0 text-[12px] text-text2">{opts.label}</span>
+          <span class="w-14 shrink-0 text-[12px] text-text2">{opts.label}</span>
           <div role="radiogroup" aria-label="{meta.name}: {opts.label}" class="flex-1 flex gap-1 flex-wrap">
             {#each opts.values as [value, label] (value)}
               <button type="button" role="radio" aria-checked={prefs.opt === value} {disabled} class={chip(prefs.opt === value)} onclick={() => onoption(value)}>{label}</button>
@@ -57,7 +57,7 @@
         </div>
       {/if}
       <div class="flex items-center gap-2.5">
-        <span class="w-[58px] shrink-0 text-[12px] text-text2">Send by</span>
+        <span class="w-14 shrink-0 text-[12px] text-text2">Send by</span>
         <div role="group" aria-label="{meta.name}: channels" class="flex-1 flex gap-1 flex-wrap">
           <!-- Push is the channel that delivers: turning it off turns this notification off. -->
           <button type="button" aria-pressed={prefs.push} {disabled} class={chip(prefs.push)} title={prefs.push ? 'Turning push off turns this notification off' : undefined} onclick={() => onchannel('push')}>Push</button>

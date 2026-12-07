@@ -28,9 +28,9 @@
   class="bg-bg1 border border-border rounded-[24px] p-5 flex flex-col gap-3 min-h-0 {fill ? 'flex-1' : 'h-full'}"
 >
   <div class="flex justify-between items-center">
-    <span class="flex items-center gap-2 font-mono text-[11px] tracking-[0.14em] text-blue">
+    <span class="flex items-center gap-2 font-mono text-[11px] text-blue">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path></svg>
-      COACH
+      Coach
     </span>
     <a href={resolve('/chat')} class="text-[12px] text-text1 no-underline hover:text-text0">Open full chat</a>
   </div>
@@ -41,7 +41,7 @@
     {#each CHIPS as c (c)}
       <button
         type="button"
-        class="h-[34px] px-3 rounded-[17px] border border-popover-border bg-transparent text-text0/80 text-[13px] cursor-pointer hover:border-text3 hover:text-text0"
+        class="h-9 px-3 rounded-full border border-popover-border bg-transparent text-text0/80 text-[13px] cursor-pointer hover:border-text3 hover:text-text0"
         onclick={() => ask(c)}
       >{c}</button>
     {/each}

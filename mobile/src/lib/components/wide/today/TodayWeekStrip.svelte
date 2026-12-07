@@ -30,7 +30,7 @@
   }
 </script>
 
-<section aria-label="This week" class="bg-bg2 border border-border rounded-[24px] px-[22px] py-5 flex flex-col gap-3.5">
+<section aria-label="This week" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">
   <div class="flex justify-between items-baseline">
     <h2 class="m-0 font-display font-normal text-[24px]">This week</h2>
     <span class="flex gap-3.5 items-baseline">
@@ -55,7 +55,7 @@
           : 'bg-bg1 border-rail-border hover:border-popover-border'}"
         onclick={() => onSelect(iso)}
       >
-        <span class="font-mono text-[10px] tracking-[0.08em] uppercase {iso === todayIso ? 'text-blue' : 'text-text2'}">{format(d, 'EEE d')}</span>
+        <span class="font-mono text-[11px] {iso === todayIso ? 'text-blue' : 'text-text2'}">{format(d, 'EEE d')}</span>
         {#each items as w (w.id)}
           <span class="w-full flex flex-col gap-1">
             <span aria-hidden="true" class="block w-full h-1 rounded-sm" style="background: {chipColor(w)}"></span>

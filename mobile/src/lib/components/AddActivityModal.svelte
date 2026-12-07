@@ -224,8 +224,8 @@
   let error = $state('');
 
   const isEditMode = $derived(mode === 'edit');
-  const modalTitle = $derived(isEditMode ? 'Edit Activity' : 'Log Activity');
-  const submitText = $derived(isEditMode ? 'Save Changes' : 'Log Activity');
+  const modalTitle = $derived(isEditMode ? 'Edit activity' : 'Log activity');
+  const submitText = $derived(isEditMode ? 'Save changes' : 'Log activity');
   const totalDurationSecs = $derived(
     (Number(form.durationHrs) || 0) * 3600 + (Number(form.durationMins) || 0) * 60
   );
@@ -455,11 +455,11 @@
 <Modal {show} title={modalTitle} onClose={handleClose}>
   <form novalidate onsubmit={handleSubmit} class="flex flex-col gap-4">
     {#if error}
-      <p class="text-[11px] text-red font-medium">{error}</p>
+      <p class="text-[12px] text-red font-medium">{error}</p>
     {/if}
 
     <div>
-      <label for="act-sport" class="block text-[11px] text-text2 mb-1">Activity Type</label>
+      <label for="act-sport" class="block text-[11px] text-text2 mb-1">Activity type</label>
       <DropdownSelect
         id="act-sport"
         bind:value={form.sport}
@@ -481,7 +481,7 @@
         />
       </div>
       <div>
-        <label for="act-time" class="block text-[11px] text-text2 mb-1">Start Time</label>
+        <label for="act-time" class="block text-[11px] text-text2 mb-1">Start time</label>
         <TimePicker
           id="act-time"
           bind:value={form.startTime}
@@ -504,7 +504,7 @@
             placeholder="0"
             aria-label="Duration hours"
             bind:value={form.durationHrs}
-            class="w-full p-2.5 pr-8 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+            class="w-full p-2.5 pr-8 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
           />
           <span class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-text2 pointer-events-none">hr</span>
         </div>
@@ -517,13 +517,13 @@
             placeholder="0"
             aria-label="Duration minutes"
             bind:value={form.durationMins}
-            class="w-full p-2.5 pr-8 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+            class="w-full p-2.5 pr-8 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
           />
           <span class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-text2 pointer-events-none">min</span>
         </div>
       </div>
       {#if totalDurationSecs > 0 && totalDurationSecs < 60}
-        <p class="text-[10px] text-red mt-1">Minimum duration is 1 minute.</p>
+        <p class="text-[12px] text-red mt-1">Minimum duration is 1 minute.</p>
       {/if}
     </fieldset>
 
@@ -535,9 +535,9 @@
         id="act-title"
         type="text"
         bind:value={form.title}
-        placeholder="e.g. Morning Run"
+        placeholder="e.g. Morning run"
         maxlength={100}
-        class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 outline-none focus:border-blue"
+        class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 outline-none focus:border-blue"
       />
     </div>
 
@@ -554,7 +554,7 @@
           inputmode={distanceInputMode}
           bind:value={form.distanceRaw}
           placeholder={distancePlaceholder}
-          class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
         />
         {#if isSwimSport(form.sport)}
           <div class="mt-2 flex justify-end">
@@ -572,7 +572,7 @@
                     { value: 'km', label: 'Kilometers' }
                   ]}
               align="right"
-              buttonClass="px-2 py-1 text-[11px] font-semibold rounded-full bg-glass border border-border/70 hover:border-blue/60 focus:border-blue/80 transition-colors"
+              buttonClass="px-2 py-1 text-[11px] font-medium rounded-full bg-bg3 border border-border hover:border-blue/60 focus:border-blue/80 transition-colors"
               popoverClass="w-[132px]"
             />
           </div>
@@ -589,12 +589,12 @@
           max="220"
           bind:value={form.avgHr}
           placeholder="--"
-          class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
         />
       </div>
       <div>
         <label for="act-avg-watts" class="block text-[11px] text-text2 mb-1">
-          Average Watts <span class="text-text2 opacity-60">(optional)</span>
+          Average watts <span class="text-text2 opacity-60">(optional)</span>
         </label>
         <input
           id="act-avg-watts"
@@ -603,7 +603,7 @@
           max="2000"
           bind:value={form.avgPowerW}
           placeholder="--"
-          class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
         />
       </div>
       <div>
@@ -617,12 +617,12 @@
           max="240"
           bind:value={form.maxHr}
           placeholder="--"
-          class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
         />
       </div>
       <div>
         <label for="act-norm-power" class="block text-[11px] text-text2 mb-1">
-          Normalized Power <span class="text-text2 opacity-60">(optional)</span>
+          Normalized power <span class="text-text2 opacity-60">(optional)</span>
         </label>
         <input
           id="act-norm-power"
@@ -631,7 +631,7 @@
           max="2000"
           bind:value={form.normPowerW}
           placeholder="--"
-          class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
         />
       </div>
     </div>
@@ -639,9 +639,9 @@
     <button
       type="submit"
       disabled={!canSubmit}
-      class="w-full py-3 bg-blue text-bg0 text-sm font-semibold rounded-xl hover:bg-blue/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-1"
+      class="w-full py-3 bg-blue text-bg0 text-sm font-medium rounded-xl hover:bg-blue/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-1"
     >
-      {saving ? (isEditMode ? 'Saving Changes…' : 'Logging Activity…') : submitText}
+      {saving ? (isEditMode ? 'Saving changes…' : 'Logging activity…') : submitText}
     </button>
   </form>
 </Modal>

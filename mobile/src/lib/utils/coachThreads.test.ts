@@ -20,12 +20,12 @@ import {
 
 describe('coach threads', () => {
   it('labels triggers as in the design', () => {
-    expect(triggerLabel('debrief')).toBe('POST-WORKOUT DEBRIEF');
-    expect(triggerLabel('missed')).toBe('MISSED SESSION');
-    expect(triggerLabel('weekly')).toBe('WEEKLY SUMMARY');
-    expect(triggerLabel('plan_changed')).toBe('PLAN CHANGED');
-    expect(triggerLabel('something_new')).toBe('SOMETHING NEW');
-    expect(triggerLabel(null)).toBe('CHECK-IN');
+    expect(triggerLabel('debrief')).toBe('Post-workout debrief');
+    expect(triggerLabel('missed')).toBe('Missed session');
+    expect(triggerLabel('weekly')).toBe('Weekly summary');
+    expect(triggerLabel('plan_changed')).toBe('Plan changed');
+    expect(triggerLabel('something_new')).toBe('Something new');
+    expect(triggerLabel(null)).toBe('Check-in');
   });
 
   it('counts unread coach threads, optionally skipping the open one', () => {
@@ -36,8 +36,8 @@ describe('coach threads', () => {
     ];
     expect(unreadCount(cs)).toBe(2);
     expect(unreadCount(cs, 'a')).toBe(1);
-    expect(unreadLabel(2)).toBe('2 UNREAD');
-    expect(unreadLabel(0)).toBe('ALL CAUGHT UP');
+    expect(unreadLabel(2)).toBe('2 unread');
+    expect(unreadLabel(0)).toBe('All caught up');
     expect(isCoachThread(cs[0])).toBe(true);
     expect(isCoachThread({ id: 'x', started_by: 'athlete' })).toBe(false);
   });
@@ -47,7 +47,7 @@ describe('coach threads', () => {
     expect(safeAppHref('https://evil.example')).toBeNull();
     expect(safeAppHref('//evil.example')).toBeNull();
     expect(safeAppHref(undefined)).toBeNull();
-    expect(contextKindLabel('workout')).toBe('WORKOUT');
+    expect(contextKindLabel('workout')).toBe('Workout');
   });
 
   it('parses quick replies from a push payload', () => {

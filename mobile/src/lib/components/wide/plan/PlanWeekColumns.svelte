@@ -70,7 +70,7 @@
         if (from && !past) ondrop(from, iso);
       }}
     >
-      <span class="font-mono text-[11px] tracking-[0.08em] uppercase {today ? 'text-blue' : 'text-text2'}">{format(d, 'EEE d')}</span>
+      <span class="font-mono text-[11px] {today ? 'text-blue' : 'text-text2'}">{format(d, 'EEE d')}</span>
       {#each items as s (s.id)}
         <PlanSessionChip
           {s}
@@ -100,6 +100,6 @@
   {/each}
 </div>
 <div class="flex justify-between gap-4 font-mono text-[11px] text-text2">
-  <span>{t.tss} TSS · {fmtHoursMinutes(t.minutes)} PLANNED</span>
-  <span class="truncate">DRAG A SESSION ONTO ANOTHER DAY TO MOVE IT</span>
+  <span>{t.tss} TSS · {fmtHoursMinutes(t.minutes)} planned</span>
+  <span class="truncate">Drag a session onto another day to move it</span>
 </div>

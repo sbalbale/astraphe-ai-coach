@@ -71,7 +71,7 @@
     { k: 'Fatigue', sub: 'ATL', v: fmt1(latest?.atl), color: '' },
     { k: 'Form', sub: 'TSB', v: tsb == null ? '--' : `${tsb > 0 ? '+' : ''}${tsb.toFixed(1)}`, color: tsb == null ? '' : formCssColor(tsb) },
     { k: 'FTP', sub: lthr ? `LTHR ${lthr}` : '', v: ftp ? `${ftp} W` : '--', color: '' },
-    { k: 'Ramp rate', sub: '4 WK', v: ramp == null ? '--' : `${ramp > 0 ? '+' : ''}${ramp.toFixed(1)}/wk`, color: '' }
+    { k: 'Ramp rate', sub: '4 wk', v: ramp == null ? '--' : `${ramp > 0 ? '+' : ''}${ramp.toFixed(1)}/wk`, color: '' }
   ]);
 </script>
 
@@ -95,7 +95,7 @@
           <LoadChart {weeks} selected={sel} onselect={selectWeek} />
           <WeeklyTssChart {weeks} selected={sel} onselect={selectWeek} />
         {:else}
-          <div class="h-[290px] rounded-[24px] bg-bg2 animate-pulse"></div>
+          <div class="h-72 rounded-[24px] bg-bg2 animate-pulse"></div>
           <div class="h-[240px] rounded-[24px] bg-bg2 animate-pulse"></div>
         {/if}
       </div>

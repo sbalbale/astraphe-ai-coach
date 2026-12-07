@@ -45,7 +45,7 @@
   class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3.5 text-text0"
 >
   <div class="flex justify-between items-center">
-    <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">{label} · {workout.sport}{provisional ? ' · provisional' : ''}</span>
+    <span class="font-mono text-[11px] text-blue">{label} · {workout.sport}{provisional ? ' · provisional' : ''}</span>
     <span class="flex items-center gap-1 font-mono text-[11px] text-text2">
       {ZONE_LABEL[workout.primary_zone] ?? ''}
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
@@ -72,7 +72,7 @@
     </div>
   </div>
   {#if bars.length > 0}
-    <div role="img" aria-label="Workout profile" class="flex items-end gap-[3px] h-16">
+    <div role="img" aria-label="Workout profile" class="flex items-end gap-1 h-16">
       {#each bars as b, idx (idx)}
         <div
           class="rounded-[3px]"

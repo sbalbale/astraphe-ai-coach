@@ -1,12 +1,13 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  
+
   let { children, color } = $props<{
     children: Snippet;
     color: string;
   }>();
 </script>
 
-<span class="text-[9px] font-mono uppercase tracking-[0.1em] px-[7px] py-[2px] rounded-full border border-transparent" style="background: {color}22; color: {color}; border-color: {color}44">
+<span class="inline-flex items-center gap-1.5 text-[11px] font-mono text-text1 px-2 py-0.5 rounded-full border border-border">
+  <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: {color}" aria-hidden="true"></span>
   {@render children()}
 </span>

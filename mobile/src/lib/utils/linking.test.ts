@@ -61,8 +61,8 @@ describe('formatting', () => {
     expect(hm(45)).toBe('45m');
     expect(hm(60)).toBe('1h');
     expect(hm(85)).toBe('1h 25');
-    expect(sportBadge('strength')).toBe('GYM');
-    expect(sportBadge('kayak')).toBe('WKT');
+    expect(sportBadge('strength')).toBe('Gym');
+    expect(sportBadge('kayak')).toBe('Other');
     expect(tssVsPlan(92, 92)).toEqual({ label: '100% of planned', width: 100, onTarget: true });
     expect(tssVsPlan(130, 100)).toEqual({ label: '130% of planned', width: 100, onTarget: false });
     expect(tssVsPlan(50, 0).label).toBe('50 TSS');
@@ -93,22 +93,22 @@ describe('picker', () => {
   ];
   it('groups same day and nearby, filters by sport and search', () => {
     expect(groupCandidates(rows, '', 'all').map((g) => [g.name, g.rows.map((r) => r.id)])).toEqual([
-      ['SAME DAY', ['a', 'b']],
-      ['WITHIN 2 DAYS', ['c']]
+      ['Same day', ['a', 'b']],
+      ['Within 2 days', ['c']]
     ]);
     expect(groupCandidates(rows, '', 'run')[0].rows.map((r) => r.id)).toEqual(['b']);
-    expect(groupCandidates(rows, 'long', 'all')[0].name).toBe('WITHIN 2 DAYS');
+    expect(groupCandidates(rows, 'long', 'all')[0].name).toBe('Within 2 days');
     expect(groupCandidates(rows, 'nothing', 'all')).toEqual([]);
     expect(pickerSports(rows).map((s) => s.id)).toEqual(['all', 'bike', 'run']);
   });
   it('tags rows and asks to confirm moves and other sports', () => {
-    expect(candidateTag(cand({ linked_here: true }))).toBe('LINKED HERE');
-    expect(candidateTag(cand({ linked_to: { id: 'p', title: 'Tempo', date: '2026-11-02' } }))).toBe('ON MON 2 NOV');
+    expect(candidateTag(cand({ linked_here: true }))).toBe('Linked here');
+    expect(candidateTag(cand({ linked_to: { id: 'p', title: 'Tempo', date: '2026-11-02' } }))).toBe('On Mon 2 Nov');
     expect(pendingConfirm(cand(), 'bike')).toBeNull();
     const move = pendingConfirm(cand({ linked_to: { id: 'p', title: 'Tempo', date: '2026-11-02' } }), 'bike');
-    expect(move).toMatchObject({ kicker: 'MOVE LINK', cta: 'Move link here', move: true });
+    expect(move).toMatchObject({ kicker: 'Move link', cta: 'Move link here', move: true });
     const other = pendingConfirm(cand({ sport: 'run', fit: fit({ sport_ok: false }) }), 'bike');
-    expect(other).toMatchObject({ kicker: 'DIFFERENT SPORT', cta: 'Link anyway', move: false });
+    expect(other).toMatchObject({ kicker: 'Different sport', cta: 'Link anyway', move: false });
     expect(other?.text).toBe('Planned ride, recorded run. Its TSS still counts toward the week.');
   });
 });

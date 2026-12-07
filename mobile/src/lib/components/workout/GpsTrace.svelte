@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { browser } from '$app/environment';
   import * as d3 from 'd3';
   import type { ZoneDef } from '$lib/services/activityService';
@@ -27,7 +28,7 @@
       },
     },
     layers: [
-      { id: 'bg', type: 'background' as const, paint: { 'background-color': '#12121A' } },
+      { id: 'bg', type: 'background' as const, paint: { 'background-color': '#0E0E10' } },
       {
         id: 'landcover',
         type: 'fill' as const,
@@ -48,7 +49,7 @@
         source: 'openmaptiles',
         'source-layer': 'landuse',
         filter: ['in', 'class', 'residential', 'commercial', 'industrial', 'cemetery', 'pitch'],
-        paint: { 'fill-color': '#1A1A28', 'fill-opacity': 0.8 },
+        paint: { 'fill-color': '#17171A', 'fill-opacity': 0.8 },
       },
       {
         id: 'water',
@@ -70,7 +71,7 @@
         source: 'openmaptiles',
         'source-layer': 'building',
         minzoom: 13,
-        paint: { 'fill-color': '#232336', 'fill-opacity': 0.85 },
+        paint: { 'fill-color': '#1F1F23', 'fill-opacity': 0.85 },
       },
       {
         id: 'road-minor',
@@ -80,7 +81,7 @@
         filter: ['in', 'class', 'minor', 'service', 'track', 'path', 'tertiary'],
         layout: { 'line-cap': 'round' as const, 'line-join': 'round' as const },
         paint: {
-          'line-color': '#3B3B50',
+          'line-color': '#2E2E34',
           'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.4, 14, 1.2, 18, 5],
         },
       },
@@ -92,7 +93,7 @@
         filter: ['in', 'class', 'motorway', 'trunk', 'primary', 'secondary'],
         layout: { 'line-cap': 'round' as const, 'line-join': 'round' as const },
         paint: {
-          'line-color': '#575772',
+          'line-color': '#4A4A52',
           'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.5, 12, 1.5, 18, 8],
         },
       },
@@ -102,7 +103,7 @@
         source: 'openmaptiles',
         'source-layer': 'boundary',
         filter: ['<=', 'admin_level', 4],
-        paint: { 'line-color': '#3B3B50', 'line-width': 0.8, 'line-dasharray': [3, 2] },
+        paint: { 'line-color': '#2E2E34', 'line-width': 0.8, 'line-dasharray': [3, 2] },
       },
       {
         id: 'road-label',
@@ -117,7 +118,7 @@
           'text-size': ['interpolate', ['linear'], ['zoom'], 13, 10, 18, 13],
           'text-letter-spacing': 0.05,
         },
-        paint: { 'text-color': '#8E8EAA', 'text-halo-color': '#12121A', 'text-halo-width': 1.5 },
+        paint: { 'text-color': '#6A6A72', 'text-halo-color': '#0E0E10', 'text-halo-width': 1.5 },
       },
       {
         id: 'water-label',
@@ -144,7 +145,7 @@
           'text-size': ['interpolate', ['linear'], ['zoom'], 10, 10, 16, 13],
           'text-max-width': 8,
         },
-        paint: { 'text-color': '#9E9EBA', 'text-halo-color': '#12121A', 'text-halo-width': 1.5 },
+        paint: { 'text-color': '#8A877F', 'text-halo-color': '#0E0E10', 'text-halo-width': 1.5 },
       },
       {
         id: 'place-major',
@@ -158,7 +159,7 @@
           'text-size': ['interpolate', ['linear'], ['zoom'], 6, 11, 12, 16],
           'text-max-width': 8,
         },
-        paint: { 'text-color': '#CACADC', 'text-halo-color': '#12121A', 'text-halo-width': 2 },
+        paint: { 'text-color': '#A9A69E', 'text-halo-color': '#0E0E10', 'text-halo-width': 2 },
       },
     ],
   };
@@ -520,7 +521,7 @@
             source: 'route',
             layout: { 'line-cap': 'round', 'line-join': 'round' },
             paint: {
-              'line-color': hr ? ['get', 'color'] : '#7A5CFF',
+              'line-color': hr ? ['get', 'color'] : '#7FB4FF',
               'line-width': 5,
               'line-opacity': 1,
             },
@@ -568,8 +569,8 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
-<div class={hero ? '' : 'bg-glass2 border border-border rounded-2xl p-4'}>
-  {#if !hero}<p class="text-[11px] font-semibold text-text1 mb-3 font-sans">Route</p>{/if}
+<div class={hero ? '' : 'bg-bg2 border border-border rounded-2xl p-4'}>
+  {#if !hero}<p class="text-[11px] font-medium text-text1 mb-3 font-sans">Route</p>{/if}
 
   {#if routeLatLng.length < 2}
     <div class="text-text2 text-[11px] text-center py-8">No GPS data</div>
@@ -599,7 +600,7 @@
               aria-label="Close map"
               onclick={closeMap}
             >
-              ✕
+              <UiIcon name="close" size={16} />
             </button>
           {/if}
 
@@ -629,7 +630,7 @@
     {#if hero}
       <!-- hero map: no legend -->
     {:else if hrMode}
-      <div class="mt-2 flex flex-wrap items-center gap-3 text-[10px] font-mono text-text2">
+      <div class="mt-2 flex flex-wrap items-center gap-3 text-[11px] font-mono text-text2">
         {#each HR_LEGEND_ZONES as z (z)}
           <span class="inline-flex items-center gap-1.5">
             <span
@@ -641,7 +642,7 @@
         {/each}
       </div>
     {:else}
-      <div class="mt-2 flex flex-wrap items-center gap-3 text-[10px] font-mono text-text2">
+      <div class="mt-2 flex flex-wrap items-center gap-3 text-[11px] font-mono text-text2">
         <span class="inline-flex items-center gap-1.5">
           <span class="h-2 w-2 shrink-0 rounded-full bg-teal"></span>
           Start
@@ -667,8 +668,8 @@
     height: 100%;
     overflow: hidden;
     border-radius: 1rem;
-    border: 1px solid var(--border, rgba(255, 255, 255, 0.07));
-    background: var(--bg1, #0f0f1a);
+    border: 1px solid var(--border, #26262B);
+    background: var(--bg1, #141416);
   }
 
   .gps-map-shell.hero {
@@ -695,7 +696,7 @@
     padding: 0;
     margin: 0;
     cursor: pointer;
-    background: rgba(8, 8, 15, 0.8);
+    background: rgba(14, 14, 16, 0.8);
     display: none;
   }
 
@@ -723,8 +724,8 @@
     width: 100%;
     height: min(92dvh, 100%);
     border-radius: 16px 16px 0 0;
-    background: var(--bg1, #0f0f1a);
-    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.07));
+    background: var(--bg1, #141416);
+    border-top: 1px solid var(--border, #26262B);
     transform: translateY(100%);
     transition: transform 0.25s ease;
     z-index: 1;
@@ -744,7 +745,7 @@
       width: min(720px, 92vw);
       height: min(80vh, 640px);
       border-radius: 16px;
-      border: 1px solid var(--border, rgba(255, 255, 255, 0.07));
+      border: 1px solid var(--border, #26262B);
       transform: translate(-50%, -50%);
       transition: none;
     }
@@ -763,18 +764,17 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 1px solid var(--border, rgba(255, 255, 255, 0.07));
+    border: 1px solid var(--border, #26262B);
     border-radius: 10px;
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--text1, rgba(240, 240, 255, 0.65));
-    font-size: 14px;
+    background: var(--bg3);
+    color: var(--text1, #A9A69E);
     cursor: pointer;
     line-height: 1;
     z-index: 2;
   }
 
   .map-close:hover {
-    background: rgba(255, 255, 255, 0.1);
+    background: var(--border);
   }
 
   .map-host {
@@ -801,7 +801,7 @@
   .gps-map-shell.hero :global(.maplibregl-ctrl-bottom-right) {
     right: auto;
     left: 4px;
-    bottom: 26px;
+    bottom: 28px;
   }
   .gps-map-shell.hero :global(.maplibregl-ctrl-attrib.maplibregl-compact:not(.maplibregl-compact-show)) {
     opacity: 0.45;

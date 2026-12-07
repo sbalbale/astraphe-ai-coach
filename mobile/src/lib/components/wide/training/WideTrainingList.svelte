@@ -7,6 +7,9 @@
   import WeekNavigator from '$lib/components/WeekNavigator.svelte';
   import type { Units } from '$lib/utils/units';
   import { activityMeta, getWorkoutLabel, positiveRounded, sportGlyph } from '$lib/utils/trainingFormat';
+  import UiIcon, { type UiIconName } from '$lib/components/ui/UiIcon.svelte';
+
+  const SPORT_ICON: Record<string, UiIconName> = { Bike: 'bike', Run: 'run', Swim: 'swim', Gym: 'strength', Mob: 'mobility' };
 
   let {
     weekValue = $bindable(),
@@ -44,7 +47,7 @@
 >
   <div class="flex justify-between items-end">
     <div class="flex flex-col gap-1">
-      <span class="font-mono text-[11px] tracking-[0.14em] text-text2">{eyebrow}</span>
+      <span class="font-mono text-[11px] text-text2">{eyebrow}</span>
       <h1 class="m-0 font-display font-normal text-[36px] leading-none">Training</h1>
     </div>
     <button
@@ -93,14 +96,14 @@
             onclick={() => onSelect(w)}
             onmouseenter={() => w?.id && onIntent?.(String(w.id))}
           >
-            <span aria-hidden="true" class="flex-none w-[38px] h-[38px] rounded-[11px] flex items-center justify-center font-mono text-[10px] font-medium {on ? 'bg-accent-surface text-blue' : 'bg-bg3 text-text1'}">{sportGlyph(w?.sport)}</span>
+            <span aria-hidden="true" class="flex-none w-10 h-10 rounded-xl flex items-center justify-center {on ? 'bg-accent-surface text-blue' : 'bg-bg3 text-text1'}"><UiIcon name={SPORT_ICON[sportGlyph(w?.sport)] ?? 'pulse'} size={18} /></span>
             <span class="flex-1 min-w-0 flex flex-col gap-0.5">
-              <span class="text-[14px] font-medium truncate">{w?.title || `${getWorkoutLabel(w?.sport)} Session`}</span>
+              <span class="text-[14px] font-medium truncate">{w?.title || `${getWorkoutLabel(w?.sport)} session`}</span>
               <span class="text-[12px] text-text2 truncate">{activityMeta(w, units)}</span>
             </span>
             <span class="flex flex-col items-end gap-0.5">
               <span class="font-mono text-[13px]">{tss ?? '—'}</span>
-              <span class="text-[10px] text-text2">TSS</span>
+              <span class="text-[11px] text-text2">TSS</span>
             </span>
           </button>
         </li>
@@ -114,7 +117,7 @@
 
   {#if loadInsight}
     <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-popover-border">
-      <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">LOAD</span>
+      <span class="font-mono text-[11px] text-text2 pt-0.5">Load</span>
       <span class="text-[13px] leading-[1.45] text-text1">{loadInsight}</span>
     </div>
   {/if}

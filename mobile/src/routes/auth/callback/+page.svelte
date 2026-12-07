@@ -56,13 +56,12 @@
     </p>
     <a
       href="/auth/signup"
-      class="inline-flex items-center justify-center w-full h-14 rounded-[18px] border border-border text-text0 text-[16px] font-semibold no-underline hover:border-text2/60 transition-colors"
+      class="inline-flex items-center justify-center w-full h-14 rounded-[18px] border border-border text-text0 text-[16px] font-medium no-underline hover:border-text2/60 transition-colors"
     >
       Back to sign up
     </a>
   {:else}
     <Spinner label="Confirming your account" />
     <h1 class="font-display text-[36px] leading-[1.1] text-text0 mt-8 mb-2">Confirming your account…</h1>
-    <p class="text-[16px] text-text2">This only takes a moment.</p>
   {/if}
 </AuthShell>

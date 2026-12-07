@@ -6,6 +6,7 @@
   import { WEEK_STARTS_ON } from '$lib/utils/week';
   import type { Action } from 'svelte/action';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { api } from '$lib/api';
   import { confirm } from '$lib/confirm';
   import { authStore } from '$lib/stores/authStore.svelte';
@@ -185,18 +186,6 @@
     return out;
   });
 
-  const sportIcon = (w: RawPlanItem) => {
-    const t = (w.type ?? '').toLowerCase();
-    if (t.includes('run')) return '🏃';
-    if (t.includes('bike') || t.includes('ride') || t.includes('cycle')) return '🚴';
-    if (t.includes('swim')) return '🏊';
-    if (t.includes('rest') || t.includes('off')) return '💤';
-    if (t.includes('strength') || t.includes('gym')) return '💪';
-    if (t === 'mobility' || t.includes('mobil') || t.includes('yoga') || t.includes('stretch'))
-      return '🧘';
-    return '⭐';
-  };
-
   const indicatorClass = (w: RawPlanItem) => {
     const intensity = (w.intensity ?? '').toLowerCase();
     const type = (w.type ?? '').toLowerCase();
@@ -369,7 +358,7 @@
       'max-sm:[&_table]:block max-sm:[&_thead]:hidden max-sm:[&_tbody]:block max-sm:[&_table]:border-0',
       'max-sm:[&_tbody_tr]:block max-sm:[&_tbody_tr]:mb-3 max-sm:[&_tbody_tr]:last:mb-0 max-sm:[&_tbody_tr]:rounded-lg max-sm:[&_tbody_tr]:border max-sm:[&_tbody_tr]:border-border/45 max-sm:[&_tbody_tr]:bg-glass max-sm:[&_tbody_tr]:p-3',
       'max-sm:[&_tbody_td]:flex max-sm:[&_tbody_td]:min-w-0 max-sm:[&_tbody_td]:flex-col max-sm:[&_tbody_td]:items-stretch max-sm:[&_tbody_td]:gap-1 max-sm:[&_tbody_td]:border-0 max-sm:[&_tbody_td]:py-2.5 max-sm:[&_tbody_td]:px-0 max-sm:[&_tbody_td]:first:pt-0 max-sm:[&_tbody_td]:last:pb-0',
-      'max-sm:[&_tbody_td]:[word-break:normal] max-sm:[&_tbody_td]:before:font-mono max-sm:[&_tbody_td]:before:text-[11px] max-sm:[&_tbody_td]:before:uppercase max-sm:[&_tbody_td]:before:tracking-wide max-sm:[&_tbody_td]:before:text-text1 max-sm:[&_tbody_td]:before:leading-snug max-sm:[&_tbody_td]:before:content-[attr(data-label)] max-sm:[&_tbody_td]:before:text-left',
+      'max-sm:[&_tbody_td]:[word-break:normal] max-sm:[&_tbody_td]:before:font-mono max-sm:[&_tbody_td]:before:text-[11px] max-sm:[&_tbody_td]:before:text-text1 max-sm:[&_tbody_td]:before:leading-snug max-sm:[&_tbody_td]:before:content-[attr(data-label)] max-sm:[&_tbody_td]:before:text-left',
       'max-sm:[&_tbody_td]:not(:last-child):border-b max-sm:[&_tbody_td]:not(:last-child):border-border/30',
       /* Desktop table */
       'sm:[&_table]:table-fixed sm:[&_table]:min-w-0',
@@ -847,7 +836,7 @@
     if (!changes) return;
     const day = format(parseIsoLocal(toIso), 'EEE d MMM');
     const other = changes.length > 1 ? wideSessions.find((s) => s.id === changes[1].id) : null;
-    const message = other ? `${from.title} swapped with ${other.title} (${day}).` : `${from.title} moved to ${day}.`;
+    const message = other ? `${from.title} swapped with ${other.title} (${day})` : `${from.title} moved to ${day}`;
     void wideApply(changes, message, toIso);
   }
 
@@ -855,7 +844,7 @@
     const t = wideToast;
     if (!t?.undo.length) return;
     const focus = t.undo[0].date;
-    void wideApply(t.undo, 'Change undone.', focus, false);
+    void wideApply(t.undo, 'Change undone', focus, false);
   }
 
   async function wideRemove() {
@@ -895,7 +884,7 @@
 {#if wide && hasPremiumAccess(authStore.tier) && !planCheckPending && !noPlanYet}
   <!-- Wide: calendar (month grid or week columns) + inspector, flush to the content edges. -->
   <div class="flex-1 min-h-[640px] -mr-10 -my-8 flex">
-    <div class="flex-1 min-w-0 flex flex-col gap-[18px] py-8 pr-7">
+    <div class="flex-1 min-w-0 flex flex-col gap-4 py-8 pr-7">
       <PlanWideHeader
         kicker={wideKicker}
         title={wideTitle}
@@ -994,7 +983,7 @@
       secondaryLabel="Add a single workout"
       onSecondary={() => askCoach('Add a single workout to my plan: ')}
     />
-    <p class="font-mono text-[12px] tracking-[0.2em] text-text2 uppercase mt-2 mb-0 px-1">Or start from a goal</p>
+    <p class="font-mono text-[12px] text-text2 mt-2 mb-0 px-1">Or start from a goal</p>
     <div class="grid grid-cols-2 gap-3">
       {#each PLAN_GOALS as g (g.title)}
         <button
@@ -1022,10 +1011,10 @@
           class="h-[72px] rounded-[14px] flex flex-col items-center justify-center gap-1 cursor-pointer {sel ? 'bg-text0 text-bg0 border border-text0' : 'bg-bg2 text-text0 border border-border'}"
           onclick={() => selectDate(d)}
         >
-          <span class="font-mono text-[10px] tracking-[0.08em] opacity-75 uppercase">{format(d, 'EEE')}</span>
+          <span class="font-mono text-[11px] opacity-75">{format(d, 'EEE')}</span>
           <span class="text-base font-medium">{format(d, 'd')}</span>
           <span class="h-4 flex items-center justify-center">
-            {#if mark}<PlanDayMark {mark} size={14} />{:else}<span aria-hidden="true" class="w-[5px] h-[5px] rounded-full" style="background: {first ? sessionColor(first) : 'transparent'}"></span>{/if}
+            {#if mark}<PlanDayMark {mark} size={14} />{:else}<span aria-hidden="true" class="w-1 h-1 rounded-full" style="background: {first ? sessionColor(first) : 'transparent'}"></span>{/if}
           </span>
         </button>
       {/each}
@@ -1035,7 +1024,7 @@
       <div class="h-[220px] rounded-[24px] bg-bg2 animate-pulse"></div>
     {:else if dayItems.length === 0}
       <section class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-1.5">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-text2 uppercase">{format(selectedDate, 'EEE')} · Rest</span>
+        <span class="font-mono text-[11px] text-text2">{format(selectedDate, 'EEE')} · Rest</span>
         <h2 class="m-0 font-display font-normal text-[32px] leading-[1.05]">Nothing planned</h2>
         <p class="m-0 text-sm leading-[1.45] text-text1">No sessions on this day. Plan one yourself or ask your coach.</p>
       </section>
@@ -1044,9 +1033,9 @@
         {@const steps = structuredSteps(w)}
         <section aria-label="Selected session" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3.5">
           <div class="flex justify-between items-center">
-            <span class="font-mono text-[11px] tracking-[0.14em] uppercase" style="color: var(--blue)">{format(w.date, 'EEE')} · {sessionLabel(w)}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class={linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}> · {linkStateOf(w) === 'missed' ? '' : '✓ '}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
+            <span class="font-mono text-[11px]" style="color: var(--blue)">{format(w.date, 'EEE')} · {sessionLabel(w)}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class={linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}> · {#if linkStateOf(w) !== 'missed'}<UiIcon name="check" size={12} class="inline-block align-[-2px] mr-1" />{/if}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
             <button type="button" class="min-h-8 flex items-center gap-1 border-0 bg-transparent p-0 font-mono text-[11px] text-text1 cursor-pointer" onclick={() => openWorkout(w)}>
-              {Number.isFinite(Number(w.tss)) ? `${w.tss} TSS · ` : ''}DETAILS
+              {Number.isFinite(Number(w.tss)) ? `${w.tss} TSS · ` : ''}Details
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
             </button>
           </div>
@@ -1057,8 +1046,8 @@
           {#if steps.length > 0}
             <ol aria-label="Steps" class="list-none m-0 p-0 flex flex-col border-t border-border">
               {#each steps as s, i (i)}
-                <li class="flex items-center gap-3 py-[11px] border-b border-border/70">
-                  <span aria-hidden="true" class="w-1 h-[22px] rounded-sm shrink-0" style="background: {s.color}"></span>
+                <li class="flex items-center gap-3 py-3 border-b border-border/70">
+                  <span aria-hidden="true" class="w-1 h-6 rounded-sm shrink-0" style="background: {s.color}"></span>
                   <span class="flex-1 min-w-0 truncate text-sm">{s.title}</span>
                   {#if s.target}<span class="font-mono text-xs text-text1">{s.target}</span>{/if}
                   <span class="w-[52px] text-right font-mono text-xs text-text2">{s.duration ?? ''}</span>
@@ -1072,7 +1061,7 @@
 
     {#if laterThisWeek.length > 0}
       <section aria-label="Rest of week" class="flex flex-col gap-2">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-text2">LATER THIS WEEK</span>
+        <span class="font-mono text-[11px] text-text2">Later this week</span>
         {#each laterThisWeek as w (w.id)}
           <button type="button" class="flex justify-between items-center px-4 py-3.5 rounded-2xl bg-bg1 border border-border text-left w-full cursor-pointer" onclick={() => openWorkout(w)}>
             <span class="flex flex-col gap-0.5 min-w-0">
@@ -1089,7 +1078,7 @@
     <!-- Month -->
     <section aria-label={format(viewMonth, 'MMMM yyyy')} class="bg-bg2 border border-border rounded-[24px] px-3 pt-3 pb-3.5 flex flex-col gap-2">
       <MonthNavigator value={format(viewMonth, 'yyyy-MM')} onchange={onMonthChange} />
-      <div aria-hidden="true" class="grid grid-cols-7 gap-1 text-center font-mono text-[10px] tracking-[0.08em] text-text2">
+      <div aria-hidden="true" class="grid grid-cols-7 gap-1 text-center font-mono text-[11px] text-text2">
         {#each WEEKDAY_LETTERS as l, i (i)}<span>{l}</span>{/each}
       </div>
       <div class="grid grid-cols-7 gap-1">
@@ -1104,14 +1093,14 @@
           <button
             type="button"
             aria-label="{format(d, 'EEEE d MMMM')}{first ? ': ' + (first.title ?? 'Session') : ''}{mark ? MARK_SUFFIX[mark] : ''}"
-            class="h-[50px] rounded-[10px] flex flex-col items-center justify-center gap-1.5 p-0 cursor-pointer border {isSel ? 'bg-bg3 border-blue' : 'bg-transparent border-transparent'}"
+            class="h-12 rounded-[10px] flex flex-col items-center justify-center gap-1.5 p-0 cursor-pointer border {isSel ? 'bg-bg3 border-blue' : 'bg-transparent border-transparent'}"
             onclick={() => selectDate(d)}
           >
-            <span class="text-[13px] {isToday ? 'font-semibold text-blue' : inMonth ? (past ? 'font-medium text-text2' : 'font-medium text-text0') : 'font-medium text-text2/50'}">{format(d, 'd')}</span>
+            <span class="text-[13px] {isToday ? 'font-medium text-blue' : inMonth ? (past ? 'font-medium text-text2' : 'font-medium text-text0') : 'font-medium text-text2/50'}">{format(d, 'd')}</span>
             {#if mark}
               <PlanDayMark {mark} size={12} />
             {:else}
-              <span aria-hidden="true" class="w-[18px] h-1 rounded-sm" style="background: {first ? sessionColor(first) : 'transparent'}; opacity: {inMonth && !past ? 1 : 0.35}"></span>
+              <span aria-hidden="true" class="w-5 h-1 rounded-sm" style="background: {first ? sessionColor(first) : 'transparent'}; opacity: {inMonth && !past ? 1 : 0.35}"></span>
             {/if}
           </button>
         {/each}
@@ -1119,20 +1108,20 @@
     </section>
 
     {#if dayItems.length === 0}
-      <div class="flex items-center gap-3.5 px-[18px] py-4 rounded-[20px] bg-bg2 border border-border">
+      <div class="flex items-center gap-3.5 px-5 py-4 rounded-[20px] bg-bg2 border border-border">
         <span aria-hidden="true" class="shrink-0 w-1.5 h-11 rounded-[3px] bg-bg3"></span>
-        <span class="flex-1 flex flex-col gap-[3px]">
-          <span class="font-mono text-[10px] tracking-[0.12em] text-text2 uppercase">{format(selectedDate, 'EEE d MMM')}</span>
+        <span class="flex-1 flex flex-col gap-1">
+          <span class="font-mono text-[11px] text-text2">{format(selectedDate, 'EEE d MMM')}</span>
           <span class="text-base font-medium">Rest day</span>
-          <span class="text-xs text-text2">Nothing planned.</span>
+          <span class="text-xs text-text2">Nothing planned</span>
         </span>
       </div>
     {:else}
       {#each dayItems as w (w.id)}
-        <button type="button" class="flex items-center gap-3.5 px-[18px] py-4 rounded-[20px] bg-bg2 border border-border text-left w-full cursor-pointer" onclick={() => openWorkout(w)}>
+        <button type="button" class="flex items-center gap-3.5 px-5 py-4 rounded-[20px] bg-bg2 border border-border text-left w-full cursor-pointer" onclick={() => openWorkout(w)}>
           <span aria-hidden="true" class="shrink-0 w-1.5 h-11 rounded-[3px]" style="background: {sessionColor(w)}"></span>
-          <span class="flex-1 min-w-0 flex flex-col gap-[3px]">
-            <span class="font-mono text-[10px] tracking-[0.12em] text-text2 uppercase">{format(w.date, 'EEE d MMM')}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class={linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}> · {linkStateOf(w) === 'missed' ? '' : '✓ '}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
+          <span class="flex-1 min-w-0 flex flex-col gap-1">
+            <span class="font-mono text-[11px] text-text2">{format(w.date, 'EEE d MMM')}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class={linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}> · {#if linkStateOf(w) !== 'missed'}<UiIcon name="check" size={12} class="inline-block align-[-2px] mr-1" />{/if}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
             <span class="text-base font-medium truncate">{w.title ?? w.type ?? 'Session'}</span>
             <span class="text-xs text-text2">{[w.duration, Number.isFinite(Number(w.tss)) ? `${w.tss} TSS` : null].filter(Boolean).join(' · ')}</span>
           </span>
@@ -1170,7 +1159,7 @@
 
       <div class="flex justify-between items-start gap-3">
         <div class="flex flex-col gap-1.5 min-w-0">
-          <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">{format(sw.date, 'EEE d MMM')} · {sessionLabel(sw)}{sw.type ? ` · ${sw.type}` : ''}</span>
+          <span class="font-mono text-[11px] text-blue">{format(sw.date, 'EEE d MMM')} · {sessionLabel(sw)}{sw.type ? ` · ${sw.type}` : ''}</span>
           <h1 id="sess-title" class="m-0 font-display font-normal text-[32px] leading-[1.05]">{sw.title ?? sw.type ?? 'Session'}</h1>
         </div>
         <button type="button" aria-label="Close" class="shrink-0 w-11 h-11 rounded-full bg-bg3 border-0 text-text1 flex items-center justify-center cursor-pointer" onclick={closeWorkout}>
@@ -1193,8 +1182,8 @@
         <!-- Interactive profile -->
         <section aria-label="Workout profile" class="flex flex-col gap-2">
           <div class="flex justify-between items-baseline">
-            <span class="font-mono text-[11px] tracking-[0.14em] text-text2">PROFILE · TAP A BLOCK</span>
-            {#if planFtp}<span class="font-mono text-[10px] text-text2">FTP {planFtp} W</span>{/if}
+            <span class="font-mono text-[11px] text-text2">Profile · tap a block</span>
+            {#if planFtp}<span class="font-mono text-[11px] text-text2">FTP {planFtp} W</span>{/if}
           </div>
           <div class="relative h-24">
             <span aria-hidden="true" class="absolute left-0 right-0 top-3.5 border-t border-dashed border-text2/40"></span>
@@ -1223,7 +1212,7 @@
         <section aria-live="polite" aria-label="Selected step" class="flex flex-col gap-3 p-4 rounded-[20px] bg-bg3/60 border {cur.zone >= 3 ? 'border-text2/40' : 'border-border'}">
           <div class="flex justify-between items-start gap-2.5">
             <div class="flex flex-col gap-1 min-w-0">
-              <span class="font-mono text-[10px] tracking-[0.12em] text-text2">STEP {stepIdx + 1} OF {steps.length} · {cur.window}</span>
+              <span class="font-mono text-[11px] text-text2">Step {stepIdx + 1} of {steps.length} · {cur.window}</span>
               <h2 class="m-0 font-display font-normal text-[26px] leading-[1.05]">{cur.title}</h2>
             </div>
             {#if cur.zone > 0}
@@ -1243,7 +1232,7 @@
           {#if cur.note}<p class="m-0 text-sm leading-[1.5] text-text1">{cur.note}</p>{/if}
           {#if cur.isRest}
             <div class="flex gap-2.5 items-start px-3 py-2.5 rounded-xl bg-bg1 border border-dashed border-border">
-              <span class="font-mono text-[10px] tracking-[0.1em] text-green pt-0.5">READY?</span>
+              <span class="font-mono text-[11px] text-green pt-0.5">Ready?</span>
               <span class="text-xs leading-[1.45] text-text1">Start the next block when your heart rate is back in {cur.restHr ?? 'Zone 1'} and breathing is conversational.</span>
             </div>
           {/if}
@@ -1263,14 +1252,14 @@
                 class="w-full min-h-[52px] flex items-center gap-2.5 px-2 py-1.5 border-0 border-t border-border text-text0 text-left cursor-pointer {i === stepIdx ? 'bg-bg3' : 'bg-transparent'}"
                 onclick={() => (stepIdx = i)}
               >
-                <span aria-hidden="true" class="shrink-0 w-1 h-[30px] rounded-sm" style="background: {s.color}"></span>
+                <span aria-hidden="true" class="shrink-0 w-1 h-8 rounded-sm" style="background: {s.color}"></span>
                 <span class="w-10 font-mono text-[11px] text-text2">{s.start}</span>
                 <span class="flex-1 min-w-0 flex flex-col gap-px">
                   <span class="text-sm font-medium truncate">{s.title}</span>
                   <span class="text-[11px] text-text2 truncate">{s.sub}</span>
                 </span>
                 {#if s.watts}<span class="font-mono text-xs text-text1">{s.watts}</span>{/if}
-                <span class="w-[34px] text-right font-mono text-xs text-text2">{stepLen(s.minutes)}</span>
+                <span class="w-9 text-right font-mono text-xs text-text2">{stepLen(s.minutes)}</span>
               </button>
             </li>
           {/each}
@@ -1279,7 +1268,7 @@
 
       {#if sessionDetailContext.hasPrescriptionTable}
         <section aria-label="Prescription table" class="flex flex-col gap-2.5">
-          <span class="font-mono text-[11px] tracking-[0.14em] text-text2">PRESCRIPTION</span>
+          <span class="font-mono text-[11px] text-text2">Prescription</span>
           {#key sessionDetailContext.prescriptionMarkdown}
             <div use:enhancePrescriptionTable class="rounded-2xl overflow-hidden bg-bg3 px-2 py-2 sm:px-4 sm:py-3 {prescriptionProseClass}">
               {@html renderCoachMarkdownToSafeHtml(sessionDetailContext.prescriptionMarkdown)}
@@ -1290,7 +1279,7 @@
 
       {#if sessionDetailContext.coachNotes.length > 0}
         <section aria-label="Coach's notes" class="flex flex-col gap-2 px-4 py-3.5 rounded-[18px] bg-bg3">
-          <span class="font-mono text-[10px] tracking-[0.12em] text-blue">COACH'S NOTES</span>
+          <span class="font-mono text-[11px] text-blue">Coach's notes</span>
           <div class="{coachNotesMarkdownProseClass} text-[13px]">
             {@html renderCoachMarkdownToSafeHtml(sessionDetailContext.coachNotes)}
           </div>
@@ -1300,25 +1289,25 @@
       {#if backendTrainingPlanId(sw)}
         {#if sheetMode === 'move'}
           <section aria-label="Move session" class="flex flex-col gap-3 p-4 rounded-[20px] bg-bg3/60 border border-border">
-            <span class="font-mono text-[10px] tracking-[0.12em] text-text2">MOVE TO</span>
+            <span class="font-mono text-[11px] text-text2">Move to</span>
             <DatePicker bind:value={moveDate} ariaLabel="New date for this session" buttonClass="h-11 px-3 rounded-xl border border-border bg-bg1 text-sm text-text0" />
             <div class="flex gap-2">
               <button type="button" class="flex-1 h-11 rounded-xl border border-border bg-transparent text-text0 text-sm font-medium cursor-pointer" onclick={() => (sheetMode = 'none')}>Cancel</button>
-              <button type="button" class="flex-1 h-11 rounded-xl border-0 bg-blue text-[#0B1420] text-sm font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default" disabled={savingPlan || !moveDate || moveDate === sw.isoDate} onclick={() => moveSession(sw, moveDate)}>{savingPlan ? 'Moving…' : 'Move here'}</button>
+              <button type="button" class="flex-1 h-11 rounded-xl border-0 bg-blue text-[#0B1420] text-sm font-medium cursor-pointer disabled:opacity-40 disabled:cursor-default" disabled={savingPlan || !moveDate || moveDate === sw.isoDate} onclick={() => moveSession(sw, moveDate)}>{savingPlan ? 'Moving…' : 'Move here'}</button>
             </div>
           </section>
         {:else if sheetMode === 'swap'}
           {@const others = swapCandidates(sw)}
           <section aria-label="Swap session" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg3/60 border border-border">
-            <span class="font-mono text-[10px] tracking-[0.12em] text-text2">SWAP DAYS WITH</span>
+            <span class="font-mono text-[11px] text-text2">Swap days with</span>
             {#if others.length === 0}
-              <p class="m-0 text-[13px] text-text2">No other sessions this week.</p>
+              <p class="m-0 text-[13px] text-text2">No other sessions this week</p>
             {/if}
             {#each others as o (o.id)}
               <button type="button" class="flex items-center gap-3 px-3 py-2.5 rounded-xl border border-border bg-bg1 text-left cursor-pointer disabled:opacity-40" disabled={savingPlan} onclick={() => swapSessions(sw, o)}>
                 <span aria-hidden="true" class="shrink-0 w-1 h-8 rounded-sm" style="background: {sessionColor(o)}"></span>
                 <span class="flex-1 min-w-0 flex flex-col">
-                  <span class="font-mono text-[10px] tracking-[0.1em] text-text2 uppercase">{format(o.date, 'EEE d MMM')}</span>
+                  <span class="font-mono text-[11px] text-text2">{format(o.date, 'EEE d MMM')}</span>
                   <span class="text-sm font-medium truncate">{o.title ?? o.type ?? 'Session'}</span>
                 </span>
                 <span class="shrink-0 text-xs text-text2">{o.duration ?? ''}</span>

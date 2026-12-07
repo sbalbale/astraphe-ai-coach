@@ -186,7 +186,7 @@
     </div>
   </div>
 {:else}
-  <div class="flex flex-col gap-[22px]">
+  <div class="flex flex-col gap-6">
     {@render session()}
     {@render weekStrip()}
     <div class="grid grid-cols-2 gap-5 items-stretch">

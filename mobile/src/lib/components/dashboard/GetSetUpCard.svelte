@@ -23,7 +23,7 @@
 <section aria-labelledby="setup-title" class="bg-bg2 border border-border rounded-card px-6 pt-7 pb-2">
   <div class="flex items-baseline justify-between">
     <h2 id="setup-title" class="font-display text-[32px] leading-none text-text0 m-0">Get set up</h2>
-    <span class="font-mono text-[12px] tracking-[0.14em] text-text2">{doneCount} OF {steps.length}</span>
+    <span class="font-mono text-[12px] text-text2">{doneCount} of {steps.length}</span>
   </div>
   <div class="flex gap-1.5 mt-5 mb-1" aria-hidden="true">
     {#each steps as s, i (i)}

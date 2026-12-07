@@ -64,7 +64,7 @@ describe('connectedSourcesLabel', () => {
 
 describe('sessionMeta', () => {
   it('joins duration, sport and TSS', () => {
-    expect(sessionMeta({ duration_minutes: 85, sport: 'bike', projected_tss: 92 })).toBe('85′ · BIKE · 92 TSS');
-    expect(sessionMeta({ duration_minutes: 0, sport: 'strength', projected_tss: 0 })).toBe('STRENGTH');
+    expect(sessionMeta({ duration_minutes: 85, sport: 'bike', projected_tss: 92 })).toBe('85′ · Bike · 92 TSS');
+    expect(sessionMeta({ duration_minutes: 0, sport: 'strength', projected_tss: 0 })).toBe('Strength');
   });
 });

@@ -5,6 +5,7 @@
    * another recording's link or linking across sports. Bottom sheet on phone, dialog on wide.
    */
   import { modalDialog } from '$lib/actions/modalDialog';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import type { PlanCandidate } from '$lib/types/linking';
   import { filterSessions, pendingFor, pickerTag, sessionMeta, type Pending } from '$lib/utils/workoutLinking';
@@ -54,13 +55,13 @@
     ? 'left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[520px] max-h-[640px] h-[80vh] rounded-[24px] border p-5'
     : 'left-0 right-0 bottom-0 h-[600px] max-h-[85vh] rounded-t-[28px] border-t px-4 pt-2.5 pb-5'}"
 >
-  {#if !wide}<span aria-hidden="true" class="self-center w-10 h-[5px] rounded-[3px] bg-text3/60"></span>{/if}
+  {#if !wide}<span aria-hidden="true" class="self-center w-10 h-1 rounded-sm bg-text3/60"></span>{/if}
   <div class="flex justify-between items-start gap-3">
     <div class="flex flex-col gap-1 min-w-0">
       <h2 id="wsp-title" class="m-0 font-display font-normal text-[28px] leading-none">{title}</h2>
       <span class="text-[13px] text-text2">Sessions near {dateLabel}</span>
     </div>
-    <button type="button" aria-label="Close" class="shrink-0 w-11 h-11 rounded-full border-0 bg-border text-text0 text-lg cursor-pointer" onclick={onclose}>×</button>
+    <button type="button" aria-label="Close" class="shrink-0 w-11 h-11 rounded-full border-0 bg-border text-text0 cursor-pointer flex items-center justify-center" onclick={onclose}><UiIcon name="close" size={16} /></button>
   </div>
 
   {#if !pending}
@@ -84,14 +85,14 @@
           onclick={() => choose(c)}
         >
           <span aria-hidden="true" class="shrink-0 w-1 h-10 rounded-sm" style="background: {chip(c)}"></span>
-          <span class="flex-1 min-w-0 flex flex-col gap-[3px]">
+          <span class="flex-1 min-w-0 flex flex-col gap-1">
             <span class="text-[14px] font-medium truncate">{c.title}</span>
             <span class="text-[12px] text-text2">{sessionMeta(c)}</span>
             <span class="text-[12px] {c.fit.sport_ok ? 'text-text1' : 'text-amber'}">{c.fit.reason}</span>
           </span>
           {#if tag}
             <span
-              class="shrink-0 font-mono text-[9px] tracking-[0.08em] px-1.5 py-1 rounded-md {tag.kind === 'here'
+              class="shrink-0 font-mono text-[11px] px-1.5 py-1 rounded-md {tag.kind === 'here'
                 ? 'bg-accent-surface text-blue'
                 : tag.kind === 'sport'
                   ? 'bg-bg3 text-text2'
@@ -106,7 +107,7 @@
     </div>
   {:else}
     <div class="flex flex-col gap-3 p-4 rounded-[18px] bg-amber-dim border border-amber/30">
-      <span class="font-mono text-[10px] tracking-[0.14em] text-amber">{pending.info.kicker}</span>
+      <span class="font-mono text-[11px] text-amber">{pending.info.kicker}</span>
       <span class="text-[15px] leading-normal">{pending.info.text}</span>
     </div>
     <div class="mt-auto grid grid-cols-2 gap-2">
@@ -114,7 +115,7 @@
       <button
         type="button"
         disabled={busy}
-        class="h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-semibold cursor-pointer disabled:opacity-50"
+        class="h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-medium cursor-pointer disabled:opacity-50"
         onclick={() => pending && onpick(pending.row)}
       >{pending.info.cta}</button>
     </div>

@@ -14,17 +14,17 @@
   const every = $derived(n > 12 ? 4 : n > 6 ? 2 : 1);
   const avg = $derived(averageCompletedTss(weeks));
   const sel = $derived(weeks[selected]);
-  const lab = (d: Date) => format(d, 'd MMM').toUpperCase();
+  const lab = (d: Date) => format(d, 'd MMM');
   const readout = $derived.by(() => {
     if (!sel) return '';
-    if (sel.current) return `THIS WEEK · ${sel.tss}${sel.planned ? ` / ${sel.planned} PLANNED` : ' TSS SO FAR'}`;
-    return `WK OF ${lab(sel.start)} · ${sel.tss} TSS`;
+    if (sel.current) return `This week · ${sel.tss}${sel.planned ? ` / ${sel.planned} planned` : ' TSS so far'}`;
+    return `Wk of ${lab(sel.start)} · ${sel.tss} TSS`;
   });
   const aria = (w: WeekBucket) =>
     `${w.current ? 'This week' : `Week of ${format(w.start, 'd MMM')}`}: ${w.tss} TSS${w.current ? ' so far' : ''}${w.planned ? `, ${w.planned} planned` : ''}`;
 </script>
 
-<section aria-label="Weekly TSS" class="flex-1 min-h-0 bg-bg2 border border-border rounded-[24px] px-5 py-[18px] flex flex-col gap-3">
+<section aria-label="Weekly TSS" class="flex-1 min-h-0 bg-bg2 border border-border rounded-[24px] px-5 py-5 flex flex-col gap-3">
   <div class="flex justify-between items-baseline gap-3">
     <h2 class="m-0 font-display font-normal text-[26px]">Weekly TSS</h2>
     <span aria-live="polite" class="font-mono text-[11px] text-text1">{readout}</span>
@@ -40,19 +40,19 @@
         onclick={() => onselect(i)}
       >
         {#if w.planned > 0}
-          <span aria-hidden="true" class="absolute inset-x-0 bottom-0 box-border rounded-[5px] border border-dashed border-text3" style="height: {Math.round((w.planned / max) * 100)}%"></span>
+          <span aria-hidden="true" class="absolute inset-x-0 bottom-0 box-border rounded border border-dashed border-text3" style="height: {Math.round((w.planned / max) * 100)}%"></span>
         {/if}
         <span
           aria-hidden="true"
-          class="relative block w-full rounded-[5px] group-hover:brightness-[1.35] {on ? 'bg-blue' : 'bg-popover-border'}"
+          class="relative block w-full rounded transition-colors {on ? 'bg-blue' : 'bg-popover-border group-hover:bg-text3'}"
           style="height: {Math.max(Math.round((w.tss / max) * 100), 2)}%"
         ></span>
       </button>
     {/each}
   </div>
-  <div aria-hidden="true" class="flex gap-1.5 font-mono text-[10px] text-text2">
+  <div aria-hidden="true" class="flex gap-1.5 font-mono text-[11px] text-text2">
     {#each weeks as w, j (j)}
-      <span class="flex-1 min-w-0 text-center whitespace-nowrap overflow-visible {j === selected ? 'text-text0' : ''}">{w.current ? 'NOW' : (n - 1 - j) % every === 0 ? lab(w.start) : ''}</span>
+      <span class="flex-1 min-w-0 text-center whitespace-nowrap overflow-visible {j === selected ? 'text-text0' : ''}">{w.current ? 'Now' : (n - 1 - j) % every === 0 ? lab(w.start) : ''}</span>
     {/each}
   </div>
   <div class="flex gap-3.5 text-[11px] text-text2">

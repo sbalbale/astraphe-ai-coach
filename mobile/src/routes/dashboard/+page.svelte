@@ -62,7 +62,7 @@
   import WideToday from '$lib/components/wide/today/WideToday.svelte';
   import { daySessions } from '$lib/components/wide/today/todayWide';
   import PhoneSessionCard from '$lib/components/dashboard/PhoneSessionCard.svelte';
-  import { firstName, isProfileComplete } from '$lib/utils/profile';
+  import { isProfileComplete } from '$lib/utils/profile';
   import { addDays } from 'date-fns';
   import CalibrationBadge from '$lib/components/CalibrationBadge.svelte';
   import { onMount, untrack } from 'svelte';
@@ -76,7 +76,6 @@
   import type { Workout } from '$lib/types/training';
   import { boundedScoreCssColor } from '$lib/colorSystem';
   import { CHART_ATL_STROKE, CHART_CTL_STROKE, formCssColor } from '$lib/scoreColors';
-  import { getTimeOfDayGreeting } from '$lib/utils/greeting';
   import { currentRecoveryState, firstPositiveFiniteNumber, readinessScoreFromRow } from '$lib/utils/biometrics';
 
   const CTL_IDENTITY_HEX = CHART_CTL_STROKE;
@@ -85,7 +84,6 @@
   const props = $props();
 
   let greetingNow = $state(new Date());
-  const currentGreeting = $derived(getTimeOfDayGreeting(greetingNow));
 
   onMount(() => {
     athleteStore.fetchAll();
@@ -147,13 +145,10 @@
   const showConnectPrompt = $derived(athleteStore.syncStatus != null && !isConnected && !hasData);
 
   // --- New account: "Get set up" checklist (design: empty states, page 1) ---
-  const greetingName = $derived(
-    firstName(athleteStore.profile?.display_name, authStore.user?.user_metadata?.full_name)
-  );
   $effect(() => {
-    pageHeader.title = showConnectPrompt ? (greetingName ? `Welcome, ${greetingName}` : 'Welcome') : '';
-    // Wide header (design: "Good morning, Sean" over "MONDAY 2 NOVEMBER"); the welcome title wins.
-    pageHeader.wideTitle = showConnectPrompt ? '' : greetingName ? `${currentGreeting}, ${greetingName}` : currentGreeting;
+    pageHeader.title = showConnectPrompt ? 'Today' : '';
+    // Wide header: "Today" over the date, like the phone header; the setup view keeps the phone title.
+    pageHeader.wideTitle = showConnectPrompt ? '' : 'Today';
     pageHeader.wideEyebrow = format(greetingNow, 'EEEE d MMMM');
     return () => {
       pageHeader.title = '';
@@ -486,7 +481,7 @@
   {#if showConnectPrompt}
     <GetSetUpCard steps={setupSteps} />
 
-    <p class="font-mono text-[12px] tracking-[0.2em] text-text2 uppercase mt-4 mb-1 px-1">Once you're connected</p>
+    <p class="font-mono text-[12px] text-text2 mt-4 mb-1 px-1">Once you're connected</p>
     <DashedNote>
       <div class="flex items-center gap-5">
         <div class="w-[72px] h-[72px] shrink-0 rounded-[22px] border-[6px] border-bg3" aria-hidden="true"></div>
@@ -528,8 +523,8 @@
       <section aria-label="Readiness" class="bg-bg2 border border-amber/25 rounded-card px-6 py-6">
         <div class="flex gap-6">
           <div class="flex flex-col min-w-[92px]">
-            <span class="font-mono text-[11px] tracking-[0.18em] text-text2">READINESS</span>
-            <span class="block w-8 h-[3px] rounded-full bg-text2/60 mt-8 mb-6" aria-label="No score yet"></span>
+            <span class="font-mono text-[11px] text-text2">Readiness</span>
+            <span class="block w-8 h-1 rounded-full bg-text2/60 mt-8 mb-6" aria-label="No score yet"></span>
             <span class="text-[15px] text-amber">Waiting for sleep</span>
           </div>
           <dl class="m-0 flex-1 grid grid-cols-2 gap-x-3 gap-y-4">
@@ -579,7 +574,7 @@
       {/each}
     {:else}
       <section aria-label="Key session" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3.5">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-text2">NO SESSION PLANNED</span>
+        <span class="font-mono text-[11px] text-text2">No session planned</span>
         <h2 class="m-0 font-display font-normal text-[34px] leading-[1.05]">Rest day</h2>
         <p class="m-0 text-sm leading-[1.45] text-text1">Nothing on the plan. Ask your coach if you want to add something.</p>
       </section>
@@ -590,12 +585,12 @@
     <Card class="!bg-bg2 !p-0">
       <a
         href={resolve('/readiness')}
-        class="block w-full text-left px-5 py-[18px] text-text0"
+        class="block w-full text-left px-5 py-5 text-text0"
         aria-label="Readiness details"
       >
-        <div class="flex items-center gap-[18px]">
+        <div class="flex items-center gap-4">
           <div class="flex flex-col gap-0.5 min-w-[92px]">
-            <span class="font-mono text-[11px] tracking-[0.14em] text-text2">READINESS</span>
+            <span class="font-mono text-[11px] text-text2">Readiness</span>
             <span
               class="font-display text-[56px] leading-none"
               style="color: {todayReadiness === null || current.isStale ? 'var(--text2)' : 'var(--text0)'}"
@@ -644,7 +639,7 @@
     {/if}
 
     <!-- AI Summary -->
-    <a href={resolve('/chat')} class="flex items-start gap-3 px-[18px] py-4 rounded-[20px] bg-bg1 border border-dashed border-border">
+    <a href={resolve('/chat')} class="flex items-start gap-3 px-5 py-4 rounded-[20px] bg-bg1 border border-dashed border-border">
       <span aria-hidden="true" class="shrink-0 w-7 h-7 rounded-full bg-blue-dim text-blue flex items-center justify-center">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 18c3-8 13-8 16 0"></path><path d="M8 18c1.5-4 6.5-4 8 0"></path></svg>
       </span>

@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import Spinner from '$lib/components/ui/Spinner.svelte';
   import { untrack } from 'svelte';
   import { localDay } from '$lib/utils/localDay';
   import Card from '$lib/components/Card.svelte';
@@ -313,7 +314,7 @@
 </script>
 
 {#if viewport.wide && !showConnectPrompt && hasData}
-  <div class="flex-1 flex flex-col gap-[22px]">
+  <div class="flex-1 flex flex-col gap-6">
     <BodyScoreTabs active="strain" day={d.date} />
     <StrainWide
       day={d.date}
@@ -357,7 +358,7 @@
     />
   {:else}
     <!-- Score -->
-    <section aria-label="Strain score" class="bg-bg2 border border-border rounded-[24px] px-5 py-[18px] flex gap-[18px] items-center">
+    <section aria-label="Strain score" class="bg-bg2 border border-border rounded-[24px] px-5 py-5 flex gap-4 items-center">
       <div class="relative w-[112px] h-[112px] shrink-0">
         <svg width="112" height="112" viewBox="0 0 112 112" aria-hidden="true" class="block -rotate-90">
           <circle cx="56" cy="56" r="48" fill="none" stroke="var(--border)" stroke-width="8"></circle>
@@ -369,7 +370,7 @@
         </div>
       </div>
       <div class="flex flex-col gap-1.5">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">{quality}</span>
+        <span class="font-mono text-[11px] text-blue">{quality}</span>
         <p class="m-0 text-sm leading-[1.45] text-text1">
           {score >= 67 ? 'High load today. Prioritise sleep and easy movement next.'
             : score >= 34 ? 'Moderate load. Anything more is extra fatigue going into your next session.'
@@ -388,7 +389,7 @@
     <!-- Contributing activities -->
     {#if (d.workouts && d.workouts.length > 0) || d.strain.activity > 0}
       <section aria-label="Contributing activities" class="flex flex-col gap-2">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-text2">CONTRIBUTING</span>
+        <span class="font-mono text-[11px] text-text2">Contributing</span>
         {#each d.workouts as w, i (w.id || w.started_at)}
           {@const strainVal = d.strain.workouts[i]?.value ?? 0}
           {@const tssVal = Number.isFinite(Number(w?.tss)) ? Math.round(Number(w.tss)) : null}
@@ -399,7 +400,7 @@
               <span class="font-mono text-xs text-blue">+{strainVal}</span>
             </span>
             {#if zp.some((p) => p > 0)}
-              <span aria-hidden="true" class="flex gap-[3px] h-1.5">
+              <span aria-hidden="true" class="flex gap-1 h-1.5">
                 {#each zp as p, i (i)}
                   {#if p > 0}<span class="rounded-[3px]" style="flex: {p} 1 0; background: var(--zone-{i + 1})"></span>{/if}
                 {/each}
@@ -422,7 +423,7 @@
       </section>
     {:else}
       <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-border">
-        <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">REST</span>
+        <span class="font-mono text-[11px] text-blue pt-0.5">Rest</span>
         <span class="text-[13px] leading-[1.45] text-text1">No activities logged for {d.label}.</span>
       </div>
     {/if}
@@ -451,7 +452,7 @@
     ].filter((t) => t !== null)}
     <div class="flex flex-col gap-4">
       <div class="flex flex-col gap-1">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">
+        <span class="font-mono text-[11px] text-blue">
           {getWorkoutLabel(w.sport)} · {format(new Date(w.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'HH:mm' : 'h:mm a')}
         </span>
         <h3 class="m-0 font-display font-normal text-[32px] leading-[1.05] text-text0">{w.title || `${getWorkoutLabel(w.sport)} session`}</h3>
@@ -469,7 +470,7 @@
       {#if zp.some((p) => p > 0)}
         <section aria-label="Heart-rate zones" class="flex flex-col gap-2.5 p-4 rounded-[20px] bg-bg2 border border-border">
           <span class="font-display text-[20px] leading-none">Heart-rate zones</span>
-          <span aria-hidden="true" class="flex gap-[3px] h-1.5">
+          <span aria-hidden="true" class="flex gap-1 h-1.5">
             {#each zp as p, i (i)}
               {#if p > 0}<span class="rounded-[3px]" style="flex: {p} 1 0; background: var(--zone-{i + 1})"></span>{/if}
             {/each}
@@ -489,18 +490,18 @@
 
       {#if hasPremiumAccess(authStore.tier)}
         <section aria-label="Coach analysis" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg1 border border-dashed border-popover-border">
-          <span class="font-mono text-[10px] tracking-[0.12em] text-blue">COACH ANALYSIS</span>
+          <span class="font-mono text-[11px] text-blue">Coach analysis</span>
           {#if workoutAnalysisLoading && !workoutAnalysisMemo.has(w.id)}
-            <p class="m-0 text-sm text-text2 animate-pulse">Analyzing workout…</p>
+            <p class="m-0 flex items-center gap-2 text-sm text-text2"><Spinner size={16} label="Analyzing workout" />Analyzing workout…</p>
           {:else}
-            <p class="m-0 text-[14px] leading-[1.55] text-text1">{workoutAnalysisMemo.get(w.id) ?? 'Insight unavailable.'}</p>
+            <p class="m-0 text-[14px] leading-[1.55] text-text1">{workoutAnalysisMemo.get(w.id) ?? 'Insight unavailable'}</p>
           {/if}
         </section>
       {/if}
 
       <button
         type="button"
-        class="w-full h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-semibold cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+        class="w-full h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-medium cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
         disabled={!w.id}
         onclick={viewSelectedWorkout}
       >

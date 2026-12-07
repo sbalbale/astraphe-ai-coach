@@ -37,7 +37,7 @@
 <section aria-label="Recording" class="bg-bg2 border border-border rounded-[24px] p-4 flex flex-col gap-1 min-w-0">
   <h2 class="m-0 mb-1.5 font-display font-normal text-[22px]">Recording</h2>
   {#each rows as r (r.k)}
-    <div class="flex justify-between gap-3 py-[9px] border-t border-rail-border text-[13px]">
+    <div class="flex justify-between gap-3 py-2 border-t border-rail-border text-[13px]">
       <span class="text-text2">{r.k}</span>
       <span class="text-right">{r.v}</span>
     </div>

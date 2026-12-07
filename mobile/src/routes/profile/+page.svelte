@@ -69,12 +69,12 @@
   );
   const tierLabel = $derived(
     authStore.tier === 'premium'
-      ? 'PREMIUM'
+      ? 'Premium'
       : authStore.tier === 'trial'
         ? trialDaysLeft == null
-          ? 'TRIAL'
-          : `TRIAL · ${trialDaysLeft}D LEFT`
-        : 'FREE'
+          ? 'Trial'
+          : `Trial · ${trialDaysLeft}d left`
+        : 'Free'
   );
 
   async function handleSignOut() {
@@ -95,15 +95,15 @@
   </button>
 
   <header class="flex items-center gap-4">
-    <span aria-hidden="true" class="w-16 h-16 shrink-0 rounded-full bg-blue-dim border border-blue/30 flex items-center justify-center text-[22px] font-semibold text-blue">{initials}</span>
+    <span aria-hidden="true" class="w-16 h-16 shrink-0 rounded-full bg-blue-dim border border-blue/30 flex items-center justify-center text-[22px] font-medium text-blue">{initials}</span>
     <div class="flex-1 min-w-0 flex flex-col gap-1">
       <h1 class="m-0 font-display font-normal text-[30px] leading-none truncate">{name}</h1>
       {#if subtitle}<span class="text-[13px] text-text2 truncate">{subtitle}</span>{/if}
     </div>
-    <span class="shrink-0 font-mono text-[10px] tracking-[0.12em] px-2 py-1.5 rounded-lg border border-blue/30 text-blue">{tierLabel}</span>
+    <span class="shrink-0 font-mono text-[11px] px-2 py-1.5 rounded-lg border border-blue/30 text-blue">{tierLabel}</span>
   </header>
 
-  <section aria-label="Physiological profile" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-3">
+  <section aria-label="Physiological profile" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3">
     <div class="flex justify-between items-baseline">
       <h2 class="m-0 font-display font-normal text-[22px]">Physiology</h2>
       <button type="button" class="min-h-8 border-0 bg-transparent p-0 text-xs text-blue cursor-pointer" onclick={() => navTo('/profile/training-settings')}>Edit</button>
@@ -116,7 +116,7 @@
     </dl>
   </section>
 
-  <nav aria-label="Account" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-1 flex flex-col">
+  <nav aria-label="Account" class="bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col">
     {#each menu as item, i (item.href)}
       <button
         type="button"
@@ -131,5 +131,5 @@
   </nav>
 
   <button type="button" class="h-12 rounded-[14px] border border-border bg-transparent text-red text-sm font-medium cursor-pointer" onclick={handleSignOut}>Sign out</button>
-  <span class="self-center font-mono text-[10px] tracking-[0.12em] text-text2/70">ASTRAPHE · OPEN SOURCE</span>
+  <span class="self-center font-mono text-[11px] text-text2/70">Astraphe · open source</span>
 </div>

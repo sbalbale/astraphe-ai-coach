@@ -14,10 +14,11 @@
   import WideHrZonesCard from './WideHrZonesCard.svelte';
   import WideSplitsCard from './WideSplitsCard.svelte';
   import WideRecordingCard from './WideRecordingCard.svelte';
+  import Spinner from '$lib/components/ui/Spinner.svelte';
   import type { ActivityLap, ActivityStreams, ZoneDef } from '$lib/services/activityService';
   import type { ActivitySplit } from '$lib/utils/lapSplits';
   import { formatElevationMeters, formatWorkoutDistance, type Units } from '$lib/utils/units';
-  import { formatAvgPower, getDurationSecs, getWorkoutLabel, positiveRounded, sportGlyph } from '$lib/utils/trainingFormat';
+  import { formatAvgPower, getDurationSecs, getWorkoutLabel, positiveRounded } from '$lib/utils/trainingFormat';
 
   let {
     workout,
@@ -83,14 +84,14 @@
   const started = $derived(workout?.started_at ? new Date(workout.started_at) : null);
   const kicker = $derived(
     [
-      sportGlyph(workout?.sport) === 'OTHER' ? getWorkoutLabel(workout?.sport).toUpperCase() : sportGlyph(workout?.sport),
-      started ? format(started, 'EEE d MMM').toUpperCase() : null,
+      getWorkoutLabel(workout?.sport),
+      started ? format(started, 'EEE d MMM') : null,
       started ? format(started, use24h ? 'HH:mm' : 'h:mm a') : null
     ]
       .filter(Boolean)
       .join(' · ')
   );
-  const title = $derived(workout?.title || `${getWorkoutLabel(workout?.sport)} Session`);
+  const title = $derived(workout?.title || `${getWorkoutLabel(workout?.sport)} session`);
 
   const tiles = $derived([
     { k: 'Duration', v: `${Math.floor(secs / 3600)}:${String(Math.floor((secs % 3600) / 60)).padStart(2, '0')} h` },
@@ -160,12 +161,12 @@
   <div class="relative px-6 pb-12 flex flex-col gap-4 bg-bg0 {hasGps || heroPending ? '-mt-6 pt-6 rounded-t-[28px] border-t border-border' : 'pt-8'}">
     <header class="flex justify-between items-start gap-4">
       <div class="flex flex-col gap-1.5 min-w-0">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-blue">{kicker}</span>
+        <span class="font-mono text-[11px] text-blue">{kicker}</span>
         <h2 class="m-0 font-display font-normal text-[40px] leading-[1.05] break-words">{title}</h2>
       </div>
-      <div class="flex-none flex gap-[18px] items-start">
-        <span class="flex flex-col items-center"><span class="font-display text-[34px] leading-none">{strain ?? '--'}</span><span class="font-mono text-[9px] text-text2">STRAIN</span></span>
-        <span class="flex flex-col items-center"><span class="font-display text-[34px] leading-none">{tss ?? '--'}</span><span class="font-mono text-[9px] text-text2">TSS</span></span>
+      <div class="flex-none flex gap-4 items-start">
+        <span class="flex flex-col items-center"><span class="font-display text-[34px] leading-none">{strain ?? '--'}</span><span class="font-mono text-[11px] text-text2">Strain</span></span>
+        <span class="flex flex-col items-center"><span class="font-display text-[34px] leading-none">{tss ?? '--'}</span><span class="font-mono text-[11px] text-text2">TSS</span></span>
         {#if !hasGps && !heroPending}
           <span class="flex gap-1.5 ml-1.5">{@render iconButtons(false)}</span>
         {/if}
@@ -187,7 +188,7 @@
           type="button"
           role="tab"
           aria-selected={tab === id}
-          class="h-[38px] border-0 rounded-[10px] text-[14px] font-medium cursor-pointer {tab === id ? 'bg-border text-text0' : 'bg-transparent text-text2'}"
+          class="h-10 border-0 rounded-[10px] text-[14px] font-medium cursor-pointer {tab === id ? 'bg-border text-text0' : 'bg-transparent text-text2'}"
           onclick={() => (tab = id)}
         >{label}</button>
       {/each}
@@ -200,12 +201,12 @@
             <WorkoutPlanPanel workoutId={String(workout.id)} {streams} zones={zoneDefs} />
           {/if}
           <section aria-label="Coach analysis" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg1 border border-dashed border-popover-border">
-            <span class="font-mono text-[10px] tracking-[0.12em] text-blue">{analysis.premium ? 'COACH ANALYSIS' : 'ANALYSIS'}</span>
+            <span class="font-mono text-[11px] text-text2">{analysis.premium ? 'Coach analysis' : 'Analysis'}</span>
             {#if analysis.premium}
               {#if analysis.loading && !analysis.text}
-                <p class="m-0 text-sm text-text2 animate-pulse">Analyzing workout…</p>
+                <p class="m-0 flex items-center gap-2 text-sm text-text2"><Spinner size={16} label="Analyzing workout" />Analyzing workout…</p>
               {:else}
-                <p class="m-0 text-[14px] leading-[1.55] text-text1">{analysis.text ?? 'Insight unavailable.'}</p>
+                <p class="m-0 text-[14px] leading-[1.55] text-text1">{analysis.text ?? 'Insight unavailable'}</p>
               {/if}
               <a href={askHref} class="text-[13px] text-blue no-underline">Ask about this workout</a>
             {:else}
@@ -236,7 +237,7 @@
         {#if missingPaceStream}
           <p class="m-0 text-[13px] text-text2 leading-relaxed px-1">Pace stream unavailable for this activity (heart rate is still shown). Try refreshing imported data if streams were imported incorrectly.</p>
         {/if}
-        <section aria-label="Power and heart rate" class="bg-bg2 border border-border rounded-[24px] p-[18px] min-h-[260px]">
+        <section aria-label="Power and heart rate" class="bg-bg2 border border-border rounded-[24px] p-5 min-h-[260px]">
           <StreamCharts {streams} {laps} sport={workout.sport} zones={zoneDefs} measurementUnits={units} />
         </section>
         <div class="px-4 py-3.5 rounded-[18px] border border-dashed border-popover-border text-[13px] leading-[1.5] text-text1">

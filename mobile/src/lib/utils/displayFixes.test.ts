@@ -12,9 +12,9 @@ describe('display fixes from the app audit', () => {
   });
 
   it('labels a week by its dates, not a week number', () => {
-    expect(weekEyebrow(new Date(2026, 10, 1), true)).toBe('1 – 7 NOV · THIS WEEK'); // Sun 1 Nov 2026
-    expect(weekEyebrow(new Date(2026, 9, 25), false)).toBe('25 – 31 OCT');
-    expect(weekEyebrow(new Date(2026, 9, 29), false)).toBe('29 OCT – 4 NOV');
+    expect(weekEyebrow(new Date(2026, 10, 1), true)).toBe('1 – 7 Nov · This week'); // Sun 1 Nov 2026
+    expect(weekEyebrow(new Date(2026, 9, 25), false)).toBe('25 – 31 Oct');
+    expect(weekEyebrow(new Date(2026, 9, 29), false)).toBe('29 Oct – 4 Nov');
   });
 
   it('shows [min, max) zone edges as the athlete reads them', () => {

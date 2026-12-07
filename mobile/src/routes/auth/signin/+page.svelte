@@ -62,7 +62,7 @@
   }
 </script>
 
-<AuthShell brand title="Welcome back." subtitle="Sign in to sync your coaching data.">
+<AuthShell brand title="Sign in" subtitle="Use the email you signed up with.">
   {#if resetSuccess}
     <FormAlert tone="success" class="mb-6">Password updated. Sign in with your new password.</FormAlert>
   {/if}

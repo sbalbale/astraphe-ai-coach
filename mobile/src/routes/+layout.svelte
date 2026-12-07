@@ -216,8 +216,8 @@
 
 <!-- Show loading state briefly while checking auth -->
 {#if authStore.loading}
-  <div class="h-full flex items-center justify-center bg-bg0 text-text0 font-mono tracking-widest text-xs">
-    ASTRAPHE
+  <div class="h-full flex items-center justify-center bg-bg0 text-text2 font-mono text-xs">
+    Astraphe
   </div>
 {:else if isNoShellRoute}
   <div class="h-full bg-bg0 text-text0 font-sans overflow-y-auto">
@@ -236,9 +236,9 @@
       <div class="px-5 pt-4 {mobileSubtabs ? 'pb-3' : 'pb-2'} flex {pageHeader.dateMax ? 'items-center' : 'items-end'} justify-between shrink-0">
         <div class="flex flex-col gap-1">
           {#if $page.url.pathname === '/dashboard'}
-            <span class="font-mono text-[11px] tracking-[0.14em] text-text2 uppercase">{format(new Date(), 'EEE dd MMM')}</span>
+            <span class="font-mono text-[11px] text-text2">{format(new Date(), 'EEE dd MMM')}</span>
           {:else if pageHeader.eyebrow}
-            <span class="font-mono text-[11px] tracking-[0.14em] text-text2 uppercase">{pageHeader.eyebrow}</span>
+            <span class="font-mono text-[11px] text-text2">{pageHeader.eyebrow}</span>
           {/if}
           <h1 class="font-display text-[36px] leading-none text-text0">{pageHeader.title || headerTitle}</h1>
         </div>
@@ -290,9 +290,9 @@
     {#if wide && showWideHeader}
       <!-- Wide header (design: 44 px serif title, 12 px mono eyebrow, controls on the right) -->
       <header class="relative z-20 px-10 pt-8 pb-6 flex justify-between items-end gap-6 shrink-0">
-        <div class="flex flex-col gap-1.5 min-w-0">
+        <div class="flex flex-col gap-2 min-w-0">
           {#if wideEyebrow}
-            <span class="font-mono text-[12px] tracking-[0.14em] text-text2 uppercase truncate">{wideEyebrow}</span>
+            <span class="font-mono text-[12px] text-text2 truncate">{wideEyebrow}</span>
           {/if}
           <h1 class="m-0 font-display font-normal text-[44px] leading-none text-text0 truncate">{pageHeader.wideTitle || pageHeader.title || headerTitle}</h1>
         </div>
@@ -330,23 +330,23 @@
 {#snippet headerControls(isWide: boolean)}
   {#if pageHeader.dateMax}
     <!-- Day stepper (‹ calendar · label ›) plus a Today shortcut (design: DateBar). -->
-    <div class="flex items-center {isWide ? 'gap-1.5 w-[268px]' : 'gap-2'}">
+    <div class="flex items-center {isWide ? 'gap-2 w-[268px]' : 'gap-2'}">
       <div class="flex items-center border border-border bg-bg2 {isWide ? 'flex-1 h-10 rounded-xl' : 'h-11 rounded-[14px] px-1'}">
         <button type="button" aria-label="Previous day" class="{isWide ? 'w-9 h-10' : 'w-8 h-9'} border-0 bg-transparent text-text1 flex items-center justify-center cursor-pointer" onclick={pageHeader.prev}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
         </button>
         <div class={isWide ? 'flex-1' : 'min-w-[84px]'}>
-          <DatePicker bind:value={pageHeader.dateValue} max={pageHeader.dateMax} label={pageHeader.dateLabel} marked={pageHeader.dateMarks} hideChevron ariaLabel="Pick a date" buttonClass="{isWide ? 'h-10 w-full' : 'h-9'} px-1 justify-center gap-1.5 rounded-[10px] bg-transparent border-0 text-[13px] font-semibold text-text0" popoverClass={isWide ? '!right-0 !left-auto mt-2' : '!fixed !left-1/2 -translate-x-1/2 !top-auto mt-2'} />
+          <DatePicker bind:value={pageHeader.dateValue} max={pageHeader.dateMax} label={pageHeader.dateLabel} marked={pageHeader.dateMarks} hideChevron ariaLabel="Pick a date" buttonClass="{isWide ? 'h-10 w-full' : 'h-9'} px-1 justify-center gap-1.5 rounded-[10px] bg-transparent border-0 text-[13px] font-medium text-text0" popoverClass={isWide ? '!right-0 !left-auto mt-2' : '!fixed !left-1/2 -translate-x-1/2 !top-auto mt-2'} />
         </div>
         <button type="button" aria-label="Next day" disabled={!pageHeader.canNext} class="{isWide ? 'w-9 h-10' : 'w-8 h-9'} border-0 bg-transparent flex items-center justify-center {pageHeader.canNext ? 'text-text1 cursor-pointer' : 'text-text2/40 cursor-not-allowed'}" onclick={pageHeader.next}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
         </button>
       </div>
-      <button type="button" disabled={!pageHeader.canNext} class="{isWide ? 'h-10 rounded-xl' : 'h-11 rounded-[14px]'} px-3 text-[13px] font-semibold {pageHeader.canNext ? 'border-0 bg-blue text-on-accent cursor-pointer' : 'border border-border bg-transparent text-text2/60 cursor-default'}" onclick={pageHeader.today ?? undefined}>Today</button>
+      <button type="button" disabled={!pageHeader.canNext} class="{isWide ? 'h-10 rounded-xl' : 'h-11 rounded-[14px]'} px-3 text-[13px] font-medium {pageHeader.canNext ? 'border-0 bg-blue text-on-accent cursor-pointer' : 'border border-border bg-transparent text-text2/60 cursor-default'}" onclick={pageHeader.today ?? undefined}>Today</button>
     </div>
   {:else if pageHeader.add}
     <button type="button" aria-label={pageHeader.addLabel} class="w-11 h-11 rounded-[14px] border-0 bg-blue text-on-accent flex items-center justify-center cursor-pointer" onclick={pageHeader.add}>
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
     </button>
   {:else if pageHeader.actions.length}
     <div class="flex items-center gap-2">
@@ -367,9 +367,9 @@
       {/each}
     </div>
   {:else if pageHeader.segments.length}
-    <div role="tablist" aria-label="Period" class="flex gap-0.5 p-[3px] {isWide ? 'h-10 rounded-xl' : 'h-11 rounded-[14px]'} bg-bg2 border border-border">
+    <div role="tablist" aria-label="Period" class="flex gap-0.5 p-1 {isWide ? 'h-10 rounded-xl' : 'h-11 rounded-[14px]'} bg-bg2 border border-border">
       {#each pageHeader.segments as seg (seg.value)}
-        <button type="button" role="tab" aria-selected={pageHeader.segment === seg.value} class="px-3.5 border-0 rounded-[10px] text-[13px] font-medium cursor-pointer {pageHeader.segment === seg.value ? 'bg-bg3 text-text0' : 'bg-transparent text-text2'}" onclick={() => pageHeader.onSegment?.(seg.value)}>{seg.label}</button>
+        <button type="button" role="tab" aria-selected={pageHeader.segment === seg.value} class="px-4 border-0 rounded-[10px] text-[13px] font-medium cursor-pointer {pageHeader.segment === seg.value ? 'bg-bg3 text-text0' : 'bg-transparent text-text2'}" onclick={() => pageHeader.onSegment?.(seg.value)}>{seg.label}</button>
       {/each}
     </div>
   {/if}

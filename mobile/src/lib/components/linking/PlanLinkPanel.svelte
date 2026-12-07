@@ -3,14 +3,15 @@
   /**
    * Planned session ↔ recorded workout, on the Plan sheet (phone) and Plan inspector (wide).
    * Design: Plan · link a workout. States:
-   *  - linked        ✓ COMPLETED card, auto/manual tag, TSS and duration vs plan,
+   *  - linked        "Completed" card, auto/manual tag, TSS and duration vs plan,
    *                  Open in training log · Change workout · Unlink
    *  - not done      "Looks like a match" suggestion (Link it / Not this one), then
    *                  Mark as done · Link a workout…; future days also explain auto-linking
-   *  - done by hand  ✓ DONE · NO WORKOUT, Link a workout… · Mark not done
+   *  - done by hand  "Done · no workout", Link a workout… · Mark not done
    * Every change refreshes the plan (`onchanged`) and offers Undo where it can be undone.
    */
   import { onDestroy } from 'svelte';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { navTo } from '$lib/nav';
   import { api } from '$lib/api';
   import type { Workout } from '$lib/types/training';
@@ -184,21 +185,21 @@
   }
 
   const btn =
-    'h-11 rounded-[13px] border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50 hover:border-text3';
+    'h-11 rounded-xl border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50 hover:border-text3';
 </script>
 
 <section aria-label="Completion" class="flex flex-col gap-2.5 pt-3.5 border-t border-border">
   {#if linkState === 'linked' && w}
     <div class="flex justify-between items-center">
-      <span class="font-mono text-[11px] tracking-[0.14em] text-green">✓ COMPLETED</span>
-      <span class="font-mono text-[10px] tracking-[0.1em] px-2 py-1 rounded-md {plan.link_source === 'auto' ? 'bg-bg3 text-text1' : 'bg-accent-surface text-blue'}">{linkSourceLabel(plan.link_source)}</span>
+      <span class="flex items-center gap-1.5 font-mono text-[12px] text-green"><UiIcon name="check" size={14} />Completed</span>
+      <span class="font-mono text-[11px] px-2 py-1 rounded-md {plan.link_source === 'auto' ? 'bg-bg3 text-text1' : 'bg-accent-surface text-blue'}">{linkSourceLabel(plan.link_source)}</span>
     </div>
     <button
       type="button"
       class="flex items-center gap-3 p-3 rounded-2xl bg-bg1 border border-rail-border text-left text-text0 cursor-pointer hover:border-text3"
       onclick={() => navTo(`/training?workout_id=${encodeURIComponent(w.id)}`)}
     >
-      <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl bg-accent-surface text-blue flex items-center justify-center font-mono text-[10px]">{sportBadge(w.sport)}</span>
+      <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl bg-accent-surface text-blue flex items-center justify-center font-mono text-[11px]">{sportBadge(w.sport)}</span>
       <span class="flex-1 min-w-0 flex flex-col gap-0.5">
         <span class="text-[14px] font-medium truncate">{w.title}</span>
         <span class="text-[12px] text-text2">{workoutMeta(w, athleteStore.profile?.time_format)}</span>
@@ -223,14 +224,14 @@
       <button type="button" class="{btn} !border-red/40 !text-red" disabled={busy} onclick={() => (sheet = 'unlink')}>Unlink</button>
     </div>
   {:else if linkState === 'linked' && !w}
-    <span class="font-mono text-[11px] tracking-[0.14em] text-green">✓ COMPLETED</span>
+    <span class="flex items-center gap-1.5 font-mono text-[12px] text-green"><UiIcon name="check" size={14} />Completed</span>
     <span class="text-[13px] leading-normal text-text1">Linked to a recorded workout, but its details couldn't be loaded right now.</span>
     <div class="grid grid-cols-2 gap-2">
       <button type="button" class={btn} disabled={busy} onclick={openPicker}>Change workout</button>
       <button type="button" class="{btn} !border-red/40 !text-red" disabled={busy} onclick={unlink}>Unlink</button>
     </div>
   {:else if linkState === 'mark'}
-    <span class="font-mono text-[11px] tracking-[0.14em] text-green">✓ DONE · NO WORKOUT</span>
+    <span class="flex items-center gap-1.5 font-mono text-[12px] text-green"><UiIcon name="check" size={14} />Done · no workout</span>
     <span class="text-[13px] leading-normal text-text1">
       You marked this done by hand. It counts as planned TSS{plannedTss ? ` (${plannedTss})` : ''} until you link a recording.
     </span>
@@ -241,13 +242,13 @@
   {:else}
     {#if suggestion}
       <div class="flex flex-col gap-2.5 p-3.5 rounded-2xl bg-accent-surface border border-accent-surface-border">
-        <span class="font-mono text-[10px] tracking-[0.14em] text-blue">LOOKS LIKE A MATCH</span>
+        <span class="font-mono text-[11px] text-blue">Looks like a match</span>
         <span class="text-[15px] leading-snug">
-          <strong class="font-semibold">{suggestion.title}</strong> · {workoutMeta(suggestion, athleteStore.profile?.time_format)} — link it?
+          <strong class="font-medium">{suggestion.title}</strong> · {workoutMeta(suggestion, athleteStore.profile?.time_format)} — link it?
         </span>
         <span class="text-[12px] text-text1">{suggestionWhy(suggestion.fit)}</span>
         <div class="grid grid-cols-2 gap-2">
-          <button type="button" disabled={busy} class="h-11 rounded-xl border-0 bg-blue text-on-accent text-[14px] font-semibold cursor-pointer disabled:opacity-50" onclick={() => suggestion && link(suggestion, false)}>Link it</button>
+          <button type="button" disabled={busy} class="h-11 rounded-xl border-0 bg-blue text-on-accent text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={() => suggestion && link(suggestion, false)}>Link it</button>
           <button type="button" disabled={busy} class="h-11 rounded-xl border border-accent-surface-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={dismissSuggestion}>Not this one</button>
         </div>
       </div>
@@ -272,9 +273,9 @@
     <div role="status" class="flex items-center gap-2.5 min-h-12 pl-4 pr-2 rounded-[14px] bg-border text-[14px]">
       <span class="flex-1">{toast.message}</span>
       {#if toast.undo}
-        <button type="button" disabled={busy} class="h-10 px-3 border-0 bg-transparent text-blue text-[14px] font-semibold cursor-pointer disabled:opacity-50" onclick={toast.undo}>Undo</button>
+        <button type="button" disabled={busy} class="h-10 px-3 border-0 bg-transparent text-blue text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={toast.undo}>Undo</button>
       {:else}
-        <button type="button" aria-label="Dismiss" class="h-10 px-3 border-0 bg-transparent text-text2 cursor-pointer" onclick={() => (toast = null)}>×</button>
+        <button type="button" aria-label="Dismiss" class="h-10 px-3 border-0 bg-transparent text-text2 cursor-pointer flex items-center" onclick={() => (toast = null)}><UiIcon name="close" size={16} /></button>
       {/if}
     </div>
   {/if}

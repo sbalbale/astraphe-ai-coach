@@ -25,7 +25,7 @@
 
 <section aria-label="Quiet hours" class="bg-bg2 border border-border rounded-[24px] px-4 py-3.5 flex flex-col gap-3">
   <div class="flex items-center gap-3.5">
-    <span class="flex-1 flex flex-col gap-[3px]">
+    <span class="flex-1 flex flex-col gap-1">
       <span class="text-[15px] font-medium">Quiet hours</span>
       <span class="text-[12px] leading-[1.45] text-text2">{note}</span>
     </span>

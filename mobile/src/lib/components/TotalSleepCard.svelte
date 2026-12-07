@@ -27,7 +27,7 @@
   aria-label="Total time asleep"
   class={inset
     ? 'flex flex-col gap-1 px-3.5 py-3 rounded-[14px] bg-bg1'
-    : 'bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-1'}
+    : 'bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-1'}
 >
   <div class="flex justify-between items-baseline gap-3">
     <h2 class="m-0 font-display font-normal {inset ? 'text-[18px]' : 'text-[22px]'}">Total asleep</h2>

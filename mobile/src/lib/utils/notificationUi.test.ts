@@ -77,7 +77,7 @@ describe('channels', () => {
 
 describe('copy', () => {
   it('groups types in screen order', () => {
-    expect(groupedTypes().map((g) => g.name)).toEqual(['COACH', 'DAILY', 'SUMMARIES', 'ACCOUNT']);
+    expect(groupedTypes().map((g) => g.name)).toEqual(['Coach', 'Daily', 'Summaries', 'Account']);
   });
   it('explains quiet hours', () => {
     expect(quietNote(NOTIFICATION_DEFAULTS)).toMatch(/between 22:00 and 07:00/);

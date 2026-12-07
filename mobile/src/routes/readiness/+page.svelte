@@ -161,17 +161,17 @@
 
   {#if score == null}
     <section class="bg-bg2 border border-dashed border-border rounded-[24px] p-6 text-center">
-      <p class="m-0 text-[15px] font-semibold mb-1">No readiness yet</p>
+      <p class="m-0 text-[15px] font-medium mb-1">No readiness yet</p>
       <p class="m-0 text-[13px] text-text2">Readiness appears once your watch syncs a night of recovery data.</p>
     </section>
   {:else}
     <!-- Score + verdict -->
     <header class="flex flex-col gap-2.5">
-      <span class="font-mono text-[11px] tracking-[0.14em] text-text2 uppercase">{format(now, 'EEE dd MMM')} · Readiness</span>
+      <span class="font-mono text-[11px] text-text2">{format(now, 'EEE dd MMM')} · Readiness</span>
       <div class="flex items-end gap-4">
         <span class="font-display text-[96px] leading-[0.85]">{score}</span>
         <span class="flex flex-col gap-1 pb-1.5">
-          <span class="font-mono text-[11px] tracking-[0.14em] uppercase" style="color: {BAND_COPY[band].color}">{BAND_COPY[band].verdict}</span>
+          <span class="font-mono text-[11px]" style="color: {BAND_COPY[band].color}">{BAND_COPY[band].verdict}</span>
           {#if delta !== null}<span class="text-[13px] text-text2">{delta > 0 ? '+' : delta < 0 ? '−' : '±'}{Math.abs(delta)} {scoreDate === todayIso ? 'vs yesterday' : 'vs the day before'}</span>{/if}
         </span>
       </div>
@@ -179,10 +179,10 @@
     </header>
 
     <!-- How it's built -->
-    <section aria-label="How it's built" class="bg-bg2 border border-border rounded-[24px] p-[18px] flex flex-col gap-3.5">
+    <section aria-label="How it's built" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3.5">
       <div class="flex justify-between items-baseline">
         <h2 class="m-0 font-display font-normal text-2xl">How it's built</h2>
-        <span class="font-mono text-[11px] text-text2">{breakdown.recovery != null ? `${RECOVERY_WEIGHT * 100} / ${FORM_WEIGHT * 100}` : 'FORM ONLY'}</span>
+        <span class="font-mono text-[11px] text-text2">{breakdown.recovery != null ? `${RECOVERY_WEIGHT * 100} / ${FORM_WEIGHT * 100}` : 'Form only'}</span>
       </div>
       <div role="img" aria-label="Readiness made of recovery {breakdown.recoveryPart?.toFixed(1) ?? 0} and form {breakdown.formPart.toFixed(1)} points" class="flex h-3 rounded-md overflow-hidden bg-bg3">
         {#if breakdown.recoveryPart != null}<span class="bg-blue" style="width: {breakdown.recoveryPart}%"></span>{/if}
@@ -210,10 +210,10 @@
 
     <!-- What's driving it -->
     {#if drivers.length}
-      <section aria-label="What's driving it" class="bg-bg2 border border-border rounded-[24px] p-[18px] flex flex-col">
+      <section aria-label="What's driving it" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col">
         <div class="flex justify-between items-baseline pb-2">
           <h2 class="m-0 font-display font-normal text-2xl">What's driving it</h2>
-          <span class="font-mono text-[11px] text-text2">VS 30-DAY BASELINE</span>
+          <span class="font-mono text-[11px] text-text2">vs 30-day baseline</span>
         </div>
         {#each drivers as d (d.name)}
           <div class="grid grid-cols-[1fr_96px_64px] gap-2.5 items-center py-2.5 border-t border-border">
@@ -236,14 +236,14 @@
     {/if}
 
     <!-- Last 14 days -->
-    <section aria-label="Last 14 days of readiness" class="bg-bg2 border border-border rounded-[24px] p-[18px] flex flex-col gap-3">
+    <section aria-label="Last 14 days of readiness" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3">
       <div class="flex justify-between items-baseline">
         <h2 class="m-0 font-display font-normal text-2xl">Last 14 days</h2>
-        {#if trendAvg != null}<span class="font-mono text-[11px] text-text2">AVG {trendAvg}</span>{/if}
+        {#if trendAvg != null}<span class="font-mono text-[11px] text-text2">Avg {trendAvg}</span>{/if}
       </div>
       {#if shownDay}
         <div class="flex items-baseline justify-between gap-3" aria-live="polite">
-          <span class="font-mono text-[11px] text-text2 uppercase">{shownDay.date === todayIso ? 'Today' : format(new Date(shownDay.date + 'T12:00:00'), 'EEE d MMM')}</span>
+          <span class="font-mono text-[11px] text-text2">{shownDay.date === todayIso ? 'Today' : format(new Date(shownDay.date + 'T12:00:00'), 'EEE d MMM')}</span>
           <span class="flex gap-3 font-mono text-xs tabular-nums">
             <span><span class="text-text2">Ready </span><span style="color: {shownDay.score != null ? bandColor(shownDay.score) : 'var(--text2)'}">{shownDay.score ?? '--'}</span></span>
             <span><span class="text-text2">Rec </span>{shownDay.recovery != null ? `${Math.round(shownDay.recovery)}%` : '--'}</span>
@@ -251,7 +251,7 @@
           </span>
         </div>
       {/if}
-      <div role="group" aria-label="Readiness over the last 14 days. Tap a day for details." class="flex items-end gap-[5px] h-[84px]">
+      <div role="group" aria-label="Readiness over the last 14 days. Tap a day for details." class="flex items-end gap-1 h-[84px]">
         {#each trend as t, i (t.date)}
           <button
             type="button"
@@ -269,7 +269,7 @@
           </button>
         {/each}
       </div>
-      <div class="flex justify-between font-mono text-[10px] text-text2 uppercase">
+      <div class="flex justify-between font-mono text-[11px] text-text2">
         <span>{format(new Date(last14[0] + 'T12:00:00'), 'dd MMM')}</span>
         <span>{format(new Date(last14[7] + 'T12:00:00'), 'dd MMM')}</span>
         <span class="text-text0">Today</span>
@@ -280,16 +280,16 @@
     </section>
 
     <!-- What it means today -->
-    <section aria-label="What it means today" class="flex flex-col gap-3 p-[18px] rounded-[24px] bg-blue-dim border border-blue/25">
-      <span class="font-mono text-[11px] tracking-[0.14em] text-blue">WHAT IT MEANS TODAY</span>
+    <section aria-label="What it means today" class="flex flex-col gap-3 p-5 rounded-[24px] bg-blue-dim border border-blue/25">
+      <span class="font-mono text-[11px] text-blue">What it means today</span>
       <p class="m-0 text-[15px] leading-normal text-text0">
         {#if session}
           {#if band === 'low'}
-            Swap <strong class="font-semibold">{session.title}</strong> for an easy session or rest.
+            Swap <strong class="font-medium">{session.title}</strong> for an easy session or rest.
           {:else if band === 'high'}
-            You're ready for <strong class="font-semibold">{session.title}</strong> — push it if it feels good.
+            You're ready for <strong class="font-medium">{session.title}</strong> — push it if it feels good.
           {:else}
-            Do <strong class="font-semibold">{session.title}</strong> as written. If the first hard block feels above 7/10, cut it short.
+            Do <strong class="font-medium">{session.title}</strong> as written. If the first hard block feels above 7/10, cut it short.
           {/if}
         {:else}
           Nothing planned today. {band === 'low' ? 'Rest or keep any movement very easy.' : band === 'high' ? 'A good day to add quality work if you want it.' : 'An easy aerobic session or a rest day both fit.'}
@@ -301,7 +301,7 @@
         {/each}
       </div>
       {#if session}
-        <button type="button" class="h-[46px] rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-semibold cursor-pointer" onclick={() => navTo('/plan')}>Open today's session</button>
+        <button type="button" class="h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-medium cursor-pointer" onclick={() => navTo('/plan')}>Open today's session</button>
       {/if}
     </section>
 

@@ -43,7 +43,7 @@
 </script>
 
 <aside aria-label="What your coach can see" class="flex-none w-[280px] h-full box-border px-5 py-8 border-l border-rail-border bg-rail flex flex-col gap-3.5 overflow-y-auto">
-  <span class="font-mono text-[11px] tracking-[0.14em] text-text2">WHAT I CAN SEE</span>
+  <span class="font-mono text-[11px] text-text2">What I can see</span>
 
   {#if readiness != null && band}
     <a href="/readiness" class="{card} justify-between items-center">

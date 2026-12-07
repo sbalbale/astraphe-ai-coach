@@ -473,7 +473,7 @@
 
       list.push({
         id: 'hr',
-        title: 'Heart Rate',
+        title: 'Heart rate',
         unitLabel: 'bpm',
         color: STREAM_COLORS.heartrate,
         gradientId: 'grad-hr',
@@ -894,7 +894,7 @@
 <div class="space-y-4">
   <div class="flex items-baseline justify-between">
     <h2 class="m-0 font-display font-normal text-[22px]">Activity streams</h2>
-    <span class="font-mono text-[10px] tracking-[0.08em] text-text2 uppercase">Drag to select</span>
+    <span class="font-mono text-[11px] text-text2">Drag to select</span>
   </div>
 
   {#if hasSelection && rangeStats}
@@ -907,7 +907,7 @@
       transition:slide={{ duration: 200, axis: 'y' }}
     >
       <div class="flex items-center justify-between gap-2">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">
+        <span class="font-mono text-[11px] text-blue">
           Selection · {Math.round((tArr[i0] ?? 0) / 60)}m → {Math.round((tArr[i1] ?? 0) / 60)}m
         </span>
         <button

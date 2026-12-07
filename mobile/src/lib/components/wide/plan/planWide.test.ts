@@ -40,7 +40,7 @@ describe('planWide', () => {
     expect(fmtDur(45)).toBe('45′');
     expect(fmtDur(85)).toBe('1h25');
     expect(fmtDur(240)).toBe('4h');
-    expect(fmtHoursMinutes(500)).toBe('8H 20M');
+    expect(fmtHoursMinutes(500)).toBe('8h 20m');
   });
 
   it('maps %FTP to zones', () => {

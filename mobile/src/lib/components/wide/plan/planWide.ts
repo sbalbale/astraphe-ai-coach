@@ -58,10 +58,10 @@ export function fmtDur(min: number): string {
   return `${Math.floor(m / 60)}h${rest ? String(rest).padStart(2, '0') : ''}`;
 }
 
-/** "14H 20M" for summary lines. */
+/** "14h 20m" for summary lines. */
 export function fmtHoursMinutes(min: number): string {
   const m = Math.max(0, Math.round(min));
-  return `${Math.floor(m / 60)}H ${m % 60}M`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
 function stepTarget(i: Interval, ftp: number): string | undefined {

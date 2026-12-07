@@ -22,8 +22,8 @@ describe('trainingFormat', () => {
     expect(getWorkoutLabel('strength_training')).toBe('Strength');
     expect(getWorkoutLabel('ride')).toBe('Ride');
     expect(getWorkoutLabel(undefined)).toBe('Workout');
-    expect(sportGlyph('Cycling')).toBe('BIKE');
-    expect(sportGlyph('yoga')).toBe('OTHER');
+    expect(sportGlyph('Cycling')).toBe('Bike');
+    expect(sportGlyph('yoga')).toBe('Other');
   });
 
   it('reads duration from seconds or start/end', () => {
@@ -62,8 +62,8 @@ describe('trainingFormat', () => {
   });
 
   it('labels the week by its dates', () => {
-    expect(weekEyebrow(new Date(2026, 10, 1), true)).toBe('1 – 7 NOV · THIS WEEK');
-    expect(weekEyebrow(new Date(2026, 9, 25), false)).toBe('25 – 31 OCT');
+    expect(weekEyebrow(new Date(2026, 10, 1), true)).toBe('1 – 7 Nov · This week');
+    expect(weekEyebrow(new Date(2026, 9, 25), false)).toBe('25 – 31 Oct');
   });
 
   it('lists stored stream channels and the sample rate', () => {

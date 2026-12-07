@@ -319,7 +319,7 @@
   {#if athleteStore.loading && !athleteStore.initialLoadDone}
     <div class="flex-1 flex flex-col items-center justify-center py-20 opacity-40">
       <div class="w-6 h-6 border-2 border-blue border-t-transparent rounded-full animate-spin mb-4"></div>
-      <p class="text-[10px] font-mono tracking-widest uppercase">Syncing Biometrics...</p>
+      <p class="text-[11px] font-mono">Syncing…</p>
     </div>
   {:else if !hasProfile || !hasZoneDefinitions}
     <EmptyStateCard
@@ -345,7 +345,7 @@
     </DashedNote>
   {:else}
     <!-- Distribution -->
-    <section aria-label="Distribution" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-3">
+    <section aria-label="Distribution" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3">
       {#if windowMode === 'month'}
         <MonthNavigator bind:value={selectedMonth} max={todayMonthMax} subtitle="This month · so far" />
       {:else}
@@ -356,24 +356,24 @@
       {/if}
       {#each zoneRows as z (z.zone)}
         <div class="flex items-center gap-2.5">
-          <span class="w-[26px] font-mono text-xs text-text1">Z{z.zone}</span>
+          <span class="w-7 font-mono text-xs text-text1">Z{z.zone}</span>
           <div aria-hidden="true" class="flex-1 h-2.5 rounded-[5px] bg-bg3 overflow-hidden">
             <div class="h-2.5 rounded-[5px]" style="width: {Math.max(z.pct * 1.8, z.secs > 0 ? 4 : 0)}%; background: {z.color}"></div>
           </div>
           <span class="w-12 text-right font-mono text-xs">{z.time}</span>
-          <span class="w-[34px] text-right font-mono text-xs text-text2">{z.pct}%</span>
+          <span class="w-9 text-right font-mono text-xs text-text2">{z.pct}%</span>
         </div>
       {/each}
     </section>
 
     <!-- Definitions -->
-    <section aria-label="Zone definitions" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col">
+    <section aria-label="Zone definitions" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col">
       <div class="flex justify-between items-baseline pb-2">
         <h2 class="m-0 font-display font-normal text-[22px]">Your zones</h2>
         <span class="font-mono text-[11px] text-text2">{#if zoneAnchor}{zoneAnchor}{/if}{#if zoneAnchor && ftp} · {/if}{#if ftp}FTP {ftp}{/if}</span>
       </div>
       {#each zoneRows as z (z.zone)}
-        <div class="grid grid-cols-[14px_1fr_auto_auto] gap-2.5 items-center py-[9px] border-t border-border text-[13px]">
+        <div class="grid grid-cols-[14px_1fr_auto_auto] gap-2.5 items-center py-2 border-t border-border text-[13px]">
           <span aria-hidden="true" class="w-2.5 h-2.5 rounded-[3px]" style="background: {z.color}"></span>
           <span>{z.name}</span>
           <span class="font-mono text-xs text-text1">{z.hr}</span>
@@ -383,7 +383,7 @@
     </section>
 
     <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-border">
-      <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">ZONES</span>
+      <span class="font-mono text-[11px] text-blue pt-0.5">Zones</span>
       <span class="text-[13px] leading-[1.45] text-text1">
         {#if zonesAnalysisLoading && zonesAnalysisText === null}Analyzing…{:else}
           {zonesAnalysisText ?? zoneSummary}

@@ -30,7 +30,6 @@ export default {
         blue: {
           DEFAULT: '#7FB4FF',
           dim: 'rgba(127,180,255,0.14)',
-          glow: 'rgba(127,180,255,0.3)',
         },
         teal: {
           DEFAULT: '#00C8A8',

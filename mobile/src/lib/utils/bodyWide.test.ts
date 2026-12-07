@@ -12,18 +12,18 @@ import {
 
 describe('nightWindowLabel / sourcesLabel / bodyEyebrow', () => {
   it('labels the night ending on the wake day', () => {
-    expect(nightWindowLabel('2026-11-02')).toBe('SUN → MON 2 NOV');
+    expect(nightWindowLabel('2026-11-02')).toBe('Sun → Mon 2 Nov');
   });
 
   it('lists devices once, skipping Astraphe-computed scores', () => {
     const row = { metric_sources: { hrv_rmssd: 'whoop', sleep_duration_min: 'garmin', recovery_score: 'astraphe', resting_hr: 'whoop' }, hrv_source: 'whoop' };
-    expect(sourcesLabel(row)).toBe('WHOOP + GARMIN');
+    expect(sourcesLabel(row)).toBe('WHOOP + Garmin');
     expect(sourcesLabel(null)).toBe('');
   });
 
   it('joins window and sources, dropping empty parts', () => {
-    expect(bodyEyebrow('2026-11-02', { hrv_source: 'garmin' })).toBe('SUN → MON 2 NOV · GARMIN');
-    expect(bodyEyebrow('2026-11-02', {})).toBe('SUN → MON 2 NOV');
+    expect(bodyEyebrow('2026-11-02', { hrv_source: 'garmin' })).toBe('Sun → Mon 2 Nov · Garmin');
+    expect(bodyEyebrow('2026-11-02', {})).toBe('Sun → Mon 2 Nov');
   });
 });
 

@@ -24,20 +24,26 @@ export type CoachConversation = {
 };
 
 const TRIGGER_LABELS: Record<string, string> = {
-  debrief: 'POST-WORKOUT DEBRIEF',
-  missed: 'MISSED SESSION',
-  weekly: 'WEEKLY SUMMARY',
-  readiness: 'MORNING READINESS',
-  ready: 'MORNING READINESS',
-  plan_changed: 'PLAN CHANGED',
-  plan: 'PLAN CHANGED'
+  debrief: 'Post-workout debrief',
+  missed: 'Missed session',
+  weekly: 'Weekly summary',
+  readiness: 'Morning readiness',
+  ready: 'Morning readiness',
+  plan_changed: 'Plan changed',
+  plan: 'Plan changed'
 };
 
-/** "FROM YOUR COACH · <label>" label for a thread's trigger. */
+/** "plan changed" -> "Plan changed". */
+function sentenceCase(s: string): string {
+  const t = s.trim().toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** "From your coach · <label>" label for a thread's trigger. */
 export function triggerLabel(trigger: string | null | undefined): string {
   const t = (trigger ?? '').trim().toLowerCase();
-  if (!t) return 'CHECK-IN';
-  return TRIGGER_LABELS[t] ?? t.replace(/[_-]+/g, ' ').toUpperCase();
+  if (!t) return 'Check-in';
+  return TRIGGER_LABELS[t] ?? sentenceCase(t.replace(/[_-]+/g, ' '));
 }
 
 export function isCoachThread(c: CoachConversation | null | undefined): boolean {
@@ -50,13 +56,13 @@ export function unreadCount(conversations: CoachConversation[], exceptId: string
 }
 
 export function unreadLabel(n: number): string {
-  return n > 0 ? `${n} UNREAD` : 'ALL CAUGHT UP';
+  return n > 0 ? `${n} unread` : 'All caught up';
 }
 
-/** Context card kind label: WORKOUT, PLAN, WEEK… */
+/** Context card kind label: Workout, Plan, Week… */
 export function contextKindLabel(kind: string | null | undefined): string {
   const k = (kind ?? '').trim();
-  return k ? k.replace(/[_-]+/g, ' ').toUpperCase() : 'CONTEXT';
+  return k ? sentenceCase(k.replace(/[_-]+/g, ' ')) : 'Context';
 }
 
 /** Only same-origin app paths ("/training?workout_id=…"); anything else is dropped. */

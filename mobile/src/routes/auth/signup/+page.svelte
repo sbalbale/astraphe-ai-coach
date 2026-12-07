@@ -94,13 +94,13 @@
     if (error) {
       verifyError = error.message;
     } else {
-      resendMsg = 'Code resent — check your email.';
+      resendMsg = 'Code resent — check your email';
     }
   }
 </script>
 
 {#if step === 'form'}
-  <AuthShell brand title="Train smarter." subtitle="Create your AI-powered training hub.">
+  <AuthShell brand title="Create your account" subtitle="Astraphe builds your training plan and a daily readiness score from your heart rate and sleep.">
     {#if errorMsg}
       <FormAlert class="mb-6">{errorMsg}</FormAlert>
     {/if}

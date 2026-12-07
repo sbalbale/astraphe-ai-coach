@@ -21,6 +21,7 @@
    * Change session / Unlink. Not linked: why, a one-tap "Looks like a match" suggestion, and a session picker.
    */
   import { untrack } from 'svelte';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { api } from '$lib/api';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { confirm } from '$lib/confirm';
@@ -184,11 +185,11 @@
     {#if data.linked}
       {@const p = data.linked}
       <div class="flex justify-between items-center gap-2">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-green">✓ PLANNED SESSION</span>
+        <span class="flex items-center gap-1.5 font-mono text-[12px] text-green"><UiIcon name="check" size={14} />Planned session</span>
         <span
-          class="font-mono text-[10px] tracking-[0.1em] px-2 py-1 rounded-md {p.link_source === 'auto'
+          class="font-mono text-[11px] px-2 py-1 rounded-md {p.link_source === 'auto'
             ? 'bg-bg3 text-text1'
-            : 'bg-accent-surface text-blue'}">{p.link_source === 'auto' ? 'AUTO-MATCHED' : 'LINKED BY YOU'}</span
+            : 'bg-accent-surface text-blue'}">{p.link_source === 'auto' ? 'Auto-matched' : 'Linked by you'}</span
         >
       </div>
       <a href="/plan?session={encodeURIComponent(p.id)}&date={encodeURIComponent(p.date)}" class="flex items-center gap-3 p-3 rounded-2xl bg-bg1 border border-rail-border no-underline text-text0">
@@ -211,23 +212,23 @@
         actualTss={data.workout.tss ?? null}
       />
       <div class="grid grid-cols-2 gap-2">
-        <button type="button" disabled={busy} class="h-11 rounded-[13px] border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={() => (picking = true)}>Change session</button>
-        <button type="button" disabled={busy} class="h-11 rounded-[13px] border border-red/40 bg-transparent text-red text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={unlink}>Unlink</button>
+        <button type="button" disabled={busy} class="h-11 rounded-xl border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={() => (picking = true)}>Change session</button>
+        <button type="button" disabled={busy} class="h-11 rounded-xl border border-red/40 bg-transparent text-red text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={unlink}>Unlink</button>
       </div>
     {:else}
-      <span class="font-mono text-[11px] tracking-[0.14em] text-text2">PLANNED SESSION</span>
+      <span class="font-mono text-[12px] text-text2">Planned session</span>
       <span class="text-[14px] leading-normal text-text1">{unlinkedText(Boolean(sug))}</span>
       {#if sug}
         <div class="flex flex-col gap-2.5 p-3.5 rounded-2xl bg-accent-surface border border-accent-surface-border">
-          <span class="font-mono text-[10px] tracking-[0.14em] text-blue">LOOKS LIKE A MATCH</span>
-          <span class="text-[15px] leading-snug"><strong class="font-semibold">{sug.title}</strong> · {sessionMeta(sug)} ({sug.fit.reason}) — link it?</span>
+          <span class="font-mono text-[11px] text-blue">Looks like a match</span>
+          <span class="text-[15px] leading-snug"><strong class="font-medium">{sug.title}</strong> · {sessionMeta(sug)} ({sug.fit.reason}) — link it?</span>
           <div class="grid grid-cols-2 gap-2">
-            <button type="button" disabled={busy} class="h-11 rounded-xl border-0 bg-blue text-on-accent text-[14px] font-semibold cursor-pointer disabled:opacity-50" onclick={() => linkTo(sug.id, sug.title, null, sug.completed)}>Link it</button>
+            <button type="button" disabled={busy} class="h-11 rounded-xl border-0 bg-blue text-on-accent text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={() => linkTo(sug.id, sug.title, null, sug.completed)}>Link it</button>
             <button type="button" disabled={busy} class="h-11 rounded-xl border border-accent-surface-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={() => dismiss(sug)}>Not this one</button>
           </div>
         </div>
       {/if}
-      <button type="button" disabled={busy} class="h-[46px] rounded-[13px] border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={() => (picking = true)}>Link to a planned session…</button>
+      <button type="button" disabled={busy} class="h-12 rounded-xl border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={() => (picking = true)}>Link to a planned session…</button>
     {/if}
     {#if error}
       <p role="alert" class="m-0 text-[13px] text-red">{error}</p>
@@ -235,12 +236,12 @@
   </section>
 
   {#if toast}
-    <div role="status" class="fixed left-4 right-4 bottom-24 z-[65] mx-auto max-w-[480px] flex items-center gap-2.5 min-h-12 pl-4 pr-2 rounded-[14px] bg-border shadow-[0_10px_30px_rgba(0,0,0,0.45)] text-[14px] text-text0">
+    <div role="status" class="fixed left-4 right-4 bottom-24 z-[65] mx-auto max-w-[480px] flex items-center gap-2.5 min-h-12 pl-4 pr-2 rounded-[14px] bg-border shadow-[0_8px_24px_rgba(0,0,0,0.45)] text-[14px] text-text0">
       <span class="flex-1">{toast.text}</span>
       {#if toast.undo}
         <button
           type="button"
-          class="h-10 px-3 border-0 bg-transparent text-blue text-[14px] font-semibold cursor-pointer"
+          class="h-10 px-3 border-0 bg-transparent text-blue text-[14px] font-medium cursor-pointer"
           onclick={async () => {
             const u = toast?.undo;
             toast = null;

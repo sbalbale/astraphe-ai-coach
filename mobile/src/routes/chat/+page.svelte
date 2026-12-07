@@ -50,7 +50,7 @@
 
   let greetingMessage = $state<string>('');
   
-  const initialText = $derived(greetingMessage || `Hey ${authStore.user?.user_metadata?.full_name?.split(' ')[0] || 'there'}! I'm your ASTRAPHE Coach. ${athleteStore.ctl > 0 ? `I've analyzed your current fitness (CTL: ${Math.round(athleteStore.ctl)}).` : "Link your data so I can start analyzing your training."} How can I help you today?`);
+  const initialText = $derived(greetingMessage || `${athleteStore.ctl > 0 ? `I can see your workouts, plan, recovery and sleep. Your fitness (CTL) is ${Math.round(athleteStore.ctl)}.` : 'Connect a device or log a workout so I have training data to work with.'} Ask about today's session or your plan.`);
   
   let conversations = $state<Conversation[]>([]);
   let conversationId = $state<string | null>(null);
@@ -728,24 +728,24 @@
     <!-- Past conversations -->
     <div bind:this={convoMenuEl} class="absolute left-4 right-4 top-1 z-30 rounded-[20px] border border-border bg-bg2 shadow-[0_16px_40px_rgba(0,0,0,0.5)] overflow-hidden">
       <div class="flex items-center justify-between px-4 pt-3 pb-2">
-        <span class="font-mono text-[10px] tracking-[0.12em] {unreadN ? 'text-blue' : 'text-text2'}">CONVERSATIONS · {unreadLabel(unreadN)}</span>
+        <span class="font-mono text-[11px] {unreadN ? 'text-blue' : 'text-text2'}">Conversations · {unreadLabel(unreadN)}</span>
         <button type="button" class="h-8 border-0 bg-transparent p-0 text-[13px] font-medium text-blue cursor-pointer" onclick={() => { convoMenuOpen = false; newChat(); }}>New chat</button>
       </div>
       <div class="max-h-[50dvh] overflow-y-auto">
         {#if conversations.length === 0}
-          <p class="m-0 px-4 pb-4 text-[13px] text-text2">No past conversations yet.</p>
+          <p class="m-0 px-4 pb-4 text-[13px] text-text2">No past conversations yet</p>
         {/if}
         {#each conversations as c (c.id)}
           <div class="flex items-center gap-2 border-t border-border px-2 {c.id === conversationId ? 'bg-bg3' : ''}">
             <button type="button" class="flex-1 min-w-0 flex items-center gap-2 px-2 py-2.5 border-0 bg-transparent text-left cursor-pointer" aria-label="{c.title || 'New chat'}{c.unread ? ', unread, from your coach' : ''}" onclick={() => { convoMenuOpen = false; selectConversation(c.id); }}>
               <span class="flex-1 min-w-0 flex flex-col gap-0.5">
-                <span class="text-sm text-text0 truncate {c.unread ? 'font-semibold' : ''}">{c.title || 'New chat'}</span>
+                <span class="text-sm text-text0 truncate {c.unread ? 'font-medium' : ''}">{c.title || 'New chat'}</span>
                 {#if isCoachThread(c)}
-                  <span class="font-mono text-[9px] tracking-[0.1em] truncate {c.unread ? 'text-blue' : 'text-text3'}">FROM YOUR COACH · {triggerLabel(c.trigger)}</span>
+                  <span class="font-mono text-[11px] truncate {c.unread ? 'text-blue' : 'text-text3'}">From your coach · {triggerLabel(c.trigger)}</span>
                 {/if}
                 <span class="font-mono text-[10px] text-text2 truncate">{formatConvoDate(c.updated_at || c.created_at)}</span>
               </span>
-              {#if c.unread}<span aria-hidden="true" class="flex-none w-[9px] h-[9px] rounded-full bg-blue"></span>{/if}
+              {#if c.unread}<span aria-hidden="true" class="flex-none w-2 h-2 rounded-full bg-blue"></span>{/if}
             </button>
             <button
               type="button"
@@ -762,7 +762,7 @@
   {/if}
 
   <div class="flex-1 overflow-y-auto flex flex-col min-h-0 {wide ? 'px-12 pt-10 pb-5' : 'px-5 pt-2 pb-4'}" bind:this={chatContainer} aria-live={wide ? 'polite' : undefined}>
-    <div class="flex flex-col {wide ? 'w-full max-w-[680px] mx-auto gap-[18px]' : 'gap-3.5'}">
+    <div class="flex flex-col {wide ? 'w-full max-w-[680px] mx-auto gap-4' : 'gap-3.5'}">
     {#if isFreshChat && !historyLoading}
       <section aria-labelledby="coach-intro-title" class="flex flex-col {wide ? 'pt-[60px]' : 'pt-4'}">
         <div class="w-14 h-14 rounded-2xl border border-blue/20 bg-blue-dim text-blue flex items-center justify-center mb-6">
@@ -771,11 +771,11 @@
         {#if !wide && unreadN > 0}
           <button
             type="button"
-            class="self-start -mt-2 mb-5 h-9 px-3 rounded-full border border-accent-surface-border bg-accent-surface text-blue font-mono text-[11px] tracking-[0.08em] cursor-pointer"
+            class="self-start -mt-2 mb-5 h-9 px-3 rounded-full border border-accent-surface-border bg-accent-surface text-blue font-mono text-[11px] cursor-pointer"
             onclick={() => (convoMenuOpen = true)}
-          >{unreadN} FROM YOUR COACH · OPEN</button>
+          >{unreadN} from your coach · open</button>
         {/if}
-        <h2 id="coach-intro-title" class="m-0 font-display font-normal text-[34px] leading-[1.1] text-text0">Ask me anything about your training.</h2>
+        <h2 id="coach-intro-title" class="m-0 font-display font-normal text-[34px] leading-[1.1] text-text0">Ask about your workouts, plan, recovery or sleep</h2>
         <p class="m-0 mt-3 text-[16px] leading-relaxed text-text1">
           I can see your workouts, plan, recovery and sleep, so you don't need to paste numbers in. I'll show you what I checked before I answer.
         </p>
@@ -809,7 +809,7 @@
             {/each}
           </ol>
         {/if}
-        <div class="flex flex-col gap-2.5 bg-bg2 border border-border text-text0 break-words min-w-0 {wide ? 'p-5 rounded-[22px] text-[15px] leading-[1.6]' : 'p-4 rounded-[20px] text-sm leading-[1.55]'}">
+        <div class="flex flex-col gap-2.5 bg-bg2 border border-border text-text0 break-words min-w-0 {wide ? 'p-5 rounded-[24px] text-[15px] leading-[1.6]' : 'p-4 rounded-[20px] text-sm leading-[1.55]'}">
           {#if msg.image_urls && msg.image_urls.length > 0}
             <div class="flex gap-2 flex-wrap">
               {#each msg.image_urls as u (u)}
@@ -821,10 +821,10 @@
           {/if}
           {#if msg.streaming && !msg.text.trim()}
             <div class="flex items-center gap-2.5 text-text2">
-              <span class="flex gap-1" aria-hidden="true">
-                <span class="w-1.5 h-1.5 bg-blue rounded-full animate-bounce"></span>
-                <span class="w-1.5 h-1.5 bg-blue rounded-full animate-bounce [animation-delay:150ms]"></span>
-                <span class="w-1.5 h-1.5 bg-blue rounded-full animate-bounce [animation-delay:300ms]"></span>
+              <span class="flex gap-1 animate-pulse" aria-hidden="true">
+                <span class="w-1.5 h-1.5 bg-blue rounded-full"></span>
+                <span class="w-1.5 h-1.5 bg-blue rounded-full"></span>
+                <span class="w-1.5 h-1.5 bg-blue rounded-full"></span>
               </span>
               <span class="font-mono text-[11px]">{msg.statusText || 'Reviewing your data…'}</span>
             </div>
@@ -838,7 +838,7 @@
             <div class="flex gap-1.5 flex-wrap justify-end {msg.text.trim() || msg.image_urls?.length ? 'mb-2' : ''}">
               {#each msg.attachments as a, i (a.name + i)}
                 <span class="inline-flex items-center gap-2 max-w-full h-9 pl-1.5 pr-3 rounded-xl bg-bg2 border border-popover-border text-[13px]">
-                  <span aria-hidden="true" class="shrink-0 h-6 px-1.5 rounded-md bg-bg3 font-mono text-[9px] tracking-[0.06em] text-text1 flex items-center">{documentBadge(a.kind || a.name)}</span>
+                  <span aria-hidden="true" class="shrink-0 h-6 px-1.5 rounded-md bg-bg3 font-mono text-[11px] text-text1 flex items-center">{documentBadge(a.kind || a.name)}</span>
                   <span class="truncate">{a.name}</span>
                 </span>
               {/each}
@@ -875,11 +875,11 @@
           <div class="relative">
             <img src={u} alt="pending upload" class="w-16 h-16 object-cover rounded-xl border border-border" />
             <button
-              class="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-bg2 border border-border text-text1 text-[12px] flex items-center justify-center cursor-pointer"
+              class="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-bg2 border border-border text-text1 flex items-center justify-center cursor-pointer"
               onclick={() => { pendingImageUrls = pendingImageUrls.filter((x) => x !== u); }}
               aria-label="Remove image"
               type="button"
-            >✕</button>
+            ><UiIcon name="close" size={12} /></button>
           </div>
         {/each}
       </div>
@@ -892,17 +892,17 @@
             class="relative inline-flex items-center gap-2 max-w-full h-10 pl-1.5 pr-8 rounded-xl border text-[13px] {d.status === 'error' ? 'bg-red-dim border-red/40 text-red' : 'bg-bg2 border-popover-border text-text0'}"
             title={d.error ?? d.name}
           >
-            <span aria-hidden="true" class="shrink-0 h-7 px-1.5 rounded-md bg-bg3 font-mono text-[9px] tracking-[0.06em] text-text1 flex items-center">{documentBadge(d.name)}</span>
+            <span aria-hidden="true" class="shrink-0 h-7 px-1.5 rounded-md bg-bg3 font-mono text-[11px] text-text1 flex items-center">{documentBadge(d.name)}</span>
             <span class="flex flex-col min-w-0 leading-tight">
               <span class="truncate max-w-[220px]">{d.name}</span>
               <span class="text-[11px] {d.status === 'error' ? 'text-red' : 'text-text2'}">{d.status === 'reading' ? 'Reading…' : d.status === 'error' ? "Couldn't read" : 'Ready'}</span>
             </span>
             <button
               type="button"
-              class="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full border-0 bg-transparent text-text2 text-[12px] flex items-center justify-center cursor-pointer hover:text-text0"
+              class="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full border-0 bg-transparent text-text2 flex items-center justify-center cursor-pointer hover:text-text0"
               aria-label="Remove {d.name}"
               onclick={() => { pendingDocs = pendingDocs.filter((x) => x.id !== d.id); }}
-            >✕</button>
+            ><UiIcon name="close" size={12} /></button>
           </span>
         {/each}
       </div>
@@ -965,7 +965,7 @@
       {#each promptSuggestions as s, i (s + String(i))}
         <button
           type="button"
-          class="px-3 border text-[13px] cursor-pointer text-left max-w-full truncate bg-bg1 text-text1 {wide ? 'h-[34px] rounded-[17px] border-popover-border hover:border-text3 hover:text-text0' : 'h-9 rounded-[18px] border-border'}"
+          class="px-3 border text-[13px] cursor-pointer text-left max-w-full truncate bg-bg1 text-text1 h-9 rounded-full {wide ? 'border-popover-border hover:border-text3 hover:text-text0' : 'border-border'}"
           onclick={() => { input = s; tick().then(() => { resizeChatInput(); chatInputEl?.focus(); }); }}
         >{s}</button>
       {/each}
@@ -1050,8 +1050,6 @@
     text-align: left;
     color: var(--teal);
     font-size: 0.9em;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
   }
   :global(.chat-md :where(td)) {
     padding: 0.35rem 0.65rem;

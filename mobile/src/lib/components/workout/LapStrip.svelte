@@ -90,10 +90,10 @@
   <div class="flex flex-col gap-3">
     <div class="flex items-baseline justify-between">
       <h2 class="m-0 font-display font-normal text-[22px]">Laps</h2>
-      <span class="font-mono text-[10px] tracking-[0.08em] text-text2 uppercase">{laps.length} laps · tap for detail</span>
+      <span class="font-mono text-[11px] text-text2">{laps.length} laps · tap for detail</span>
     </div>
 
-    <div role="group" aria-label="Lap strip, colored by heart-rate zone" class="flex h-10 gap-[3px]">
+    <div role="group" aria-label="Lap strip, colored by heart-rate zone" class="flex h-10 gap-1">
       {#each laps as lap, i (lap.lap_index ?? i)}
         <button
           type="button"
@@ -106,7 +106,7 @@
       {/each}
     </div>
 
-    <div aria-hidden="true" class="flex justify-between font-mono text-[10px] text-text2">
+    <div aria-hidden="true" class="flex justify-between font-mono text-[11px] text-text2">
       {#each labelIndices as idx (idx)}<span>{idx + 1}</span>{/each}
     </div>
 
@@ -114,11 +114,11 @@
       {@const lap = laps[selectedLap]}
       {@const zone = lap.average_heartrate != null && Number.isFinite(lap.average_heartrate) ? bpmToHrZone(zones, lap.average_heartrate) : 0}
       <div class="grid grid-cols-[auto_repeat(4,minmax(0,1fr))] items-end gap-2.5 rounded-[14px] bg-bg3 p-3">
-        <span class="flex flex-col gap-0.5"><span class="text-[10px] text-text2">Lap</span><span class="font-display text-2xl leading-none">{selectedLap + 1}</span></span>
-        <span class="flex min-w-0 flex-col gap-0.5"><span class="text-[10px] text-text2">Duration</span><span class="truncate text-[13px] font-medium tabular-nums">{formatDuration(lap.elapsed_time ?? 0)}</span></span>
-        <span class="flex min-w-0 flex-col gap-0.5"><span class="text-[10px] text-text2">Distance</span><span class="truncate text-[13px] font-medium tabular-nums">{formatSegmentDistance(lap.distance, measurementUnits, sport)}</span></span>
-        <span class="flex min-w-0 flex-col gap-0.5"><span class="text-[10px] text-text2">Avg HR</span><span class="truncate text-[13px] font-medium tabular-nums">{lap.average_heartrate != null ? Math.round(lap.average_heartrate) + ' bpm' : '—'}</span></span>
-        <span class="flex min-w-0 flex-col gap-0.5" title={lapZoneDescription(lap.average_heartrate)}><span class="text-[10px] text-text2">HR zone</span><span class="text-[13px] font-semibold" style="color: {zone > 0 ? lapBarColor(lap.average_heartrate) : 'var(--text2)'}">{zone > 0 ? 'Z' + zone : '—'}</span></span>
+        <span class="flex flex-col gap-0.5"><span class="text-[11px] text-text2">Lap</span><span class="font-display text-2xl leading-none">{selectedLap + 1}</span></span>
+        <span class="flex min-w-0 flex-col gap-0.5"><span class="text-[11px] text-text2">Duration</span><span class="truncate text-[13px] font-medium tabular-nums">{formatDuration(lap.elapsed_time ?? 0)}</span></span>
+        <span class="flex min-w-0 flex-col gap-0.5"><span class="text-[11px] text-text2">Distance</span><span class="truncate text-[13px] font-medium tabular-nums">{formatSegmentDistance(lap.distance, measurementUnits, sport)}</span></span>
+        <span class="flex min-w-0 flex-col gap-0.5"><span class="text-[11px] text-text2">Avg HR</span><span class="truncate text-[13px] font-medium tabular-nums">{lap.average_heartrate != null ? Math.round(lap.average_heartrate) + ' bpm' : '—'}</span></span>
+        <span class="flex min-w-0 flex-col gap-0.5" title={lapZoneDescription(lap.average_heartrate)}><span class="text-[11px] text-text2">HR zone</span><span class="text-[13px] font-medium" style="color: {zone > 0 ? lapBarColor(lap.average_heartrate) : 'var(--text2)'}">{zone > 0 ? 'Z' + zone : '—'}</span></span>
       </div>
     {/if}
   </div>

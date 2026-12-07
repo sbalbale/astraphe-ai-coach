@@ -65,19 +65,19 @@ export type PaletteRow = { group: string; tag: string; label: string; hint: stri
 
 /** Static rows of the ⌘K palette; recent workouts are added at runtime. */
 export const PALETTE_PAGES: PaletteRow[] = [
-  { group: 'GO TO', tag: 'TOD', label: 'Today', hint: 'Session, readiness, coach note', href: '/dashboard', key: '1' },
-  { group: 'GO TO', tag: 'LOG', label: 'Training log', hint: 'Activities, map, charts, laps', href: '/training', key: '2' },
-  { group: 'GO TO', tag: 'TRD', label: 'Trends & zones', hint: 'Fitness, fatigue, weekly TSS, zones', href: '/trends' },
-  { group: 'GO TO', tag: 'BDY', label: 'Body', hint: 'Recovery, sleep, strain', href: '/recovery', key: '3' },
-  { group: 'GO TO', tag: 'HR', label: 'Heart rate', hint: 'Full day, sleep and workouts', href: '/heart-rate' },
-  { group: 'GO TO', tag: 'KG', label: 'Weight', hint: 'Trend, goal, weigh-ins', href: '/weight' },
-  { group: 'GO TO', tag: 'PLN', label: 'Plan', hint: 'Month and week calendar', href: '/plan', key: '4' },
-  { group: 'GO TO', tag: 'CHT', label: 'Coach', hint: 'Conversations', href: '/chat', key: '5' },
-  { group: 'GO TO', tag: 'RDY', label: 'Readiness', hint: 'What goes into today’s score', href: '/readiness' },
-  { group: 'SETTINGS', tag: 'ME', label: 'Profile', hint: 'Account and preferences', href: '/profile' },
-  { group: 'SETTINGS', tag: 'APP', label: 'Connected apps', hint: 'Garmin, WHOOP, Intervals.icu', href: '/profile/connections' },
-  { group: 'SETTINGS', tag: 'FTP', label: 'Training settings', hint: 'FTP, threshold HR, zones', href: '/profile/training-settings' },
-  { group: 'SETTINGS', tag: 'INF', label: 'Personal info', hint: 'Name, weight, birthday', href: '/profile/personal-info' }
+  { group: 'Go to', tag: 'TOD', label: 'Today', hint: 'Session, readiness, coach note', href: '/dashboard', key: '1' },
+  { group: 'Go to', tag: 'LOG', label: 'Training log', hint: 'Activities, map, charts, laps', href: '/training', key: '2' },
+  { group: 'Go to', tag: 'TRD', label: 'Trends & zones', hint: 'Fitness, fatigue, weekly TSS, zones', href: '/trends' },
+  { group: 'Go to', tag: 'BDY', label: 'Body', hint: 'Recovery, sleep, strain', href: '/recovery', key: '3' },
+  { group: 'Go to', tag: 'HR', label: 'Heart rate', hint: 'Full day, sleep and workouts', href: '/heart-rate' },
+  { group: 'Go to', tag: 'KG', label: 'Weight', hint: 'Trend, goal, weigh-ins', href: '/weight' },
+  { group: 'Go to', tag: 'PLN', label: 'Plan', hint: 'Month and week calendar', href: '/plan', key: '4' },
+  { group: 'Go to', tag: 'CHT', label: 'Coach', hint: 'Conversations', href: '/chat', key: '5' },
+  { group: 'Go to', tag: 'RDY', label: 'Readiness', hint: 'What goes into today’s score', href: '/readiness' },
+  { group: 'Settings', tag: 'ME', label: 'Profile', hint: 'Account and preferences', href: '/profile' },
+  { group: 'Settings', tag: 'APP', label: 'Connected apps', hint: 'Garmin, WHOOP, Intervals.icu', href: '/profile/connections' },
+  { group: 'Settings', tag: 'FTP', label: 'Training settings', hint: 'FTP, threshold HR, zones', href: '/profile/training-settings' },
+  { group: 'Settings', tag: 'INF', label: 'Personal info', hint: 'Name, weight, birthday', href: '/profile/personal-info' }
 ];
 
 /** Rows matching `query` (all rows when empty), in their original order. */

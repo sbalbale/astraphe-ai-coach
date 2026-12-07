@@ -359,7 +359,7 @@
         <button
           type="submit"
           disabled={!intervalsFormReady || syncing === 'intervals_icu'}
-          class="h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          class="h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >{syncing === 'intervals_icu' ? 'Connecting…' : 'Connect Intervals.icu'}</button>
       </form>
     {/if}
@@ -391,7 +391,7 @@
         <button
           type="submit"
           disabled={!garminCredentialsReady || syncing === 'garmin'}
-          class="flex-1 h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          class="flex-1 h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >{syncing === 'garmin' ? 'Connecting…' : 'Connect'}</button>
       </div>
     </form>
@@ -408,7 +408,7 @@
         <button
           type="submit"
           disabled={!garminMfaReady || syncing === 'garmin'}
-          class="flex-1 h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          class="flex-1 h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >{syncing === 'garmin' ? 'Verifying…' : 'Verify'}</button>
       </div>
     </form>

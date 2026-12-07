@@ -5,6 +5,7 @@
    * night's summary, naps, and the last 7 nights. Gets the Sleep page's own night data.
    */
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { boundedScoreCssColor, sleepDebtCssColor } from '$lib/scoreColors';
   import { formatMinutes, hourTicks } from '$lib/utils/bodyWide';
   import SleepNeedCard from '$lib/components/SleepNeedCard.svelte';
@@ -110,7 +111,7 @@
 
 <div class="flex-1 min-h-0 grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-4">
   {#if night}
-    <section aria-label="Sleep stages" class="bg-bg2 border border-border rounded-[24px] px-[22px] py-5 flex flex-col gap-3.5">
+    <section aria-label="Sleep stages" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">
       <div class="flex justify-between items-baseline">
         <h2 class="m-0 font-display font-normal text-[26px]">{title}</h2>
         {#if night.bedtime !== 'N/A'}
@@ -127,14 +128,14 @@
             {/each}
           </svg>
           {#if hyp.ticks.length}
-            <div aria-hidden="true" class="relative h-3 font-mono text-[10px] text-text3">
+            <div aria-hidden="true" class="relative h-3 font-mono text-[11px] text-text3">
               {#each hyp.ticks as t (t.label + t.pct)}
                 <span class="absolute -translate-x-1/2 whitespace-nowrap" style="left: {t.pct}%">{t.label}</span>
               {/each}
             </div>
           {/if}
         {:else}
-          <div aria-hidden="true" class="flex gap-[3px] h-3">
+          <div aria-hidden="true" class="flex gap-1 h-3">
             {#each stages as s (s.key)}
               <span class="rounded-[3px]" style="flex: {Math.max(s.pct, 1)} 1 0; background: {STAGE_COLOR[s.key]}; opacity: {opacity(s.key)}"></span>
             {/each}
@@ -146,7 +147,7 @@
             <button
               type="button"
               aria-pressed={on}
-              class="flex flex-col items-start gap-[3px] px-3 py-2.5 rounded-[14px] text-left cursor-pointer text-text0 border {on ? 'bg-accent-surface' : 'bg-bg1 border-rail-border'}"
+              class="flex flex-col items-start gap-1 px-3 py-2.5 rounded-[14px] text-left cursor-pointer text-text0 border {on ? 'bg-accent-surface' : 'bg-bg1 border-rail-border'}"
               style={on ? `border-color: ${STAGE_COLOR[s.key]}` : ''}
               onclick={() => (highlight = on ? null : s.key)}
             >
@@ -161,7 +162,7 @@
       {/if}
       {#if tip}
         <div class="mt-auto flex gap-3 items-start px-3.5 py-3 rounded-[14px] bg-bg1 border border-dashed border-popover-border">
-          <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">TIP</span>
+          <span class="font-mono text-[11px] text-text2 pt-0.5">Tip</span>
           <span class="text-[13px] leading-[1.45] text-text0/85">{tip}</span>
         </div>
       {/if}
@@ -182,10 +183,10 @@
     </div>
   {/if}
 
-  <section aria-label="Sleep summary" class="bg-bg2 border border-border rounded-[24px] px-[22px] py-5 flex flex-col gap-3.5">
+  <section aria-label="Sleep summary" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">
     <div class="flex justify-between items-center">
       <h2 class="m-0 font-display font-normal text-[26px]">Summary</h2>
-      <button type="button" class="h-[34px] px-3 rounded-[10px] border border-popover-border bg-transparent text-text0 text-[13px] font-medium cursor-pointer" onclick={onLog}>+ Log sleep</button>
+      <button type="button" class="h-9 px-3 rounded-[10px] border border-popover-border bg-transparent text-text0 text-[13px] font-medium cursor-pointer inline-flex items-center gap-1.5" onclick={onLog}><UiIcon name="plus" size={14} />Log sleep</button>
     </div>
     {#if night}
       <dl class="m-0 grid grid-cols-2 gap-2">
@@ -205,7 +206,7 @@
         <TotalSleepCard nightMin={Number(night.durationRaw) || 0} {napMin} napCount={naps.length} inset />
       {/if}
       <div class="flex flex-col gap-2">
-        <span class="font-mono text-[10px] tracking-[0.14em] text-text2">{naps.length > 1 ? 'NAPS' : 'NAP'}</span>
+        <span class="font-mono text-[11px] text-text2">{naps.length > 1 ? 'Naps' : 'Nap'}</span>
         {#each naps as nap (nap?.id ?? nap?.started_at)}
           <div class="flex items-center justify-between px-3.5 py-2.5 rounded-[14px] bg-bg1">
             <span class="font-mono text-[12px] text-text2">{nap.timeRange}</span>
@@ -215,8 +216,8 @@
       </div>
     {/if}
     <div class="mt-auto flex flex-col gap-2">
-      <span class="font-mono text-[10px] tracking-[0.14em] text-text2">LAST 7 NIGHTS · HOURS ASLEEP · COLOUR = SLEEP SCORE</span>
-      <div class="h-[110px] flex items-end gap-2">
+      <span class="font-mono text-[11px] text-text2">Last 7 nights · hours asleep · colour = sleep score</span>
+      <div class="h-28 flex items-end gap-2">
         {#each nights as n, i (n.rawDate)}
           {@const mins = n.missing ? 0 : Number(n.durationRaw) || 0}
           <button
@@ -235,7 +236,7 @@
             {:else}
               <span aria-hidden="true" class="block h-full rounded-md border border-dashed {i === selected ? 'border-amber/50' : 'border-popover-border'}"></span>
             {/if}
-            <span class="font-mono text-[10px] text-center {i === selected ? 'text-text0' : 'text-text2'}">{n.day}</span>
+            <span class="font-mono text-[11px] text-center {i === selected ? 'text-text0' : 'text-text2'}">{n.day}</span>
           </button>
         {/each}
       </div>

@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * Top of a coach-started thread (design: Coach · opened from the notification):
-   * "FROM YOUR COACH · POST-WORKOUT DEBRIEF" and the context card the thread is about
+   * "From your coach · Post-workout debrief" and the context card the thread is about
    * (workout / plan / week), linking to it.
    */
   import { navTo } from '$lib/nav';
@@ -14,8 +14,8 @@
 </script>
 
 <div class="flex flex-col gap-3.5 {wide ? 'pb-1' : ''}">
-  <span class="self-start flex items-center gap-1.5 px-2 py-1 rounded-[7px] bg-accent-surface font-mono text-[10px] tracking-[0.1em] text-blue">
-    FROM YOUR COACH · {triggerLabel(conversation.trigger)}
+  <span class="self-start font-mono text-[11px] text-text2">
+    From your coach · {triggerLabel(conversation.trigger)}
   </span>
   {#if ctx && (ctx.title || ctx.meta)}
     {#if href}
@@ -38,8 +38,8 @@
 </div>
 
 {#snippet body()}
-  <span class="flex-1 min-w-0 flex flex-col gap-[3px]">
-    <span class="font-mono text-[10px] tracking-[0.12em] text-text2">{contextKindLabel(ctx?.kind)}</span>
+  <span class="flex-1 min-w-0 flex flex-col gap-1">
+    <span class="font-mono text-[11px] text-text2">{contextKindLabel(ctx?.kind)}</span>
     {#if ctx?.title}<span class="text-[15px] font-medium truncate">{ctx.title}</span>{/if}
     {#if ctx?.meta}<span class="text-[12px] text-text2 truncate">{ctx.meta}</span>{/if}
   </span>

@@ -182,7 +182,7 @@ export function buildCoachPromptSuggestions(input: Omit<CoachSuggestionInputs, '
     if (hrvZScore < -1.5) {
       out.push(`My HRV is deeply suppressed (${hrvZScore.toFixed(1)} SD). Am I at risk of overtraining?`);
     } else if (hrvZScore > 1.0) {
-      out.push(`My HRV is up today! Should I take advantage of this recovery window for extra intensity?`);
+      out.push(`My HRV is up today. Should I take advantage of this recovery window for extra intensity?`);
     }
   }
 

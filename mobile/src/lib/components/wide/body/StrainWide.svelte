@@ -33,7 +33,7 @@
   /**
    * Bar segments on the 0–100 scale: activity strain (all workouts, light blue), then day
    * strain (all-day activity outside workouts, blue-grey), then the unused rest of the scale.
-   * Styled like the Heart-rate zones bar (separate rounded pills, 3 px gaps).
+   * Styled like the Heart-rate zones bar (separate rounded pills, 4 px gaps).
    */
   const barSegments = $derived.by(() => {
     const segs = [
@@ -54,13 +54,13 @@
 </script>
 
 <div class="flex-1 min-h-0 grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-4">
-  <section aria-label="Contributing" class="bg-bg2 border border-border rounded-[24px] px-[22px] py-5 flex flex-col gap-3.5">
+  <section aria-label="Contributing" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">
     <div class="flex justify-between items-baseline">
       <h2 class="m-0 font-display font-normal text-[26px]">{heading}</h2>
       <span class="font-mono text-[11px] text-text2">{strain.score} / 100</span>
     </div>
     <!-- One pill per row below (workouts, then daily activity), then the unused scale. -->
-    <div class="flex gap-[3px] h-2.5" aria-hidden="true">
+    <div class="flex gap-1 h-2.5" aria-hidden="true">
       {#each barSegments as seg, i (i)}
         <span class="rounded-[3px]" style="flex: {seg.pct} 1 0; min-width: 4px; background: {seg.color}"></span>
       {/each}
@@ -87,7 +87,7 @@
     {/if}
   </section>
 
-  <section aria-label="Load balance" class="bg-bg2 border border-border rounded-[24px] px-[22px] py-5 flex flex-col gap-3.5">
+  <section aria-label="Load balance" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">
     <h2 class="m-0 font-display font-normal text-[26px]">Load balance</h2>
     <dl class="m-0 grid grid-cols-3 gap-2">
       <div class="p-3 rounded-[14px] bg-bg1 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">Fitness</dt><dd class="m-0 text-[20px] font-medium">{fmt1(ctl)}</dd></div>
@@ -97,8 +97,8 @@
         <dd class="m-0 text-[20px] font-medium" style={tsb === null ? '' : `color: ${formCssColor(tsb)}`}>{tsb === null ? '--' : `${tsb > 0 ? '+' : ''}${tsb.toFixed(1)}`}</dd>
       </div>
     </dl>
-    <span class="font-mono text-[10px] tracking-[0.14em] text-text2">STRAIN · LAST 7 DAYS</span>
-    <div class="flex-1 min-h-[110px] flex items-end gap-2">
+    <span class="font-mono text-[11px] text-text2">Strain · last 7 days</span>
+    <div class="flex-1 min-h-28 flex items-end gap-2">
       {#each days as d, i (d.date)}
         {@const on = i === selected}
         <button
@@ -108,9 +108,9 @@
           aria-pressed={on}
           onclick={() => onSelect(i)}
         >
-          <span class="font-mono text-[10px] text-center {on ? 'text-text0' : 'text-text1'}">{d.score > 0 ? d.score : '--'}</span>
+          <span class="font-mono text-[11px] text-center {on ? 'text-text0' : 'text-text1'}">{d.score > 0 ? d.score : '--'}</span>
           <span aria-hidden="true" class="block rounded-md {on ? 'bg-blue' : 'bg-popover-border'}" style="height: {d.score > 0 ? Math.max(4, Math.round((d.score / maxDay) * 100)) : 2}%"></span>
-          <span class="font-mono text-[10px] text-center uppercase {on ? 'text-text0' : 'text-text2'}">{format(parseISO(d.date), 'EEEEE')}</span>
+          <span class="font-mono text-[11px] text-center {on ? 'text-text0' : 'text-text2'}">{format(parseISO(d.date), 'EEEEE')}</span>
         </button>
       {/each}
     </div>

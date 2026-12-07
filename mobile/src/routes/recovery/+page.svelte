@@ -293,7 +293,7 @@
 </script>
 
 {#if viewport.wide && !(showConnectPrompt || showRecoverySetup) && hasData}
-  <div class="flex-1 flex flex-col gap-[22px]">
+  <div class="flex-1 flex flex-col gap-6">
     <BodyScoreTabs active="recovery" day={d.date} />
     <RecoveryWide
       series={biometricsSeries ?? []}
@@ -346,7 +346,7 @@
     />
   {:else}
     <!-- Score -->
-    <section aria-label="Recovery score" class="bg-bg2 border border-border rounded-[24px] px-5 py-[18px] flex gap-[18px] items-center">
+    <section aria-label="Recovery score" class="bg-bg2 border border-border rounded-[24px] px-5 py-5 flex gap-4 items-center">
       <div class="relative w-[112px] h-[112px] shrink-0">
         <svg width="112" height="112" viewBox="0 0 112 112" aria-hidden="true" class="block -rotate-90">
           <circle cx="56" cy="56" r="48" fill="none" stroke="var(--border)" stroke-width="8"></circle>
@@ -357,7 +357,7 @@
         </div>
       </div>
       <div class="flex flex-col gap-1.5">
-        <span class="font-mono text-[11px] tracking-[0.14em] uppercase" style="color: {scoreColor}">{score >= 67 ? 'Recovered' : score >= 34 ? 'Moderate' : 'Fatigued'}</span>
+        <span class="font-mono text-[11px]" style="color: {scoreColor}">{score >= 67 ? 'Recovered' : score >= 34 ? 'Moderate' : 'Fatigued'}</span>
         <p class="m-0 text-sm leading-[1.45] text-text1">
           {score >= 67 ? 'Your nervous system is well-rested and primed for quality effort.'
             : score >= 34 ? 'Moderate physiological state. Listen to your body during training.'
@@ -372,10 +372,10 @@
     </section>
 
     <!-- Contributing factors -->
-    <section aria-label="Contributing factors" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-1">
+    <section aria-label="Contributing factors" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-1">
       <div class="flex justify-between items-baseline pb-1.5">
         <h2 class="m-0 font-display font-normal text-[22px]">vs your baseline</h2>
-        <span class="font-mono text-[11px] text-text2">7-DAY</span>
+        <span class="font-mono text-[11px] text-text2">7-day</span>
       </div>
       {#each [
         { name: 'HRV', val: hrvToday === null ? '--' : `${hrvToday} ms`, delta: formatSignedInt(hrvDelta), z: hrvZ, inverted: false },
@@ -387,9 +387,9 @@
     </section>
 
     <!-- 7-day trend -->
-    <section aria-label="7-day trend" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-2.5">
+    <section aria-label="7-day trend" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-2.5">
       <h2 class="m-0 font-display font-normal text-[22px]">7-day trend</h2>
-      <div class="grid grid-cols-7 gap-2 items-end h-[70px]">
+      <div class="grid grid-cols-7 gap-2 items-end h-[72px]">
         {#each days as day, i (day.date)}
           <!-- The whole column is the tap target (a 4px bar was too small to hit). -->
           <button

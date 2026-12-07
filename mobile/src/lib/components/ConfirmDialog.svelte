@@ -31,7 +31,7 @@
     <div class="mt-5 flex gap-2 justify-end">
       <button
         type="button"
-        class="px-4 py-2 rounded-xl text-[12px] bg-glass border border-border text-text1 hover:text-text0 transition-colors"
+        class="px-4 py-2 rounded-xl text-[12px] bg-bg3 border border-border text-text1 hover:text-text0 transition-colors"
         onclick={onCancel}
       >
         {cancelText}

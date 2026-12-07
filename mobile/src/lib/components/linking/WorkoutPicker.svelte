@@ -7,6 +7,7 @@
    * asks for confirmation first. Bottom sheet on phones, centred dialog on wide screens.
    */
   import { modalDialog } from '$lib/actions/modalDialog';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { tick } from 'svelte';
   import type { WorkoutCandidate } from '$lib/types/linking';
   import {
@@ -88,22 +89,22 @@
     class="relative flex flex-col gap-3 bg-popover border-popover-border text-text0 {wide ? 'w-full max-w-[520px] max-h-[80dvh] rounded-[24px] border p-5' : 'h-[min(640px,88dvh)] rounded-t-[28px] border-t px-4 pt-2.5'}"
     style={wide ? undefined : 'padding-bottom: max(20px, env(safe-area-inset-bottom, 0px));'}
   >
-    {#if !wide}<span aria-hidden="true" class="self-center w-10 h-[5px] rounded-sm bg-border"></span>{/if}
+    {#if !wide}<span aria-hidden="true" class="self-center w-10 h-1 rounded-sm bg-border"></span>{/if}
     <div class="flex justify-between items-start gap-3">
       <div class="flex flex-col gap-1 min-w-0">
         <h2 id="link-picker-title" class="m-0 font-display font-normal text-[28px] leading-none">{title}</h2>
         <span class="text-[13px] text-text2 truncate">{subtitle}</span>
       </div>
-      <button type="button" aria-label="Close" class="shrink-0 w-11 h-11 rounded-full border-0 bg-border text-text0 text-lg cursor-pointer" onclick={onclose}>×</button>
+      <button type="button" aria-label="Close" class="shrink-0 w-11 h-11 rounded-full border-0 bg-border text-text0 cursor-pointer flex items-center justify-center" onclick={onclose}><UiIcon name="close" size={16} /></button>
     </div>
 
     {#if pending && confirm}
       <div class="flex flex-col gap-3 p-4 rounded-[18px] bg-amber-dim border border-amber/30">
-        <span class="font-mono text-[10px] tracking-[0.14em] text-amber">{confirm.kicker}</span>
+        <span class="font-mono text-[11px] text-amber">{confirm.kicker}</span>
         <span class="text-[15px] leading-normal">{confirm.text}</span>
       </div>
       <div class="flex items-center gap-3 p-3 rounded-2xl bg-bg1 border border-border">
-        <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl bg-border text-text1 flex items-center justify-center font-mono text-[10px]">{sportBadge(pending.sport)}</span>
+        <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl bg-border text-text1 flex items-center justify-center font-mono text-[11px]">{sportBadge(pending.sport)}</span>
         <span class="flex-1 min-w-0 flex flex-col gap-0.5">
           <span class="text-[14px] font-medium truncate">{pending.title}</span>
           <span class="text-[12px] text-text2">{workoutMeta(pending, athleteStore.profile?.time_format)}</span>
@@ -115,7 +116,7 @@
         <button
           type="button"
           disabled={busy}
-          class="h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-semibold cursor-pointer disabled:opacity-50"
+          class="h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-medium cursor-pointer disabled:opacity-50"
           onclick={() => pending && onpick(pending, confirm.move)}
         >{busy ? 'Linking…' : confirm.cta}</button>
       </div>
@@ -151,7 +152,7 @@
           <span class="px-2 py-6 text-center text-[13px] leading-normal text-text2">No workouts within two days match. Try another sport, or clear the search.</span>
         {/if}
         {#each groups as g (g.name)}
-          <span class="px-1 pt-1.5 pb-0.5 font-mono text-[10px] tracking-[0.14em] text-text3">{g.name}</span>
+          <span class="px-1 pt-1.5 pb-0.5 font-mono text-[11px] text-text3">{g.name}</span>
           {#each g.rows as r (r.id)}
             {@const tag = candidateTag(r)}
             <button
@@ -160,14 +161,14 @@
               class="w-full min-h-[68px] flex items-center gap-3 px-3 py-2.5 rounded-2xl text-left text-text0 cursor-pointer disabled:cursor-default {r.linked_here ? 'bg-accent-surface border border-accent-surface-border' : r.linked_to ? 'bg-bg1 border border-rail-border opacity-75' : 'bg-bg1 border border-rail-border hover:border-text3'}"
               onclick={() => pick(r)}
             >
-              <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl bg-border text-text1 flex items-center justify-center font-mono text-[10px]">{sportBadge(r.sport)}</span>
-              <span class="flex-1 min-w-0 flex flex-col gap-[3px]">
+              <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl bg-border text-text1 flex items-center justify-center font-mono text-[11px]">{sportBadge(r.sport)}</span>
+              <span class="flex-1 min-w-0 flex flex-col gap-1">
                 <span class="text-[14px] font-medium truncate">{r.title}</span>
                 <span class="text-[12px] text-text2">{workoutMeta(r, athleteStore.profile?.time_format)}</span>
                 <span class="text-[12px] {fitClass(r)}">{r.fit.reason}{r.dismissed ? ' · you said not this one' : ''}</span>
               </span>
               {#if tag}
-                <span class="shrink-0 font-mono text-[9px] tracking-[0.08em] px-1.5 py-1 rounded-md {r.linked_here ? 'bg-accent-surface text-blue' : 'bg-border text-text2'}">{tag}</span>
+                <span class="shrink-0 font-mono text-[11px] px-1.5 py-1 rounded-md {r.linked_here ? 'bg-accent-surface text-blue' : 'bg-border text-text2'}">{tag}</span>
               {/if}
             </button>
           {/each}

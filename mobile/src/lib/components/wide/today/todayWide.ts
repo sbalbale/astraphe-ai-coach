@@ -21,13 +21,13 @@ export const ZONE_RANGE_LABEL: Record<WorkoutZone, string> = {
 };
 
 const SPORT_LABEL: Record<Workout['sport'], string> = {
-  run: 'RUN',
-  bike: 'BIKE',
-  swim: 'SWIM',
-  row: 'ROW',
-  strength: 'STRENGTH',
-  mobility: 'MOBILITY',
-  other: 'WORKOUT'
+  run: 'Run',
+  bike: 'Bike',
+  swim: 'Swim',
+  row: 'Row',
+  strength: 'Strength',
+  mobility: 'Mobility',
+  other: 'Workout'
 };
 
 
@@ -36,7 +36,7 @@ export function zoneNumber(zone: WorkoutZone | undefined | null): number {
 }
 
 export function sportLabel(sport: Workout['sport'] | undefined): string {
-  return sport ? (SPORT_LABEL[sport] ?? 'WORKOUT') : 'WORKOUT';
+  return sport ? (SPORT_LABEL[sport] ?? 'Workout') : 'Workout';
 }
 
 /** `pct` is the bar height as % of the chart; `zone` 0 = no target (neutral colour). */
@@ -115,11 +115,11 @@ export function sessionTarget(w: Pick<Workout, 'sport' | 'structure' | 'primary_
   return label ? `${label} HR` : '—';
 }
 
-/** "412 TSS · 9H 5M PLANNED" for the week strip header. */
+/** "412 TSS · 9h 5m planned" for the week strip header. */
 export function weekSummary(workouts: Pick<Workout, 'projected_tss' | 'duration_minutes'>[]): string {
   const tss = workouts.reduce((a, w) => a + (Number(w.projected_tss) || 0), 0);
   const mins = workouts.reduce((a, w) => a + (Number(w.duration_minutes) || 0), 0);
-  return `${Math.round(tss)} TSS · ${Math.floor(mins / 60)}H ${Math.round(mins % 60)}M PLANNED`;
+  return `${Math.round(tss)} TSS · ${Math.floor(mins / 60)}h ${Math.round(mins % 60)}m planned`;
 }
 
 /**

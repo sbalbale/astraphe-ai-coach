@@ -9,5 +9,5 @@ export const WEEK_STARTS_ON = 0 as const;
 /** One-letter column headers, in week order. */
 export const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 
-/** Three-letter uppercase column headers, in week order. */
-export const WEEKDAY_SHORT = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'] as const;
+/** Three-letter column headers, in week order. */
+export const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;

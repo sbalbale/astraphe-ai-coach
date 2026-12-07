@@ -30,6 +30,7 @@
     return 'WKT';
   }
 
+
   function dur(sec: number | undefined): string {
     if (!sec || sec <= 0) return '';
     const m = Math.round(sec / 60);
@@ -43,7 +44,7 @@
     workoutRows = rows.map((w) => {
       const when = w.started_at ? format(new Date(w.started_at), 'EEE d MMM') : '';
       const hint = [when, dur(w.duration_seconds), w.tss ? `${Math.round(w.tss)} TSS` : ''].filter(Boolean).join(' · ');
-      return { group: 'WORKOUTS', tag: sportTag(w.sport), label: w.title || 'Workout', hint, href: `/training?workout_id=${encodeURIComponent(w.id)}` };
+      return { group: 'Workouts', tag: sportTag(w.sport), label: w.title || 'Workout', hint, href: `/training?workout_id=${encodeURIComponent(w.id)}` };
     });
   }
 
@@ -140,7 +141,7 @@
         class="flex-1 min-w-0 h-10 border-0 bg-transparent text-text0 text-[15px] outline-none placeholder:text-text3"
         onkeydown={onKey}
       />
-      <button type="button" class="h-[26px] px-2 rounded-[7px] border border-popover-border bg-transparent text-text2 font-mono text-[10px] cursor-pointer" onclick={close}>ESC</button>
+      <button type="button" class="h-7 px-2 rounded-lg border border-popover-border bg-transparent text-text2 font-mono text-[11px] cursor-pointer" onclick={close}>Esc</button>
     </div>
 
     <div id="palette-list" role="listbox" aria-label="Results" class="max-h-[420px] overflow-y-auto p-2 flex flex-col gap-0.5">
@@ -156,11 +157,11 @@
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="text-blue flex-none"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path></svg>
           <span class="flex-1 min-w-0 text-[14px] text-text0 truncate">Ask coach: <span class="text-blue">“{q}”</span></span>
-          <span class="font-mono text-[10px] text-text2">↵</span>
+          <span class="font-mono text-[11px] text-text2">↵</span>
         </button>
       {/if}
       {#each groups as g (g.name)}
-        <span class="px-3 pt-2.5 pb-1 font-mono text-[10px] tracking-[0.14em] text-text3">{g.name}</span>
+        <span class="px-3 pt-3 pb-1 font-mono text-[11px] text-text3">{g.name}</span>
         {#each g.rows as r (r.href + r.label)}
           {@const i = indexOf(r)}
           <button
@@ -168,26 +169,26 @@
             id="palette-opt-{i}"
             role="option"
             aria-selected={active === i}
-            class="flex items-center gap-3 px-3 py-[9px] rounded-xl border-0 text-left cursor-pointer text-text0 {active === i ? 'bg-glass2' : 'bg-transparent'}"
+            class="flex items-center gap-3 px-3 py-2 rounded-xl border-0 text-left cursor-pointer text-text0 {active === i ? 'bg-border' : 'bg-transparent'}"
             onmouseenter={() => (active = i)}
             onclick={() => open(r)}
           >
-            <span aria-hidden="true" class="flex-none w-[30px] h-[30px] rounded-[9px] bg-bg3 flex items-center justify-center font-mono text-[9px] text-text1">{r.tag}</span>
+            <span aria-hidden="true" class="flex-none w-8 h-8 rounded-lg bg-bg3 flex items-center justify-center font-mono text-[11px] text-text1">{r.tag}</span>
             <span class="flex-1 min-w-0 flex flex-col gap-px">
               <span class="text-[14px] truncate">{r.label}</span>
               {#if r.hint}<span class="text-[12px] text-text2 truncate">{r.hint}</span>{/if}
             </span>
-            {#if r.key}<span class="font-mono text-[10px] text-text3">{r.key}</span>{/if}
+            {#if r.key}<span class="font-mono text-[11px] text-text3">{r.key}</span>{/if}
           </button>
         {/each}
       {/each}
       {#if q && hits.length === 0}
-        <span class="px-3 py-[18px] text-[13px] text-text2">No pages or workouts match. Press Enter to ask your coach instead.</span>
+        <span class="px-3 py-5 text-[13px] text-text2">No pages or workouts match. Press Enter to ask your coach instead.</span>
       {/if}
     </div>
 
-    <div class="flex gap-4 px-4 py-2.5 border-t border-border font-mono text-[10px] text-text3">
-      <span>1–5 JUMP TO SECTION</span><span>↑↓ MOVE</span><span>↵ OPEN</span><span>ESC CLOSE</span>
+    <div class="flex gap-4 px-4 py-2.5 border-t border-border font-mono text-[11px] text-text3">
+      <span>1–5 jump to section</span><span>↑↓ move</span><span>↵ open</span><span>Esc close</span>
     </div>
   </div>
 {/if}

@@ -255,7 +255,7 @@
         <div class="h-1 rounded-full {i <= step ? 'bg-blue' : 'bg-border'}"></div>
       {/each}
     </div>
-    <p class="font-mono text-[12px] tracking-[0.22em] uppercase text-text2 mt-4">
+    <p class="font-mono text-[12px] text-text2 mt-4">
       Step {step + 1} of {STEPS.length} · {current.label}
     </p>
 

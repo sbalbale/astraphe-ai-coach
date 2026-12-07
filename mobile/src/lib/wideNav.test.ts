@@ -30,7 +30,7 @@ describe('filterPalette', () => {
 describe('groupPalette', () => {
   it('keeps first-seen group order', () => {
     const groups = groupPalette(PALETTE_PAGES);
-    expect(groups.map((g) => g.name)).toEqual(['GO TO', 'SETTINGS']);
+    expect(groups.map((g) => g.name)).toEqual(['Go to', 'Settings']);
     expect(groups[0].rows[0].label).toBe('Today');
   });
 });
