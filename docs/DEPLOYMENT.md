@@ -172,6 +172,8 @@ Templates in use: confirm (signup, includes the 6-digit `{{ .Token }}`), recover
 
 ## Production environment (GitHub)
 
+Status (2026-12-08): optional while the maintainer is the repo's only writer, so the secrets stay at repo level for now. Done already: the unused `CF_TUNNEL_TOKEN` and `GHCR_PULL_TOKEN` secrets were deleted, and the default workflow token is read-only. Do the move below before adding collaborators.
+
 The deploy jobs (`deploy`, `deploy-mcp`, `deploy-photon-bridge`, `migrate` in `deploy.yml`, and `deploy_live` in `firebase-hosting-merge.yml`) declare `environment: production`. Until the steps below are done, GitHub creates that environment on first use with no rules, and the jobs keep reading the repository-level secrets, so nothing breaks in between. The point of the environment is that secrets stored on it are only handed to jobs running from `main`: a workflow pushed on any other branch, or a same-repo PR, can't read them.
 
 GitHub never shows a secret's value again, so moving one means pasting the value in again. If you no longer have a value, rotate it instead (new Cloudflare Access service token, new SSH key, new Firebase service account key; the DB password must match the pod or be changed there first).
