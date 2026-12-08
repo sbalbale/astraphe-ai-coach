@@ -6,9 +6,11 @@
   import { viewport } from '$lib/stores/viewport.svelte';
 </script>
 
+<!-- Phone: at the top, over the page title. At the bottom it covered the controls a
+     page keeps there for 6 s (the coach composer and its quick replies, bottom sheets). -->
 <div
   aria-live="assertive"
-  class="fixed left-4 right-4 z-[90] mx-auto max-w-[480px] pointer-events-none {viewport.wide ? 'bottom-6' : 'bottom-24'}"
+  class="fixed left-4 right-4 z-[90] mx-auto max-w-[480px] pointer-events-none {viewport.wide ? 'bottom-6' : 'top-[calc(env(safe-area-inset-top,0px)+12px)]'}"
 >
   {#if notice.current}
     {#key notice.current.id}

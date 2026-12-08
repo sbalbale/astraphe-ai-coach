@@ -6,12 +6,19 @@
   import SelectMenu from '$lib/components/SelectMenu.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { normalizeUnits, kgToLbRoundedHalf, lbToKg, cmToFtIn, ftInToCm, type Units } from '$lib/utils/units';
+  import { normalizeUnits, kgToLbRoundedHalf, cmToFtIn, type Units } from '$lib/utils/units';
   import { latestWeightKg } from '$lib/utils/biometrics';
   import { onMount } from 'svelte';
   import { navTo } from '$lib/nav';
   import { useUnsavedChanges } from '$lib/unsavedChanges';
-  import { validatePersonalInfo, type FieldErrors } from '$lib/utils/profileValidation';
+  import {
+    localToday,
+    personalInfoPatch,
+    validatePersonalInfo,
+    type FieldErrors,
+    type PersonalInfoForm,
+    type RequiredProfileFields
+  } from '$lib/utils/profileValidation';
 
   let units = $derived<Units>(normalizeUnits((athleteStore.profile as any)?.measurement_units));
 
@@ -51,9 +58,22 @@
   let saveError = $state<string | null>(null);
   /** Field messages show after the first Save and then follow the edits. */
   let attempted = $state(false);
-  const errors = $derived<FieldErrors>(
-    attempted ? validatePersonalInfo({ name, units, dob, heightCm, heightFt, heightIn, weightKg, weightLb }) : {}
-  );
+  /** The form as last loaded or saved: what a save compares against. */
+  let baseline = $state<PersonalInfoForm | null>(null);
+  function currentForm(): PersonalInfoForm {
+    return { name, dob, gender, units, weightKg, heightCm, weightLb, heightFt, heightIn };
+  }
+  /** A field that has a value can't be emptied (there's no "unknown" to go back to). */
+  const required = $derived<RequiredProfileFields>({
+    dob: !!baseline?.dob,
+    gender: !!baseline?.gender,
+    height: units === 'imperial' ? Number.isFinite(Number(baseline?.heightFt)) : Number.isFinite(Number(baseline?.heightCm)),
+    weight: units === 'imperial' ? Number.isFinite(Number(baseline?.weightLb)) : Number.isFinite(Number(baseline?.weightKg))
+  });
+  function validate(): FieldErrors {
+    return validatePersonalInfo({ name, units, dob, gender, heightCm, heightFt, heightIn, weightKg, weightLb, required });
+  }
+  const errors = $derived<FieldErrors>(attempted ? validate() : {});
   /** Form values as last loaded or saved; anything else is an unsaved change. */
   let cleanSig = $state('');
   function formSig(): string {
@@ -64,11 +84,11 @@
   const unsaved = $derived(initialized && formSig() !== cleanSig);
   useUnsavedChanges(() => unsaved);
 
-  const genderOptions = [
-    { value: '', label: 'Not set' },
+  const genderOptions = $derived([
+    ...(baseline?.gender ? [] : [{ value: '', label: 'Not set' }]),
     { value: 'male', label: 'Male' },
     { value: 'female', label: 'Female' }
-  ];
+  ]);
 
   function syncDisplayFromCanonical() {
     if (units === 'imperial') {
@@ -110,6 +130,7 @@
 
     lastSyncedSig = `${units}-${currentWeightKg ?? ''}-${currentHeightCm}`;
     cleanSig = formSig();
+    baseline = currentForm();
     initialized = true;
   });
 
@@ -123,6 +144,7 @@
     lastSyncedSig = sig;
     // A scale sync while the form is untouched isn't an edit.
     cleanSig = formSig();
+    baseline = currentForm();
   });
 
 
@@ -131,21 +153,24 @@
     saved = false;
     saveError = null;
     attempted = true;
-    const found = validatePersonalInfo({ name, units, dob, heightCm, heightFt, heightIn, weightKg, weightLb });
+    const found = validate();
     if (Object.keys(found).length) {
-      document.getElementById(`pi-${Object.keys(found)[0]}`)?.focus();
+      const k = Object.keys(found)[0];
+      (document.getElementById(`pi-${k}`) ?? document.getElementById(k))?.focus();
+      return;
+    }
+
+    // Only what changed: weight and height used to go with every save, and each one
+    // recorded a new weigh-in.
+    const payload = baseline ? personalInfoPatch(baseline, currentForm()) : {};
+    if (Object.keys(payload).length === 0) {
+      dirty = false;
+      cleanSig = formSig();
+      saved = true;
+      window.setTimeout(() => (saved = false), 2500);
       return;
     }
     saving = true;
-
-    const nextWeightKg = units === 'imperial' ? lbToKg(weightLb) : Number(weightKg);
-    const nextHeightCm = units === 'imperial' ? ftInToCm(heightFt, heightIn) : Number(heightCm);
-    const payload: Record<string, unknown> = { display_name: name.trim() };
-    if (dob) payload.date_of_birth = dob;
-    if (gender) payload.gender = gender;
-    // Empty fields are left alone rather than saved as a made-up value.
-    if (Number.isFinite(nextWeightKg) && nextWeightKg > 0) payload.weight_kg = nextWeightKg;
-    if (Number.isFinite(nextHeightCm) && nextHeightCm > 0) payload.height_cm = nextHeightCm;
     try {
       await athleteStore.updateProfile(payload);
     } catch (e) {
@@ -156,6 +181,7 @@
     }
     dirty = false;
     cleanSig = formSig();
+    baseline = currentForm();
     saved = true;
     // Auto-hide after a short moment so it doesn't stick forever.
     window.setTimeout(() => {
@@ -170,6 +196,8 @@
 {#snippet fieldError(key: string)}
   {#if errors[key]}<p id="pi-{key}-error" class="m-0 text-[13px] text-red">{errors[key]}</p>{/if}
 {/snippet}
+
+<svelte:head><title>Personal info · Astraphe</title></svelte:head>
 
 <form onsubmit={handleSave} novalidate class="flex flex-col gap-4 pb-6">
   <SubpageHeader title="Personal info" />
@@ -196,6 +224,7 @@
         id="dob"
         bind:value={dob}
         ariaLabel="Date of birth"
+        max={localToday()}
         placeholder="YYYY-MM-DD"
         buttonClass="w-full h-14 px-4 pr-3 bg-bg2 border {errors.dob ? 'border-red' : 'border-border'} rounded-[14px] text-base text-text0 outline-none focus:border-blue"
       />
@@ -208,8 +237,9 @@
         bind:value={gender}
         options={genderOptions}
         ariaLabel="Gender"
-        buttonClass="w-full h-14 px-4 pr-3 bg-bg2 border border-border rounded-[14px] text-base text-text0 outline-none focus:border-blue"
+        buttonClass="w-full h-14 px-4 pr-3 bg-bg2 border {errors.gender ? 'border-red' : 'border-border'} rounded-[14px] text-base text-text0 outline-none focus:border-blue"
       />
+      {@render fieldError('gender')}
     </div>
   </div>
 

@@ -56,6 +56,15 @@ describe('fetchWorkouts', () => {
     expect(trainingStore.isLoading).toBe(false);
   });
 
+  it("orders a day's sessions hardest first (the same order as Today)", async () => {
+    getWorkoutsMock.mockResolvedValue([
+      workout({ id: 'st', date: '2026-05-21', title: 'Team ST', projected_tss: 30 }),
+      workout({ id: 'tank', date: '2026-05-21', title: 'Team Tank AT', projected_tss: 94 })
+    ]);
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    expect(trainingStore.workouts.map((w) => w.id)).toEqual(['tank', 'st']);
+  });
+
   it('handles a reversed date range (start after end)', async () => {
     getWorkoutsMock.mockResolvedValue([workout({ id: 'a', date: '2026-05-21' })]);
     await trainingStore.fetchWorkouts('2026-05-25', '2026-05-20');

@@ -11,6 +11,7 @@
   import { confirm } from '$lib/confirm';
   import { format } from 'date-fns';
   import { tick, onDestroy, untrack } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import { isStandaloneDisplayMode } from '$lib/utils/pwa';
   import { normalizeLeadingTimeOfDayGreeting } from '$lib/utils/greeting';
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
@@ -83,6 +84,25 @@
   let aiMemories = $state<string[]>([]);
   
   let input = $state('');
+  /** Composer text per thread ('' = the new chat), so switching threads (or Back) never carries
+   *  one thread's text into another. */
+  const drafts = new Map<string, string>();
+  /** Saves the composer text for the thread on screen and loads the one for `cid`. */
+  function switchDraft(cid: string | null) {
+    const from = conversationId ?? '';
+    const to = cid ?? '';
+    if (from === to) return;
+    if (input.trim()) drafts.set(from, input);
+    else drafts.delete(from);
+    input = drafts.get(to) ?? '';
+    drafts.delete(to);
+    promptOffer = null;
+    void tick().then(() => resizeChatInput());
+  }
+  /** A ?prompt= that arrived while the composer already held a draft: offered, not forced in. */
+  let promptOffer = $state<string | null>(null);
+  /** A mouse or trackpad: the composer's Enter / Shift + Enter hint only means something there. */
+  const finePointer = new MediaQuery('(hover: hover) and (pointer: fine)', true);
   let loading = $state(false);
   let pendingImageUrls = $state<string[]>([]);
   /** Documents picked for the next message: read on the server first, then sent with it. */
@@ -415,7 +435,7 @@
   function resetToNewChat() {
     activePollToken++; // stop waiting on a reply for the conversation we're leaving
     loading = false;
-    input = '';
+    switchDraft(null);
     pendingImageUrls = [];
     pendingDocs = [];
     attachError = null;
@@ -439,6 +459,7 @@
     activePollToken++; // stop waiting on a reply for the conversation we're leaving
     loading = false; // that poll invalidation means nothing will clear it otherwise
     sendError = null;
+    switchDraft(cid);
     conversationId = cid;
     convoMenuOpen = false;
     markRead(cid);
@@ -718,6 +739,7 @@
     sendError = null;
     if (fromComposer) {
       input = '';
+      promptOffer = null;
       pendingImageUrls = [];
       pendingDocs = pendingDocs.filter((d) => !stagedDocs.includes(d));
       attachError = null;
@@ -831,6 +853,7 @@
   });
 
   function useStarter(text: string) {
+    promptOffer = null;
     input = text;
     tick().then(() => {
       resizeChatInput();
@@ -873,7 +896,13 @@
       });
 
     if (locked) {
-      if (reply !== null || prompt !== null) await dropOneShots();
+      // Free: no thread opens, so a thread id in the URL would only point at nothing.
+      if (reply !== null || prompt !== null || cid !== null)
+        await replaceUrl((u) => {
+          u.searchParams.delete('reply');
+          u.searchParams.delete('prompt');
+          u.searchParams.delete('conversation');
+        });
       return;
     }
     if (!historyLoaded || historyLoading) return;
@@ -889,7 +918,9 @@
       if (opened && cid && conversationId === cid && reply?.trim()) pendingReply = reply.trim().slice(0, 500);
       if (prompt?.trim()) {
         if (conversationId && !cid) resetToNewChat();
-        useStarter(prompt.slice(0, 2000));
+        // Never replace something already typed: offer the prompt next to the draft instead.
+        if (input.trim() && input.trim() !== prompt.trim()) promptOffer = prompt.slice(0, 2000);
+        else useStarter(prompt.slice(0, 2000));
       }
     }
   }
@@ -1174,6 +1205,22 @@
       <p role="alert" class="m-0 text-[12px] text-red">{attachError ?? pendingDocs.find((d) => d.status === 'error')?.error}</p>
     {/if}
 
+    {#if promptOffer}
+      <div class="flex items-center gap-2 min-w-0" aria-label="Suggested message">
+        <button
+          type="button"
+          class="min-w-0 flex-1 h-9 px-3 rounded-full border border-popover-border bg-bg1 text-[13px] text-text1 text-left truncate cursor-pointer hover:text-text0"
+          title={promptOffer}
+          onclick={() => { const t = promptOffer; if (t) useStarter(t); }}
+        >Use instead: {promptOffer}</button>
+        <button
+          type="button"
+          class="w-9 h-9 shrink-0 rounded-full border-0 bg-transparent text-text2 flex items-center justify-center cursor-pointer hover:text-text0"
+          aria-label="Keep my draft"
+          onclick={() => (promptOffer = null)}
+        ><UiIcon name="close" size={12} /></button>
+      </div>
+    {/if}
     <form class="flex gap-2 items-end rounded-[20px] bg-bg2 border border-border {wide ? 'p-2' : 'p-1.5'}" onsubmit={(e) => { e.preventDefault(); if (!loading) void send(); }}>
       <input bind:this={fileInput} type="file" accept={CHAT_FILE_ACCEPT} multiple class="hidden" onchange={onFilesSelected} />
       <button
@@ -1206,7 +1253,7 @@
             if (!loading) void send();
           }
         }}
-        placeholder={wide ? 'Ask your coach…  (Enter to send, Shift + Enter for a new line)' : 'Ask about your training…'}
+        placeholder={wide ? 'Message your coach' : 'Ask about your training…'}
         class="flex-1 min-w-0 min-h-11 max-h-[200px] py-3 bg-transparent border-0 text-sm leading-snug text-text0 placeholder:text-text2 outline-none resize-none overflow-hidden"
       ></textarea>
       <button
@@ -1218,6 +1265,9 @@
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>
       </button>
     </form>
+    {#if wide && finePointer.current && input.trim()}
+      <p class="m-0 px-2 text-[11px] text-text3">Enter to send · Shift + Enter for a new line</p>
+    {/if}
     {/if}
   </div>
 </div>

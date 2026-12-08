@@ -1,9 +1,17 @@
 <script lang="ts">
+  /**
+   * Set a new password from a reset link. The form only shows when a recovery link was
+   * turned into a session during this page load (authStore.passwordRecovery: a PKCE code,
+   * a ?token_hash=…&type=recovery link, or a native deep link). Being signed in isn't
+   * enough: an expired or used link on a signed-in device used to let anyone at that
+   * device set a new password without the current one.
+   */
   import { MIN_PASSWORD_LENGTH } from '$lib/utils/passwordStrength';
+  import { newPasswordProblem, passwordChangeErrorMessage } from '$lib/utils/accountAuth';
   import { onMount } from 'svelte';
   import { supabase } from '$lib/supabase';
   import { authStore } from '$lib/stores/authStore.svelte';
-  import { goto } from '$app/navigation';
+  import { goto, replaceState } from '$app/navigation';
   import AuthShell from '$lib/components/ui/AuthShell.svelte';
   import TextField from '$lib/components/ui/TextField.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -15,20 +23,18 @@
   let password = $state('');
   let confirmPassword = $state('');
   let loading = $state(false);
-  let sessionReady = $state(false);
-  /** No session came from the link (missing, used or expired): stop the spinner. */
+  const sessionReady = $derived(authStore.passwordRecovery && !!authStore.session);
+  /** No recovery session came from the link (missing, used, expired or another device). */
   let linkInvalid = $state(false);
+  /** The link carried a code this browser can't use: it was asked for somewhere else. */
+  let otherDevice = $state(false);
   let done = $state(false);
   let errorMsg = $state('');
 
   let awaitingUserUpdated = $state(false);
   let finishFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function markSessionReady() {
-    if (sessionReady !== false) return;
-    sessionReady = true;
-    linkInvalid = false;
-  }
+  const signedInWithoutLink = $derived(!sessionReady && linkInvalid && !!authStore.user);
 
   /** Clear local session without supabase.auth.signOut() — avoids NavigatorLock contention. */
   function clearLocalAuthSession() {
@@ -47,6 +53,7 @@
     done = true;
     loading = false;
     awaitingUserUpdated = false;
+    authStore.endPasswordRecovery();
 
     if (finishFallbackTimer) {
       clearTimeout(finishFallbackTimer);
@@ -60,10 +67,7 @@
   onMount(() => {
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'PASSWORD_RECOVERY' && session && sessionReady === false) {
-        markSessionReady();
-      }
+    } = supabase.auth.onAuthStateChange((event) => {
       if (event === 'USER_UPDATED' && awaitingUserUpdated) {
         completeReset();
       }
@@ -72,28 +76,53 @@
     // Supabase puts a failed link's reason in the URL (?error=…&error_code=otp_expired or the hash).
     const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
     const query = new URLSearchParams(location.search);
-    if (query.get('error') || query.get('error_code') || hash.get('error') || hash.get('error_code')) {
-      linkInvalid = true;
-    }
-    // A link with nothing to exchange can't sign in; one with a code gets a fair wait.
-    const hasToken = query.has('code') || hash.has('access_token');
-    const invalidTimer = setTimeout(() => {
-      if (!sessionReady) linkInvalid = true;
-    }, hasToken ? 10000 : 4000);
+    const failed = !!(query.get('error') || query.get('error_code') || hash.get('error') || hash.get('error_code'));
+    const code = query.get('code');
+    const tokenHash = query.get('token_hash');
+    const hasToken = !!code || !!tokenHash || hash.has('access_token');
 
-    // Defer getSession so it doesn't race hash exchange on first paint
-    const sessionTimer = setTimeout(() => {
-      void supabase.auth.getSession().then(({ data }) => {
-        if (data.session && sessionReady === false) {
-          markSessionReady();
+    let invalidTimer: ReturnType<typeof setTimeout> | null = null;
+    if (failed) {
+      linkInvalid = true;
+    } else {
+      void (async () => {
+        if (tokenHash && (query.get('type') ?? 'recovery') === 'recovery') {
+          // Works on any device: verifyOtp signs in and reports PASSWORD_RECOVERY.
+          const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: 'recovery' });
+          if (error) linkInvalid = true;
+          return;
         }
-      });
-    }, 0);
+        // getSession waits for supabase-js to finish with the URL (the PKCE exchange).
+        await supabase.auth.getSession();
+        if (authStore.passwordRecovery) return;
+        // A non-PKCE recovery link (session in the fragment), which supabase-js ignores in
+        // PKCE mode: use its tokens directly.
+        const access_token = hash.get('access_token');
+        const refresh_token = hash.get('refresh_token');
+        if (access_token && refresh_token && hash.get('type') === 'recovery') {
+          const { error } = await supabase.auth.setSession({ access_token, refresh_token });
+          replaceState(location.pathname, {});
+          if (error) linkInvalid = true;
+          else authStore.passwordRecovery = true;
+          return;
+        }
+        if (code) {
+          // GoTrue accepted the link and sent a code, but this browser has no verifier for
+          // it: the reset was asked for on another device or browser.
+          otherDevice = true;
+          linkInvalid = true;
+        }
+      })();
+      // A link with nothing to exchange can't sign in; one with a token gets a fair wait
+      // (a native deep link exchanges it in the layout, after this screen opens).
+      invalidTimer = setTimeout(() => {
+        if (!sessionReady) linkInvalid = true;
+      }, hasToken ? 10000 : 1500);
+    }
 
     return () => {
       subscription.unsubscribe();
-      clearTimeout(sessionTimer);
-      clearTimeout(invalidTimer);
+      if (invalidTimer) clearTimeout(invalidTimer);
       if (finishFallbackTimer) clearTimeout(finishFallbackTimer);
     };
   });
@@ -101,14 +130,15 @@
   function handleUpdate(e: Event) {
     e.preventDefault();
     errorMsg = '';
+    if (!sessionReady) return;
 
-    if (password !== confirmPassword) {
-      errorMsg = 'Passwords do not match';
+    const problem = newPasswordProblem(password);
+    if (problem) {
+      errorMsg = problem;
       return;
     }
-
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      errorMsg = `Password must be at least ${MIN_PASSWORD_LENGTH} characters`;
+    if (password !== confirmPassword) {
+      errorMsg = "Passwords don't match";
       return;
     }
 
@@ -126,7 +156,7 @@
       if (error) {
         awaitingUserUpdated = false;
         loading = false;
-        errorMsg = error.message;
+        errorMsg = passwordChangeErrorMessage(error);
       } else {
         // The server confirmed the new password.
         completeReset();
@@ -145,7 +175,14 @@
       }
     }, 20000);
   }
+
+  const primaryLink =
+    'inline-flex items-center justify-center w-full h-14 rounded-[18px] bg-blue text-on-accent text-[16px] font-medium no-underline';
+  const secondaryLink =
+    'mt-3 inline-flex items-center justify-center w-full h-14 rounded-[18px] border border-border text-text0 text-[16px] font-medium no-underline hover:border-text2/60 transition-colors';
 </script>
+
+<svelte:head><title>Reset password · Astraphe</title></svelte:head>
 
 {#if done}
   <AuthShell centered>
@@ -160,18 +197,28 @@
     <div class="w-14 h-14 rounded-2xl bg-red-dim border border-red/20 text-red flex items-center justify-center mb-6">
       <UiIcon name="link" size={24} />
     </div>
-    <h1 class="font-display text-[36px] leading-[1.1] text-text0 mb-2">Link expired or invalid</h1>
-    <p class="text-[16px] text-text2 mb-8 max-w-[32ch]">
-      Reset links work once, within an hour, on the device that asked for them. Request a new one to continue.
-    </p>
-    <a
-      href="/auth/forgot-password"
-      class="inline-flex items-center justify-center w-full h-14 rounded-[18px] bg-blue text-on-accent text-[16px] font-medium no-underline"
-    >Send a new link</a>
-    <a
-      href="/auth/signin"
-      class="mt-3 inline-flex items-center justify-center w-full h-14 rounded-[18px] border border-border text-text0 text-[16px] font-medium no-underline hover:border-text2/60 transition-colors"
-    >Back to sign in</a>
+    {#if otherDevice}
+      <h1 class="font-display text-[36px] leading-[1.1] text-text0 mb-2">Open the link where you asked for it</h1>
+      <p class="text-[16px] text-text2 mb-8 max-w-[32ch]">
+        This reset link was requested on another device or browser, and only works there. You can also ask for a new link here.
+      </p>
+    {:else}
+      <h1 class="font-display text-[36px] leading-[1.1] text-text0 mb-2">Link expired or invalid</h1>
+      <p class="text-[16px] text-text2 mb-8 max-w-[32ch]">
+        {#if signedInWithoutLink}
+          This page needs a reset link from your email. To change your password while signed in, use your profile.
+        {:else}
+          Reset links work once, within an hour, on the device that asked for them. Request a new one to continue.
+        {/if}
+      </p>
+    {/if}
+    {#if signedInWithoutLink}
+      <a href="/profile/password" class={primaryLink}>Change password</a>
+      <a href="/dashboard" class={secondaryLink}>Back to Today</a>
+    {:else}
+      <a href="/auth/forgot-password" class={primaryLink}>Send a new link</a>
+      <a href="/auth/signin" class={secondaryLink}>Back to sign in</a>
+    {/if}
   </AuthShell>
 {:else if !sessionReady}
   <AuthShell centered>
@@ -184,7 +231,7 @@
       <FormAlert class="mb-6">{errorMsg}</FormAlert>
     {/if}
 
-    <form onsubmit={handleUpdate} class="flex flex-col gap-6">
+    <form onsubmit={handleUpdate} novalidate class="flex flex-col gap-6">
       <div>
         <TextField
           id="password"

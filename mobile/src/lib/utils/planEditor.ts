@@ -217,6 +217,16 @@ export function draftErrors(d: Draft): string[] {
   return out;
 }
 
+/**
+ * Same rule as Move, drag and Today: a session can't be planned or moved into the past.
+ * A session that already sits on a past day may keep its date (only its other fields change).
+ */
+export function pastDateError(date: string, originalDate: string | undefined, todayIso: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date >= todayIso) return null;
+  if (originalDate && date === originalDate) return null;
+  return 'Pick today or a later day.';
+}
+
 /** The draft as the Workout to save (TSS re-estimated; untouched block fields kept). */
 export function fromDraft(d: Draft, original: Workout): Workout {
   const total = draftMinutes(d);

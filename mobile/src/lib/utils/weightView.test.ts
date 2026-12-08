@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   coachLine,
   convertDraft,
+  typedIn,
   parseWeightInput,
   daysToGoal,
   gridValues,
@@ -137,5 +138,21 @@ describe('convertDraft', () => {
     expect(convertDraft(null, 'kg', 'lb')).toBeNull();
     expect(convertDraft('72', 'kg', 'kg')).toBe('72');
     expect(convertDraft('1e3', 'kg', 'lb')).toBeNull();
+  });
+});
+
+describe('typedIn', () => {
+  it('round-trips a typed value without drift', () => {
+    const typed = { raw: '165.4', unit: 'lb' as const };
+    const kg = typedIn(typed, 'kg');
+    expect(kg).toBe('75.0');
+    expect(typedIn(typed, 'lb')).toBe('165.4');
+    // Many switches still come back to the original text.
+    for (let i = 0; i < 5; i++) expect(typedIn(typed, i % 2 ? 'lb' : 'kg')).toBe(i % 2 ? '165.4' : '75.0');
+  });
+  it('is null with nothing typed, or when the text is not a number', () => {
+    expect(typedIn(null, 'kg')).toBeNull();
+    expect(typedIn({ raw: 'abc', unit: 'kg' }, 'lb')).toBeNull();
+    expect(typedIn({ raw: 'abc', unit: 'kg' }, 'kg')).toBe('abc');
   });
 });

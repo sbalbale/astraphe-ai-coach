@@ -12,6 +12,7 @@
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { cachedWeight, storeWeight } from '$lib/stores/bodyCache';
   import { normalizeUnits } from '$lib/utils/units';
+  import { MediaQuery } from 'svelte/reactivity';
   import {
     RANGES,
     coachLine,
@@ -26,7 +27,9 @@
     sourceLabel,
     tickOffsets,
     toUnit,
+    typedIn,
     withOffsets,
+    type TypedWeight,
     type Entry,
     type Metric,
     type WeightUnit
@@ -43,6 +46,11 @@
   let hover = $state<Entry | null>(null);
   let logOpen = $state(false);
   let draft = $state<string | null>(null);
+  /** The weigh-in and goal values as typed (and their unit): unit switches convert from these. */
+  let draftTyped: TypedWeight | null = null;
+  let goalTyped: TypedWeight | null = null;
+  /** A mouse or trackpad (hover to read), not a touch screen. */
+  const finePointer = new MediaQuery('(hover: hover) and (pointer: fine)', true);
   let logDay = $state<0 | -1>(0);
   let goalOpen = $state(false);
   let goalDraft = $state('');
@@ -107,6 +115,8 @@
   const projDays = $derived(!isFat && now != null ? daysToGoal(now, goal, perWk) : 0);
   const xEnd = $derived(projDays && range <= 90 ? Math.min(projDays, Math.round(range * 0.35)) : 0);
   const inR = $derived(entries.filter((e) => e.o >= from && (!isFat || e.body_fat_pct != null)));
+  /** The readout and its hint only show when a chart is drawn. */
+  const hasChart = $derived(!(loading && !data) && inR.length > 0);
 
   const scale = $derived.by(() => {
     // The trend counts too: carried in from before the range, it can sit outside the dots.
@@ -169,7 +179,7 @@
 
   const readout = $derived.by(() => {
     const e = hover;
-    if (!e) return isFat ? 'Body fat · smoothed' : 'Tap or drag across the chart to read a day';
+    if (!e) return isFat ? 'Body fat · smoothed' : (finePointer.current ? 'Hover over the chart to read a day' : 'Tap or drag across the chart to read a day');
     const when = format(dayDate(e.o), 'EEE d MMM');
     const val = isFat
       ? `${r1(e.body_fat_pct as number)}%`
@@ -256,17 +266,25 @@
   );
 
   // ---- actions ----
+  /** "Save 72.4 kg" for a valid weight; just "Save" while the input is empty or invalid. */
+  const saveLabel = $derived.by(() => {
+    const p = parseWeightInput(draftVal, u);
+    return 'value' in p ? `Save ${draftVal.trim()} ${u}` : 'Save';
+  });
   const draftVal = $derived(draft ?? (latest ? r1(K(latest.weight_kg)) : u === 'kg' ? '75.0' : '165.0'));
   function step(d: number) {
     const v = parseFloat(draftVal);
-    if (Number.isFinite(v)) draft = r1(v + d);
+    if (Number.isFinite(v)) {
+      draft = r1(v + d);
+      draftTyped = { raw: draft, unit: u };
+    }
     logError = null;
   }
   /** Switching units converts what's typed (the log and goal forms) instead of dropping it. */
   function setUnit(id: WeightUnit) {
     if (id === u) return;
-    draft = convertDraft(draft, u, id);
-    if (goalOpen) goalDraft = convertDraft(goalDraft, u, id) ?? '';
+    draft = draftTyped ? typedIn(draftTyped, id) : convertDraft(draft, u, id);
+    if (goalOpen) goalDraft = (goalTyped ? typedIn(goalTyped, id) : convertDraft(goalDraft, u, id)) ?? '';
     logError = null;
     goalError = null;
     unit = id;
@@ -275,6 +293,7 @@
     logOpen = !logOpen;
     logError = null;
     draft = null;
+    draftTyped = null;
     fatDraft = null;
     logDay = 0;
   }
@@ -357,6 +376,7 @@
     goalOpen = !goalOpen;
     goalError = null;
     goalDraft = goal != null ? r1(K(goal)) : now != null ? r1(K(now) - (u === 'kg' ? 1.5 : 3)) : '';
+    goalTyped = null;
   }
   async function saveGoal(ev: SubmitEvent) {
     ev.preventDefault();
@@ -437,7 +457,7 @@
           inputmode="decimal"
           autocomplete="off"
           bind:value={goalDraft}
-          oninput={() => (goalError = null)}
+          oninput={() => { goalError = null; goalTyped = { raw: goalDraft, unit: u }; }}
           aria-invalid={!!goalError}
           class="flex-1 min-w-0 h-11 px-3 rounded-xl border border-popover-border bg-bg1 text-text0 text-[16px] font-medium outline-none"
         />
@@ -533,7 +553,7 @@
             inputmode="decimal"
             autocomplete="off"
             value={draftVal}
-            oninput={(e) => { draft = (e.currentTarget as HTMLInputElement).value; logError = null; }}
+            oninput={(e) => { draft = (e.currentTarget as HTMLInputElement).value; draftTyped = { raw: draft, unit: u }; logError = null; }}
             aria-invalid={!!logError}
             aria-describedby={logError ? 'weigh-in-error' : undefined}
             class="flex-1 min-w-0 h-[52px] px-3 rounded-[14px] border border-accent-surface-border bg-bg0 text-text0 text-[24px] font-medium text-center outline-none"
@@ -570,7 +590,7 @@
         </div>
         <span class="text-[12px] text-text1">Garmin weigh-ins (an Index scale, or entered in Garmin Connect) sync on their own. Log here for any other scale. Morning, after the bathroom, before eating is most consistent.</span>
         {#if logError}<p id="weigh-in-error" role="alert" class="m-0 text-[12px] text-red">{logError}</p>{/if}
-        <button type="submit" disabled={busy || fatInvalid} class="h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-medium cursor-pointer disabled:opacity-60">Save {draftVal} {u}</button>
+        <button type="submit" disabled={busy || fatInvalid} class="h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-medium cursor-pointer disabled:opacity-60">{saveLabel}</button>
       </form>
     {/if}
 
@@ -588,7 +608,7 @@
           {/each}
         </div>
       </div>
-      <span aria-live="polite" class="font-mono text-[11px] {hover ? 'text-text0' : 'text-text2'}">{readout}</span>
+      <span aria-live="polite" class="font-mono text-[11px] {hover ? 'text-text0' : 'text-text2'} {hasChart ? '' : 'hidden'}">{hasChart ? readout : ''}</span>
       {#if loading && !data}
         <div class="rounded-2xl bg-bg1 animate-pulse" style="height: {chartH}px" aria-label="Loading weight"></div>
       {:else if !inR.length}

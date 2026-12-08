@@ -1,5 +1,6 @@
 <script lang="ts">
   import { popoverEscape } from '$lib/actions/anchoredPopover';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
   import { WEEKDAY_LETTERS } from '$lib/utils/week';
   import { WEEK_STARTS_ON } from '$lib/utils/week';
   /**
@@ -36,6 +37,8 @@
   const thisWeekStart = format(startOfWeek(new Date(), WEEK), 'yyyy-MM-dd');
 
   let open = $state(false);
+  // Back closes the calendar instead of leaving the page.
+  useHistoryOverlay(() => open, () => (open = false));
   let rootEl = $state<HTMLElement | null>(null);
   let viewMonth = $state(startOfMonth(new Date()));
 

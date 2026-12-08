@@ -6,6 +6,7 @@ import { addDays, endOfMonth, endOfWeek, format, startOfMonth, startOfWeek } fro
 import type { Interval, Workout, WorkoutZone } from '$lib/types/training';
 import { WEEK_STARTS_ON } from '$lib/utils/week';
 import { powerBand } from '$lib/utils/powerBand';
+import { compareHardestFirst } from '$lib/utils/sessionOrder';
 
 export type WideStep = { name: string; minutes: number; zone: number; target?: string };
 export type WideBar = { minutes: number; pct: number; hard: boolean };
@@ -114,7 +115,9 @@ export function toWideSession(w: Workout, ftp = 0): WideSession {
 export function groupByIso(sessions: WideSession[]): Record<string, WideSession[]> {
   const out: Record<string, WideSession[]> = {};
   for (const s of sessions) (out[s.isoDate] ??= []).push(s);
-  for (const k of Object.keys(out)) out[k].sort((a, b) => a.title.localeCompare(b.title));
+  // Hardest first, as Today and the phone Plan order a day.
+  const rank = (s: WideSession) => ({ tss: s.tss, minutes: s.durationMin, title: s.title, id: s.id });
+  for (const k of Object.keys(out)) out[k].sort((a, b) => compareHardestFirst(rank(a), rank(b)));
   return out;
 }
 

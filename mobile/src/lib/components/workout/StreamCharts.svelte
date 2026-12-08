@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { splitTime } from '$lib/utils/trainingFormat';
   import * as d3 from 'd3';
   import { slide } from 'svelte/transition';
   import {
@@ -247,9 +248,24 @@
     interactionChartId = null;
   }
 
-  /** Esc clears a selection first (capture phase, so an enclosing dialog stays open). */
+  let rootEl = $state<HTMLDivElement | null>(null);
+
+  /** A modal or full-screen overlay is open above the charts (not one they sit inside). */
+  function overlayAbove(): boolean {
+    if (typeof document === 'undefined') return false;
+    for (const el of document.querySelectorAll('[aria-modal="true"]')) {
+      if (!rootEl || !el.contains(rootEl)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Esc clears a selection first (capture phase, so an enclosing dialog stays open). When a
+   * modal or the full-screen map is open above the charts, Esc is theirs and the selection stays.
+   */
   function onWindowKeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || !hasSelection || e.defaultPrevented) return;
+    if (overlayAbove()) return;
     e.preventDefault();
     e.stopPropagation();
     clearSelection();
@@ -265,24 +281,34 @@
     const imperial = measurementUnits === 'imperial';
     switch (id) {
       case 'hr':
-        return r.avgHr !== null ? `Sel. avg ${r.avgHr} bpm · Max ${r.maxHr} bpm` : null;
+        return r.avgHr !== null ? `Avg ${r.avgHr} · Max ${r.maxHr} bpm` : null;
       case 'pace':
-        return r.avgPace !== null ? `Sel. avg ${r.avgPace}${paceDistanceSuffix(sport, measurementUnits)}` : null;
+        return r.avgPace !== null ? `Avg ${r.avgPace}${paceDistanceSuffix(sport, measurementUnits)}` : null;
       case 'speed': {
         if (r.distanceM === null || r.durationSecs <= 0) return null;
         const mps = r.distanceM / r.durationSecs;
-        return `Sel. avg ${imperial ? (mps * 2.23694).toFixed(1) + ' mph' : (mps * 3.6).toFixed(1) + ' km/h'}`;
+        return `Avg ${imperial ? (mps * 2.23694).toFixed(1) + ' mph' : (mps * 3.6).toFixed(1) + ' km/h'}`;
       }
       case 'power':
-        return r.avgWatts !== null ? `Sel. avg ${r.avgWatts} W` : null;
+        return r.avgWatts !== null ? `Avg ${r.avgWatts} W` : null;
       case 'cadence':
-        return r.avgCadence !== null ? `Sel. avg ${r.avgCadence} ${cadenceUnitLabel(sport)}` : null;
+        return r.avgCadence !== null ? `Avg ${r.avgCadence} ${cadenceUnitLabel(sport)}` : null;
       case 'elev':
         return r.elevGain !== null
-          ? `Sel. gain +${imperial ? Math.round(r.elevGain * 3.28084) + ' ft' : r.elevGain + ' m'}`
+          ? `Gain +${imperial ? Math.round(r.elevGain * 3.28084) + ' ft' : r.elevGain + ' m'}`
           : null;
     }
     return null;
+  }
+
+  /** "12m → 18m", or "0:20 → 1:05" for a range under ten minutes (whole minutes read "0m → 1m"). */
+  function selRangeLabel(i0: number, i1: number): string {
+    const a = tArr[i0] ?? 0;
+    const b = tArr[i1] ?? 0;
+    if (b - a < 600) {
+      return `${splitTime(a)} → ${splitTime(b)}`;
+    }
+    return `${Math.round(a / 60)}m → ${Math.round(b / 60)}m`;
   }
 
   function chartIdAtClientY(clientY: number): ChartId | null {
@@ -967,7 +993,7 @@
     >
       <div class="flex items-center justify-between gap-2">
         <span class="font-mono text-[11px] text-blue">
-          Selection · {Math.round((tArr[i0] ?? 0) / 60)}m → {Math.round((tArr[i1] ?? 0) / 60)}m
+          Selection · {selRangeLabel(i0, i1)}
         </span>
         <button
           type="button"
@@ -997,7 +1023,7 @@
   {/if}
 {/snippet}
 
-<div class="space-y-4">
+<div class="space-y-4" bind:this={rootEl}>
   <!-- Fixed height either way: the hint and the selection swap in place. -->
   <div>
     <div class="flex h-8 items-center justify-between gap-2">
@@ -1014,7 +1040,7 @@
       {@const i0 = Math.min(selStartIdx ?? 0, selEndIdx ?? 0)}
       {@const i1 = Math.max(selStartIdx ?? 0, selEndIdx ?? 0)}
       <p class="m-0 mt-1 h-4 truncate font-mono text-[11px] {hasSelection ? 'text-blue' : 'text-text2'}">
-        {hasSelection ? `Selection ${Math.round((tArr[i0] ?? 0) / 60)}m → ${Math.round((tArr[i1] ?? 0) / 60)}m · ${clearHint}` : selectHint}
+        {hasSelection ? `Selection ${selRangeLabel(i0, i1)} · ${clearHint}` : selectHint}
       </p>
     {/if}
   </div>

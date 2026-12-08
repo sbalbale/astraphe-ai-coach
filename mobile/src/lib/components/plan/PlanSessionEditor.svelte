@@ -16,6 +16,7 @@
   import MinSecInput from './MinSecInput.svelte';
   import type { Workout } from '$lib/types/training';
   import { formatStepDuration } from '$lib/utils/stepDuration';
+  import { format } from 'date-fns';
   import {
     SPORTS,
     ZONES,
@@ -27,6 +28,7 @@
     intervalSet,
     moveBlock,
     newBlock,
+    pastDateError,
     toDraft,
     type Draft
   } from '$lib/utils/planEditor';
@@ -102,6 +104,13 @@
   }
 
   const isNew = $derived(!!workout && !workout.id);
+  /** Read when it's used, so an editor left open past midnight still knows today. */
+  const todayIso = () => format(new Date(), 'yyyy-MM-dd');
+  /** Today or later (a session already on a past day keeps its own date pickable). */
+  const dateMin = $derived.by(() => {
+    const t = todayIso();
+    return workout?.id && workout.date && workout.date < t ? workout.date : t;
+  });
   const blocksOn = $derived(!!draft && hasBlocks(draft.sport));
   const total = $derived(draft ? draftMinutes(draft) : 0);
   const tss = $derived(draft ? estimateTss(draft) : 0);
@@ -123,7 +132,8 @@
   async function save(e: SubmitEvent) {
     e.preventDefault();
     if (!draft || !workout || saving) return;
-    const problems = draftErrors(draft);
+    const pastError = pastDateError(draft.date, workout.id ? workout.date : undefined, todayIso());
+    const problems = pastError ? [pastError, ...draftErrors(draft)] : draftErrors(draft);
     if (problems.length) {
       error = problems[0];
       return;
@@ -167,7 +177,7 @@
       <div class="grid grid-cols-2 gap-3">
         <div>
           <label for="pse-date" class={label}>Date</label>
-          <DatePicker id="pse-date" bind:value={draft.date} ariaLabel="Session date" buttonClass="p-2.5 text-sm" />
+          <DatePicker id="pse-date" bind:value={draft.date} min={dateMin} ariaLabel="Session date" buttonClass="p-2.5 text-sm" />
         </div>
         <div>
           <label for="pse-sport" class={label}>Sport</label>

@@ -19,7 +19,7 @@
   import type { ActivityLap, ActivityStreams, ZoneDef } from '$lib/services/activityService';
   import type { ActivitySplit } from '$lib/utils/lapSplits';
   import { formatElevationMeters, type Units } from '$lib/utils/units';
-  import { formatAvgPower, getDurationSecs, getWorkoutLabel, positiveRounded, recordingFeatures, distanceTile } from '$lib/utils/trainingFormat';
+  import { formatAvgPower, getDurationSecs, getWorkoutLabel, positiveRounded, recordingFeatures, distanceTile, durationTile, freeAnalysisText } from '$lib/utils/trainingFormat';
 
   let {
     workout,
@@ -76,6 +76,14 @@
   let tab = $state<'overview' | 'charts' | 'laps' | 'data'>('overview');
   /** Selected lap: kept across tab switches, reset with the workout. */
   let selectedLap = $state<number | null>(null);
+  let lapsSection = $state<HTMLElement | null>(null);
+
+  /** A lap picked low in the splits table: bring the lap strip and its detail into view. */
+  function showPickedLap(i: number | null) {
+    if (i == null || !lapsSection) return;
+    const r = lapsSection.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > window.innerHeight) lapsSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
   $effect(() => {
     void workout?.id;
     tab = 'overview';
@@ -106,7 +114,7 @@
   const title = $derived(workout?.title || `${getWorkoutLabel(workout?.sport)} session`);
 
   const tiles = $derived<Array<{ k: string; v: string; unit?: string }>>([
-    { k: 'Duration', v: `${Math.floor(secs / 3600)}:${String(Math.floor((secs % 3600) / 60)).padStart(2, '0')} h` },
+    { k: 'Duration', ...durationTile(secs) },
     { k: 'Distance', ...distanceTile(workout?.distance_m, units, workout?.sport) },
     { k: 'Avg HR', v: workout?.avg_hr ? String(workout.avg_hr) : '--' },
     { k: 'Avg W', v: formatAvgPower(workout) }
@@ -224,7 +232,7 @@
               <a href={askHref} class="text-[13px] text-blue no-underline">Ask about this workout</a>
             {:else}
               <p class="m-0 text-[14px] leading-[1.55] text-text1">
-                This session added {tss ?? 0} TSS to your acute load. {(tss ?? 0) > 80 ? 'Make recovery a priority tonight.' : 'A good aerobic contribution.'}
+                {freeAnalysisText(workout)}
               </p>
               <p class="m-0 text-[12px] text-text2">Coach analysis is a premium feature. <a href="/upgrade" class="text-blue underline-offset-2 hover:underline">Upgrade to premium</a></p>
             {/if}
@@ -238,7 +246,7 @@
             {/each}
           </dl>
         </div>
-        <WideHrZonesCard {workout} durationSecs={secs} {zoneDefs} {lthr} />
+        <WideHrZonesCard {workout} durationSecs={secs} {zoneDefs} {lthr} stacked={!twoColumn} />
       </div>
     {/if}
 
@@ -267,12 +275,12 @@
       {:else if laps.length >= 2 || splits.length >= 2}
         <div class={cols}>
           {#if laps.length >= 2}
-            <section aria-label="Laps" class="bg-bg2 border border-border rounded-[24px] p-4 min-w-0">
+            <section aria-label="Laps" bind:this={lapsSection} class="bg-bg2 border border-border rounded-[24px] p-4 min-w-0 scroll-mt-4 {twoColumn ? 'sticky top-4' : ''}">
               <LapStrip {laps} sport={workout.sport} zones={zoneDefs} measurementUnits={units} bind:selectedLap />
             </section>
           {/if}
           {#if splits.length >= 2}
-            <WideSplitsCard {splits} sport={workout.sport} {units} selectable={splitsFromLaps && laps.length === splits.length} bind:selected={selectedLap} />
+            <WideSplitsCard {splits} sport={workout.sport} {units} selectable={splitsFromLaps && laps.length === splits.length} bind:selected={selectedLap} onselect={showPickedLap} />
           {/if}
         </div>
       {:else if loadFailed}
@@ -285,7 +293,7 @@
     {#if tab === 'data'}
       <div class={cols}>
         <section aria-label="Data sources" class="bg-bg2 border border-border rounded-[24px] p-4 flex flex-col gap-4 min-w-0">
-          <DataSources {workout} features={loading || hydrating ? null : recordingFeatures(streams, laps.length)} />
+          <DataSources {workout} features={loading || hydrating ? null : recordingFeatures(streams, laps.length)} loadFailed={loadFailed && !streams} {onRetry} />
           {#if workout.strava_activity_id && workout.strava_streams_fetched === false && !hydrating && !streams}
             <p class="m-0 text-[13px] text-text2 leading-relaxed">Strava is linked, but stream data has not been imported for this workout yet.</p>
           {/if}
@@ -298,7 +306,7 @@
             >{repulling ? 'Pulling data…' : 'Repull data'}</button>
           {/if}
         </section>
-        <WideRecordingCard {workout} {streams} {use24h} />
+        <WideRecordingCard {workout} {streams} {use24h} loadFailed={loadFailed && !streams} />
       </div>
     {/if}
   </div>

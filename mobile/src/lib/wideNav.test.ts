@@ -28,8 +28,29 @@ describe('filterPalette', () => {
   });
 
   it('matches label or hint, case-insensitively', () => {
-    expect(filterPalette(PALETTE_PAGES, 'SLEEP').map((r) => r.href)).toEqual(['/recovery', '/heart-rate']);
+    expect(filterPalette(PALETTE_PAGES, 'SLEEP').map((r) => r.href)).toEqual(['/sleep', '/recovery', '/heart-rate']);
     expect(filterPalette(PALETTE_PAGES, 'ftp').map((r) => r.href)).toContain('/profile/training-settings');
+  });
+});
+
+describe('filterPalette ranking', () => {
+  it('puts label matches before hint-only matches', () => {
+    expect(filterPalette(PALETTE_PAGES, 'sleep')[0].label).toBe('Sleep');
+    expect(filterPalette(PALETTE_PAGES, 'strain')[0].label).toBe('Strain');
+    expect(filterPalette(PALETTE_PAGES, 'zones')[0].label).toBe('Zones');
+    expect(filterPalette(PALETTE_PAGES, 'recovery')[0].label).toBe('Recovery');
+  });
+  it('has a page row for each body and trends page', () => {
+    const hrefs = PALETTE_PAGES.map((r) => r.href);
+    for (const h of ['/recovery', '/sleep', '/strain', '/heart-rate', '/weight', '/readiness', '/trends', '/zones']) expect(hrefs).toContain(h);
+  });
+  it('keeps the original order within a tier', () => {
+    const rows = [
+      { group: 'A', label: 'Run b', hint: '', href: '/b' },
+      { group: 'A', label: 'Easy', hint: 'run', href: '/c' },
+      { group: 'A', label: 'Run a', hint: '', href: '/a' }
+    ];
+    expect(filterPalette(rows, 'run').map((r) => r.href)).toEqual(['/b', '/a', '/c']);
   });
 });
 

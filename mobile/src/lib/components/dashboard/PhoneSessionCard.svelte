@@ -2,7 +2,8 @@
   /** Phone Today: one planned session (the day's key session, or another session that day). */
   import { resolve } from '$app/paths';
   import type { Workout } from '$lib/types/training';
-  import { profileBars, workPctFtp, workWattRange } from '$lib/components/wide/today/todayWide';
+  import { ZONE_RANGE_LABEL, profileBars, workPctFtp, workWattRange } from '$lib/components/wide/today/todayWide';
+  import { classifyWorkout, sessionKicker } from '$lib/components/plan/sessionLabels';
   import { sessionNotesSummary } from '$lib/utils/sessionNotes';
 
   let {
@@ -18,14 +19,13 @@
     provisional?: boolean;
   } = $props();
 
-  const ZONE_LABEL: Record<string, string> = {
-    Recovery: 'Z1',
-    Endurance: 'Z2',
-    Tempo: 'Z3–Z4',
-    Threshold: 'Z4',
-    VO2Max: 'Z5',
-    Anaerobic: 'Z6'
-  };
+  // Same category, colour and wording as the Plan (strength is grey "Strength", not a Z1 ride).
+  const cls = $derived(classifyWorkout(workout));
+  const noZone = $derived(workout.sport === 'strength' || workout.sport === 'mobility');
+  /** "Key session · Row", "Also today · Strength". */
+  const kicker = $derived(sessionKicker(label, workout.sport));
+  /** Zone range for zone work; strength / mobility have none (the kicker names them). */
+  const tag = $derived(noZone ? '' : (ZONE_RANGE_LABEL[workout.primary_zone] ?? ''));
 
   // Same figures as the Plan session sheet: planned minutes, and the hardest step's
   // %FTP ±2.5% in watts.
@@ -45,9 +45,9 @@
   class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3.5 text-text0"
 >
   <div class="flex justify-between items-center">
-    <span class="font-mono text-[11px] text-blue">{label} · {workout.sport}{provisional ? ' · provisional' : ''}</span>
+    <span class="font-mono text-[11px] text-blue">{kicker}{provisional ? ' · provisional' : ''}</span>
     <span class="flex items-center gap-1 font-mono text-[11px] text-text2">
-      {ZONE_LABEL[workout.primary_zone] ?? ''}
+      {tag}
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
     </span>
   </div>
@@ -76,7 +76,7 @@
       {#each bars as b, idx (idx)}
         <div
           class="rounded-[3px]"
-          style="flex: {b.grow} 1 0; height: {b.pct}%; background: {b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
+          style="flex: {b.grow} 1 0; height: {b.pct}%; background: {noZone ? cls.color : b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
         ></div>
       {/each}
     </div>

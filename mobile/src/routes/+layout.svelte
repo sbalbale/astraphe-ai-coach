@@ -41,7 +41,7 @@
 
   afterNavigate((nav) => {
     analysisNavEpoch.bump();
-    overlayAfterNavigate();
+    overlayAfterNavigate(nav);
     scroll.after(nav);
     if (nav.to) recordHistoryEntry(nav.to.url);
   });
@@ -108,6 +108,9 @@
     if (!wide || isNoShellRoute || !authStore.user) return;
     if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
       e.preventDefault();
+      // Not over a modal (a confirm, Log activity, …): the palette would open on top of it and a
+      // pick would leave it on the next page. The palette's own dialog can still close itself.
+      if (!commandPalette.open && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       commandPalette.toggle();
       return;
     }

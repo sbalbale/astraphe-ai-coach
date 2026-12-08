@@ -4,6 +4,7 @@
    * year + 12-month grid popover. `value` is `yyyy-MM`.
    */
   import { popoverEscape } from '$lib/actions/anchoredPopover';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
   import { addMonths, format, parse } from 'date-fns';
 
   let {
@@ -26,6 +27,8 @@
   const currentKey = format(new Date(), 'yyyy-MM');
 
   let open = $state(false);
+  // Back closes the calendar instead of leaving the page.
+  useHistoryOverlay(() => open, () => (open = false));
   let rootEl = $state<HTMLElement | null>(null);
 
   const date = $derived(parse(`${value}-01`, 'yyyy-MM-dd', new Date()));

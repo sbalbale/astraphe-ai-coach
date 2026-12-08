@@ -19,6 +19,7 @@
     loadInsight,
     units,
     widthClass = 'w-[360px]',
+    narrow = false,
     onSelect,
     onIntent,
     onLog
@@ -33,6 +34,8 @@
     loadInsight: string | null;
     units: Units;
     widthClass?: string;
+    /** Tablet width: tighter padding so the week range and totals fit. */
+    narrow?: boolean;
     onSelect: (w: Record<string, any>) => void;
     onIntent?: (id: string) => void;
     onLog: () => void;
@@ -41,7 +44,7 @@
 
 <section
   aria-label="Activities"
-  class="flex-none {widthClass} box-border h-full overflow-y-auto pt-8 px-5 pb-6 border-r border-rail-border flex flex-col gap-3.5"
+  class="flex-none {widthClass} box-border h-full overflow-y-auto pt-8 {narrow ? 'px-4' : 'px-5'} pb-6 border-r border-rail-border flex flex-col gap-3.5"
 >
   <div class="flex justify-between items-end">
     <div class="flex flex-col gap-1">
@@ -58,7 +61,7 @@
     </button>
   </div>
 
-  <section aria-label="Week summary" class="bg-bg2 border border-border rounded-[20px] px-3.5 pt-3 pb-3.5 flex flex-col gap-3">
+  <section aria-label="Week summary" class="bg-bg2 border border-border rounded-[20px] {narrow ? 'px-2.5' : 'px-3.5'} pt-3 pb-3.5 flex flex-col gap-3">
     <WeekNavigator bind:value={weekValue} max={format(new Date(), 'yyyy-MM-dd')} />
     <div class="grid grid-cols-3 gap-2">
       <div class="flex flex-col gap-0.5">
@@ -66,7 +69,7 @@
         <span class="text-[11px] text-text2">TSS</span>
       </div>
       <div class="flex flex-col gap-0.5">
-        <span class="text-[20px] font-medium tracking-[-0.02em]">{workouts.length ? totals.time : '—'}</span>
+        <span class="text-[20px] font-medium tracking-[-0.02em] whitespace-nowrap">{workouts.length ? totals.time : '—'}</span>
         <span class="text-[11px] text-text2">Time</span>
       </div>
       <div class="flex flex-col gap-0.5">

@@ -304,6 +304,8 @@
   }
 </script>
 
+<svelte:head><title>Connected apps · Astraphe</title></svelte:head>
+
 <div class="flex flex-col gap-3 pb-6">
   <SubpageHeader
     title="Connected apps"

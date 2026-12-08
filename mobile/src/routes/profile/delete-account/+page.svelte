@@ -1,34 +1,54 @@
 <script lang="ts">
   /**
    * Delete account (Profile → Privacy → Delete account). Typing DELETE enables the button;
-   * password accounts also confirm their current password. DELETE /v1/athlete removes the
-   * auth user, every table row (cascade), uploaded files and caches. On success the app
-   * goes to /auth/account-deleted, which signs this device out. On failure the account
-   * stays signed in and the error shows here.
+   * email accounts also prove it's them, with their current password or, for accounts with
+   * no password (invite, magic link) or a forgotten one, a 6-digit code emailed to them.
+   * (The client can't tell whether an email account has a password: see hasPassword.)
+   * DELETE /v1/athlete removes the auth user, every table row (cascade), uploaded files and
+   * caches. On success the app goes to /auth/account-deleted, which signs this device out.
+   * On failure the account stays signed in and the error shows here.
    */
+  import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import TextField from '$lib/components/ui/TextField.svelte';
   import FormAlert from '$lib/components/ui/FormAlert.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
+  import OtpCodeInput from '$lib/components/OtpCodeInput.svelte';
   import { supabase } from '$lib/supabase';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { errorMessage } from '$lib/apiError';
-  import { hasPassword, isWrongPassword } from '$lib/utils/accountAuth';
+  import { authRedirectUrl } from '$lib/utils/redirectUrl';
+  import { authErrorMessage, hasPassword, isWrongPassword, resendWaitSeconds, retryAfterSeconds, RESEND_COOLDOWN_S } from '$lib/utils/accountAuth';
 
   const CONFIRM_WORD = 'DELETE';
 
   const email = $derived(authStore.user?.email ?? '');
-  const needsPassword = $derived(hasPassword(authStore.user));
+  const emailAccount = $derived(hasPassword(authStore.user));
+  /** How an email account confirms: its password, or a code sent to its address. */
+  let proof = $state<'password' | 'code'>('password');
 
   let typed = $state('');
   let password = $state('');
+  let code = $state('');
   let deleting = $state(false);
   let error = $state('');
   let passwordError = $state('');
+  let codeError = $state('');
+  let codeMsg = $state('');
+  let sendingCode = $state(false);
+  let codeSentAt = $state(0);
+  let now = $state(Date.now());
+  const wait = $derived(resendWaitSeconds(codeSentAt, now));
 
-  const ready = $derived(typed.trim() === CONFIRM_WORD && (!needsPassword || password.length > 0) && !deleting);
+  onMount(() => {
+    const tick = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(tick);
+  });
+
+  const proved = $derived(!emailAccount || (proof === 'password' ? password.length > 0 : code.length === 6));
+  const ready = $derived(typed.trim() === CONFIRM_WORD && proved && !deleting);
 
   const WHAT_GOES = [
     'Workouts, laps, routes and heart-rate streams',
@@ -39,18 +59,45 @@
     'Your profile, settings and notification devices'
   ];
 
+  async function sendCode() {
+    if (sendingCode || wait > 0) return;
+    sendingCode = true;
+    codeError = '';
+    codeMsg = '';
+    const { error: err } = await supabase.auth.signInWithOtp({
+      email,
+      options: { shouldCreateUser: false, emailRedirectTo: authRedirectUrl('callback') }
+    });
+    sendingCode = false;
+    const after = retryAfterSeconds(err);
+    if (err && after == null) {
+      codeError = authErrorMessage(err, "Couldn't send a code. Try again.");
+      return;
+    }
+    codeSentAt = after == null ? Date.now() : Date.now() - (RESEND_COOLDOWN_S - after) * 1000;
+    proof = 'code';
+    if (!err) codeMsg = `We sent a 6-digit code to ${email}.`;
+  }
+
   async function submit(e: Event) {
     e.preventDefault();
     if (!ready) return;
     error = '';
     passwordError = '';
+    codeError = '';
     deleting = true;
     try {
-      if (needsPassword) {
+      if (emailAccount && proof === 'password') {
         const { error: err } = await supabase.auth.signInWithPassword({ email, password });
         if (err) {
           if (isWrongPassword(err)) passwordError = "That isn't your current password";
-          else error = err.message || "Couldn't check your password. Try again.";
+          else error = authErrorMessage(err, "Couldn't check your password. Try again.");
+          return;
+        }
+      } else if (emailAccount) {
+        const { error: err } = await supabase.auth.verifyOtp({ email, token: code, type: 'email' });
+        if (err) {
+          codeError = authErrorMessage(err, "Couldn't check that code. Try again.");
           return;
         }
       }
@@ -63,6 +110,9 @@
     }
     await goto('/auth/account-deleted', { replaceState: true });
   }
+
+  const linkButton =
+    'p-0 border-0 bg-transparent text-blue text-[13px] font-medium cursor-pointer disabled:text-text2 disabled:cursor-not-allowed';
 </script>
 
 <svelte:head><title>Delete account · Astraphe</title></svelte:head>
@@ -93,7 +143,7 @@
     />
   </div>
 
-  {#if needsPassword}
+  {#if emailAccount && proof === 'password'}
     <div class="flex flex-col gap-2">
       <TextField
         id="delete-password"
@@ -106,6 +156,28 @@
         aria-describedby={passwordError ? 'delete-password-error' : undefined}
       />
       {#if passwordError}<p id="delete-password-error" role="alert" class="m-0 text-[13px] text-red">{passwordError}</p>{/if}
+      <p class="m-0 text-[13px] leading-[1.5] text-text2">
+        No password, or forgot it?
+        <button type="button" class={linkButton} disabled={sendingCode || deleting} onclick={sendCode}>
+          {sendingCode ? 'Sending…' : 'Email me a code instead'}
+        </button>
+      </p>
+      {#if codeError}<p role="alert" class="m-0 text-[13px] text-red">{codeError}</p>{/if}
+    </div>
+  {:else if emailAccount}
+    <div class="flex flex-col gap-2">
+      <label for="delete-code" class="text-[14px] text-text2">Code from your email</label>
+      <OtpCodeInput id="delete-code" bind:value={code} disabled={deleting} />
+      {#if codeMsg}<p role="status" class="m-0 text-[13px] leading-[1.5] text-text1">{codeMsg}</p>{/if}
+      {#if codeError}<p role="alert" class="m-0 text-[13px] text-red">{codeError}</p>{/if}
+      <p class="m-0 text-[13px] leading-[1.5] text-text2 flex flex-wrap gap-x-4 gap-y-1">
+        <button type="button" class={linkButton} disabled={sendingCode || wait > 0 || deleting} onclick={sendCode}>
+          {sendingCode ? 'Sending…' : wait > 0 ? `Send a new code in ${wait}s` : 'Send a new code'}
+        </button>
+        <button type="button" class={linkButton} disabled={deleting} onclick={() => { proof = 'password'; codeError = ''; }}>
+          Use my password instead
+        </button>
+      </p>
     </div>
   {/if}
 

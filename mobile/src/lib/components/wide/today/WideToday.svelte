@@ -228,7 +228,7 @@
       {#if readiness}
         <TodayReadinessCard {...readiness} />
       {/if}
-      <div class="flex-1 min-h-[320px] flex">
+      <div class="flex-1 min-h-[320px] min-w-0 flex">
         <TodayCoachCard note={coachNote} {premium} fill />
       </div>
     </div>
@@ -241,7 +241,7 @@
       {#if readiness}
         <TodayReadinessCard {...readiness} vertical />
       {/if}
-      <div class="h-[420px] flex {readiness ? '' : 'col-span-2'}">
+      <div class="h-[420px] min-w-0 flex {readiness ? '' : 'col-span-2'}">
         <TodayCoachCard note={coachNote} {premium} fill />
       </div>
     </div>

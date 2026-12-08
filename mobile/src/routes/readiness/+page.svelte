@@ -1,10 +1,10 @@
 <script lang="ts">
   import { localDay } from '$lib/utils/localDay';
   import { onMount } from 'svelte';
-  import { afterNavigate } from '$app/navigation';
   import { format, subDays } from 'date-fns';
   import { api } from '$lib/api';
-  import { navTo } from '$lib/nav';
+  import { backTo, navTo } from '$lib/nav';
+  import { daySessions } from '$lib/components/wide/today/todayWide';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { BarPicker } from '$lib/utils/barPick.svelte';
@@ -35,15 +35,11 @@
     void api.getWorkouts(iso, iso).then((w) => (todaySessions = w ?? []));
   });
 
-  // "‹ Today" goes back when this page was opened from another page in the app (such as
-  // Recovery's "How recovery feeds today's readiness"), otherwise to Today.
-  let cameFromApp = false;
-  afterNavigate(({ from }) => {
-    cameFromApp = !!from?.url && from.url.pathname !== '/readiness';
-  });
+  // "‹ Today" steps back when the history entry before this one is a known in-app page (such as
+  // Recovery's "How recovery feeds today's readiness"), otherwise goes to Today in place of this
+  // entry. backTo() reads the entries the root layout records, so it never steps out of the app.
   function goBack() {
-    if (cameFromApp && typeof history !== 'undefined' && history.length > 1) history.back();
-    else navTo('/dashboard');
+    backTo('/dashboard', { anyPrevious: true });
   }
 
   const now = new Date();
@@ -180,7 +176,7 @@
   const trendAvg = $derived(trendScores.length ? Math.round(trendScores.reduce((a, b) => a + b, 0) / trendScores.length) : null);
   const bandColor = (s: number) => (s >= 67 ? 'var(--teal)' : s >= 34 ? 'var(--amber)' : 'var(--red)');
 
-  const session = $derived(hasPlan ? (todaySessions[0] ?? null) : null);
+  const session = $derived(hasPlan ? (daySessions(todaySessions, format(new Date(), 'yyyy-MM-dd'))[0] ?? null) : null);
 </script>
 
 <div class="flex flex-col gap-4 pt-1 pb-6">

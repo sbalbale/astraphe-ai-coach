@@ -61,6 +61,19 @@
 
   const today = $derived(new Date());
   const todayStr = $derived(format(today, 'yyyy-MM-dd'));
+  /** The score card's line: present tense for today, past for earlier days; only premium (with a plan) hears about the plan. */
+  function strainCopy(score: number, isToday: boolean, premium: boolean): string {
+    if (isToday) {
+      if (score >= 67) return 'High load today. Prioritise sleep and easy movement next.';
+      if (score >= 34) return 'Moderate load. Anything more is extra fatigue going into your next session.';
+      return premium
+        ? 'Light load so far. There is room to add quality work if the plan calls for it.'
+        : 'Light load so far. There is room to add quality work today.';
+    }
+    if (score >= 67) return 'High load that day.';
+    if (score >= 34) return 'Moderate load that day.';
+    return 'Light load that day.';
+  }
 
   $effect(() => {
     if (!endPickerValue) {
@@ -372,9 +385,7 @@
       <div class="flex flex-col gap-1.5">
         <span class="font-mono text-[11px] text-blue">{quality}</span>
         <p class="m-0 text-sm leading-[1.45] text-text1">
-          {score >= 67 ? 'High load today. Prioritise sleep and easy movement next.'
-            : score >= 34 ? 'Moderate load. Anything more is extra fatigue going into your next session.'
-            : 'Light load so far. There is room to add quality work if the plan calls for it.'}
+          {strainCopy(score, selectedDayStr === todayStr, hasPremiumAccess(authStore.tier))}
         </p>
       </div>
     </section>

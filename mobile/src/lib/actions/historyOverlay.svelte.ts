@@ -20,15 +20,64 @@
  *   const release = openOverlay(() => (open = false));
  *
  * The root layout must call `initOverlayHistory()` on mount and pass every navigation through
- * `overlayBeforeNavigate` (beforeNavigate). Reloading with an overlay open drops its stale
- * entries, so overlays simply start closed.
+ * `overlayBeforeNavigate` (beforeNavigate) and `overlayAfterNavigate` (afterNavigate).
+ *
+ * Dead entries. Leaving a page while an overlay is open (a palette pick, a tab tapped with a
+ * popover open, Discard on an unsaved-changes prompt) leaves that overlay's entry behind the new
+ * page: the navigation can't wait for our Back step without losing its own options (replaceState
+ * and so on). Back onto such an entry is a page navigation for SvelteKit (it shows the old page),
+ * and only once that has finished do we step over the dead entry. Stepping straight away turned
+ * SvelteKit's page load into a URL-only change, leaving the new page's content under the old URL.
+ *
+ * Reloading with an overlay open: SvelteKit drops the entry's page state on reload, so the ids
+ * are read when this module loads (before that happens), the entry is stepped back over, and
+ * stepping Forward onto it again later skips it.
  */
-import { goto, pushState } from '$app/navigation';
+import { goto, pushState, replaceState } from '$app/navigation';
 import type { BeforeNavigate } from '@sveltejs/kit';
 import { untrack } from 'svelte';
 
 const STATES_KEY = 'sveltekit:states';
 const INDEX_KEY = 'sveltekit:history';
+
+function readStack(state: unknown): string[] {
+  const st = (state as Record<string, unknown> | null)?.[STATES_KEY];
+  const o = st && typeof st === 'object' ? (st as Record<string, unknown>).overlays : null;
+  return Array.isArray(o) ? o.filter((x): x is string => typeof x === 'string') : [];
+}
+
+/** Overlay ids on the entry the page was (re)loaded on, read before SvelteKit clears them. */
+const bootStack: string[] = typeof history !== 'undefined' ? readStack(history.state) : [];
+/**
+ * History indexes of overlay entries a reload emptied: Back/Forward steps over them. Kept in
+ * sessionStorage, since stepping onto them can load the app afresh (from another document).
+ */
+const DEAD_KEY = 'astraphe:dead-overlay-entries';
+const deadIndexes = new Set<number>(loadDead());
+
+function loadDead(): number[] {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(DEAD_KEY) ?? '[]');
+    return Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDead() {
+  try {
+    if (deadIndexes.size) sessionStorage.setItem(DEAD_KEY, JSON.stringify([...deadIndexes].slice(-50)));
+    else sessionStorage.removeItem(DEAD_KEY);
+  } catch {
+    // storage blocked: the skip just doesn't survive a page load
+  }
+}
+/**
+ * A dead entry reached by Back/Forward, waiting to be stepped over. `loading` once SvelteKit has
+ * started a page navigation for it: we then step only after that navigation has finished.
+ */
+type Skip = { n: number; dir: number; loading: boolean };
+let pendingSkip: Skip | null = null;
 
 type OpenOverlay = { close: () => void; pushed: boolean };
 
@@ -41,6 +90,12 @@ const abandoned = new Set<string>();
 let toPop = 0;
 let popTimer: ReturnType<typeof setTimeout> | null = null;
 let inflight: { promise: Promise<void>; resolve: () => void } | null = null;
+/**
+ * The URL when our own Back step (closing an overlay another way) started. A page may have
+ * changed its URL in place while the overlay was open (picking a week from the week picker
+ * writes ?week=); stepping back onto the entry under the overlay must keep that change.
+ */
+let keepUrl: string | null = null;
 let lastIndex: number | null = null;
 let installed = false;
 let seq = 0;
@@ -70,6 +125,7 @@ function beginInflight() {
   setTimeout(() => {
     if (inflight === entry) {
       inflight = null;
+      keepUrl = null;
       resolve();
     }
   }, 1000);
@@ -87,6 +143,7 @@ function flushPop() {
   toPop = 0;
   if (n <= 0) return;
   beginInflight();
+  keepUrl = location.href;
   history.go(-n);
 }
 
@@ -120,12 +177,63 @@ function skipDead(n: number, dir: number) {
   }
 }
 
+/** A new entry at `idx` drops everything ahead of it: those indexes are no longer dead. */
+function forgetDeadFrom(idx: number | null) {
+  if (idx == null) return;
+  const before = deadIndexes.size;
+  for (const i of [...deadIndexes]) if (i >= idx) deadIndexes.delete(i);
+  if (deadIndexes.size !== before) saveDead();
+}
+
+function runSkip(skip: Skip) {
+  if (pendingSkip !== skip) return;
+  pendingSkip = null;
+  skipDead(skip.n, skip.dir);
+}
+
+/**
+ * Step over a dead entry, but not while SvelteKit is loading a page for it. SvelteKit's
+ * beforeNavigate for this popstate (which marks the skip `loading`) comes a few microtasks
+ * after the event, so decide on the next macrotask.
+ */
+function scheduleSkip(n: number, dir: number) {
+  const skip: Skip = { n, dir, loading: false };
+  pendingSkip = skip;
+  beginInflight();
+  setTimeout(() => {
+    if (pendingSkip === skip && !skip.loading) runSkip(skip);
+  }, 0);
+}
+
 function onPopState() {
   const stack = stackOf(states());
   const idx = currentIndex();
-  const dir = lastIndex != null && idx != null ? Math.sign(idx - lastIndex) : -1;
+  const dir = lastIndex != null && idx != null ? Math.sign(idx - lastIndex) || -1 : -1;
   lastIndex = idx;
   settleInflight();
+  pendingSkip = null;
+
+  const kept = keepUrl;
+  keepUrl = null;
+  if (kept && kept !== location.href && !stack.some((id) => !open.has(id))) {
+    // After SvelteKit has handled this popstate (its listener may run after ours), or its
+    // history index would be stale.
+    setTimeout(() => {
+      if (currentIndex() !== idx || location.href === kept) return;
+      try {
+        replaceState(kept, states() as App.PageState);
+      } catch {
+        // router not started: leave the URL
+      }
+    }, 0);
+  }
+
+  if (idx != null && deadIndexes.has(idx)) {
+    // An overlay entry a reload emptied: step over it.
+    entryStack = [];
+    scheduleSkip(1, dir);
+    return;
+  }
 
   // Back (or Forward) left these overlays' entries: close them.
   for (const [id, rec] of [...open]) {
@@ -139,7 +247,7 @@ function onPopState() {
   const dead = stack.findIndex((id) => !open.has(id));
   if (dead >= 0) {
     entryStack = stack.slice(0, dead);
-    skipDead(stack.length - dead, dir);
+    scheduleSkip(stack.length - dead, dir);
     return;
   }
   entryStack = stack;
@@ -175,6 +283,7 @@ export function openOverlay(onBack: () => void): () => void {
     rec.pushed = true;
     entryStack = stack;
     lastIndex = currentIndex();
+    forgetDeadFrom(lastIndex);
   };
   if (popTimer || inflight) void afterPops().then(push);
   else push();
@@ -227,13 +336,22 @@ export function useHistoryOverlay(isOpen: () => boolean, onBack: () => void) {
 }
 
 /** Root layout, on mount: drop overlay entries left by a reload, so Back has no dead steps. */
-export function initOverlayHistory() {
+export function initOverlayHistory(loadedStack: string[] = bootStack) {
   if (typeof window === 'undefined') return;
   install();
   lastIndex = currentIndex();
-  const stack = stackOf(states()).filter((id) => !open.has(id));
+  // SvelteKit has usually emptied the entry's page state by now; the ids read when this module
+  // loaded still say it was an overlay entry.
+  const now = stackOf(states());
+  const stack = (now.length ? now : loadedStack).filter((id) => !open.has(id));
   if (stack.length) {
     entryStack = [];
+    // This entry and the overlay entries under it: Forward onto them later skips them too.
+    const idx = currentIndex();
+    if (idx != null) {
+      for (let i = 0; i < stack.length; i++) deadIndexes.add(idx - i);
+      saveDead();
+    }
     beginInflight();
     history.go(-stack.length);
   }
@@ -245,7 +363,13 @@ export function initOverlayHistory() {
  * instead of racing a Back step against it; the left-behind entry is skipped on Back.
  */
 export function overlayBeforeNavigate(nav: BeforeNavigate) {
-  if (nav.type === 'popstate' || nav.willUnload || !nav.to) return;
+  if (nav.type === 'popstate') {
+    // SvelteKit is loading a page for the entry Back/Forward reached: if that entry is dead,
+    // step over it only once the page is in (overlayAfterNavigate).
+    if (pendingSkip) pendingSkip.loading = true;
+    return;
+  }
+  if (nav.willUnload || !nav.to) return;
   if (inflight) {
     // One of our Back steps is still landing: navigate once it has.
     nav.cancel();
@@ -263,10 +387,13 @@ export function overlayBeforeNavigate(nav: BeforeNavigate) {
 }
 
 /** Root layout: `afterNavigate(overlayAfterNavigate)`, so Back/Forward direction stays known. */
-export function overlayAfterNavigate() {
+export function overlayAfterNavigate(nav?: { type: string }) {
   if (typeof window === 'undefined') return;
   lastIndex = currentIndex();
+  // A new page entry: the history ahead of it is gone, and its index may be reused.
+  if (nav && nav.type !== 'popstate' && nav.type !== 'enter') forgetDeadFrom(lastIndex);
   entryStack = stackOf(states());
+  if (pendingSkip?.loading) runSkip(pendingSkip);
 }
 
 /** Test hook: forget all state. */
@@ -278,5 +405,9 @@ export function _resetOverlayHistory() {
   if (popTimer) clearTimeout(popTimer);
   popTimer = null;
   inflight = null;
+  keepUrl = null;
   lastIndex = null;
+  pendingSkip = null;
+  deadIndexes.clear();
+  saveDead();
 }

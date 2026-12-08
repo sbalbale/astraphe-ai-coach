@@ -3,6 +3,7 @@ import { SvelteDate } from 'svelte/reactivity';
 import type { Interval, Workout } from '../types/training';
 import { api } from '../api';
 import { ApiError } from '../apiError';
+import { compareWorkouts } from '../utils/sessionOrder';
 
 function parseIsoLocal(yyyyMmDd: string): Date {
   // Create a local-time Date at noon to avoid timezone/DST edge shifting.
@@ -16,14 +17,8 @@ function parseIsoLocal(yyyyMmDd: string): Date {
   return new Date(year, monthIndex, day, 12, 0, 0, 0);
 }
 
-function sortByDateThenTitle(a: Workout, b: Workout): number {
-  // Dates are ISO YYYY-MM-DD so lexical order matches chronological order.
-  if (a.date !== b.date) return a.date < b.date ? -1 : 1;
-  if (a.title !== b.title) return a.title < b.title ? -1 : 1;
-  // Deterministic final tie-breaker
-  if (a.id !== b.id) return a.id < b.id ? -1 : 1;
-  return 0;
-}
+/** By date, then hardest first: the order Today and Plan both show a day's sessions in. */
+const sortByDateThenTitle = (a: Workout, b: Workout): number => compareWorkouts(a, b);
 
 function dedupeWorkoutsById(workouts: Workout[]): Workout[] {
   return Array.from(new Map(workouts.map((w) => [w.id, w])).values());

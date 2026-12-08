@@ -910,3 +910,88 @@ def test_entering_max_hr_marks_it_manual_so_the_estimate_never_replaces_it():
             _teardown()
     assert res.status_code == 200
     assert sent and sent[0]["max_hr_source"] == "manual"
+
+
+# ---------------------------------------------------------------------------
+# PATCH /profile: a weight only becomes a weigh-in when it changed
+# ---------------------------------------------------------------------------
+
+
+def _patch_profile_with_weight(stored_weight, sent_weight):
+    db = _AthleteDb()
+    q = db.table("athletes")
+    _override(db, email=None)
+    record = MagicMock(return_value=True)
+    with patch.object(athlete_router, "_cache_del", AsyncMock()), patch.object(
+        athlete_router, "_increment_zones_version", AsyncMock()
+    ), patch.object(
+        q,
+        "execute",
+        side_effect=[SimpleNamespace(data=[{"id": "athlete-1"}]), SimpleNamespace(data={"id": "athlete-1", "weight_kg": sent_weight})],
+    ), patch.object(athlete_router, "_stored_weight_sync", return_value=stored_weight), patch.object(
+        athlete_router, "_record_manual_weight_sync", record
+    ):
+        try:
+            with TestClient(app) as client:
+                res = client.patch("/v1/athlete/profile", json={"display_name": "Sean", "weight_kg": sent_weight})
+        finally:
+            _teardown()
+    return res, record
+
+
+def test_unchanged_weight_is_not_recorded_as_a_weigh_in():
+    # Personal info re-sent the shown weight (185 lb -> 83.91 kg) with a name change.
+    res, record = _patch_profile_with_weight(83.93, 83.91)
+    assert res.status_code == 200
+    record.assert_not_called()
+
+
+def test_changed_weight_is_recorded_as_a_weigh_in():
+    res, record = _patch_profile_with_weight(83.93, 82.5)
+    assert res.status_code == 200
+    record.assert_called_once()
+    assert record.call_args.args[1:] == ("athlete-1", 82.5)
+
+
+def test_first_weight_is_recorded_when_nothing_is_stored():
+    res, record = _patch_profile_with_weight(None, 70.0)
+    assert res.status_code == 200
+    record.assert_called_once()
+
+
+def test_stored_weight_prefers_the_newest_reading(monkeypatch):
+    monkeypatch.setattr(athlete_router, "_fetch_latest_weight_kg_sync", lambda db, aid: 81.2)
+    monkeypatch.setattr(athlete_router, "_fetch_profile_weight_sync", lambda db, aid: 79.0)
+    assert athlete_router._stored_weight_sync(None, "athlete-1") == 81.2
+    monkeypatch.setattr(athlete_router, "_fetch_latest_weight_kg_sync", lambda db, aid: None)
+    assert athlete_router._stored_weight_sync(None, "athlete-1") == 79.0
+
+
+def test_clearing_an_anchor_sends_null_to_the_database():
+    """Training settings clears FTP by sending null; the column is set to null, not left alone."""
+    db = _AthleteDb()
+    q = db.table("athletes")
+    sent: list = []
+    real_update = q.update
+
+    def _capture(payload):
+        sent.append(dict(payload))
+        return real_update(payload)
+
+    _override(db, email=None)
+    with patch.object(athlete_router, "_cache_del", AsyncMock()), patch.object(
+        athlete_router, "_increment_zones_version", AsyncMock()
+    ), patch.object(q, "update", side_effect=_capture), patch.object(
+        q, "execute", side_effect=[SimpleNamespace(data=[{"id": "athlete-1"}]), SimpleNamespace(data={"id": "athlete-1"})]
+    ), patch.object(athlete_router, "record_anchor_change"), patch.object(athlete_router, "spawn_background"), patch.object(
+        athlete_router, "get_admin_db", return_value=MagicMock()
+    ), patch.object(athlete_router, "athlete_local_date", return_value=date(2026, 12, 7)):
+        try:
+            with TestClient(app) as client:
+                res = client.patch("/v1/athlete/profile", json={"ftp_watts": None, "max_hr": None})
+        finally:
+            _teardown()
+    assert res.status_code == 200
+    assert sent[0]["ftp_watts"] is None
+    assert sent[0]["max_hr"] is None
+    assert sent[0]["max_hr_source"] is None

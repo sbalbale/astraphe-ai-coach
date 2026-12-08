@@ -1,3 +1,8 @@
+<script module lang="ts">
+  /** Week or Month as last chosen, so coming back to Plan (nav or Back) keeps it for this session. */
+  const lastView: { phone: 'week' | 'month'; wide: 'week' | 'month' } = { phone: 'week', wide: 'month' };
+</script>
+
 <script lang="ts">
   import { formatStepClock, formatStepDuration } from '$lib/utils/stepDuration';
   import { WEEKDAY_LETTERS } from '$lib/utils/week';
@@ -9,13 +14,13 @@
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
   import { isPremiumRequired } from '$lib/apiError';
-  import { sportLabel, zoneNumber } from '$lib/components/wide/today/todayWide';
+  import { zoneNumber } from '$lib/components/wide/today/todayWide';
+  import { classifySession, sessionKicker, titleHasDuration, titleWithDuration } from '$lib/components/plan/sessionLabels';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { api, errorMessage } from '$lib/api';
   import { confirm } from '$lib/confirm';
   import { authStore } from '$lib/stores/authStore.svelte';
-  import { hasPremiumAccess } from '$lib/utils/tier';
   import { trainingStore } from '$lib/stores/trainingStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import DatePicker from '$lib/components/DatePicker.svelte';
@@ -104,7 +109,9 @@
   }
 
   // Current month shown in the calendar (can be navigated independently).
-  let viewMonth = $state<Date>(startOfMonth(new Date()));
+  // Starts on the selected day's month: the store keeps the day when you leave Plan and come back.
+  const storedDay = parseIsoLocal(trainingStore.selectedDate ?? '');
+  let viewMonth = $state<Date>(startOfMonth(Number.isNaN(storedDay.getTime()) ? new Date() : storedDay));
 
   function parseIsoLocal(value: string): Date {
     // Local noon avoids timezone/DST edges shifting the date.
@@ -222,7 +229,21 @@
   // equal month in several places, and each new object used to refetch the same range.
   const monthStartIso = $derived(viewMonthRange.startIso);
   const monthEndIso = $derived(viewMonthRange.endIso);
-  const premium = $derived(hasPremiumAccess(authStore.tier));
+  /** A plan write just came back "premium required": act as free until the tier refresh lands. */
+  let premiumLost = $state(false);
+  const premium = $derived(authStore.premium && !premiumLost);
+  // Premium gone (mid-flow 403, trial ended, downgraded on another device): nothing on this
+  // page can be changed any more, so close the sheet and editor and forget the plan; the
+  // premium note replaces it, and the header drops Week / Month.
+  $effect(() => {
+    if (premium) return;
+    untrack(() => {
+      selectedWorkout = null;
+      removingPlanWorkout = false;
+      editingWorkout = null;
+      if (trainingStore.workouts.length || trainingStore.loadError) trainingStore.reset();
+    });
+  });
   $effect(() => {
     if (!premium) return;
     const start = monthStartIso;
@@ -279,6 +300,7 @@
   }
   /** Plan a new session by hand on `iso`. */
   function planNew(iso: string) {
+    if (iso < todayIso) return; // the editor won't save a new session in the past either
     editingWorkout = blankWorkout(iso);
   }
   /** Throws ApiError when the save fails (the editor shows it and stays open). */
@@ -442,7 +464,10 @@
   };
 
   // --- Design view (Week / Month / Session sheet) ---
-  let planView = $state<'week' | 'month'>('week');
+  let planView = $state<'week' | 'month'>(lastView.phone);
+  $effect(() => {
+    lastView.phone = planView;
+  });
   const todayIso = format(new Date(), 'yyyy-MM-dd');
   // Week view is always the current week.
   const weekStart = startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON });
@@ -475,38 +500,21 @@
     return m ? Math.round(Number(m[1])) : 0;
   }
 
-  /** Session category → colour/label, matching the plan legend (VO2, threshold, endurance, recovery, strength). */
+  /** Session category → colour/label (shared with phone Today). */
   function classify(w: RawPlanItem & { zone?: number }): { color: string; label: string } {
-    // The session's zone (primary_zone) decides, as on the wide calendar; words are the fallback.
-    const t0 = (w.type ?? '').toLowerCase();
-    if (t0 === 'strength' || t0 === 'mobility') return { color: 'var(--text2)', label: 'Strength' };
-    const z = w.zone ?? 0;
-    if (z >= 4) return { color: `var(--zone-${z})`, label: 'Key session' };
-    if (z === 3) return { color: 'var(--zone-3)', label: 'Tempo' };
-    if (z === 2) return { color: 'var(--zone-2)', label: 'Endurance' };
-    if (z === 1) return { color: 'var(--zone-1)', label: 'Recovery' };
-    const key = `${w.intensity ?? ''} ${w.type ?? ''} ${w.title ?? ''}`.toLowerCase();
-    if (/\b(rest|off)\b/.test(key)) return { color: 'transparent', label: 'Rest' };
-    if (/vo2|anaerobic|sprint|max/.test(key)) return { color: 'var(--zone-5)', label: 'Key session' };
-    if (/threshold|sweet ?spot|tempo|interval|ftp|race/.test(key)) return { color: 'var(--zone-4)', label: 'Key session' };
-    if (/strength|gym|lift|mobility|yoga|stretch/.test(key)) return { color: 'var(--text2)', label: 'Strength' };
-    if (/long|endurance|aerobic|z2/.test(key)) return { color: 'var(--zone-2)', label: 'Endurance' };
-    if (/recovery|easy|spin|z1|flush/.test(key)) return { color: 'var(--zone-1)', label: 'Recovery' };
-    const t = (w.type ?? '').toLowerCase();
-    if (t.includes('run')) return { color: 'var(--zone-1)', label: 'Run' };
-    if (t.includes('bike') || t.includes('ride')) return { color: 'var(--zone-2)', label: 'Ride' };
-    return { color: 'var(--blue)', label: w.type ? sportLabel(w.type as Workout['sport']) : 'Session' };
+    return classifySession({ sport: w.type, zone: w.zone, intensity: w.intensity, title: w.title });
   }
   /** "Key session · Row" for the sheet header; no repeat when the category is the sport ("Strength"). */
   function sheetKicker(w: PlannedWorkout): string {
-    const cat = sessionLabel(w);
-    const sport = w.type ? sportLabel(w.type as Workout['sport']) : '';
-    return sport && sport.toLowerCase() !== cat.toLowerCase() ? `${cat} · ${sport}` : cat;
+    return sessionKicker(sessionLabel(w), w.type);
   }
   /** A write was refused because the account has no premium access any more (trial ended,
-   * downgraded): refresh the tier, so the page swaps to the premium note. */
+   * downgraded): close the sheet and editor, drop the plan and show the premium note at once,
+   * then refresh the tier (which keeps the note, or brings the plan back if it was a blip). */
   function onPlanWriteError(e: unknown) {
-    if (isPremiumRequired(e)) void authStore.refreshUser({ token: true });
+    if (!isPremiumRequired(e)) return;
+    premiumLost = true;
+    void authStore.refreshUser({ token: true }).finally(() => (premiumLost = false));
   }
   const sessionColor = (w: RawPlanItem) => classify(w).color;
   const sessionLabel = (w: RawPlanItem) => classify(w).label;
@@ -614,7 +622,8 @@
 
   $effect.pre(() => {
     const releaseHeader = claimPageHeader();
-    if (noPlanYet || planCheckPending) return releaseHeader;
+    // Free: the premium note has no weeks or months to switch between.
+    if (!premium || noPlanYet || planCheckPending) return releaseHeader;
     pageHeader.eyebrow = planLoadFailed ? '' : periodSummary;
     // Wide: the page draws the design's header (arrows + Today + Week/Month) itself.
     pageHeader.hideOnWide = wide;
@@ -659,6 +668,8 @@
       return;
     }
     openedFromLink = wanted;
+    // Wide: the inspector shows this session too, not the day's first one.
+    wideSelId = wanted;
     selectDate(match.date);
     // Drop ?session= first, then open: the sheet's Back entry must sit on the clean URL.
     void goto('/plan', { replaceState: true, keepFocus: true, noScroll: true }).then(() => openWorkout(match));
@@ -803,7 +814,10 @@
   }
 
   // --- Wide (tablet / desktop): month or week calendar + inspector (design: WPlan) ---
-  let wideView = $state<'week' | 'month'>('month');
+  let wideView = $state<'week' | 'month'>(lastView.wide);
+  $effect(() => {
+    lastView.wide = wideView;
+  });
   const wideSessions = $derived.by<WideSession[]>(() => {
     const unique = Array.from(new Map((trainingStore.workouts ?? []).map((w) => [w.id, w])).values());
     return unique.map((w) => toWideSession(w, planFtp));
@@ -967,7 +981,7 @@
   />
 {/snippet}
 
-{#if wide && hasPremiumAccess(authStore.tier) && !planCheckPending && !noPlanYet}
+{#if wide && premium && !planCheckPending && !noPlanYet}
   <!-- Wide: calendar (month grid or week columns) + inspector, flush to the content edges. -->
   <div class="flex-1 min-h-[640px] -mr-10 -my-8 flex">
     <div class="flex-1 min-w-0 flex flex-col gap-4 py-8 pr-7">
@@ -1054,7 +1068,7 @@
   </div>
 {:else}
 <div class="flex flex-col gap-4">
-  {#if !hasPremiumAccess(authStore.tier)}
+  {#if !premium}
     <PremiumNote feature="plan" />
   {:else if planLoadFailed}
     {@render planLoadError()}
@@ -1121,7 +1135,7 @@
       <section class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-1.5">
         <span class="font-mono text-[11px] text-text2">{format(selectedDate, 'EEE')} · Rest</span>
         <h2 class="m-0 font-display font-normal text-[32px] leading-[1.05]">Nothing planned</h2>
-        <p class="m-0 text-sm leading-[1.45] text-text1">No sessions on this day. Plan one yourself or ask your coach.</p>
+        <p class="m-0 text-sm leading-[1.45] text-text1">{selectedIso < todayIso ? 'Nothing was planned this day.' : 'No sessions on this day. Plan one yourself or ask your coach.'}</p>
       </section>
     {:else}
       {#each dayItems as w (w.id)}
@@ -1160,7 +1174,7 @@
         {#each laterThisWeek as w (w.id)}
           <button type="button" class="flex justify-between items-center px-4 py-3.5 rounded-2xl bg-bg1 border border-border text-left w-full cursor-pointer" onclick={() => openWorkout(w)}>
             <span class="flex flex-col gap-0.5 min-w-0">
-              <span class="text-sm font-medium truncate">{w.title ?? w.type ?? 'Session'}{w.duration && !String(w.title ?? '').includes(String(w.duration)) ? ` · ${w.duration}` : ''}</span>
+              <span class="text-sm font-medium truncate">{titleWithDuration(w.title ?? w.type ?? 'Session', w.duration)}</span>
               <span class="text-xs text-text2">{format(w.date, 'EEE')} · {sessionLabel(w).replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}</span>
             </span>
             <span class="shrink-0 font-mono text-xs" style="color: {sessionColor(w)}">{Number.isFinite(Number(w.tss)) ? `${w.tss} TSS` : ''}</span>
@@ -1168,7 +1182,7 @@
         {/each}
       </section>
     {/if}
-    {@render planSessionButton()}
+    {#if selectedIso >= todayIso}{@render planSessionButton()}{/if}
   {:else}
     <!-- Month -->
     <section aria-label={format(viewMonth, 'MMMM yyyy')} class="bg-bg2 border border-border rounded-[24px] px-3 pt-3 pb-3.5 flex flex-col gap-2">
@@ -1224,7 +1238,7 @@
         </button>
       {/each}
     {/if}
-    {@render planSessionButton()}
+    {#if selectedIso >= todayIso}{@render planSessionButton()}{/if}
 
     <div class="flex flex-wrap gap-x-3.5 gap-y-1.5 text-[11px] text-text2">
       {#each SESSION_LEGEND as l (l.label)}
@@ -1235,7 +1249,7 @@
 </div>
 {/if}
 
-{#if selectedWorkout}
+{#if selectedWorkout && premium}
   {@const sw = selectedWorkout}
   {@const steps = sessionSteps(sw)}
   {@const mins = durationMinutes(sw) || steps.reduce((a, s) => a + s.minutes, 0)}
@@ -1406,7 +1420,7 @@
                   <span class="font-mono text-[11px] text-text2">{format(o.date, 'EEE d MMM')}</span>
                   <span class="text-sm font-medium truncate">{o.title ?? o.type ?? 'Session'}</span>
                 </span>
-                <span class="shrink-0 text-xs text-text2">{o.duration ?? ''}</span>
+                {#if !titleHasDuration(o.title, o.duration)}<span class="shrink-0 text-xs text-text2">{o.duration ?? ''}</span>{/if}
               </button>
             {/each}
             <button type="button" class="mt-1 h-11 rounded-xl border border-border bg-transparent text-text0 text-sm font-medium cursor-pointer" onclick={() => (sheetMode = 'none')}>Cancel</button>

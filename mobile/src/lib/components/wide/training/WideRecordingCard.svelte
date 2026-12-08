@@ -7,11 +7,20 @@
   let {
     workout,
     streams,
-    use24h = false
-  }: { workout: Record<string, any>; streams: ActivityStreams | null; use24h?: boolean } = $props();
+    use24h = false,
+    loadFailed = false,
+    onRetry
+  }: {
+    workout: Record<string, any>;
+    streams: ActivityStreams | null;
+    use24h?: boolean;
+    /** The detail request failed: the streams are unknown, not "None stored". */
+    loadFailed?: boolean;
+    onRetry?: () => void;
+  } = $props();
 
   const LABELS: Record<string, string> = {
-    garmin: 'Garmin', whoop: 'WHOOP', strava: 'Strava', healthkit: 'Apple Health', intervals_icu: 'Intervals.icu', manual: 'Manual'
+    hr_detected: 'Detected from heart rate', garmin: 'Garmin', whoop: 'WHOOP', strava: 'Strava', healthkit: 'Apple Health', intervals_icu: 'Intervals.icu', manual: 'Manual'
   };
   const label = (s: string) => LABELS[s] ?? s;
 
@@ -27,6 +36,10 @@
     const others = ids.filter((s) => s !== primary);
     if (others.length) out.push({ k: 'Also seen on', v: others.map(label).join(', ') });
     const channels = streamChannels(streams);
+    if (loadFailed && !streams) {
+      out.push({ k: 'Streams', v: "Couldn't load" });
+      return out;
+    }
     out.push({ k: 'Streams', v: channels.length ? channels.join(' · ') : 'None stored' });
     const rate = sampleRateLabel(streams);
     if (rate) out.push({ k: 'Sample rate', v: rate });
@@ -42,4 +55,7 @@
       <span class="text-right">{r.v}</span>
     </div>
   {/each}
+  {#if loadFailed && !streams && onRetry}
+    <button type="button" class="self-end h-10 px-1 border-0 bg-transparent text-blue text-[13px] font-medium cursor-pointer" onclick={() => onRetry?.()}>Retry</button>
+  {/if}
 </section>

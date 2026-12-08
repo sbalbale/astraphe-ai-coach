@@ -3,7 +3,11 @@
    * Six-box verification code. Visually six cells, but one real <input> laid over
    * them, so paste, SMS/email autofill (autocomplete="one-time-code") and screen
    * readers all see a single field. The cells just mirror `value`.
+   * No maxlength on the input: it cut a pasted "462 321" to "462 32" before the
+   * space was stripped. normalizeOtp keeps the digits and then limits the length.
    */
+  import { normalizeOtp } from '$lib/utils/accountAuth';
+
   let {
     value = $bindable(''),
     disabled = false,
@@ -19,7 +23,7 @@
 
   function handleInput(e: Event) {
     const target = e.currentTarget as HTMLInputElement;
-    value = target.value.replace(/\D/g, '').slice(0, LENGTH);
+    value = normalizeOtp(target.value, LENGTH);
     // Keep the field showing exactly what we accepted (letters/extra digits dropped).
     target.value = value;
   }
@@ -45,7 +49,6 @@
     type="text"
     inputmode="numeric"
     pattern="[0-9]*"
-    maxlength={LENGTH}
     autocomplete="one-time-code"
     {disabled}
     {value}

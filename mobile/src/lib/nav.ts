@@ -108,5 +108,25 @@ export function backTo(href: string, opts: { anyPrevious?: boolean } = {}): void
     history.back();
     return;
   }
-  void goto(href, { keepFocus: true, noScroll: true, replaceState: true });
+  void gotoReplacing(href);
+}
+
+/**
+ * The URL of a replaceState goto that is starting. beforeNavigate can't see goto's options, so
+ * a navigation held there (the unsaved-changes prompt) would replay as a push without this.
+ */
+let replacingHref: string | null = null;
+
+/** goto(href, { replaceState: true }) that beforeNavigate handlers can recognise (isReplacing). */
+export function gotoReplacing(href: string): Promise<void> {
+  const abs = new URL(href, location.href).href;
+  replacingHref = abs;
+  return Promise.resolve(goto(href, { keepFocus: true, noScroll: true, replaceState: true })).finally(() => {
+    if (replacingHref === abs) replacingHref = null;
+  });
+}
+
+/** In beforeNavigate: was this navigation started by gotoReplacing? */
+export function isReplacing(url: URL): boolean {
+  return replacingHref != null && replacingHref === url.href;
 }

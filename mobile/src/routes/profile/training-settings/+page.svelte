@@ -7,7 +7,7 @@
   import { convertPace, isValidPace, normalizeUnits, type Units } from '$lib/utils/units';
   import { onMount } from 'svelte';
   import { useUnsavedChanges } from '$lib/unsavedChanges';
-  import { validateTrainingAnchors, type FieldErrors } from '$lib/utils/profileValidation';
+  import { trainingSettingsPatch, validateTrainingAnchors, type FieldErrors, type TrainingSettingsForm } from '$lib/utils/profileValidation';
 
   // Empty until the athlete sets them: invented values (280 W / 185 bpm / 5:00) used to
   // be saved as real anchors on any save, then drove zones, plan targets and W/kg.
@@ -83,21 +83,34 @@
     }
 
     if (initialized) return;
-    maxHR = Number(athleteStore.profile?.max_hr) > 0 ? Number(athleteStore.profile?.max_hr) : null;
-    syncRestingFromProfile();
+    syncAnchorsFromProfile();
     const hm = (athleteStore.profile as { hr_zone_method?: string })?.hr_zone_method;
     if (hm === 'hrr' || hm === 'max_hr' || hm === 'lthr') {
       hrZoneMethod = hm;
     }
-    thresholdHR = athleteStore.profile?.threshold_hr ?? null;
-    ftp = Number(athleteStore.profile?.ftp_watts) > 0 ? Number(athleteStore.profile?.ftp_watts) : null;
-    pace = athleteStore.profile?.threshold_pace || '';
     sport = coerceSportFocus(String(athleteStore.profile?.sport_focus?.[0] || 'run'));
     units = normalizeUnits((athleteStore.profile as any)?.measurement_units);
     timeFormat = (athleteStore.profile as any)?.time_format || '12h';
     cleanSig = formSig();
+    baseline = currentForm();
     initialized = true;
   });
+
+  /** The form as last loaded or saved: what a save compares against. */
+  let baseline = $state<TrainingSettingsForm | null>(null);
+  function currentForm(): TrainingSettingsForm {
+    return { sport, units, timeFormat, hrZoneMethod, maxHR, thresholdHR, ftp, pace, restingHR, restingMeasured };
+  }
+
+  /** Anchors as stored (a cleared max / threshold HR may come back as the app's estimate). */
+  function syncAnchorsFromProfile() {
+    const p = athleteStore.profile;
+    maxHR = Number(p?.max_hr) > 0 ? Number(p?.max_hr) : null;
+    thresholdHR = Number(p?.threshold_hr) > 0 ? Number(p?.threshold_hr) : null;
+    ftp = Number(p?.ftp_watts) > 0 ? Number(p?.ftp_watts) : null;
+    pace = p?.threshold_pace || '';
+    syncRestingFromProfile();
+  }
 
 
   /** Resting HR as stored, and whether it follows the wearable ('measured') or was entered. */
@@ -121,6 +134,7 @@
       const wasUnsaved = unsaved;
       syncRestingFromProfile();
       if (!wasUnsaved) cleanSig = formSig();
+      if (baseline) baseline = { ...baseline, restingHR, restingMeasured };
     } catch (e) {
       saveError = readableDetail(errorMessage(e, SAVE_FALLBACK)) ?? SAVE_FALLBACK;
     } finally {
@@ -144,39 +158,22 @@
       document.getElementById(Object.keys(found)[0])?.focus();
       return;
     }
-    saving = true;
-    const updates: Record<string, unknown> = {
-      sport_focus: [sport.toLowerCase()],
-      measurement_units: units,
-      time_format: timeFormat,
-      hr_zone_method: hrZoneMethod
-    };
-
-    // Only send anchors the athlete has actually set.
-    if (maxHR != null && Number(maxHR) > 0) updates.max_hr = Number(maxHR);
-    if (ftp != null && Number(ftp) > 0) updates.ftp_watts = Number(ftp);
-    if (pace.trim()) updates.threshold_pace = pace.trim();
-
-    // Only when changed: sending it marks it as entered by the athlete, which stops it
-    // following the wearable's measured value.
-    if (restingHR != null && restingHR > 0 && restingHR !== savedRestingHR) {
-      updates.resting_hr = restingHR;
+    // Only what changed; an emptied anchor is sent as null (see trainingSettingsPatch).
+    const updates = baseline ? trainingSettingsPatch(baseline, currentForm()) : {};
+    if (Object.keys(updates).length > 0) {
+      saving = true;
+      try {
+        await athleteStore.updateProfile(updates);
+      } catch (e) {
+        saveError = readableDetail(errorMessage(e, SAVE_FALLBACK)) ?? SAVE_FALLBACK;
+        return;
+      } finally {
+        saving = false;
+      }
+      syncAnchorsFromProfile();
     }
-
-    if (thresholdHR != null && thresholdHR > 0) {
-      updates.threshold_hr = thresholdHR;
-    }
-
-    try {
-      await athleteStore.updateProfile(updates);
-    } catch (e) {
-      saveError = readableDetail(errorMessage(e, SAVE_FALLBACK)) ?? SAVE_FALLBACK;
-      return;
-    } finally {
-      saving = false;
-    }
-    syncRestingFromProfile();
     cleanSig = formSig();
+    baseline = currentForm();
     saved = true;
     window.setTimeout(() => {
       saved = false;
@@ -186,6 +183,8 @@
   const anchorInput =
     'w-[88px] h-11 px-3 rounded-xl border border-border bg-bg0 text-right font-mono text-[15px] text-text0 outline-none focus:border-blue aria-[invalid=true]:border-red';
 </script>
+
+<svelte:head><title>Training settings · Astraphe</title></svelte:head>
 
 <form onsubmit={handleSave} novalidate class="flex flex-col gap-4 pb-6">
   <SubpageHeader title="Training settings" />
@@ -258,6 +257,9 @@
     {:else}
       Resting HR fills in from your wearable once a few days have synced.
     {/if}
+  </p>
+  <p class="m-0 -mt-2 px-1 text-xs leading-[1.45] text-text2">
+    To clear a value, empty it and save. Max and threshold HR then go back to the app's estimate.
   </p>
 
   <div class="flex flex-col gap-2">

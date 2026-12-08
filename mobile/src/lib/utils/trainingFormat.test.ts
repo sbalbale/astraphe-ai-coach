@@ -10,6 +10,9 @@ import {
   manualWorkoutTiles,
   positiveRounded,
   recordingFeatures,
+  splitSwimPace,
+  freeAnalysisText,
+  durationTile,
   sampleRateLabel,
   splitColumnLabels,
   splitDistance,
@@ -50,7 +53,7 @@ describe('trainingFormat', () => {
   it('shows swim distance in the same units as the workout detail', () => {
     const swim = { started_at: '2026-11-02T12:00:00', duration_seconds: 2400, distance_m: 1275, sport: 'swim' };
     expect(activityMeta(swim, 'imperial')).toContain('1394 yd');
-    expect(activityMeta(swim, 'metric')).toMatch(/· 1\.2\d km$/);
+    expect(activityMeta(swim, 'metric')).toMatch(/· 1275 m$/);
   });
 
   it('orders zones top-down and detects missing zones', () => {
@@ -103,7 +106,11 @@ describe('splits units', () => {
     expect(splitColumnLabels('metric', 'run')).toEqual({ distance: 'Dist (km)', rate: 'Pace (/km)', usePace: true });
     expect(splitColumnLabels('imperial', 'run')).toEqual({ distance: 'Dist (mi)', rate: 'Pace (/mi)', usePace: true });
     expect(splitColumnLabels('metric', 'bike')).toEqual({ distance: 'Dist (km)', rate: 'Speed (km/h)', usePace: false });
-    expect(splitColumnLabels('imperial', 'swim')).toEqual({ distance: 'Dist (yd)', rate: 'Speed (mph)', usePace: false });
+    expect(splitColumnLabels('imperial', 'swim')).toEqual({ distance: 'Dist (yd)', rate: 'Pace (/100yd)', usePace: true });
+    expect(splitColumnLabels('metric', 'swim')).toEqual({ distance: 'Dist (m)', rate: 'Pace (/100m)', usePace: true });
+    expect(splitSwimPace({ distance: 91.44, elapsed_time: 95 }, 'imperial')).toBe(95);
+    expect(splitSwimPace({ distance: 50, elapsed_time: 45 }, 'metric')).toBe(90);
+    expect(splitSwimPace({ distance: 0, elapsed_time: 45 }, 'metric')).toBeNull();
   });
 });
 
@@ -150,5 +157,33 @@ describe('distanceTile', () => {
     expect(distanceTile(90752, 'imperial', 'bike')).toEqual({ v: '56.39', unit: 'mi' });
     expect(distanceTile(0, 'imperial', 'strength')).toEqual({ v: '—' });
     expect(distanceTile(null, 'metric')).toEqual({ v: '—' });
+  });
+});
+
+describe('freeAnalysisText', () => {
+  const now = new Date(2026, 11, 7, 20, 0);
+  it('says recovery tonight only for a hard session from today or yesterday', () => {
+    expect(freeAnalysisText({ tss: 120, sport: 'run', started_at: new Date(2026, 11, 7, 7).toISOString() }, now)).toContain('recovery a priority tonight');
+    expect(freeAnalysisText({ tss: 120, sport: 'run', started_at: new Date(2026, 11, 6, 7).toISOString() }, now)).toContain('tonight');
+    const old = freeAnalysisText({ tss: 120, sport: 'run', started_at: new Date(2026, 10, 2, 7).toISOString() }, now);
+    expect(old).not.toContain('tonight');
+    expect(old).toMatch(/^This session added 120 TSS/);
+  });
+  it('gives strength its own line', () => {
+    const t = freeAnalysisText({ tss: 30, sport: 'strength', started_at: now.toISOString() }, now);
+    expect(t).not.toContain('aerobic');
+    expect(t).toContain('strength');
+  });
+  it('easy sessions read as aerobic work', () => {
+    expect(freeAnalysisText({ tss: 40.4, sport: 'bike' }, now)).toBe('This session added 40 TSS to your acute load. A good aerobic contribution.');
+  });
+});
+
+describe('durationTile', () => {
+  it('rounds to the minute like the list row', () => {
+    expect(durationTile(3394)).toEqual({ v: '0:57', unit: 'h' });
+    expect(formatHoursMinutes(3394)).toBe('57m');
+    expect(durationTile(7170)).toEqual({ v: '2:00', unit: 'h' });
+    expect(durationTile(0)).toEqual({ v: '--' });
   });
 });

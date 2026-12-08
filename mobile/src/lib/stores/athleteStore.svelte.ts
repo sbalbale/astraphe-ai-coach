@@ -598,3 +598,7 @@ export class AthleteState {
 export const athleteStore = new AthleteState();
 
 // Initialization moved to root layout to handle auth state correctly
+
+// A 404/401 for the signed-in user's own profile can mean the account was deleted on
+// another device: authStore checks with Supabase Auth and signs out if it's gone.
+api.setProfileMissingHandler?.((status) => void authStore.handleMissingAccount?.(status));

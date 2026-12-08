@@ -8,11 +8,13 @@
   /**
    * Select-only combobox (ARIA "select-only combobox" pattern): focus stays on the button,
    * the open list is a listbox whose active option follows aria-activedescendant.
-   * Keys: ↓ / ↑ / Enter / Space open; ↓ ↑ Home End move; Enter / Space pick; Esc / Tab close.
+   * Keys: ↓ / ↑ / Enter / Space open; ↓ ↑ Home End move; Enter / Space pick; Esc / Tab close;
+   * typing letters opens the list and moves to the matching option (typeahead).
    * Back (gesture or browser button) closes the list before anything under it.
    */
   import { anchoredPopover, popoverEscape } from '$lib/actions/anchoredPopover';
   import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
+  import { typeaheadIndex } from '$lib/utils/typeahead';
 
   let {
     id,
@@ -79,7 +81,25 @@
     popoverEl?.querySelector(`#${CSS.escape(optionId(activeIndex))}`)?.scrollIntoView({ block: 'nearest' });
   }
 
+  let typed = '';
+  let typedTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** A printable key: open the list if needed and move to the option the typed text matches. */
+  function typeahead(e: KeyboardEvent): boolean {
+    if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey || (e.key === ' ' && !typed)) return false;
+    e.preventDefault();
+    typed += e.key;
+    if (typedTimer) clearTimeout(typedTimer);
+    typedTimer = setTimeout(() => (typed = ''), 700);
+    const from = open ? activeIndex : selectedIndex;
+    if (!open) openList();
+    const i = typeaheadIndex(options.map((o) => o.label), typed, from);
+    if (i >= 0) move(i);
+    return true;
+  }
+
   function onKeydown(e: KeyboardEvent) {
+    if (typeahead(e)) return;
     if (!open) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();

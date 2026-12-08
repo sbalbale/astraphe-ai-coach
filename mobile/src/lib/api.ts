@@ -7,8 +7,14 @@ import type { WeightPayload } from './types/weight';
 import { clearBodyCache } from './stores/bodyCache';
 import { getTimeOfDayPeriod, type TimeOfDayPeriod } from './utils/greeting';
 import { ApiError, apiErrorFrom, OFFLINE, SAVE_FAILED } from './apiError';
+import { profileErrorDetail } from './utils/profileValidation';
+
+const PROFILE_SAVE_FAILED = "Couldn't save your changes. Try again.";
 
 export { ApiError, errorMessage } from './apiError';
+
+/** Called when GET /v1/athlete/profile answers 404 or 401 (set by athleteStore). */
+let profileMissingHandler: ((status: number) => void) | null = null;
 
 const VITE_API_URL = import.meta.env.VITE_API_URL;
 const API_URL = VITE_API_URL && VITE_API_URL !== 'undefined' ? VITE_API_URL : 'http://localhost:8000';
@@ -59,6 +65,11 @@ async function send<T = any>(
 
 export const api = {
   /** Drop per-user in-memory caches (sign-out / user switch). */
+  /** Run `fn` when the profile request answers 404 or 401 (the account may be gone). */
+  setProfileMissingHandler(fn: ((status: number) => void) | null) {
+    profileMissingHandler = fn;
+  },
+
   clearUserCaches() {
     _initCache = null;
     clearBodyCache();
@@ -232,6 +243,9 @@ export const api = {
       const res = await fetch(url, { headers });
       if (res.ok) return await res.json();
       console.warn(`[API] Profile fetch failed with status: ${res.status}`);
+      // The signed-in user's own profile is missing or the token was refused: the account
+      // may have been deleted on another device (see api.setProfileMissingHandler).
+      if (res.status === 404 || res.status === 401) profileMissingHandler?.(res.status);
     } catch (e) {
       console.warn("Failed to fetch profile from backend.", e);
     }
@@ -331,27 +345,26 @@ export const api = {
         if (res.ok) return { ok: true, data: await res.json() };
         if (res.status === 503 || res.status === 504) {
           if (attempt < 2) continue;
-          return {
-            ok: false,
-            error: 'Server is temporarily unavailable. Please try again in a minute.'
-          };
+          return { ok: false, error: 'The server is busy right now. Try again in a minute.' };
         }
-        let detail = `Save failed (${res.status})`;
+        // The backend's sentence, or one line per field for a 422 list; never a raw
+        // "Internal error" or a bare status code.
+        let detail: unknown;
         try {
-          const body = await res.json();
-          if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : detail;
+          detail = (await res.json())?.detail;
         } catch {
-          /* ignore */
+          /* not JSON */
         }
-        return { ok: false, error: detail };
+        const readable = profileErrorDetail(detail);
+        if (readable) return { ok: false, error: readable };
+        if (res.status === 429) return { ok: false, error: 'Too many requests. Wait a moment and try again.' };
+        return { ok: false, error: PROFILE_SAVE_FAILED };
       } catch (e) {
         console.warn("Failed to patch athlete profile.", e);
-        if (attempt === 2) {
-          return { ok: false, error: 'Network error while saving. Check your connection and try again.' };
-        }
+        if (attempt === 2) return { ok: false, error: OFFLINE };
       }
     }
-    return { ok: false, error: 'Failed to save changes. Please try again.' };
+    return { ok: false, error: PROFILE_SAVE_FAILED };
   },
 
   /** Throws ApiError on failure. */

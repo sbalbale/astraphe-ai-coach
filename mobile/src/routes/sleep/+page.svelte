@@ -8,7 +8,7 @@
   import Card from "$lib/components/Card.svelte";
   import Tag from "$lib/components/Tag.svelte";
   import EmptyStateCard from "$lib/components/ui/EmptyStateCard.svelte";
-  import { goto } from "$app/navigation";
+  import { goto, replaceState } from "$app/navigation";
   import {
     boundedScoreCssColor,
     sleepDebtCssColor,
@@ -20,7 +20,7 @@
   import { api } from "$lib/api";
   import { addDays, format, parseISO, subDays } from "date-fns";
   import { calculateSleepScore, currentRecoveryState } from "$lib/utils/biometrics";
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { stageMinutes } from "$lib/utils/sleepStages";
   import { sleepNeedParts, tonightSleepNeed } from "$lib/utils/sleepNeed";
   import SleepNeedCard from "$lib/components/SleepNeedCard.svelte";
@@ -375,9 +375,22 @@
   });
 
   let addSleepOpen = $state(false);
-  // Deep link from Today's "Log sleep myself": /sleep?log=1 opens the form once.
+  // Deep link from Today's "Log sleep myself": /sleep?log=1 opens the form once. The flag
+  // comes off the URL as the form opens, so closing it (or a reload) doesn't bring it back.
   onMount(() => {
-    if ($page.url.searchParams.get('log') === '1') addSleepOpen = true;
+    if ($page.url.searchParams.get('log') !== '1') return;
+    const clean = new URL($page.url);
+    clean.searchParams.delete('log');
+    // Open only once the URL is settled: the form's own history entry must sit on top of it.
+    void tick().then(async () => {
+      try {
+        replaceState(clean, {});
+      } catch {
+        // Router not started yet: a replacing navigation does the same.
+        await goto(clean.pathname + clean.search, { replaceState: true, keepFocus: true, noScroll: true });
+      }
+      addSleepOpen = true;
+    });
   });
 
   /** "Sun → Mon" for the night ending on the given wake day. */

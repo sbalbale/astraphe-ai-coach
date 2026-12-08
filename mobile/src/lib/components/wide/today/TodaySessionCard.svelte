@@ -12,6 +12,7 @@
   import { sessionNotesSummary } from '$lib/utils/sessionNotes';
   import type { Workout } from '$lib/types/training';
   import { popoverEscape } from '$lib/actions/anchoredPopover';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
   import {
     ZONE_RANGE_LABEL,
     canMoveSession,
@@ -57,9 +58,11 @@
   const day = $derived(new Date(dayIso + 'T12:00:00'));
   const isToday = $derived(dayIso === todayIso);
   const dayLabel = $derived(isToday ? 'Today' : format(day, 'EEE d MMM'));
+  /** Strength / mobility: no zone in the kicker and grey bars, as on the Plan. */
+  const noZone = $derived(workout?.sport === 'strength' || workout?.sport === 'mobility');
   const kicker = $derived(
     workout
-      ? [dayLabel, sportLabel(workout.sport), ZONE_RANGE_LABEL[workout.primary_zone] ?? ''].filter(Boolean).join(' · ')
+      ? [dayLabel, sportLabel(workout.sport), noZone ? '' : (ZONE_RANGE_LABEL[workout.primary_zone] ?? '')].filter(Boolean).join(' · ')
       : `${dayLabel} · Rest`
   );
   const bars = $derived(profileBars(workout));
@@ -75,6 +78,8 @@
     if (menu !== 'move') return;
     return popoverEscape(() => (menu = null));
   });
+  // Back closes the menu (not the page).
+  useHistoryOverlay(() => menu === 'move', () => (menu = null));
 
   const week = $derived(days.flatMap((d) => byIso[format(d, 'yyyy-MM-dd')] ?? []));
 
@@ -157,7 +162,7 @@
     {#each bars as b, i (i)}
       <span
         class="block rounded"
-        style="flex: {b.grow} 1 0; height: {b.pct}%; background: {b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
+        style="flex: {b.grow} 1 0; height: {b.pct}%; background: {!noZone && b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
         title={b.name || undefined}
       ></span>
     {/each}

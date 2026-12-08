@@ -15,6 +15,7 @@
  */
 import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 import { confirm, type ConfirmOptions } from '$lib/confirm';
+import { isReplacing } from '$lib/nav';
 
 const INDEX_KEY = 'sveltekit:history';
 
@@ -23,12 +24,28 @@ function historyIndex(): number | null {
   return typeof i === 'number' ? i : null;
 }
 
-/** Wait (briefly) until the browser is back on history entry `idx`. */
-async function settleAt(idx: number | null, timeoutMs = 1000): Promise<void> {
-  if (idx == null) return;
-  const start = Date.now();
-  while (historyIndex() !== idx && Date.now() - start < timeoutMs) {
-    await new Promise((r) => setTimeout(r, 20));
+/**
+ * Wait (briefly) until the browser is back on history entry `idx` and history has been still
+ * for `quietMs`. Quiet matters: after a quick double Back the browser passes through `idx`
+ * on its way to the second Back's entry, and a dialog opened then would push its own entry
+ * from the wrong place (and the prompt was lost).
+ */
+export async function settleAt(
+  idx: number | null,
+  { timeoutMs = 1500, quietMs = 120 }: { timeoutMs?: number; quietMs?: number } = {}
+): Promise<void> {
+  if (idx == null || typeof window === 'undefined') return;
+  let lastMove = Date.now();
+  const onPop = () => (lastMove = Date.now());
+  window.addEventListener('popstate', onPop);
+  try {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (historyIndex() === idx && Date.now() - lastMove >= quietMs) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  } finally {
+    window.removeEventListener('popstate', onPop);
   }
 }
 
@@ -64,6 +81,8 @@ export function useUnsavedChanges(isDirty: () => boolean, options: Partial<Confi
 
     const href = nav.to.url.href;
     const external = nav.willUnload;
+    // backTo's "‹ Profile" replaces this entry: keep that when replaying it.
+    const replace = isReplacing(nav.to.url);
     const delta = nav.type === 'popstate' ? nav.delta : null;
 
     void (async () => {
@@ -81,7 +100,9 @@ export function useUnsavedChanges(isDirty: () => boolean, options: Partial<Confi
           await settleAt(homeIndex);
           history.go(delta);
         } else {
-          await goto(href, { keepFocus: true, noScroll: true });
+          // Let the dialog's own history entry go first, so it isn't left behind the new page.
+          await settleAt(homeIndex);
+          await goto(href, { keepFocus: true, noScroll: true, replaceState: replace });
         }
       } catch {
         bypass = false;

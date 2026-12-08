@@ -6,7 +6,7 @@
    */
   import type { ActivitySplit } from '$lib/utils/lapSplits';
   import type { Units } from '$lib/utils/units';
-  import { splitColumnLabels, splitDistance, splitPace, splitSpeed, splitTime } from '$lib/utils/trainingFormat';
+  import { splitColumnLabels, splitDistance, splitPace, splitSpeed, splitSwimPace, splitTime } from '$lib/utils/trainingFormat';
 
   let {
     splits,
@@ -26,6 +26,7 @@
   } = $props();
 
   const cols = $derived(splitColumnLabels(units, sport));
+  const swim = $derived(['swim', 'swimming'].includes(String(sport).toLowerCase()));
   const showWatts = $derived(splits.some((r) => Number(r.average_watts) > 0));
 
   function pick(i: number) {
@@ -69,7 +70,7 @@
           </th>
           <td>{splitTime(r.elapsed_time)}</td>
           <td>{splitDistance(r.distance, units, sport)}</td>
-          <td>{cols.usePace ? splitPace(r.pace_seconds) : splitSpeed(r, units)}</td>
+          <td>{swim ? splitPace(splitSwimPace(r, units)) : cols.usePace ? splitPace(r.pace_seconds) : splitSpeed(r, units)}</td>
           <td class="text-text1">{r.average_heartrate ? Math.round(r.average_heartrate) : '—'}</td>
           {#if showWatts}<td class="pr-1">{Number(r.average_watts) > 0 ? Math.round(Number(r.average_watts)) : '—'}</td>{/if}
         </tr>

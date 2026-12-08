@@ -2,6 +2,7 @@
 import type { Interval, Workout, WorkoutZone } from '$lib/types/training';
 import { powerBand } from '$lib/utils/powerBand';
 import { readinessLabel } from '$lib/readiness';
+import { compareWorkouts } from '$lib/utils/sessionOrder';
 
 const ZONE_NUMBER: Record<WorkoutZone, number> = {
   Recovery: 1,
@@ -159,8 +160,8 @@ export function readinessStatus(score: number | null): { label: string; tone: 'g
 }
 
 /** A day's sessions, hardest first (the first is the day's key session). */
-export function daySessions<T extends Pick<Workout, 'date' | 'projected_tss' | 'duration_minutes'>>(workouts: T[], iso: string): T[] {
-  return workouts
-    .filter((w) => w.date === iso)
-    .sort((a, b) => (Number(b.projected_tss) || 0) - (Number(a.projected_tss) || 0) || (b.duration_minutes || 0) - (a.duration_minutes || 0));
+export function daySessions<
+  T extends Pick<Workout, 'date' | 'projected_tss' | 'duration_minutes'> & Partial<Pick<Workout, 'title' | 'id'>>
+>(workouts: T[], iso: string): T[] {
+  return workouts.filter((w) => w.date === iso).sort(compareWorkouts);
 }

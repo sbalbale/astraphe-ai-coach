@@ -253,6 +253,17 @@ content_path = "./supabase/templates/recovery.html"
 subject = "Confirm your new Astraphe email"
 content_path = "./supabase/templates/email_change.html"
 
+# Sign-in code (signInWithOtp). The app uses it for "Email me a code instead" when deleting
+# an account without a password.
+[auth.email.template.magic_link]
+subject = "Your Astraphe code"
+content_path = "./supabase/templates/magic_link.html"
+
+# These templates apply to the local stack only. A hosted project keeps its own copies:
+# paste confirm.html, recovery.html, email_change.html, invite.html and magic_link.html into
+# Authentication -> Email Templates (Confirm signup, Reset password, Change email address,
+# Invite user, Magic link) with the subjects above.
+
 # Uncomment to customize notification email template
 # [auth.email.notification.password_changed]
 # enabled = true

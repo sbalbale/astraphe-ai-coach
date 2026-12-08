@@ -157,3 +157,16 @@ export function convertDraft(raw: string | null, from: WeightUnit, to: WeightUni
   if (!/^\d+(\.\d+)?$|^\.\d+$/.test(s)) return null;
   return r1(toUnit(fromUnit(Number(s), from), to));
 }
+
+/** What the person typed, and in which unit. */
+export type TypedWeight = { raw: string; unit: WeightUnit };
+
+/**
+ * A typed value shown in unit `to`: the original text in its own unit, otherwise converted
+ * from that original (never from an earlier rounded conversion), so 165.4 lb → kg → lb
+ * gives back 165.4.
+ */
+export function typedIn(t: TypedWeight | null, to: WeightUnit): string | null {
+  if (!t) return null;
+  return t.unit === to ? t.raw : convertDraft(t.raw, t.unit, to);
+}

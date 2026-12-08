@@ -688,7 +688,13 @@
       <span aria-hidden="true" class="shrink-0 w-7 h-7 rounded-full bg-blue-dim text-blue flex items-center justify-center">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 18c3-8 13-8 16 0"></path><path d="M8 18c1.5-4 6.5-4 8 0"></path></svg>
       </span>
-      <span class="text-[13px] leading-[1.45] text-text1">{analysisText ?? fallbackSummary}</span>
+      <div class="min-w-0 flex flex-col gap-2">
+        <span class="text-[13px] leading-[1.45] text-text1">{analysisText ?? fallbackSummary}</span>
+        {#if !premium}
+          <!-- Same hint as the wide coach card, so free accounts can find /upgrade from here. -->
+          <PremiumNote feature="coach" compact />
+        {/if}
+      </div>
     </svelte:element>
     {/if}
   {/if}

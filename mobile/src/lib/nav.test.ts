@@ -114,7 +114,7 @@ describe('installInAppLinkInterceptor', () => {
   });
 });
 
-import { backTo, previousEntryPath, recordHistoryEntry } from './nav';
+import { backTo, gotoReplacing, isReplacing, previousEntryPath, recordHistoryEntry } from './nav';
 
 describe('backTo', () => {
   function at(index: number) {
@@ -162,5 +162,19 @@ describe('backTo', () => {
     at(7);
     backTo('/profile');
     expect(gotoMock).toHaveBeenCalledWith('/profile', { keepFocus: true, noScroll: true, replaceState: true });
+  });
+});
+
+describe('gotoReplacing', () => {
+  it('marks its URL as a replace while the navigation runs', async () => {
+    let resolveGoto!: () => void;
+    gotoMock.mockImplementationOnce(() => new Promise<void>((r) => (resolveGoto = r)));
+    const done = gotoReplacing('/profile?x=1');
+    expect(gotoMock).toHaveBeenCalledWith('/profile?x=1', { keepFocus: true, noScroll: true, replaceState: true });
+    expect(isReplacing(new URL('/profile?x=1', location.href))).toBe(true);
+    expect(isReplacing(new URL('/dashboard', location.href))).toBe(false);
+    resolveGoto();
+    await done;
+    expect(isReplacing(new URL('/profile?x=1', location.href))).toBe(false);
   });
 });

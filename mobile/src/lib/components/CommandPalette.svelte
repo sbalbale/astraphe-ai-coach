@@ -99,8 +99,9 @@
     filterPalette([...PALETTE_PAGES, ...(q ? workoutRows : workoutRows.slice(0, 3))], query)
   );
   const groups = $derived(groupPalette(hits));
-  /** Flat order for arrow keys: "Ask coach" (when typing, premium only) then every hit. */
-  const flat = $derived(paletteItems(hits, q, canAsk));
+  /** Flat order for arrow keys: "Ask coach" (when typing, premium only) then every hit, in the
+   *  order the groups show them. */
+  const flat = $derived(paletteItems(groups.flatMap((g) => g.rows), q, canAsk));
   // Highlight the first page/workout match; with no match, "Ask coach" (row 0).
   $effect(() => {
     active = firstPaletteIndex(flat);
@@ -205,13 +206,13 @@
           id="palette-opt-0"
           role="option"
           aria-selected={active === 0}
-          class="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-accent-surface border border-accent-surface-border text-left cursor-pointer {active === 0 ? 'ring-1 ring-blue/60' : ''}"
+          class="flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left cursor-pointer {active === 0 ? 'bg-accent-surface border-accent-surface-border' : 'bg-transparent border-transparent'}"
           onmouseenter={() => (active = 0)}
           onclick={askCoach}
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="text-blue flex-none"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path></svg>
           <span class="flex-1 min-w-0 text-[14px] text-text0 truncate">Ask coach: <span class="text-blue">“{q}”</span></span>
-          <span class="font-mono text-[11px] text-text2">↵</span>
+          <span class="w-3 font-mono text-[11px] text-text2" aria-hidden="true">{active === 0 ? '↵' : ''}</span>
         </button>
       {/if}
       {#each groups as g (g.name)}
@@ -239,6 +240,7 @@
               {#if r.hint}<span class="text-[12px] text-text2 truncate">{r.hint}</span>{/if}
             </span>
             {#if r.key}<span class="font-mono text-[11px] text-text3">{r.key}</span>{/if}
+            <span class="w-3 font-mono text-[11px] text-text2" aria-hidden="true">{active === i ? '↵' : ''}</span>
           </button>
         {/each}
       {/each}

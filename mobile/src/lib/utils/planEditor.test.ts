@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Workout } from '$lib/types/training';
-import { blankWorkout, draftErrors, draftMinutes, estimateTss, formatMinSec, fromDraft, intervalSet, minutesToTimeDigits, moveBlock, newBlock, timeDigits, timeDigitsToMinutes, formatTimeDigits, toDraft } from './planEditor';
+import { blankWorkout, draftErrors, pastDateError, draftMinutes, estimateTss, formatMinSec, fromDraft, intervalSet, minutesToTimeDigits, moveBlock, newBlock, timeDigits, timeDigitsToMinutes, formatTimeDigits, toDraft } from './planEditor';
 
 const speed: Workout = {
   id: '11111111-1111-1111-1111-111111111111',
@@ -123,5 +123,17 @@ describe('planning a new session', () => {
     d.title = 'Easy spin';
     const w = fromDraft(d, blankWorkout('2026-11-10'));
     expect(w).toMatchObject({ id: '', date: '2026-11-10', title: 'Easy spin', duration_minutes: 60, projected_tss: 49 });
+  });
+});
+
+describe('pastDateError', () => {
+  it('refuses a new or moved session in the past, as Move does', () => {
+    expect(pastDateError('2026-12-03', undefined, '2026-12-07')).toBe('Pick today or a later day.');
+    expect(pastDateError('2026-12-03', '2026-12-09', '2026-12-07')).toBe('Pick today or a later day.');
+  });
+  it('allows today, later days, and a past session keeping its own date', () => {
+    expect(pastDateError('2026-12-07', undefined, '2026-12-07')).toBeNull();
+    expect(pastDateError('2026-12-09', '2026-12-09', '2026-12-07')).toBeNull();
+    expect(pastDateError('2026-12-03', '2026-12-03', '2026-12-07')).toBeNull();
   });
 });

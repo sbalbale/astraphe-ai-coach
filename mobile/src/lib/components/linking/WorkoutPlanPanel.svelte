@@ -7,6 +7,9 @@
   const cache = new Map<string, { at: number; data: Link | null; structure: Step[] }>();
   const FRESH_MS = 30_000;
 
+  /** A failed Undo whose message is already written for the user. */
+  class UndoError extends Error {}
+
   /** Drop cached links (call after linking / unlinking elsewhere, e.g. on the Plan page). */
   export function invalidateWorkoutPlanLinks(): void {
     cache.clear();
@@ -58,7 +61,7 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
   let picking = $state(false);
-  let toast = $state<{ text: string; undo: (() => Promise<void>) | null } | null>(null);
+  let toast = $state<{ text: string; undo: ((wid: string) => Promise<void>) | null; workoutId: string } | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   async function load(id: string, force = false) {
@@ -92,13 +95,42 @@
 
   $effect(() => {
     const id = workoutId;
-    untrack(() => void load(id));
+    untrack(() => {
+      // The wide detail reuses this panel for the next workout: an Undo toast from the
+      // previous one must not act on (or be shown over) the new workout.
+      if (toast && toast.workoutId !== id) clearToast();
+      void load(id);
+    });
   });
 
-  function flash(text: string, undo: (() => Promise<void>) | null) {
-    toast = { text, undo };
+  $effect(() => () => {
+    if (toastTimer) clearTimeout(toastTimer);
+  });
+
+  function clearToast() {
+    toast = null;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+
+  /** `undo` gets the workout id captured when the toast was made. */
+  function flash(text: string, undo: ((wid: string) => Promise<void>) | null) {
+    toast = { text, undo, workoutId };
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toast = null), 6000);
+  }
+
+  /** Re-link for an Undo. linkWorkoutToPlan reports failure as `{ ok: false }`; throw so it is shown. */
+  async function relink(planId: string, wid: string) {
+    const res = await api.linkWorkoutToPlan(planId, wid, true);
+    if (!res.ok) throw new UndoError('conflict' in res ? `Already linked to ${res.conflict.title}.` : "Couldn't undo that. Try again.");
+  }
+
+  /** After an Undo: refresh this panel if it still shows that workout. */
+  async function afterUndo(wid: string) {
+    cache.delete(wid);
+    if (wid === workoutId) await load(wid, true);
+    onchange?.();
   }
 
   async function run(fn: () => Promise<boolean>) {
@@ -126,12 +158,11 @@
         return false;
       }
       picking = false;
-      flash(`Linked to ${title}.`, async () => {
-        if (previous) await api.linkWorkoutToPlan(previous.id, workoutId, true);
+      flash(`Linked to ${title}.`, async (wid) => {
+        if (previous) await relink(previous.id, wid);
         // Undo: keep the workout suggestible, and a session done by hand stays done.
         else await api.unlinkPlanWorkout(planId, { dismiss: false, done: wasDone });
-        await load(workoutId, true);
-        onchange?.();
+        await afterUndo(wid);
       });
       return true;
     });
@@ -171,10 +202,9 @@
         error = errorMessage(e, "Couldn't unlink. Try again.");
         return false;
       }
-      flash(`Unlinked from ${linked.title}.`, async () => {
-        await api.linkWorkoutToPlan(linked.id, workoutId, true);
-        await load(workoutId, true);
-        onchange?.();
+      flash(`Unlinked from ${linked.title}.`, async (wid) => {
+        await relink(linked.id, wid);
+        await afterUndo(wid);
       });
       return true;
     });
@@ -250,9 +280,16 @@
           type="button"
           class="h-10 px-3 border-0 bg-transparent text-blue text-[14px] font-medium cursor-pointer"
           onclick={async () => {
-            const u = toast?.undo;
-            toast = null;
-            if (u) await u().catch((e) => (error = errorMessage(e, "Couldn't undo that. Try again.")));
+            const t = toast;
+            clearToast();
+            // Only undo for the workout the toast was made for (it is dismissed on a switch).
+            if (!t?.undo || t.workoutId !== workoutId) return;
+            const wid = t.workoutId;
+            error = null;
+            await t.undo(wid).catch((e) => {
+              if (wid !== workoutId) return;
+              error = e instanceof UndoError ? e.message : errorMessage(e, "Couldn't undo that. Try again.");
+            });
           }}
         >Undo</button>
       {/if}

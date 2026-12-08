@@ -60,6 +60,12 @@
   let hover = $state<number | null>(null);
   let dragA = $state<number | null>(null);
   let dragB = $state<number | null>(null);
+  /** Mouse press: where it started (px) and whether it has moved far enough to be a drag. */
+  let pressX = 0;
+  let moved = $state(false);
+  /** The workout the readout links to. With a mouse it stays after the pointer leaves the band
+   *  (so "Open workout" can be reached) until the pointer leaves the chart card. */
+  let linkWorkout = $state<string | null>(null);
 
   let reqId = 0;
   /** The day's request failed (shown as "couldn't load" with Retry, never as "no heart rate"). */
@@ -263,6 +269,9 @@
     return Math.min(len - 1, Math.round(a + f * span));
   }
   const isMouse = (e: PointerEvent) => e.pointerType === 'mouse';
+  /** A mouse press that moves more than this many pixels is a drag (zoom), never a click. */
+  const DRAG_PX = 6;
+  const MIN_DRAG_MIN = 2;
 
   // Two-finger pinch zooms around the point between the fingers (and moving both pans).
   // Anchored to the minute under the fingers' midpoint when the pinch began.
@@ -322,6 +331,9 @@
     }
     dragA = m;
     dragB = m;
+    pressX = e.clientX;
+    moved = false;
+    trackLink(e);
   }
   function pMove(e: PointerEvent) {
     if (!isMouse(e) && fingers.has(e.pointerId)) {
@@ -331,8 +343,12 @@
     }
     // A touch only moves while pressed; a mouse also moves while hovering.
     const m = mAt(e);
-    if (dragA !== null) dragB = m;
+    if (dragA !== null) {
+      dragB = m;
+      if (Math.abs(e.clientX - pressX) > DRAG_PX) moved = true;
+    }
     hover = m;
+    trackLink(e);
   }
   function pUp(e: PointerEvent) {
     if (!isMouse(e)) {
@@ -342,14 +358,19 @@
         return;
       }
       hover = mAt(e);
+      trackLink(e);
       return;
     }
     const m = mAt(e);
     const s0 = dragA;
+    const wasDrag = moved || Math.abs(e.clientX - pressX) > DRAG_PX;
     dragA = null;
     dragB = null;
-    if (s0 !== null && Math.abs(m - s0) >= 10) {
-      zoom = [Math.min(s0, m), Math.max(s0, m)];
+    moved = false;
+    if (s0 === null) return;
+    if (wasDrag) {
+      // A visible drag zooms and never opens the workout; one covering under 2 minutes does nothing.
+      if (Math.abs(m - s0) >= MIN_DRAG_MIN) zoom = [Math.min(s0, m), Math.max(s0, m)];
       hover = null;
     } else {
       hover = m;
@@ -357,6 +378,12 @@
       const w = model?.spans.find((s) => s.workoutId && m >= s.a && m < s.b);
       if (w?.workoutId) navTo(`/training?workout_id=${encodeURIComponent(w.workoutId)}`);
     }
+  }
+  /** Keep the readout's workout link in step with the reading. A mouse keeps the last workout it
+   *  passed over (cleared when it leaves the card); a tap elsewhere clears it. */
+  function trackLink(e: PointerEvent) {
+    if (hoverWorkout?.workoutId) linkWorkout = hoverWorkout.workoutId;
+    else if (!isMouse(e)) linkWorkout = null;
   }
   function pLeave(e: PointerEvent) {
     if (isMouse(e) && dragA === null) hover = null;
@@ -367,8 +394,13 @@
     if (fingers.size === 0) pinched = false;
     dragA = null;
     dragB = null;
+    moved = false;
   }
-  const dragging = $derived(dragA !== null && dragB !== null && Math.abs(dragB - dragA) > 2);
+  const dragging = $derived(dragA !== null && dragB !== null && moved);
+  /** Only link to a workout that is on the day (and range) being viewed. */
+  const shownLink = $derived(
+    linkWorkout !== null && model?.spans.some((s) => s.workoutId === linkWorkout && s.b > a && s.a < b) ? linkWorkout : null
+  );
   const chartH = $derived(wide ? 300 : 190);
 </script>
 
@@ -482,12 +514,15 @@
       </div>
     {:else}
       <!-- Chart -->
-      <section aria-label="Heart rate over the day" class="bg-bg2 border border-border rounded-[24px] pt-3.5 px-3.5 pb-3 flex flex-col gap-2">
+      <section
+        aria-label="Heart rate over the day"
+        onpointerleave={(e) => { if (e.pointerType === 'mouse') linkWorkout = null; }}
+        class="bg-bg2 border border-border rounded-[24px] pt-3.5 px-3.5 pb-3 flex flex-col gap-2">
         <div class="flex justify-between items-center min-h-8 gap-2">
           <span aria-live="polite" class="min-w-0 font-mono text-[11px] {hover !== null ? 'text-text0' : 'text-text2'}">{readout}</span>
-          {#if hoverWorkout?.workoutId}
+          {#if shownLink}
             <a
-              href="/training?workout_id={encodeURIComponent(hoverWorkout.workoutId)}"
+              href="/training?workout_id={encodeURIComponent(shownLink)}"
               class="flex-none ml-auto h-8 px-2.5 rounded-lg border border-popover-border text-text0 text-[12px] font-medium no-underline inline-flex items-center gap-1"
             >Open workout<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></a>
           {/if}

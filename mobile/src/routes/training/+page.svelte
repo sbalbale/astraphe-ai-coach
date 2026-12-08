@@ -20,6 +20,7 @@
   import { api, errorMessage } from '$lib/api';
   import { notice } from '$lib/notice.svelte';
   import { goto } from '$app/navigation';
+  import { backTo, previousEntryPath } from '$lib/nav';
   import { resolve } from '$app/paths';
   import { page } from '$app/stores';
   import { endOfWeek, format, startOfWeek } from 'date-fns';
@@ -74,6 +75,8 @@
     sportIcon,
     recordingFeatures,
     distanceTile,
+    durationTile,
+    freeAnalysisText,
     weekEyebrow,
     formatHoursMinutes,
   } from '$lib/utils/trainingFormat';
@@ -82,10 +85,13 @@
   // Deep link from other tabs' empty states: /training?log=1 opens the log form once.
   $effect(() => {
     if ($page.url.searchParams.get('log') !== '1') return;
-    addActivityOpen = true;
     const url = new URL($page.url);
     url.searchParams.delete('log');
-    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    // Through the router (not the raw history API), so SvelteKit and the history map agree.
+    // Open the form once the URL is clean: its Back entry must sit above the replaced one.
+    void goto(url.pathname + url.search + url.hash, { replaceState: true, keepFocus: true, noScroll: true }).then(() => {
+      addActivityOpen = true;
+    });
   });
   let editActivityOpen = $state(false);
   let editingWorkout = $state<any>(null);
@@ -284,19 +290,26 @@
       return;
     }
     // Push the detail on top of the list, so Back (incl. Android's) returns to the list.
-    openedFromList = true;
     goto(target, { keepFocus: true, noScroll: true });
   }
 
-  // True when this page pushed the detail entry itself (vs. arriving on a deep link).
-  let openedFromList = false;
+  /**
+   * True when the history entry before this one is the training list (no workout open). Read
+   * from the layout's history map, not component state, so it survives a remount (e.g. after
+   * detail → Plan → Back).
+   */
+  function previousIsTrainingList(): boolean {
+    const prev = previousEntryPath();
+    if (!prev) return false;
+    const u = new URL(prev, 'http://x');
+    return u.pathname === '/training' && !u.searchParams.has('workout_id') && !u.searchParams.has('log');
+  }
 
   function closeWorkout() {
     if ($page.url.searchParams.has('workout_id')) {
-      if (openedFromList && typeof history !== 'undefined' && history.length > 1) {
-        // Pop the entry we pushed: closing then Back no longer reopens the workout.
-        openedFromList = false;
-        history.back();
+      if (previousIsTrainingList()) {
+        // Pop back to the list entry: closing then Back no longer reopens the workout.
+        backTo('/training');
       } else {
         goto(resolve('/training'), { keepFocus: true, noScroll: true, replaceState: true });
       }
@@ -712,7 +725,9 @@
 
   // --- Wide (tablet / desktop): master–detail ---
   const wideLayout = $derived(viewport.wide && hasWorkouts);
-  const wideListClass = $derived(viewport.width < 1100 ? 'w-[300px]' : 'w-[360px]');
+  // Tablet: just wide enough for a two-month week range ("29 Nov – 5 Dec") in the navigator.
+  const wideListClass = $derived(viewport.width < 1100 ? 'w-[324px]' : 'w-[360px]');
+  const wideListNarrow = $derived(viewport.width < 1100);
   /** Detail pane width: two card columns once it's wide enough (design: 2 × 350 px). */
   const wideTwoColumn = $derived(
     viewport.width - (viewport.railCollapsed ? 76 : 248) - (viewport.width < 1100 ? 300 : 360) >= 700
@@ -812,6 +827,7 @@
       {loadInsight}
       units={measurementUnits}
       widthClass={wideListClass}
+      narrow={wideListNarrow}
       onSelect={openWorkout}
       onIntent={onWorkoutCardIntent}
       onLog={() => (addActivityOpen = true)}
@@ -977,7 +993,7 @@
 
             <dl class="m-0 grid grid-cols-4 gap-1.5">
               {#each [
-                { k: 'Duration', v: `${Math.floor(selSecs / 3600)}:${String(Math.floor((selSecs % 3600) / 60)).padStart(2, '0')} h` },
+                { k: 'Duration', ...durationTile(selSecs) },
                 { k: 'Distance', ...distanceTile(sel.distance_m, measurementUnits, sel.sport) },
                 { k: 'Avg HR', v: sel.avg_hr ? String(sel.avg_hr) : '--' },
                 { k: 'Avg W', v: formatAvgPower(sel) }
@@ -1018,7 +1034,7 @@
                 <section aria-label="Analysis" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg1 border border-dashed border-border">
                   <span class="font-mono text-[11px] text-blue">Analysis</span>
                   <p class="m-0 text-sm leading-[1.5] text-text1">
-                    This session added {Math.round(selectedWorkout.tss || 0)} TSS to your acute load. {selectedWorkout.tss > 80 ? 'Make recovery a priority tonight.' : 'A good aerobic contribution.'}
+                    {freeAnalysisText(selectedWorkout)}
                   </p>
                   <p class="m-0 text-[12px] text-text2">Coach analysis is a premium feature. <a href="/upgrade" class="text-blue underline-offset-2 hover:underline">Upgrade to premium</a></p>
                 </section>
@@ -1119,7 +1135,7 @@
 
             {#if detailTab === 'data'}
               <section aria-label="Data sources" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-4">
-                <DataSources workout={selectedWorkout} features={detailLoading || detailHydrating ? null : recordingFeatures(detailStreams, detailLaps.length)} />
+                <DataSources workout={selectedWorkout} features={detailLoading || detailHydrating ? null : recordingFeatures(detailStreams, detailLaps.length)} loadFailed={detailLoadFailed && !detailStreams} onRetry={() => (detailReloadEpoch += 1)} />
                 {#if hasActivityDetailSource(sel)}
                   {#if sel.strava_activity_id && sel.strava_streams_fetched === false && !detailHydrating && !detailStreams}
                     <p class="m-0 text-[13px] text-text2 leading-relaxed">Strava is linked, but stream data has not been imported for this workout yet. Reconnect Strava or run the Strava backfill script to load charts and GPS.</p>

@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Change password (Profile → Password). Same rule as sign-up (MIN_PASSWORD_LENGTH).
+   * Change password (Profile → Password). Same rule as sign-up and reset (newPasswordProblem).
    * The current password is checked first by signing in with it (this refreshes the
    * session, which is fine), then supabase.auth.updateUser({ password }).
    * Accounts that sign in only through another provider see "Set a password" without the
@@ -15,7 +15,7 @@
   import { supabase } from '$lib/supabase';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { MIN_PASSWORD_LENGTH } from '$lib/utils/passwordStrength';
-  import { hasPassword, isWrongPassword, passwordChangeErrorMessage } from '$lib/utils/accountAuth';
+  import { hasPassword, isWrongPassword, newPasswordProblem, passwordChangeErrorMessage } from '$lib/utils/accountAuth';
   import { authRedirectUrl } from '$lib/utils/redirectUrl';
   import { useUnsavedChanges } from '$lib/unsavedChanges';
 
@@ -38,7 +38,8 @@
     e.preventDefault();
     const found: typeof errors = {};
     if (needsCurrent && !currentPw) found.current = 'Enter your current password';
-    if (newPw.length < MIN_PASSWORD_LENGTH) found.next = `Use at least ${MIN_PASSWORD_LENGTH} characters`;
+    const weak = newPasswordProblem(newPw);
+    if (weak) found.next = weak;
     else if (needsCurrent && newPw === currentPw) found.next = 'Choose a password different from your current one';
     if (!found.next && confirmPw !== newPw) found.confirm = "Passwords don't match";
     errors = found;

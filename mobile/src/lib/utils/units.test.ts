@@ -120,8 +120,9 @@ describe('formatWorkoutDistance', () => {
   it('swim imperial under a mile shows yards', () => {
     expect(formatWorkoutDistance(500, 'imperial', 'swim')).toBe('547 yd');
   });
-  it('swim imperial over a mile shows miles', () => {
-    expect(formatWorkoutDistance(2000, 'imperial', 'swimming')).toBe('1.24 mi');
+  it('swim over a mile still shows yards / metres, like its splits', () => {
+    expect(formatWorkoutDistance(2000, 'imperial', 'swimming')).toBe('2187 yd');
+    expect(formatWorkoutDistance(1850, 'metric', 'swim')).toBe('1850 m');
   });
   it('imperial non-swim shows miles', () => {
     expect(formatWorkoutDistance(1609.344, 'imperial', 'run')).toBe('1.00 mi');
@@ -144,9 +145,9 @@ describe('workoutDistanceParts', () => {
   it('swim imperial under a mile returns yards', () => {
     expect(workoutDistanceParts(500, 'imperial', 'swim')).toEqual({ value: '547', unit: 'yd' });
   });
-  it('swim imperial over a mile returns miles', () => {
-    const result = workoutDistanceParts(2000, 'imperial', 'swim');
-    expect(result.unit).toBe('mi');
+  it('swim over a mile still returns yards / metres', () => {
+    expect(workoutDistanceParts(2000, 'imperial', 'swim')).toEqual({ value: '2187', unit: 'yd' });
+    expect(workoutDistanceParts(1850, 'metric', 'swim')).toEqual({ value: '1850', unit: 'm' });
   });
   it('imperial non-swim returns miles', () => {
     expect(workoutDistanceParts(1609.344, 'imperial', 'run')).toEqual({ value: '1.00', unit: 'mi' });

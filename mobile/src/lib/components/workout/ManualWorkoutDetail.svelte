@@ -89,7 +89,7 @@
     title={hasHr ? 'No charts or map' : 'No heart rate or GPS'}
     message={hasHr
       ? 'This was logged by hand, so there are no charts, laps or map. Load is estimated from the duration and the heart rate or power you entered. Record with your watch next time to get the full breakdown.'
-      : 'This was logged by hand, so there are no charts, laps or map. Load is estimated from the duration and any power or effort you entered. Record with your watch next time to get the full breakdown.'}
+      : 'This was logged by hand, so there are no charts, laps or map. Load is estimated from the duration and any power you entered. Record with your watch next time to get the full breakdown.'}
   />
 
   {#if notes}

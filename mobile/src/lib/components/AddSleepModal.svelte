@@ -2,6 +2,7 @@
   import { format, isValid, parseISO } from 'date-fns';
   import { errorMessage } from '$lib/apiError';
   import { ensureFocusAfterClose } from '$lib/utils/focusFallback';
+  import { localDayOf, sleepTimes } from '$lib/utils/sleepLog';
   import Modal from './Modal.svelte';
   import DatePicker from './DatePicker.svelte';
   import TimePicker from './TimePicker.svelte';
@@ -51,22 +52,14 @@
   let saving = $state(false);
   let error = $state('');
 
-  function computeTimes(): { bedtimeDt: Date; wakeupDt: Date; durationMin: number } | null {
-    const [by, bm, bd] = nightOf.split('-').map(Number);
-    const [bhrs, bmins] = bedtime.split(':').map(Number);
-    const [whrs, wmins] = wakeTime.split(':').map(Number);
-
-    const bedtimeDt = new Date(by, bm - 1, bd, bhrs, bmins, 0, 0);
-    // Wake time on next day if wake hour <= bedtime hour (crosses midnight)
-    const sameDay = whrs > bhrs || (whrs === bhrs && wmins > bmins);
-    const wakeDate = sameDay ? new Date(by, bm - 1, bd) : new Date(by, bm - 1, bd + 1);
-    const wakeupDt = new Date(wakeDate.getFullYear(), wakeDate.getMonth(), wakeDate.getDate(), whrs, wmins, 0, 0);
-
-    const durationMin = Math.round((wakeupDt.getTime() - bedtimeDt.getTime()) / 60000);
-    return { bedtimeDt, wakeupDt, durationMin };
-  }
-
-  const computed = $derived(computeTimes());
+  // A bedtime before noon is after midnight: it falls on the day after "Night of".
+  const computed = $derived(sleepTimes(nightOf, bedtime, wakeTime));
+  /** Shown under the times when the bedtime is after midnight, so the date is never a surprise. */
+  const afterMidnightNote = $derived(
+    computed && isDay(nightOf) && localDayOf(computed.bedtimeDt) !== nightOf
+      ? `Bedtime is after midnight, on ${format(computed.bedtimeDt, 'EEE d MMM')}`
+      : ''
+  );
   const durationMin = $derived(computed?.durationMin ?? 0);
   /** A wake time that hasn't happened yet (e.g. last night with a 22:00 bedtime and a wake time later today). */
   const wakeInFuture = $derived(!!computed && computed.wakeupDt.getTime() > Date.now());
@@ -188,6 +181,9 @@
         <p class="text-[12px] text-red mt-1">Duration seems too short (min 30 min).</p>
       {:else if durationMin > 720}
         <p class="text-[12px] text-red mt-1">Duration over 12 hours — check your times.</p>
+      {/if}
+      {#if afterMidnightNote && !wakeInFuture}
+        <p class="text-[12px] text-text2 mt-1">{afterMidnightNote}</p>
       {/if}
     </div>
 

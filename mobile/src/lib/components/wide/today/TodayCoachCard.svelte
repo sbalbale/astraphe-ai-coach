@@ -27,7 +27,7 @@
 
 <section
   aria-label="Coach"
-  class="bg-bg1 border border-border rounded-[24px] p-5 flex flex-col gap-3 min-h-0 {fill ? 'flex-1' : 'h-full'}"
+  class="bg-bg1 border border-border rounded-[24px] p-5 flex flex-col gap-3 min-h-0 min-w-0 {fill ? 'flex-1' : 'h-full'}"
 >
   <div class="flex justify-between items-center">
     <span class="flex items-center gap-2 font-mono text-[11px] text-blue">

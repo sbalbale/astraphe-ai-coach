@@ -309,7 +309,7 @@ describe('patchAthleteProfile', () => {
     fetchMock.mockResolvedValue(jsonResponse(null, false, 503));
     const result = await api.patchAthleteProfile({});
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain('temporarily unavailable');
+    if (!result.ok) expect(result.error).toContain('busy');
   }, 15000); // real retry backoff (2s + 4s) -- not worth faking timers for one test
 
   it('returns detail from error body for non-retryable failures', async () => {
@@ -317,6 +317,29 @@ describe('patchAthleteProfile', () => {
     const result = await api.patchAthleteProfile({});
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toBe('Invalid FTP value');
+  });
+
+  it('turns a 422 validation list into field messages', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        {
+          detail: [
+            { loc: ['body', 'weight_kg'], msg: 'Input should be less than or equal to 350', type: 'less_than_equal', ctx: { le: 350 } },
+            { loc: ['body', 'height_cm'], msg: 'Input should be greater than or equal to 80', type: 'greater_than_equal', ctx: { ge: 80 } }
+          ]
+        },
+        false,
+        422
+      )
+    );
+    const result = await api.patchAthleteProfile({});
+    expect(result).toEqual({ ok: false, error: 'Weight should be 350 or less. Height should be 80 or more.' });
+  });
+
+  it('never shows a raw "Internal error"', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'Internal error' }, false, 500));
+    const result = await api.patchAthleteProfile({});
+    expect(result).toEqual({ ok: false, error: "Couldn't save your changes. Try again." });
   });
 
   it('falls back to a generic message when error body has no detail', async () => {
@@ -329,14 +352,14 @@ describe('patchAthleteProfile', () => {
     });
     const result = await api.patchAthleteProfile({});
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toBe('Save failed (400)');
+    if (!result.ok) expect(result.error).toBe("Couldn't save your changes. Try again.");
   });
 
   it('returns a network-error message after repeated fetch failures', async () => {
     fetchMock.mockRejectedValue(new Error('offline'));
     const result = await api.patchAthleteProfile({});
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain('Network error');
+    if (!result.ok) expect(result.error).toContain("Couldn't reach the server");
   }, 15000);
 });
 

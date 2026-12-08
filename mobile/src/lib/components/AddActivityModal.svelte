@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { errorMessage } from '$lib/apiError';
+  import { buildEditPayload } from '$lib/utils/activityEditPayload';
   import { confirm } from '$lib/confirm';
   import { openOverlay } from '$lib/actions/historyOverlay.svelte';
   import Modal from './Modal.svelte';
@@ -249,7 +250,13 @@
 
   // --- Unsaved input: closing asks first ---
   // What the form held when it opened; anything else is typed input a close would throw away.
-  const openedWith = untrack(() => JSON.stringify($state.snapshot(form)));
+  const openedForm = untrack(() => $state.snapshot(form));
+  const openedWith = JSON.stringify(openedForm);
+  const openedSwimUnit = untrack(() => swimDistanceUnit);
+  /** True when the user changed any of these fields since the modal opened. */
+  function changed(...keys: (keyof ActivityFormValues)[]) {
+    return keys.some((k) => String(form[k] ?? '').trim() !== String(openedForm[k] ?? '').trim());
+  }
   const dirty = $derived(JSON.stringify(form) !== openedWith);
   let askingDiscard = false;
 
@@ -347,9 +354,8 @@
       date.getFullYear() === year &&
       date.getMonth() === month - 1 &&
       date.getDate() === day;
-    // In edit mode the existing workout's UTC timestamp may display as a
-    // local date that differs from todayStr(), so skip the future-date guard.
-    const isValid = isCalendarDate && (isEditMode || date <= new Date());
+    // No future dates. In edit mode an unchanged date is always kept as it was.
+    const isValid = isCalendarDate && (date <= new Date() || (isEditMode && !changed('date')));
 
     return isValid ? { value: { year, month, day }, error: '' } : { value: null, error: 'Enter a valid date.' };
   }
@@ -399,6 +405,44 @@
     } else if (includeNull) {
       payload[key] = null;
     }
+  }
+
+  /** Edit mode: only what the user changed, keeping the recorded seconds otherwise. */
+  function editPayload(
+    startedAt: Date,
+    distanceM: number | null,
+    avgHr: number | null,
+    maxHr: number | null,
+    avgPowerW: number | null,
+    normPowerW: number | null
+  ) {
+    const direct = Number(workout?.duration_seconds ?? workout?.duration_secs);
+    return buildEditPayload(
+      {
+        started_at: workout?.started_at ?? null,
+        duration_seconds: Number.isFinite(direct) && direct > 0 ? direct : getWorkoutDurationSecs(workout)
+      },
+      {
+        startedAt,
+        durationSecs: totalDurationSecs,
+        dateChanged: changed('date'),
+        timeChanged: changed('startTime'),
+        durationChanged: changed('durationHrs', 'durationMins')
+      },
+      [
+        { key: 'sport', value: form.sport, changed: changed('sport') },
+        { key: 'title', value: form.title.trim() || null, changed: changed('title') },
+        {
+          key: 'distance_m',
+          value: distanceM,
+          changed: changed('distanceRaw') || swimDistanceUnit !== openedSwimUnit || (changed('sport') && distanceM != null)
+        },
+        { key: 'avg_hr', value: avgHr, changed: changed('avgHr') },
+        { key: 'max_hr', value: maxHr, changed: changed('maxHr') },
+        { key: 'avg_power_w', value: avgPowerW, changed: changed('avgPowerW') },
+        { key: 'norm_power_w', value: normPowerW, changed: changed('normPowerW') }
+      ]
+    );
   }
 
   async function handleSubmit(e: Event) {
@@ -455,6 +499,11 @@
       return;
     }
 
+    if (avgHr.value != null && maxHr.value != null && maxHr.value < avgHr.value) {
+      error = "Max heart rate can't be lower than the average.";
+      return;
+    }
+
     const avgPowerW = parseOptionalPositiveInt(form.avgPowerW, 'average watts', 1, 2000);
     if (avgPowerW.error) {
       error = avgPowerW.error;
@@ -473,25 +522,28 @@
     const startedAt = new Date(year, month - 1, day, hrs, mins, 0, 0);
     const endedAt = new Date(startedAt.getTime() + totalDurationSecs * 1000);
 
-    const payload: Record<string, unknown> = {
-      sport: form.sport,
-      started_at: startedAt.toISOString(),
-      ended_at: endedAt.toISOString(),
-      duration_seconds: totalDurationSecs,
-    };
-    if (!isEditMode) payload.source = 'manual';
-
-    const includeNulls = isEditMode;
-    assignOptionalPayloadValue(payload, 'title', form.title.trim() || null, includeNulls);
-    assignOptionalPayloadValue(payload, 'distance_m', distanceM.value, includeNulls);
-    assignOptionalPayloadValue(payload, 'avg_hr', avgHr.value, includeNulls);
-    assignOptionalPayloadValue(payload, 'max_hr', maxHr.value, includeNulls);
-    assignOptionalPayloadValue(payload, 'avg_power_w', avgPowerW.value, includeNulls);
-    assignOptionalPayloadValue(payload, 'norm_power_w', normPowerW.value, includeNulls);
+    const payload: Record<string, unknown> = isEditMode
+      ? editPayload(startedAt, distanceM.value, avgHr.value, maxHr.value, avgPowerW.value, normPowerW.value)
+      : {
+          sport: form.sport,
+          started_at: startedAt.toISOString(),
+          ended_at: endedAt.toISOString(),
+          duration_seconds: totalDurationSecs,
+          source: 'manual'
+        };
+    if (!isEditMode) {
+      assignOptionalPayloadValue(payload, 'title', form.title.trim() || null, false);
+      assignOptionalPayloadValue(payload, 'distance_m', distanceM.value, false);
+      assignOptionalPayloadValue(payload, 'avg_hr', avgHr.value, false);
+      assignOptionalPayloadValue(payload, 'max_hr', maxHr.value, false);
+      assignOptionalPayloadValue(payload, 'avg_power_w', avgPowerW.value, false);
+      assignOptionalPayloadValue(payload, 'norm_power_w', normPowerW.value, false);
+    }
 
     saving = true;
     try {
-      await onSaved(payload);
+      // Edit with nothing changed: nothing to send.
+      if (Object.keys(payload).length > 0) await onSaved(payload);
       closed = true;
       dropGuard();
       resetForm();
@@ -527,7 +579,7 @@
         <DatePicker
           id="act-date"
           bind:value={form.date}
-          max={isEditMode ? undefined : todayStr()}
+          max={todayStr()}
           ariaLabel="Activity date"
           buttonClass="p-2.5 text-sm"
         />

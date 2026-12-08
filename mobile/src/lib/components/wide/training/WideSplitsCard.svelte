@@ -11,6 +11,7 @@
     units,
     selectable = false,
     selected = $bindable(null),
+    onselect
   }: {
     splits: ActivitySplit[];
     sport: string;
@@ -18,6 +19,8 @@
     /** Table rows select the lap in the lap strip (rows are the workout's laps). */
     selectable?: boolean;
     selected?: number | null;
+    /** A table row was picked (e.g. to bring the lap strip into view). */
+    onselect?: (index: number | null) => void;
   } = $props();
 
   const W = 318;
@@ -66,6 +69,6 @@
       </div>
     </div>
   {:else}
-    <SplitsTable {splits} {sport} {units} {selectable} bind:selected />
+    <SplitsTable {splits} {sport} {units} {selectable} bind:selected {onselect} />
   {/if}
 </section>

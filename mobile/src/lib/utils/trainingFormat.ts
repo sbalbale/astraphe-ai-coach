@@ -84,6 +84,33 @@ export function formatHoursMinutes(secs: number): string {
   return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
 }
 
+/**
+ * The free tier's one-line analysis. "Recovery tonight" only for a hard session from today or
+ * yesterday; strength and mobility get their own line (heart-rate load reads them poorly).
+ */
+export function freeAnalysisText(w: W, now: Date = new Date()): string {
+  const tss = Math.round(Number(w?.tss) || 0);
+  const lead = `This session added ${tss} TSS to your acute load.`;
+  const sport = String(w?.sport ?? '').toLowerCase();
+  if (['strength', 'gym', 'weights', 'weight_training'].includes(sport)) {
+    return `${lead} Heart rate understates strength work, so judge recovery by how your muscles feel.`;
+  }
+  if (['mobility', 'yoga'].includes(sport)) return `${lead} Light work that helps recovery.`;
+  if (tss <= 80) return `${lead} A good aerobic contribution.`;
+  const d = w?.started_at ? new Date(w.started_at) : null;
+  const dayMs = 86_400_000;
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const recent = d != null && !Number.isNaN(d.getTime()) && d.getTime() >= startOfToday - dayMs;
+  return `${lead} ${recent ? 'Make recovery a priority tonight.' : 'A big session for that week.'}`;
+}
+
+/** Duration stat tile: "0:57" + "h", rounded to the minute like the list row ("57m"). */
+export function durationTile(secs: number): { v: string; unit?: string } {
+  const total = Math.round(Math.max(0, Number(secs) || 0) / 60);
+  if (total <= 0) return { v: '--' };
+  return { v: `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`, unit: 'h' };
+}
+
 /** List row meta: "Mon 2 Nov · 1h 25m · 44.2 km · 244 W NP". */
 export function activityMeta(w: W, units: MeasurementUnits): string {
   const parts: string[] = [];
@@ -162,14 +189,28 @@ export function splitColumnLabels(
 ): { distance: string; rate: string; usePace: boolean } {
   const s = sport.toLowerCase();
   const row = s === 'row' || s === 'rowing';
-  const usePace = row || s === 'run' || s === 'running';
+  const swim = s === 'swim' || s === 'swimming';
+  const usePace = row || swim || s === 'run' || s === 'running';
   const imperial = units === 'imperial';
-  const rateUnit = row ? '/500m' : usePace ? (imperial ? '/mi' : '/km') : imperial ? 'mph' : 'km/h';
+  const rateUnit = row
+    ? '/500m'
+    : swim
+      ? imperial ? '/100yd' : '/100m'
+      : usePace ? (imperial ? '/mi' : '/km') : imperial ? 'mph' : 'km/h';
   return {
     distance: `Dist (${splitDistanceUnit(units, sport)})`,
     rate: `${usePace ? 'Pace' : 'Speed'} (${rateUnit})`,
     usePace,
   };
+}
+
+/** Swim split pace: seconds per 100 yd (imperial) or 100 m, null without distance or time. */
+export function splitSwimPace(r: { distance?: number | null; elapsed_time?: number | null }, units: MeasurementUnits): number | null {
+  const m = Number(r?.distance);
+  const t = Number(r?.elapsed_time);
+  if (!(m > 0) || !(t > 0)) return null;
+  const per = units === 'imperial' ? 91.44 : 100;
+  return (t / m) * per;
 }
 
 export function splitPace(secs: number | null): string {

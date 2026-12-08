@@ -48,6 +48,8 @@
 
 </script>
 
+<svelte:head><title>Privacy · Astraphe</title></svelte:head>
+
 <div class="flex flex-col gap-4 pb-6">
   <SubpageHeader title="Privacy" />
   {#if saveError}

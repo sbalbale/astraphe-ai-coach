@@ -1,6 +1,7 @@
 <script lang="ts">
   import { supabase } from '$lib/supabase';
   import { authRedirectUrl } from '$lib/utils/redirectUrl';
+  import { authErrorMessage } from '$lib/utils/accountAuth';
   import AuthShell from '$lib/components/ui/AuthShell.svelte';
   import TextField from '$lib/components/ui/TextField.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -17,12 +18,12 @@
     loading = true;
     errorMsg = '';
 
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
       redirectTo: authRedirectUrl('reset-password'),
     });
 
     if (error) {
-      errorMsg = error.message;
+      errorMsg = authErrorMessage(error, "Couldn't send the link. Try again.");
       loading = false;
     } else {
       sent = true;
@@ -31,6 +32,8 @@
   }
 </script>
 
+<svelte:head><title>Forgot password · Astraphe</title></svelte:head>
+
 <AuthShell backHref="/auth/signin" backLabel="Sign in">
   {#if sent}
     <div class="w-14 h-14 rounded-2xl bg-blue-dim border border-blue/20 text-blue flex items-center justify-center mb-8">
@@ -38,7 +41,7 @@
     </div>
     <h1 class="font-display text-[44px] leading-[1.05] text-text0 mb-3">Check your email</h1>
     <p class="text-[17px] text-text1 leading-relaxed mb-3">
-      We sent a reset link to <span class="text-text0">{email}</span>. It expires in 1 hour.
+      We sent a reset link to <span class="text-text0">{email}</span>. It expires in 1 hour and works best on this device, in this browser.
     </p>
     <p class="text-[15px] text-text2 leading-relaxed mb-8">
       Didn't get it? Check your spam folder, or go back and try again.

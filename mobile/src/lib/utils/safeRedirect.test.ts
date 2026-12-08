@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { safeRedirectPath, signInPathFor } from './safeRedirect';
+import { postSignInPath, safeRedirectPath, signInPathFor } from './safeRedirect';
 
 const O = 'https://app.example.com';
 
@@ -32,5 +32,22 @@ describe('signInPathFor', () => {
     const p = signInPathFor('/weight', '?a=1&b=2');
     const raw = new URL(p, O).searchParams.get('redirect');
     expect(safeRedirectPath(raw, O)).toBe('/weight?a=1&b=2');
+  });
+});
+
+describe('postSignInPath', () => {
+  const complete = {
+    sport_focus: ['run'], measurement_units: 'metric', time_format: '24h', date_of_birth: '1990-01-01',
+    gender: 'male', weight_kg: 70, height_cm: 180
+  };
+  it('sends an account that is not set up to onboarding', () => {
+    expect(postSignInPath({ sport_focus: ['run'] }, '/plan', O)).toBe('/onboarding');
+  });
+  it('goes to the requested page once set up', () => {
+    expect(postSignInPath(complete, '/plan?view=week', O)).toBe('/plan?view=week');
+    expect(postSignInPath(complete, null, O)).toBe('/dashboard');
+  });
+  it('never sends a profile that failed to load to onboarding', () => {
+    expect(postSignInPath(null, '/plan', O)).toBe('/plan');
   });
 });

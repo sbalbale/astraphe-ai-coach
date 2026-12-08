@@ -84,6 +84,9 @@ export const PALETTE_ICONS = {
     'M20.8 8.6a5 5 0 0 0-8.8-3.2 5 5 0 0 0-8.8 3.2c0 5.4 8.8 11 8.8 11s8.8-5.6 8.8-11zM7 11h3l1.5-2.5 2 5 1.5-2.5h2',
   weight: 'M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zM9 11a3 3 0 0 1 6 0M12 11l1.5-2',
   readiness: 'M4 17a8 8 0 1 1 16 0M12 17l4-5',
+  sleep: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
+  strain: 'M13 3 5 14h6l-1 7 8-11h-6l1-7z',
+  zones: 'M4 20V14M9 20V10M14 20V6M19 20V3',
   profile: 'M8 8a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21a8 8 0 0 1 16 0',
   apps: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
   settings: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
@@ -95,8 +98,12 @@ export const PALETTE_ICONS = {
 export const PALETTE_PAGES: PaletteRow[] = [
   { group: 'Go to', icon: navIcon('/dashboard'), label: 'Today', hint: 'Session, readiness, coach note', href: '/dashboard', key: '1' },
   { group: 'Go to', icon: navIcon('/training'), label: 'Training log', hint: 'Activities, map, charts, laps', href: '/training', key: '2' },
-  { group: 'Go to', icon: PALETTE_ICONS.trends, label: 'Trends & zones', hint: 'Fitness, fatigue, weekly TSS, zones', href: '/trends' },
+  { group: 'Go to', icon: PALETTE_ICONS.trends, label: 'Trends', hint: 'Fitness, fatigue, weekly TSS', href: '/trends' },
+  { group: 'Go to', icon: PALETTE_ICONS.zones, label: 'Zones', hint: 'Time in heart rate and power zones', href: '/zones' },
   { group: 'Go to', icon: navIcon('/recovery'), label: 'Body', hint: 'Recovery, sleep, strain', href: '/recovery', key: '3' },
+  { group: 'Go to', icon: navIcon('/recovery'), label: 'Recovery', hint: 'Recovery score, HRV, resting heart rate', href: '/recovery' },
+  { group: 'Go to', icon: PALETTE_ICONS.sleep, label: 'Sleep', hint: 'Nights, stages, log sleep', href: '/sleep' },
+  { group: 'Go to', icon: PALETTE_ICONS.strain, label: 'Strain', hint: 'Day load, fitness, fatigue, form', href: '/strain' },
   { group: 'Go to', icon: PALETTE_ICONS.heartRate, label: 'Heart rate', hint: 'Full day, sleep and workouts', href: '/heart-rate' },
   { group: 'Go to', icon: PALETTE_ICONS.weight, label: 'Weight', hint: 'Trend, goal, weigh-ins', href: '/weight' },
   { group: 'Go to', icon: navIcon('/plan'), label: 'Plan', hint: 'Month and week calendar', href: '/plan', key: '4' },
@@ -108,11 +115,25 @@ export const PALETTE_PAGES: PaletteRow[] = [
   { group: 'Settings', icon: PALETTE_ICONS.personal, label: 'Personal info', hint: 'Name, weight, birthday', href: '/profile/personal-info' }
 ];
 
-/** Rows matching `query` (all rows when empty), in their original order. */
+/**
+ * Rows matching `query` (all rows when empty). Rows whose label starts with the query come
+ * first, then other label matches, then rows that only match on their hint; the original order
+ * holds within each, so "sleep" puts the Sleep page before Body ("Recovery, sleep, strain").
+ */
 export function filterPalette(rows: PaletteRow[], query: string): PaletteRow[] {
   const q = query.trim().toLowerCase();
   if (!q) return rows;
-  return rows.filter((r) => `${r.label} ${r.hint}`.toLowerCase().includes(q));
+  const rank = (r: PaletteRow): number => {
+    const label = r.label.toLowerCase();
+    if (label.startsWith(q)) return 0;
+    if (label.includes(q)) return 1;
+    return r.hint.toLowerCase().includes(q) ? 2 : -1;
+  };
+  return rows
+    .map((r, i) => ({ r, i, k: rank(r) }))
+    .filter((x) => x.k >= 0)
+    .sort((a, b) => a.k - b.k || a.i - b.i)
+    .map((x) => x.r);
 }
 
 /** Group rows for display, keeping first-seen group order. */

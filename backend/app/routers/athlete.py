@@ -147,6 +147,28 @@ _fetch_latest_weight_kg_sync = fetch_latest_weight_kg_sync
 _record_manual_weight_sync = record_manual_weight_sync
 
 
+def _fetch_profile_weight_sync(db, athlete_id: str) -> float | None:
+    """athletes.weight_kg as stored before this update (None when unset)."""
+    res = db.table("athletes").select("weight_kg").eq("id", athlete_id).limit(1).execute()
+    rows = res.data or []
+    raw = rows[0].get("weight_kg") if rows and isinstance(rows[0], dict) else None
+    try:
+        return float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _stored_weight_sync(db, athlete_id: str) -> float | None:
+    """The weight the app shows: the newest reading, else the profile value."""
+    latest = _fetch_latest_weight_kg_sync(db, athlete_id)
+    return latest if latest is not None else _fetch_profile_weight_sync(db, athlete_id)
+
+
+def _weight_differs(previous: float | None, new: float) -> bool:
+    """A real change: more than the column's rounding (0.01 kg) apart, or nothing stored yet."""
+    return previous is None or abs(previous - new) >= 0.05
+
+
 def _fetch_bio_window_sync(db, athlete_id: str) -> list:
     res = (
         db.table("biometrics")
@@ -470,6 +492,19 @@ async def update_athlete_profile(
     except ProfileValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
+    # A weight only counts as a new weigh-in when it differs from the stored one (the newest
+    # reading, else the profile value, read before this update): Personal info used to send
+    # the weight with every save, so a name change added a reading for today.
+    new_weight = update_data.get("weight_kg")
+    weight_changed = False
+    if isinstance(new_weight, (int, float)) and new_weight > 0:
+        try:
+            previous_weight = await asyncio.to_thread(_stored_weight_sync, db, athlete_id)
+        except Exception as e:
+            print(f"[athlete.profile.patch] previous weight lookup failed: {repr(e)}")
+            previous_weight = None
+        weight_changed = _weight_differs(previous_weight, float(new_weight))
+
     # Note: supabase-py/postgrest does not always support chaining `.select()` after `.update()`
     # across versions. We do a follow-up SELECT to return the updated row consistently.
     try:
@@ -512,8 +547,7 @@ async def update_athlete_profile(
             # Saved as 'measured'; the next synced day sets the value.
             print(f"[athlete.profile.patch] measured resting HR refresh failed: {repr(e)}")
 
-    new_weight = update_data.get("weight_kg")
-    if isinstance(new_weight, (int, float)) and new_weight > 0:
+    if weight_changed:
         try:
             await asyncio.to_thread(_record_manual_weight_sync, db, athlete_id, float(new_weight))
             await _cache_del(f"state:{athlete_id}")

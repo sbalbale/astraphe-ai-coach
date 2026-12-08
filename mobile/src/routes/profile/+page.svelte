@@ -87,6 +87,8 @@
   }
 </script>
 
+<svelte:head><title>Profile · Astraphe</title></svelte:head>
+
 <div class="flex flex-col gap-4 pt-1">
   <button type="button" class="self-start h-11 flex items-center gap-1 border-0 bg-transparent p-0 text-sm text-text1 cursor-pointer" onclick={() => navTo('/dashboard')}>
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>Today
@@ -95,7 +97,7 @@
   <header class="flex items-center gap-4">
     <span aria-hidden="true" class="w-16 h-16 shrink-0 rounded-full bg-blue-dim border border-blue/30 flex items-center justify-center text-[22px] font-medium text-blue">{initials}</span>
     <div class="flex-1 min-w-0 flex flex-col gap-1">
-      <h1 class="m-0 font-display font-normal text-[30px] leading-none truncate">{name}</h1>
+      <h1 class="m-0 font-display font-normal text-[30px] leading-[1.05] [overflow-wrap:anywhere]">{name}</h1>
       {#if subtitle}<span class="text-[13px] text-text2 truncate">{subtitle}</span>{/if}
     </div>
     <a

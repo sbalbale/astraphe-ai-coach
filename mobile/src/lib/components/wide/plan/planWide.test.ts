@@ -130,3 +130,11 @@ describe('planWide', () => {
     ]);
   });
 });
+
+describe('groupByIso order', () => {
+  it('lists a day hardest first, as Today does', () => {
+    const st = toWideSession(wk({ id: 'st', title: 'Team ST 6:50/7:50 Rink', projected_tss: 30 }));
+    const tank = toWideSession(wk({ id: 'tank', title: 'Team Tank AT', projected_tss: 94 }));
+    expect(groupByIso([st, tank])['2026-11-05'].map((s) => s.id)).toEqual(['tank', 'st']);
+  });
+});
