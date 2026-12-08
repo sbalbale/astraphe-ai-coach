@@ -6,7 +6,8 @@
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import BaselineBar from '$lib/components/BaselineBar.svelte';
   import DashedNote from '$lib/components/ui/DashedNote.svelte';
-  import { goto } from '$app/navigation';
+  import { afterNavigate, goto, replaceState } from '$app/navigation';
+  import { liveUrl, parseDayParam, startDay, withDayParam } from '$lib/utils/dayParam';
   import { boundedScoreCssColor, zScoreCssColor } from '$lib/scoreColors';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { normalizeUnits, type Units } from '$lib/utils/units';
@@ -86,7 +87,8 @@
 
   // Rolling 7-day window (cannot go into the future).
   // Source of truth for the picker is a YYYY-MM-DD string.
-  let endPickerValue = $state(bodyDate.value ?? format(new Date(), 'yyyy-MM-dd')); // YYYY-MM-DD
+  // Opens on the URL's ?day= (so reload / Back keep the pick), else the Body tabs' shared day.
+  let endPickerValue = $state(startDay(liveUrl($page.url), bodyDate.value)); // YYYY-MM-DD
   let dayIndex = $state(6); // default to most recent day in window (right)
 
   const today = $derived(new Date());
@@ -274,18 +276,26 @@
     isFiniteNumber(headlineRow?.spo2_pct) ? Math.round(Number(headlineRow.spo2_pct)) : null
   );
 
-  // Allow deep-linking to a specific day, e.g. /recovery?day=2026-04-22
-  let lastAppliedDay = $state<string | null>(null);
-  onMount(() => {
-    const unsub = page.subscribe(($p) => {
-      const day = $p.url.searchParams.get('day');
-      if (!day || day === lastAppliedDay) return;
-      lastAppliedDay = day;
-      endPickerValue = day;
-      dayIndex = 6;
-    });
-
-    return unsub;
+  // Deep links (/recovery?day=2026-04-22) and the URL follow the picked day. An invalid or
+  // future ?day= means today. Only real navigations: the shallow URL changes below (and
+  // the picker closing, which briefly steps back to the URL under it) must not move the day.
+  afterNavigate((nav) => {
+    const to = nav.to ? liveUrl(nav.to.url) : null;
+    if (!to?.searchParams.has('day')) return;
+    const day = parseDayParam(to.searchParams.get('day')) ?? format(new Date(), 'yyyy-MM-dd');
+    if (day === untrack(() => selectedDayStr)) return;
+    endPickerValue = day;
+    dayIndex = 6;
+  });
+  // Write the picked day to ?day= in place (no history entry); today drops it.
+  $effect(() => {
+    const next = withDayParam(liveUrl(untrack(() => $page.url)), selectedDayStr, todayStr);
+    if (!next) return;
+    try {
+      replaceState(next, untrack(() => $page.state));
+    } catch {
+      // router not started yet: the URL catches up on the next pick
+    }
   });
 
   // (An AI analysis used to be requested here on every day change and never shown,

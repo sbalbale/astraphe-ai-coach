@@ -20,7 +20,9 @@
   import { authStore } from '$lib/stores/authStore.svelte';
   import { hasPremiumAccess } from '$lib/utils/tier';
   import { api } from '$lib/api';
-  import { goto } from '$app/navigation';
+  import { afterNavigate, goto, replaceState } from '$app/navigation';
+  import { page } from '$app/stores';
+  import { liveUrl, parseDayParam, startDay, withDayParam } from '$lib/utils/dayParam';
   import { resolve } from '$app/paths';
   import { addDays, format, subDays } from 'date-fns';
   import { boundedScoreCssColor } from '$lib/colorSystem';
@@ -50,7 +52,8 @@
 
   // Rolling 7-day window (cannot go into the future).
   // Source of truth for the picker is a YYYY-MM-DD string.
-  let endPickerValue = $state(bodyDate.value ?? '');
+  // Opens on the URL's ?day= (so reload / Back keep the pick), else the Body tabs' shared day.
+  let endPickerValue = $state(startDay(liveUrl($page.url), bodyDate.value));
   let dayIndex = $state(6); // most recent on the right
   const isoDate = (value: unknown) => (typeof value === 'string' ? value.slice(0, 10) : '');
   /** A real number (0 included) from the day's row, else the fallback, else null. */
@@ -132,6 +135,28 @@
     // Runs only when the calendar writes (not when a day in the strip is picked).
     const picked = pageHeader.dateValue;
     if (picked && picked !== untrack(() => selectedDayStr) && picked <= todayStr) { endPickerValue = picked; dayIndex = 6; }
+  });
+
+  // Deep links (/strain?day=2026-04-22) and the URL follow the picked day. An invalid or
+  // future ?day= means today. Only real navigations: the shallow URL changes below (and
+  // the picker closing, which briefly steps back to the URL under it) must not move the day.
+  afterNavigate((nav) => {
+    const to = nav.to ? liveUrl(nav.to.url) : null;
+    if (!to?.searchParams.has('day')) return;
+    const day = parseDayParam(to.searchParams.get('day')) ?? format(new Date(), 'yyyy-MM-dd');
+    if (day === untrack(() => selectedDayStr)) return;
+    endPickerValue = day;
+    dayIndex = 6;
+  });
+  // Write the picked day to ?day= in place (no history entry); today drops it.
+  $effect(() => {
+    const next = withDayParam(liveUrl(untrack(() => $page.url)), selectedDayStr, todayStr);
+    if (!next) return;
+    try {
+      replaceState(next, untrack(() => $page.state));
+    } catch {
+      // router not started yet: the URL catches up on the next pick
+    }
   });
 
   const days = $derived.by(() => {

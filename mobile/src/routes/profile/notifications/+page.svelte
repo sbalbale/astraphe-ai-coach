@@ -36,7 +36,8 @@
     toggleChannel,
     toggleType as toggleTypePrefs,
     withType,
-    type PermissionState
+    type PermissionState,
+    type TypeMeta
   } from '$lib/utils/notificationUi';
 
   let prefs = $state<NotificationPrefs>(structuredClone(NOTIFICATION_DEFAULTS));
@@ -60,6 +61,11 @@
   /** Written by the coach, so premium only: free accounts see these off and locked. */
   const PREMIUM_TYPES: NotificationTypeId[] = ['debrief', 'reply', 'weekly'];
   const locked = (id: NotificationTypeId) => !authStore.premium && PREMIUM_TYPES.includes(id);
+  /** Free accounts have no plan, so the morning push carries no session: don't promise one. */
+  const freeMeta = (meta: TypeMeta): TypeMeta =>
+    meta.id === 'ready' && !authStore.premium
+      ? { ...meta, desc: 'Your readiness score, as soon as last night’s sleep syncs.' }
+      : meta;
 
   async function detectPermission() {
     const ua = navigator.userAgent;
@@ -182,13 +188,13 @@
 
       {#each groups as g (g.name)}
         {@render sectionLabel(g.name)}
-        {#if g.name === 'Coach' && !authStore.premium}
-          <div class="px-1"><PremiumNote feature="coach" compact /></div>
+        {#if !authStore.premium && g.rows.some((r) => PREMIUM_TYPES.includes(r.id))}
+          <div class="px-1"><PremiumNote feature="notes" compact /></div>
         {/if}
         <section aria-label={g.name} class="bg-bg2 border border-border rounded-[24px] px-4 flex flex-col">
           {#each g.rows as meta, i (meta.id)}
             <NotificationTypeRow
-              {meta}
+              meta={freeMeta(meta)}
               prefs={locked(meta.id) ? { ...prefs.types[meta.id], on: false } : prefs.types[meta.id]}
               first={i === 0}
               disabled={!loaded || saving || locked(meta.id)}

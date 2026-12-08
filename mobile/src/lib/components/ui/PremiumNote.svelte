@@ -3,13 +3,14 @@
    * Shown wherever a free account meets a premium feature. Links to /upgrade, which
    * decides between "Start free trial" and "Request Premium".
    *   feature: 'plan'  training plans (Today, Plan, Readiness…)
-   *            'coach' coach chat and coach notes
+   *            'coach' coach chat
+   *            'notes' coach notes (debriefs, weekly summary) on Notifications
    *   compact: one quiet line + link, for tight spots (cards, under a composer)
    */
   import EmptyStateCard from './EmptyStateCard.svelte';
   import { navTo } from '$lib/nav';
 
-  let { feature, compact = false }: { feature: 'plan' | 'coach'; compact?: boolean } = $props();
+  let { feature, compact = false }: { feature: 'plan' | 'coach' | 'notes'; compact?: boolean } = $props();
 
   const COPY = {
     plan: {
@@ -25,6 +26,13 @@
       message:
         'Your coach answers questions about your workouts, recovery and sleep, and builds your plan. Upgrade to premium to use it.',
       line: 'Coach chat is a premium feature.',
+    },
+    notes: {
+      icon: 'chat',
+      title: 'Coach notes are a premium feature',
+      message:
+        'Your coach writes a short debrief after each synced workout and a summary of your week. Upgrade to premium to get them.',
+      line: 'Coach notes are a premium feature.',
     },
   } as const;
   const c = $derived(COPY[feature]);
