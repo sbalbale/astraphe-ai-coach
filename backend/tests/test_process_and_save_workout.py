@@ -283,7 +283,7 @@ def test_erg_power_uses_the_profile_ftp():
     p1, p2, p3 = _patch_common(athlete={"ftp_watts": 280}, created=True)
     with p1, p2, p3 as mock_update:
         _run_async(processing.process_and_save_workout(payload, "a", MagicMock(), skip_tss_recalc=True, skip_daily_strain_refresh=True))
-    np_ = 200 * 1.12
+    np_ = 200  # plain power TSS, no rowing multiplier
     assert mock_update.call_args[0][2]["tss"] == pytest.approx(3600 * int(np_) * (int(np_) / 280) / (280 * 3600) * 100)
 
 

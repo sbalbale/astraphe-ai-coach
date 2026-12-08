@@ -22,7 +22,8 @@ ZONE_STRAIN_COEFFICIENTS = {
 # Increase to compress scores downward; decrease to spread them upward.
 STRAIN_SATURATION_CONSTANT = 150.0
 
-# Multiplier to account for central nervous system fatigue in non-aerobic sports
+# Strain-only multiplier for neuromuscular fatigue in strength sessions (heart rate understates it).
+# TSS stays pure heart-rate stress, so training load is not inflated by it.
 NEUROMUSCULAR_MULTIPLIER = 1.7
 
 # Sleep Debt model constants
@@ -107,8 +108,6 @@ def compute_hrss_timeseries(
     # 4. Normalize into the 100-point TSS scale
     hrss = (total_trimp / lthr_trimp_1hr) * 100.0
 
-    if sport == "strength":
-        hrss *= NEUROMUSCULAR_MULTIPLIER
 
     return round(float(hrss), 2)
 
@@ -180,8 +179,6 @@ def compute_hrss_from_zones(
 
     hrss = (total_trimp / lthr_trimp_1hr) * 100.0
 
-    if sport == "strength":
-        hrss *= NEUROMUSCULAR_MULTIPLIER
 
     return round(float(hrss), 2)
 
@@ -566,11 +563,6 @@ def calculate_threshold_hr_est(max_hr: int, resting_hr: int) -> int:
     if not max_hr or not resting_hr: return 0
     hrr = max_hr - resting_hr
     return int(round((hrr * 0.83) + resting_hr))
-
-def normalize_rowing_watts(rowing_watts: float) -> float:
-    """Converts average rowing watts to cycling-equivalent watts (~12% metabolic cost uplift)."""
-    return round(float(rowing_watts) * 1.12, 2)
-
 
 def estimate_max_hr(age_years: int) -> int:
     """Tanaka formula — more accurate than 220-age for trained athletes."""

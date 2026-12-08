@@ -27,6 +27,8 @@ export const ZONES: { value: WorkoutZone; label: string; z: number }[] = [
 
 /** Same intensity factors as the coach (backend coach_tools.ZONE_IF), by zone 1-5. */
 const ZONE_IF = [0, 0.55, 0.7, 0.85, 0.97, 1.1];
+/** Strength / mobility (backend coach_tools.GYM_IF): below zone 1, ~18 TSS per hour. */
+const GYM_IF = 0.42;
 const MAX_MINUTES = 600;
 
 export type DraftBlock = {
@@ -195,7 +197,7 @@ export function estimateTss(d: Draft): number {
     }, 0);
     return Math.round(tss);
   }
-  const intensity = hasBlocks(d.sport) ? ZONE_IF[fallback] : ZONE_IF[1];
+  const intensity = hasBlocks(d.sport) ? ZONE_IF[fallback] : GYM_IF;
   return Math.round((draftMinutes(d) / 60) * intensity * intensity * 100);
 }
 

@@ -68,9 +68,11 @@ def test_same_blocks_same_tss_whatever_duration_min_says():
     assert consistent_plan_fields(CAT1, 90, "Endurance") == consistent_plan_fields(CAT1, 60, "Endurance") == (60, 49)
 
 
-def test_strength_without_blocks_counts_as_zone_1():
-    # 60' at IF 0.55, as in the app's plan editor
-    assert consistent_plan_fields([], 60, "Endurance", "strength") == (60, 30)
+def test_strength_counts_below_zone_1():
+    # 60' at GYM_IF 0.42 (~18), as in the app's plan editor; the saved Z1 block doesn't raise it
+    assert consistent_plan_fields([], 60, "Endurance", "strength") == (60, 18)
+    block = [{"name": "Strength", "duration_minutes": 60, "target_hr_zone": 1}]
+    assert consistent_plan_fields(block, 60, "Recovery", "strength") == (60, 18)
 
 
 def test_coach_setting_90_minutes_retimes_the_block_and_tss():

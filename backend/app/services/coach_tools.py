@@ -33,8 +33,12 @@ FOCUS_ZONES = tuple(ZONE_IF.keys())
 # Intensity factor per HR zone number (Z1..Z5), same scale as ZONE_IF and the app's plan editor.
 _ZONE_NUMBER_IF = (0.0, 0.55, 0.70, 0.85, 0.97, 1.10)
 
+# Strength / mobility: heart rate sits mostly below zone 1, so a lifting hour scores ~15-20 TSS
+# (no neuromuscular multiplier on TSS; that is strain-only). IF 0.42 -> ~18 TSS per hour.
+GYM_IF = 0.42
 
-def planned_tss(structure: Any, duration_minutes: Any, focus_zone: Any) -> float:
+
+def planned_tss(structure: Any, duration_minutes: Any, focus_zone: Any, sport: Any = None) -> float:
     """Planned TSS from the session's blocks, the way the app's plan editor estimates it:
     each block's (minutes / 60) x IF^2 x 100, with IF its %FTP target, else its HR zone, else the
     session's focus zone. Without blocks, the whole duration at the focus zone.
@@ -42,6 +46,12 @@ def planned_tss(structure: Any, duration_minutes: Any, focus_zone: Any) -> float
     (It used to be the whole duration at one fixed IF per focus zone, and never recomputed when
     the coach edited a session: a 60-min 55% / 65% FTP ride kept the 73 TSS of its original
     90-min version instead of ~39.)"""
+    if str(sport or "").lower() in ("strength", "mobility"):
+        try:
+            mins = float(duration_minutes or 0) or float(blocks_total_minutes(structure) if isinstance(structure, list) else 0)
+        except (TypeError, ValueError):
+            mins = 0.0
+        return round((max(mins, 0.0) / 60.0) * GYM_IF * GYM_IF * 100.0, 1)
     fallback = ZONE_IF.get(str(focus_zone or ""), ZONE_IF["Endurance"])
     total = 0.0
     counted = 0.0
@@ -556,7 +566,7 @@ def consistent_plan_fields(
 ) -> tuple[int, int]:
     """(duration_min, target_tss) for a planned session, always computed here, never taken
     from the coach or the app: a session with blocks lasts as long as its blocks, and its
-    TSS comes from them (planned_tss). Strength / mobility without blocks count as zone 1,
+    TSS comes from them (planned_tss). Strength / mobility count at GYM_IF (below zone 1),
     as in the app's plan editor."""
     blocks_min = blocks_total_minutes(structure) if isinstance(structure, list) else 0
     try:
@@ -565,7 +575,7 @@ def consistent_plan_fields(
         duration = blocks_min
     if not blocks_min and str(sport or "").lower() in ("strength", "mobility"):
         focus_zone = "Recovery"
-    return duration, int(round(planned_tss(structure, duration, focus_zone)))
+    return duration, int(round(planned_tss(structure, duration, focus_zone, sport)))
 
 
 _REP_NAME = re.compile(r"^(work|recovery)\s+(\d+)\s*/\s*(\d+)$", re.IGNORECASE)
@@ -751,7 +761,7 @@ def handle_schedule_workout(
         workout_json["duration_minutes"] = duration_minutes  # what the coach reads back
     workout_json["structure"] = clean_structure
     if duration_minutes > 0:
-        est_tss = planned_tss(clean_structure, duration_minutes, focus_zone)
+        est_tss = planned_tss(clean_structure, duration_minutes, focus_zone, sport)
 
     try:
         dup = (

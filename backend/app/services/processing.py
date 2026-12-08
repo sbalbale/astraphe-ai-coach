@@ -20,7 +20,6 @@ from app.services.algorithms import (
     DEFAULT_BASELINE_SLEEP_MIN,
     MAX_DEBT_LEFT_MIN,
     SLEEP_DEBT_DECAY_RATE,
-    normalize_rowing_watts,
     compute_strain_score,
     NEUROMUSCULAR_MULTIPLIER,
     compute_recovery_score,
@@ -1121,8 +1120,8 @@ async def process_and_save_workout(
             hr_zone_method=athlete.get("hr_zone_method"),
         )
     elif canonical == "row" and payload.average_power and payload.duration_seconds and ftp:
-        norm_watts = normalize_rowing_watts(payload.average_power)
-        tss = compute_tss_power(payload.duration_seconds, int(norm_watts), ftp)
+        # Plain power TSS, no sport multiplier.
+        tss = compute_tss_power(payload.duration_seconds, int(payload.average_power), ftp)
     elif getattr(payload, "tss", None):
         tss = getattr(payload, "tss")
 

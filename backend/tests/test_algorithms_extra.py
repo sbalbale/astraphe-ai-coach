@@ -46,11 +46,11 @@ def test_compute_hrss_timeseries_positive_for_valid_input():
     assert v > 0
 
 
-def test_compute_hrss_timeseries_strength_multiplier_increases_score():
+def test_compute_hrss_timeseries_strength_has_no_multiplier():
     series = np.linspace(120, 170, 600)
     base = algorithms.compute_hrss_timeseries(series, 190, 50, 165, sport="run")
     strength = algorithms.compute_hrss_timeseries(series, 190, 50, 165, sport="strength")
-    assert strength > base
+    assert strength == base  # the neuromuscular multiplier is strain-only
 
 
 # ---------------------------------------------------------------------------
@@ -309,7 +309,7 @@ def test_compute_hrss_from_zones_zero_when_zone_result_truly_none():
     assert v == 0.0
 
 
-def test_compute_hrss_from_zones_strength_multiplier():
+def test_compute_hrss_from_zones_strength_has_no_multiplier():
     zone_minutes = {1: 20.0, 2: 20.0}
     base = algorithms.compute_hrss_from_zones(
         zone_minutes, max_hr=190, resting_hr=50, threshold_hr=165, sport="run", threshold_hr_source="manual"
@@ -317,4 +317,4 @@ def test_compute_hrss_from_zones_strength_multiplier():
     strength = algorithms.compute_hrss_from_zones(
         zone_minutes, max_hr=190, resting_hr=50, threshold_hr=165, sport="strength", threshold_hr_source="manual"
     )
-    assert strength > base
+    assert strength == base  # the neuromuscular multiplier is strain-only

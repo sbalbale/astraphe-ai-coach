@@ -52,7 +52,7 @@ describe('planEditor', () => {
     const saved = fromDraft(d, speed);
     expect(saved.structure).toEqual([{ name: 'Strength', duration_minutes: 60, target_hr_zone: 1 }]);
     expect(saved.primary_zone).toBe('Recovery');
-    expect(saved.projected_tss).toBe(30);
+    expect(saved.projected_tss).toBe(18); // 1 h × 0.42² × 100 (below zone 1)
   });
 
   it('reorders blocks and reports problems', () => {

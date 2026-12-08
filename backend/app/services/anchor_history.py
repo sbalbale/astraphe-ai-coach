@@ -70,7 +70,7 @@ def rescore_tss(db: Any, athlete_id: str, since: date | None = None, apply: bool
     date (the same branches and order as process_and_save_workout). Returns
     [(workout_id, old_tss, new_tss)] for workouts whose TSS changes; writes them when ``apply``.
     Callers rebuild the PMC afterwards."""
-    from app.services.algorithms import compute_trss_pace, compute_tss_power, normalize_rowing_watts
+    from app.services.algorithms import compute_trss_pace, compute_tss_power
     from app.services.processing import _fetch_all_rows, _parse_pace_to_sec_per_km, workout_ftp
 
     profile = (
@@ -115,7 +115,7 @@ def rescore_tss(db: Any, athlete_id: str, since: date | None = None, apply: bool
             secs and r.get("sport") == "row" and (r.get("avg_power_w") or 0) > 0 and ftp
             and not any(r.get(f"hr_zone_{i}_pct") is not None for i in range(1, 6))
         ):
-            new = compute_tss_power(secs, int(normalize_rowing_watts(r["avg_power_w"])), ftp)
+            new = compute_tss_power(secs, int(r["avg_power_w"]), ftp)
         if new is None:
             continue
         new = round(float(new), 2)
