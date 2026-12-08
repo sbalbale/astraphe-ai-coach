@@ -1,14 +1,5 @@
 <script lang="ts">
-  /** Same-origin in-app paths only. `/\evil.com` passed the old check and browsers treat it as //evil.com. */
-  function safeRedirect(raw: string | null): string {
-    if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return '/dashboard';
-    try {
-      const u = new URL(raw, window.location.origin);
-      return u.origin === window.location.origin ? u.pathname + u.search + u.hash : '/dashboard';
-    } catch {
-      return '/dashboard';
-    }
-  }
+  import { safeRedirectPath } from '$lib/utils/safeRedirect';
   import { supabase } from '$lib/supabase';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { goto } from '$app/navigation';
@@ -48,10 +39,9 @@
     } else {
       await authStore.refreshSession();
     }
-    // Used by the MCP OAuth consent screen (/oauth/consent) to send the user back to
-    // the pending authorization request after signing in, instead of always /dashboard.
-    // Only same-origin relative paths are honored — never redirect off-app.
-    const target = safeRedirect($page.url.searchParams.get('redirect'));
+    // ?redirect= is set by the layout when a signed-out visitor opens a protected page, and by
+    // the MCP OAuth consent screen (/oauth/consent). Only in-app paths are honoured.
+    const target = safeRedirectPath($page.url.searchParams.get('redirect'), window.location.origin);
     try {
       await goto(target, { replaceState: true });
     } catch {

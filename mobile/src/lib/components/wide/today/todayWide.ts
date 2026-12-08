@@ -123,17 +123,27 @@ export function weekSummary(workouts: Pick<Workout, 'projected_tss' | 'duration_
   return `${Math.round(tss)} TSS · ${Math.floor(mins / 60)}h ${Math.round(mins % 60)}m planned`;
 }
 
+type Movable = Pick<Workout, 'id' | 'date' | 'completed'>;
+
+/** Same rule as /plan (planWide isMovable): not done yet, and not on a past day. */
+export function canMoveSession(w: Pick<Workout, 'date' | 'completed'>, todayIso: string): boolean {
+  return !w.completed && w.date >= todayIso;
+}
+
+/** The session on `targetIso` that a move of `source` there would swap with (null: plain move). */
+export function swapPartner<T extends Movable>(source: Movable, targetIso: string, week: T[], todayIso: string): T | null {
+  return week.find((w) => w.date === targetIso && w.id !== source.id && canMoveSession(w, todayIso)) ?? null;
+}
+
 /**
  * Date changes for moving `source` to `targetIso`: a plain move, or a swap when the
- * target day has a session (its first session takes the source's day).
+ * target day has a movable session (it takes the source's day). The same rules as dragging
+ * on /plan: nothing moves when the source is done or in the past, or the target is past.
  */
-export function moveChanges(
-  source: Pick<Workout, 'id' | 'date'>,
-  targetIso: string,
-  week: Pick<Workout, 'id' | 'date' | 'completed'>[]
-): { id: string; date: string }[] {
+export function moveChanges(source: Movable, targetIso: string, week: Movable[], todayIso: string): { id: string; date: string }[] {
   if (!targetIso || targetIso === source.date) return [];
-  const other = week.find((w) => w.date === targetIso && w.id !== source.id && !w.completed);
+  if (!canMoveSession(source, todayIso) || targetIso < todayIso) return [];
+  const other = swapPartner(source, targetIso, week, todayIso);
   const out = [{ id: source.id, date: targetIso }];
   if (other) out.push({ id: other.id, date: source.date });
   return out;

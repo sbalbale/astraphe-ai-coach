@@ -110,6 +110,10 @@ describe('formatWorkoutDistance', () => {
   it('null/non-finite returns em dash', () => {
     expect(formatWorkoutDistance(null, 'metric')).toBe('—');
   });
+  it('no distance (strength) returns em dash, not 0.00 mi', () => {
+    expect(formatWorkoutDistance(0, 'imperial', 'strength')).toBe('—');
+    expect(formatWorkoutDistance(0, 'metric', 'row')).toBe('—');
+  });
   it('rowing always meters regardless of units', () => {
     expect(formatWorkoutDistance(500, 'metric', 'rowing')).toBe('500 m');
   });

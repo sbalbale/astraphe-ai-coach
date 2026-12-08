@@ -56,7 +56,7 @@
 
   <button
     type="button"
-    aria-label="Search or ask your coach (Command K)"
+    aria-label={authStore.premium ? 'Search or ask your coach (Command K)' : 'Search (Command K)'}
     aria-haspopup="dialog"
     aria-expanded={commandPalette.open}
     class="h-10 flex items-center gap-3 rounded-xl border border-border bg-bg2 text-text2 text-[13px] cursor-pointer {collapsed ? 'w-[52px] self-center justify-center p-0' : 'px-3'}"
@@ -64,7 +64,7 @@
   >
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="m20 20-4-4"></path></svg>
     {#if !collapsed}
-      <span class="flex-1 text-left">Search or ask…</span>
+      <span class="flex-1 text-left">{authStore.premium ? 'Search or ask…' : 'Search…'}</span>
     {/if}
   </button>
 

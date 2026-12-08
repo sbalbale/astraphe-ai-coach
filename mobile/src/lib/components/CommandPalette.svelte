@@ -2,14 +2,24 @@
   /**
    * ⌘K "Search or ask" palette (design: WideNav). Jumps to pages, settings and recent
    * workouts; with text and no match (or "Ask coach" picked) it opens the coach with the
-   * question in the composer.
+   * question in the composer. Free accounts (no coach) get search only.
    */
   import { tick } from 'svelte';
   import { format } from 'date-fns';
   import { navTo } from '$lib/nav';
   import { api } from '$lib/api';
   import { commandPalette } from '$lib/stores/commandPalette.svelte';
-  import { PALETTE_PAGES, filterPalette, groupPalette, type PaletteRow } from '$lib/wideNav';
+  import { authStore } from '$lib/stores/authStore.svelte';
+  import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import {
+    PALETTE_PAGES,
+    filterPalette,
+    firstPaletteIndex,
+    groupPalette,
+    paletteItems,
+    workoutsNeedLoading,
+    type PaletteRow
+  } from '$lib/wideNav';
   import { modalDialog } from '$lib/actions/modalDialog';
   import { historyOverlay } from '$lib/actions/historyOverlay.svelte';
   import UiIcon, { type UiIconName } from '$lib/components/ui/UiIcon.svelte';
@@ -20,7 +30,8 @@
   let active = $state(0);
   let inputEl = $state<HTMLInputElement | null>(null);
   let workoutRows = $state<PaletteRow[]>([]);
-  let workoutsLoaded = false;
+  /** Coach chat is premium: free accounts get search only (no "Ask coach"). */
+  const canAsk = $derived(authStore.premium);
 
   type ApiWorkout = { id: string; sport?: string; title?: string; started_at?: string; duration_seconds?: number; tss?: number };
 
@@ -40,10 +51,34 @@
     return m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`;
   }
 
+  /**
+   * Recent workouts for the results, fetched when the palette opens. Kept for a few minutes;
+   * fetched again after that, after a failure, or when the athlete's workouts changed.
+   */
+  let workoutsFetchedAt = 0;
+  let workoutsKey = '';
+  let workoutsLoading = false;
+  /** Changes when a workout is added, edited away or deleted (the store's list changes). */
+  function storeWorkoutsKey(): string {
+    const list = athleteStore.workouts ?? [];
+    return `${list.length}:${list[0]?.id ?? ''}:${list[list.length - 1]?.id ?? ''}`;
+  }
+
   async function loadWorkouts() {
-    if (workoutsLoaded) return;
-    workoutsLoaded = true;
-    const rows = ((await api.getCompletedWorkouts(30)) ?? []) as ApiWorkout[];
+    if (workoutsLoading) return;
+    const key = storeWorkoutsKey();
+    if (!workoutsNeedLoading(workoutsFetchedAt, Date.now(), workoutsKey, key)) return;
+    workoutsLoading = true;
+    let res: unknown;
+    try {
+      res = await api.getCompletedWorkouts(30);
+    } finally {
+      workoutsLoading = false;
+    }
+    if (!Array.isArray(res)) return; // failed: keep what we had, try again next open
+    workoutsFetchedAt = Date.now();
+    workoutsKey = key;
+    const rows = res as ApiWorkout[];
     workoutRows = rows.map((w) => {
       const when = w.started_at ? format(new Date(w.started_at), 'EEE d MMM') : '';
       const hint = [when, dur(w.duration_seconds), w.tss ? `${Math.round(w.tss)} TSS` : ''].filter(Boolean).join(' · ');
@@ -64,14 +99,23 @@
     filterPalette([...PALETTE_PAGES, ...(q ? workoutRows : workoutRows.slice(0, 3))], query)
   );
   const groups = $derived(groupPalette(hits));
-  /** Flat order for arrow keys: "Ask coach" (when typing) then every hit. */
-  const flat = $derived<({ kind: 'ask' } | { kind: 'row'; row: PaletteRow })[]>([
-    ...(q ? [{ kind: 'ask' as const }] : []),
-    ...hits.map((row) => ({ kind: 'row' as const, row }))
-  ]);
+  /** Flat order for arrow keys: "Ask coach" (when typing, premium only) then every hit. */
+  const flat = $derived(paletteItems(hits, q, canAsk));
   // Highlight the first page/workout match; with no match, "Ask coach" (row 0).
   $effect(() => {
-    active = q && hits.length ? 1 : 0;
+    active = firstPaletteIndex(flat);
+  });
+
+  // Keep the highlighted row in view while moving with the arrow keys.
+  $effect(() => {
+    const i = active;
+    if (!commandPalette.open) return;
+    void tick().then(() => {
+      const el = document.getElementById(`palette-opt-${i}`);
+      // The first result: back to the very top, so its group heading shows too.
+      if (i <= 1 && el?.parentElement) el.parentElement.scrollTop = 0;
+      else el?.scrollIntoView({ block: 'nearest' });
+    });
   });
 
   function close() {
@@ -79,19 +123,24 @@
   }
 
   function askCoach() {
+    if (!canAsk) return;
+    // Read the query before closing: nothing of the palette is read once it's gone.
+    const href = `/chat?prompt=${encodeURIComponent(q.slice(0, 2000))}`;
     close();
-    navTo(`/chat?prompt=${encodeURIComponent(q.slice(0, 2000))}`);
+    navTo(href);
   }
 
   function open(row: PaletteRow) {
+    const href = row.href;
     close();
-    navTo(row.href);
+    navTo(href);
   }
 
   function choose(i: number) {
     const item = flat[i];
     if (!item) {
-      if (q) askCoach();
+      // No match: ask the coach (premium); free accounts have nothing to open.
+      if (q && canAsk) askCoach();
       return;
     }
     if (item.kind === 'ask') askCoach();
@@ -124,7 +173,7 @@
   <div
     role="dialog"
     aria-modal="true"
-    aria-label="Search or ask"
+    aria-label={canAsk ? 'Search or ask' : 'Search'}
     use:modalDialog={{ onEscape: close }}
     use:historyOverlay={close}
     class="fixed top-6 z-[61] w-[600px] max-w-[calc(100vw-120px)] rounded-[20px] bg-popover border border-popover-border shadow-[0_24px_60px_rgba(0,0,0,0.55)] overflow-hidden text-text0 outline-none"
@@ -132,7 +181,7 @@
   >
     <div class="relative flex items-center gap-2.5 px-4 h-14 border-b border-border">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" class="text-text2"><circle cx="11" cy="11" r="6.5"></circle><path d="m20 20-4-4"></path></svg>
-      <label for="palette-q" class="sr-only">Search or ask</label>
+      <label for="palette-q" class="sr-only">{canAsk ? 'Search or ask' : 'Search'}</label>
       <input
         id="palette-q"
         bind:this={inputEl}
@@ -142,7 +191,7 @@
         aria-expanded="true"
         aria-controls="palette-list"
         aria-activedescendant={flat.length ? `palette-opt-${active}` : undefined}
-        placeholder="Search pages and workouts, or ask your coach…"
+        placeholder={canAsk ? 'Search pages and workouts, or ask your coach…' : 'Search pages and workouts'}
         class="flex-1 min-w-0 h-10 border-0 bg-transparent text-text0 text-[15px] outline-none placeholder:text-text3"
         onkeydown={onKey}
       />
@@ -150,7 +199,7 @@
     </div>
 
     <div id="palette-list" role="listbox" aria-label="Results" class="max-h-[420px] overflow-y-auto p-2 flex flex-col gap-0.5">
-      {#if q}
+      {#if q && canAsk}
         <button
           type="button"
           id="palette-opt-0"
@@ -194,7 +243,7 @@
         {/each}
       {/each}
       {#if q && hits.length === 0}
-        <span class="px-3 py-5 text-[13px] text-text2">No pages or workouts match. Press Enter to ask your coach instead.</span>
+        <span class="px-3 py-5 text-[13px] text-text2">{canAsk ? 'No pages or workouts match. Press Enter to ask your coach instead.' : 'No pages or workouts match'}</span>
       {/if}
     </div>
 

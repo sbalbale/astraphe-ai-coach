@@ -663,20 +663,18 @@ export const api = {
    * PDF, old .doc) so the composer can show it.
    */
   async uploadCoachDocument(file: File): Promise<{ filename: string; content: string; chars: number }> {
-    const headers = await getAuthHeaders();
-    const form = new FormData();
-    form.append('file', file, file.name);
-    const res = await fetch(`${API_URL}/v1/coach/upload-document`, { method: 'POST', headers, body: form });
-    if (!res.ok) {
-      let detail = `Couldn't read ${file.name}.`;
-      try {
-        const body = (await res.json()) as { detail?: unknown };
-        if (typeof body.detail === 'string') detail = body.detail;
-      } catch {
-        /* keep the generic message */
-      }
-      throw new Error(detail);
+    let res: Response;
+    try {
+      const headers = await getAuthHeaders();
+      const form = new FormData();
+      form.append('file', file, file.name);
+      res = await fetch(`${API_URL}/v1/coach/upload-document`, { method: 'POST', headers, body: form });
+    } catch (e) {
+      console.warn('[API] POST /v1/coach/upload-document got no response.', e);
+      throw new ApiError(OFFLINE, 0);
     }
+    // ApiError: the server's reason (scanned PDF, too long…), with the status kept.
+    if (!res.ok) throw await apiErrorFrom(res, `Couldn't read ${file.name}.`);
     return await res.json();
   },
 
@@ -716,11 +714,11 @@ export const api = {
     /** Documents parsed by uploadCoachDocument(), sent back with their names. */
     documents?: { name: string; content: string }[] | null;
   }): Promise<{ status: string; conversation_id: string }> {
-    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-    const response = await fetch(`${API_URL}/v1/coach/message/async`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
+    // Throws ApiError with the status kept, so the chat can tell "premium required" apart.
+    return await send(
+      'POST',
+      '/v1/coach/message/async',
+      {
         message: params.message,
         recent_tss: params.recent_tss,
         conversation_id: params.conversation_id ?? null,
@@ -728,20 +726,9 @@ export const api = {
         document_contents: params.document_contents ?? null,
         documents: params.documents?.length ? params.documents : null,
         timezone_offset_min: getUserTimezoneOffsetMin()
-      })
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      let detail = text?.trim() || `HTTP ${response.status}`;
-      try {
-        const body = JSON.parse(text) as { detail?: unknown };
-        if (typeof body.detail === 'string') detail = body.detail;
-      } catch {
-        /* ignore */
-      }
-      throw new Error(detail);
-    }
-    return await response.json();
+      },
+      "Couldn't send your message. Try again."
+    );
   },
 
   async streamCoachMessage(params: {

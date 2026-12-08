@@ -4,8 +4,9 @@ import type { User, Session } from '@supabase/supabase-js';
 
 // The expected Supabase URL for this environment
 const EXPECTED_SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim() ?? '';
+const SUPABASE_ANON_KEY: string = import.meta.env.VITE_SUPABASE_ANON_KEY || import.meta.env.VITE_SUPABASE_KEY || '';
 
-import { effectiveTier, trialEndsAtMs, type AccountTier } from '$lib/utils/tier';
+import { effectiveTier, hasPremiumAccess, trialEndsAtMs, type AccountTier } from '$lib/utils/tier';
 
 export type { AccountTier };
 
@@ -26,6 +27,11 @@ class AuthState {
     if (this.tier !== 'trial') return null;
     const meta = this.user?.app_metadata as Record<string, unknown> | undefined;
     return trialEndsAtMs(meta, this.user?.created_at);
+  }
+
+  /** Premium features (plan, coach, AI analysis): premium or an active trial. */
+  get premium(): boolean {
+    return hasPremiumAccess(this.tier);
   }
 
   get tierLabel(): 'FREE' | 'TRIAL' | 'PREMIUM' {
@@ -75,6 +81,67 @@ class AuthState {
     } catch (e) {
       console.warn('[auth] refreshSession failed', e);
       return null;
+    }
+  }
+
+  private lastUserRefresh = 0;
+
+  /**
+   * Re-read the user (and so the tier) from the server. Use after a tier change
+   * (trial started, premium approved, a "premium required" 403) or when the tab
+   * becomes visible. `token: true` also refreshes the JWT, but only when its
+   * app_metadata tier no longer matches the server's (the backend reads the tier from the
+   * user record, the JWT copy only matters to code that decodes it).
+   * `minIntervalMs` throttles repeat calls (e.g. on focus).
+   *
+   * Never signs the user out: supabase.auth.refreshSession() drops the session on any
+   * non-retryable error, including a GoTrue 500, so the refresh goes straight to the token
+   * endpoint and the new tokens are only stored (setSession) when it succeeded. Any failure
+   * keeps the current session; the JWT then updates on the next normal refresh.
+   */
+  async refreshUser(opts: { token?: boolean; minIntervalMs?: number } = {}): Promise<void> {
+    if (!this.session) return;
+    const now = Date.now();
+    if (opts.minIntervalMs && now - this.lastUserRefresh < opts.minIntervalMs) return;
+    this.lastUserRefresh = now;
+    await this.hydrateUserFromServer();
+    if (opts.token && this.jwtTierStale()) await this.refreshTokenSafely();
+  }
+
+  /** The session's JWT carries a different tier / trial end than the server's user record. */
+  private jwtTierStale(): boolean {
+    const claims = this.session ? decodeJwtPayload(this.session.access_token) : null;
+    const jwtMeta = ((claims as { app_metadata?: Record<string, unknown> } | null)?.app_metadata ?? {}) as Record<string, unknown>;
+    const userMeta = (this.user?.app_metadata ?? {}) as Record<string, unknown>;
+    return (jwtMeta.tier ?? null) !== (userMeta.tier ?? null) || (jwtMeta.trial_ends_at ?? null) !== (userMeta.trial_ends_at ?? null);
+  }
+
+  private async refreshTokenSafely(): Promise<void> {
+    const refresh = this.session?.refresh_token;
+    const base = EXPECTED_SUPABASE_URL.replace(/\/+$/, '');
+    if (!refresh || !base) return;
+    try {
+      const res = await fetch(`${base}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refresh })
+      });
+      if (!res.ok) {
+        console.warn('[auth] token refresh refused', res.status);
+        return;
+      }
+      const body = (await res.json()) as { access_token?: string; refresh_token?: string };
+      if (!body.access_token || !body.refresh_token) return;
+      const { data, error } = await supabase.auth.setSession({
+        access_token: body.access_token,
+        refresh_token: body.refresh_token
+      });
+      if (!error && data?.session) {
+        this.session = data.session;
+        this.user = data.session.user;
+      }
+    } catch (e) {
+      console.warn('[auth] token refresh failed; keeping the current session', e);
     }
   }
 

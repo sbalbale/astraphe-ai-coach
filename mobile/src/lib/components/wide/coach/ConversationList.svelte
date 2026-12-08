@@ -78,10 +78,12 @@
           {/if}
           <span class="text-[11px] text-text2">{conversationWhen(c.updated_at || c.created_at)}</span>
         </button>
+        <!-- Shown on hover with a mouse; always shown on touch screens (no hover), so it's never
+             an invisible tap target on the row's edge. -->
         <button
           type="button"
           aria-label="Delete “{c.title || 'New chat'}”"
-          class="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg border-0 bg-transparent text-text3 flex items-center justify-center cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-red"
+          class="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg border-0 bg-transparent text-text3 flex items-center justify-center cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:text-red"
           onclick={() => onDelete(c.id)}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg>

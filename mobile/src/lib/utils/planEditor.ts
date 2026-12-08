@@ -36,8 +36,8 @@ export type DraftBlock = {
   /** Length in minutes (decimals for seconds: 1:30 = 1.5). */
   duration: number;
   zone: number;
-  /** Optional %FTP target; '' when none. */
-  ftp: number | '';
+  /** Optional %FTP target; '' or null when none (a cleared number input binds null). */
+  ftp: number | '' | null;
   /** Fields of the original block this editor doesn't show (description, sub_intervals…), kept on save. */
   rest: Record<string, unknown>;
 };
@@ -61,6 +61,14 @@ export const hasBlocks = (sport: Sport) => sport !== 'strength' && sport !== 'mo
 
 export function blockMinutes(b: Pick<DraftBlock, 'duration'>): number {
   return Math.max(0, Number(b.duration) || 0);
+}
+
+/** The block's %FTP target, or null when it has none (empty field: '' or null). */
+export function blockFtp(b: Pick<DraftBlock, 'ftp'>): number | null {
+  const v = b.ftp;
+  if (v === '' || v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
 }
 
 export function newBlock(name: string, minutes: number, zone: number, ftp: number | '' = ''): DraftBlock {
@@ -181,7 +189,7 @@ export function estimateTss(d: Draft): number {
   const fallback = ZONES.find((z) => z.value === d.zone)?.z ?? 2;
   if (hasBlocks(d.sport) && d.blocks.length) {
     const tss = d.blocks.reduce((a, b) => {
-      const f = b.ftp === '' ? 0 : Number(b.ftp);
+      const f = blockFtp(b) ?? 0;
       const intensity = f > 0 ? f / 100 : ZONE_IF[b.zone >= 1 && b.zone <= 5 ? b.zone : fallback];
       return a + (blockMinutes(b) / 60) * intensity * intensity * 100;
     }, 0);
@@ -202,7 +210,8 @@ export function draftErrors(d: Draft): string[] {
   if (hasBlocks(d.sport)) {
     d.blocks.forEach((b, i) => {
       if (blockMinutes(b) <= 0) out.push(`Block ${i + 1} needs a length.`);
-      if (b.ftp !== '' && (Number(b.ftp) <= 0 || Number(b.ftp) > 300)) out.push(`Block ${i + 1}: %FTP must be between 1 and 300.`);
+      const ftp = blockFtp(b);
+      if (ftp !== null && (ftp <= 0 || ftp > 300)) out.push(`Block ${i + 1}: %FTP must be between 1 and 300.`);
     });
   }
   return out;
@@ -226,7 +235,8 @@ export function fromDraft(d: Draft, original: Workout): Workout {
       };
       if (b.zone >= 1 && b.zone <= 5) out.target_hr_zone = b.zone;
       else delete out.target_hr_zone;
-      if (b.ftp !== '' && Number(b.ftp) > 0) out.target_power_percent_ftp = Math.round(Number(b.ftp));
+      const ftp = blockFtp(b);
+      if (ftp !== null && ftp > 0) out.target_power_percent_ftp = Math.round(ftp);
       else delete out.target_power_percent_ftp;
       return out;
     });

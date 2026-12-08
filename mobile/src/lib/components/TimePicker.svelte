@@ -1,5 +1,9 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { anchoredPopover, popoverEscape } from '$lib/actions/anchoredPopover';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
+  import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import { hourLabel, timeLabel } from '$lib/utils/timePicker';
 
   let {
     id,
@@ -9,6 +13,7 @@
     minuteStep = 1,
     buttonClass = '',
     popoverClass = '',
+    hour12,
   }: {
     id?: string;
     value: string; // HH:MM
@@ -17,11 +22,35 @@
     minuteStep?: number;
     buttonClass?: string;
     popoverClass?: string;
+    /** 12-hour labels; defaults to the athlete's time format setting (12h unless set to 24h). */
+    hour12?: boolean;
   } = $props();
+
+  // The value stays HH:MM (24 h); only the labels follow the setting.
+  const use12 = $derived(hour12 ?? (athleteStore.profile as { time_format?: string } | null)?.time_format !== '24h');
 
   let open = $state(false);
   let anchorEl = $state<HTMLElement | null>(null);
   let popoverEl = $state<HTMLElement | null>(null);
+  let hourList = $state<HTMLElement | null>(null);
+  let minuteList = $state<HTMLElement | null>(null);
+
+  // Back closes the picker (not the dialog under it).
+  useHistoryOverlay(() => open, () => close());
+
+  /** Open on the selected hour and minute rather than at the top of each list. */
+  function centerSelected(list: HTMLElement | null) {
+    const sel = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!list || !sel) return;
+    list.scrollTop = Math.max(0, sel.offsetTop - list.clientHeight / 2 + sel.offsetHeight / 2);
+  }
+  $effect(() => {
+    if (!open) return;
+    void tick().then(() => {
+      centerSelected(hourList);
+      centerSelected(minuteList);
+    });
+  });
 
   const baseButton =
     'w-full flex items-center justify-between gap-2 bg-bg3 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
@@ -102,7 +131,7 @@
     onclick={toggle}
     onkeydown={onKeydown}
   >
-    <span class="truncate font-mono tabular-nums">{parts.hh}:{parts.mm}</span>
+    <span class="truncate font-mono tabular-nums">{timeLabel(parts.hh, parts.mm, use12)}</span>
     <span class="opacity-70 shrink-0">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <path d="M7 10l5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
@@ -122,24 +151,28 @@
       aria-label="Time picker"
     >
       <div class="grid grid-cols-2 gap-2">
-        <div class="max-h-[220px] overflow-auto rounded-lg border border-popover-border bg-bg2 p-1">
+        <div bind:this={hourList} role="listbox" aria-label="Hour" class="relative max-h-[220px] overflow-auto rounded-lg border border-popover-border bg-bg2 p-1">
           {#each hours as hh (hh)}
             <button
               type="button"
+              role="option"
+              aria-selected={hh === parts.hh}
               class={[
                 'w-full text-center px-2 py-2 rounded-lg text-[12px] font-mono tabular-nums transition-colors',
                 hh === parts.hh ? 'bg-blue text-bg0' : 'hover:bg-border text-text0'
               ].join(' ')}
               onclick={() => setHour(hh)}
             >
-              {hh}
+              {hourLabel(hh, use12)}
             </button>
           {/each}
         </div>
-        <div class="max-h-[220px] overflow-auto rounded-lg border border-popover-border bg-bg2 p-1">
+        <div bind:this={minuteList} role="listbox" aria-label="Minute" class="relative max-h-[220px] overflow-auto rounded-lg border border-popover-border bg-bg2 p-1">
           {#each minutes as mm (mm)}
             <button
               type="button"
+              role="option"
+              aria-selected={mm === parts.mm}
               class={[
                 'w-full text-center px-2 py-2 rounded-lg text-[12px] font-mono tabular-nums transition-colors',
                 mm === parts.mm ? 'bg-blue text-bg0' : 'hover:bg-border text-text0'

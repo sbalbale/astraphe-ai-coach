@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  /** Zoom per day, kept for the session: opening a workout and coming Back keeps the zoom. */
+  const zoomByDay = new Map<string, [number, number]>();
+</script>
+
 <script lang="ts">
   /**
    * Full-day heart rate (design: HeartDay; phone PHeart, wide WHeart). Chart of the
@@ -6,7 +11,9 @@
    * a week of resting HR. `wide` moves the stats and side cards into a 300 px column.
    */
   import { addDays, format, parseISO, subDays } from 'date-fns';
+  import { MediaQuery } from 'svelte/reactivity';
   import { api } from '$lib/api';
+  import { navTo } from '$lib/nav';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import type { HeartRateDay } from '$lib/types/heartRate';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
@@ -43,7 +50,13 @@
   let day = $state(bodyDate.value ?? todayStr);
   let data = $state<HeartRateDay | null>(null);
   let loading = $state(true);
-  let zoom = $state<[number, number] | null>(null);
+  let zoom = $state<[number, number] | null>(zoomByDay.get(bodyDate.value ?? todayStr) ?? null);
+  $effect(() => {
+    if (zoom) zoomByDay.set(day, zoom);
+    else zoomByDay.delete(day);
+  });
+  /** A mouse or trackpad (hover to read, drag to zoom), not a touch screen. */
+  const finePointer = new MediaQuery('(hover: hover) and (pointer: fine)', true);
   let hover = $state<number | null>(null);
   let dragA = $state<number | null>(null);
   let dragB = $state<number | null>(null);
@@ -98,7 +111,7 @@
 
   function setDay(d: string) {
     day = d;
-    zoom = null;
+    zoom = zoomByDay.get(d) ?? null;
     hover = null;
   }
   const atToday = $derived(day >= todayStr);
@@ -217,6 +230,10 @@
     return `${atToday ? 'Today so far' : format(parseISO(day), 'EEE d MMM')} · ${stats.avg ?? '—'} bpm average`;
   });
   const hoverVal = $derived(hover !== null && model ? model.hr[hover] ?? null : null);
+  /** The workout under the reading, if any: the readout offers a link to it. */
+  const hoverWorkout = $derived(
+    hover !== null && model ? (model.spans.find((s) => s.workoutId && hover! >= s.a && hover! < s.b) ?? null) : null
+  );
 
   const rhrDelta = $derived(data ? restingVsAverage(data.resting_hr_history, day) : null);
   const rhrWeek = $derived.by(() => {
@@ -334,7 +351,12 @@
     if (s0 !== null && Math.abs(m - s0) >= 10) {
       zoom = [Math.min(s0, m), Math.max(s0, m)];
       hover = null;
-    } else hover = m;
+    } else {
+      hover = m;
+      // A click (not a drag) on a workout's band opens the workout; hovering still reads.
+      const w = model?.spans.find((s) => s.workoutId && m >= s.a && m < s.b);
+      if (w?.workoutId) navTo(`/training?workout_id=${encodeURIComponent(w.workoutId)}`);
+    }
   }
   function pLeave(e: PointerEvent) {
     if (isMouse(e) && dragA === null) hover = null;
@@ -411,7 +433,8 @@
   </section>
 {/snippet}
 
-<div class={wide ? 'grid grid-cols-[minmax(0,1fr)_300px] gap-5 items-start' : 'flex flex-col gap-3'}>
+<!-- Side column only from 1024 px: on a portrait tablet it squeezed the chart narrower than the cards. -->
+<div class={wide ? 'grid grid-cols-1 min-[1024px]:grid-cols-[minmax(0,1fr)_300px] gap-5 items-start' : 'flex flex-col gap-3'}>
   <div class="flex flex-col gap-3 min-w-0">
     <!-- Day switcher -->
     <div class="flex items-center gap-2">
@@ -461,7 +484,13 @@
       <!-- Chart -->
       <section aria-label="Heart rate over the day" class="bg-bg2 border border-border rounded-[24px] pt-3.5 px-3.5 pb-3 flex flex-col gap-2">
         <div class="flex justify-between items-center min-h-8 gap-2">
-          <span aria-live="polite" class="font-mono text-[11px] {hover !== null ? 'text-text0' : 'text-text2'}">{readout}</span>
+          <span aria-live="polite" class="min-w-0 font-mono text-[11px] {hover !== null ? 'text-text0' : 'text-text2'}">{readout}</span>
+          {#if hoverWorkout?.workoutId}
+            <a
+              href="/training?workout_id={encodeURIComponent(hoverWorkout.workoutId)}"
+              class="flex-none ml-auto h-8 px-2.5 rounded-lg border border-popover-border text-text0 text-[12px] font-medium no-underline inline-flex items-center gap-1"
+            >Open workout<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></a>
+          {/if}
           {#if zoom}
             <button
               type="button"
@@ -515,7 +544,7 @@
             onpointerleave={pLeave}
             onpointercancel={pCancel}
             oncontextmenu={(e) => e.preventDefault()}
-            class="absolute inset-0 cursor-crosshair touch-pan-y select-none"
+            class="absolute inset-0 touch-pan-y select-none {hoverWorkout && !dragging ? 'cursor-pointer' : 'cursor-crosshair'}"
             style="-webkit-touch-callout: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent"
           ></div>
         </div>
@@ -528,7 +557,7 @@
           <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm" style="background: rgba(76,124,240,0.35)"></span>Sleep</span>
           <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm" style="background: rgba(127,180,255,0.35)"></span>Workout</span>
           <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm" style="background: rgba(255,203,136,0.3)"></span>Detected</span>
-          <span class="ml-auto text-text3">{wide ? 'Hover to read · drag to zoom' : 'Tap or drag to read · pinch to zoom'}</span>
+          <span class="ml-auto text-text3">{finePointer.current ? 'Hover to read · drag to zoom' : 'Tap to read · pinch to zoom'}</span>
         </div>
       </section>
 

@@ -4,13 +4,17 @@ const onAuthStateChangeMock = vi.fn();
 const getSessionMock = vi.fn();
 const getUserMock = vi.fn();
 const signOutMock = vi.fn();
+const setSessionMock = vi.fn();
+const sdkRefreshMock = vi.fn();
 vi.mock('../supabase', () => ({
   supabase: {
     auth: {
       onAuthStateChange: (...args: unknown[]) => onAuthStateChangeMock(...args),
       getSession: (...args: unknown[]) => getSessionMock(...args),
       getUser: (...args: unknown[]) => getUserMock(...args),
-      signOut: (...args: unknown[]) => signOutMock(...args)
+      signOut: (...args: unknown[]) => signOutMock(...args),
+      setSession: (...args: unknown[]) => setSessionMock(...args),
+      refreshSession: (...args: unknown[]) => sdkRefreshMock(...args)
     }
   }
 }));
@@ -273,5 +277,57 @@ describe('signOut', () => {
     await vi.waitFor(() => expect(store.loading).toBe(false));
     signOutMock.mockResolvedValue({ error: null });
     await expect(store.signOut({ timeoutMs: 100 })).resolves.toBeUndefined();
+  });
+});
+
+describe('refreshUser', () => {
+  function tokenWithTier(tier: string) {
+    return makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600, iss: EXPECTED, app_metadata: { tier } });
+  }
+  async function signedInStore(jwtTier: string, serverTier: string) {
+    const session = { ...makeSession({ access_token: tokenWithTier(jwtTier) }), refresh_token: 'r1' };
+    getSessionMock.mockResolvedValue({ data: { session }, error: null });
+    getUserMock.mockResolvedValue({ data: { user: { id: 'u1', app_metadata: { tier: serverTier } } }, error: null });
+    const store = await freshAuthStore();
+    await vi.waitFor(() => expect(store.loading).toBe(false));
+    return { store, session };
+  }
+
+  it('keeps the session when the token refresh fails (never calls the SDK refresh)', async () => {
+    const { store, session } = await signedInStore('free', 'trial');
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 500 }));
+    await store.refreshUser({ token: true });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(sdkRefreshMock).not.toHaveBeenCalled();
+    expect(setSessionMock).not.toHaveBeenCalled();
+    expect(store.session?.access_token).toBe(session.access_token);
+    expect(store.tier).toBe('trial'); // from getUser
+  });
+
+  it('keeps the session on a network error', async () => {
+    const { store, session } = await signedInStore('free', 'premium');
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+    await store.refreshUser({ token: true });
+    expect(store.session?.access_token).toBe(session.access_token);
+    expect(store.tier).toBe('premium');
+  });
+
+  it('stores the new tokens when the refresh works', async () => {
+    const { store } = await signedInStore('free', 'trial');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ access_token: 'a2', refresh_token: 'r2' }), { status: 200 })
+    );
+    const fresh = { access_token: 'a2', refresh_token: 'r2', user: { id: 'u1', app_metadata: { tier: 'trial' } } };
+    setSessionMock.mockResolvedValue({ data: { session: fresh }, error: null });
+    await store.refreshUser({ token: true });
+    expect(setSessionMock).toHaveBeenCalledWith({ access_token: 'a2', refresh_token: 'r2' });
+    expect(store.session?.access_token).toBe('a2');
+  });
+
+  it('skips the token refresh when the JWT tier already matches', async () => {
+    const { store } = await signedInStore('premium', 'premium');
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    await store.refreshUser({ token: true });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

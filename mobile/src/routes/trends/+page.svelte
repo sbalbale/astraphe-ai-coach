@@ -6,6 +6,8 @@
   import type { Workout } from '$lib/types/training';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import { authStore } from '$lib/stores/authStore.svelte';
+  import { BarPicker } from '$lib/utils/barPick.svelte';
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
   import { formCssColor } from '$lib/scoreColors';
   import { viewport } from '$lib/stores/viewport.svelte';
@@ -17,18 +19,26 @@
   let loadRows = $state<LoadRow[] | null>(null);
   const weeksStart = () => startOfWeek(subDays(new Date(), 11 * 7), { weekStartsOn: WEEK_STARTS_ON });
 
+  /** Plans are premium: free accounts don't fetch them, so no "Planned" bars or legend. */
+  const hasPlan = $derived(authStore.premium);
   onMount(async () => {
     athleteStore.fetchAll();
     const start = format(weeksStart(), 'yyyy-MM-dd');
-    const end = format(addDays(startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
     // The store's metrics only cover the last 42 days; these charts span 12 weeks.
-    const [metrics, plan] = await Promise.all([
-      api.get<{ trainingLoadData?: LoadRow[] }>(`/v1/athlete/metrics?start_date=${start}&end_date=${format(new Date(), 'yyyy-MM-dd')}`),
-      api.getWorkouts(start, end)
-    ]);
+    const metrics = await api.get<{ trainingLoadData?: LoadRow[] }>(
+      `/v1/athlete/metrics?start_date=${start}&end_date=${format(new Date(), 'yyyy-MM-dd')}`
+    );
     if (metrics?.trainingLoadData) loadRows = metrics.trainingLoadData;
-    planned = plan ?? [];
   });
+  let planFetched = false;
+  $effect(() => {
+    if (!hasPlan || planFetched) return;
+    planFetched = true;
+    const start = format(weeksStart(), 'yyyy-MM-dd');
+    const end = format(addDays(startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
+    void api.getWorkouts(start, end).then((plan) => (planned = plan ?? []));
+  });
+  const shownPlanned = $derived(hasPlan ? planned : []);
 
   /** Wide layout: weeks shown (header range tabs). */
   let wideRange = $state(12);
@@ -85,7 +95,7 @@
       const idx = indexOf(new Date(r.date + "T00:00:00"));
       if (idx >= 0 && idx < 12) buckets[idx].tss += Number(r.daily_tss) || 0;
     }
-    for (const p of planned) {
+    for (const p of shownPlanned) {
       const idx = indexOf(new Date(p.date + "T00:00:00"));
       if (idx >= 0 && idx < 12) buckets[idx].planned += Number(p.projected_tss) || 0;
     }
@@ -96,8 +106,9 @@
   const avgTss = $derived(averageCompletedTss(weeks.map((w, i) => ({ ...w, current: i === weeks.length - 1 }))));
   // Calculated by the backend and stored on the athlete.
   const target = $derived(Number((athleteStore.profile as any)?.weekly_tss_target) || null);
-  let pickedWeek = $state<number | null>(null);
-  const activeWeek = $derived(pickedWeek ?? weeks.length - 1);
+  // Hover previews a week, a click / tap pins it, clicking the pinned week unpins it.
+  const weekPicker = new BarPicker();
+  const activeWeek = $derived(Math.min(weekPicker.active(weeks.length - 1), weeks.length - 1));
   const activeInfo = $derived.by(() => {
     const w = weeks[activeWeek];
     if (!w) return null;
@@ -150,6 +161,17 @@
     const ratio = Math.min(1, Math.max(0, (ev.clientX - rect.left) / Math.max(rect.width, 1)));
     scrubIndex = Math.round(ratio * (chart.n - 1));
   }
+  // Touch: tap or drag sideways to read; the reading stays after the finger lifts (as on
+  // /heart-rate). A vertical swipe scrolls the page and puts back the previous reading.
+  let beforeTouch: number | null = null;
+  function chartDown(ev: PointerEvent) {
+    if (ev.pointerType !== 'mouse') beforeTouch = scrubIndex;
+    scrubTo(ev);
+  }
+  function chartMove(ev: PointerEvent) {
+    // A mouse reads on hover; a finger only while it's down.
+    if (ev.pointerType === 'mouse' || ev.buttons) scrubTo(ev);
+  }
 </script>
 
 {#if viewport.wide}
@@ -190,11 +212,11 @@
           width="100%"
           role="img"
           aria-label="Fitness trend with fatigue overlaid over the last 12 weeks. Drag to read values."
-          class="block touch-none select-none cursor-crosshair"
-          onpointerdown={(e) => { (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId); scrubTo(e); }}
-          onpointermove={scrubTo}
-          onpointerup={() => (scrubIndex = null)}
-          onpointercancel={() => (scrubIndex = null)}
+          class="block touch-pan-y select-none cursor-crosshair"
+          style="-webkit-tap-highlight-color: transparent"
+          onpointerdown={chartDown}
+          onpointermove={chartMove}
+          onpointercancel={() => (scrubIndex = beforeTouch)}
           onpointerleave={(e) => { if (e.pointerType === "mouse") scrubIndex = null; }}
         >
           {#each [28, 62, 96] as gy (gy)}<line x1="0" y1={gy} x2={CHART_W} y2={gy} stroke="var(--bg3)" stroke-width="1"></line>{/each}
@@ -228,34 +250,45 @@
           <span class="font-mono text-[11px] text-text2">{activeInfo.current ? "This week · " : ""}{activeInfo.range}</span>
           <span class="flex gap-3 text-xs font-mono tabular-nums">
             <span><span class="text-text2">TSS</span> <span style="color: var(--blue)">{activeInfo.tss}</span></span>
-            <span><span class="text-text2">Plan</span> {activeInfo.planned > 0 ? activeInfo.planned : "—"}</span>
+            {#if hasPlan}<span><span class="text-text2">Plan</span> {activeInfo.planned > 0 ? activeInfo.planned : "—"}</span>{/if}
           </span>
         </div>
       {/if}
-      <div role="group" aria-label="Weekly TSS over the last 12 weeks. Tap a bar for details." class="flex items-end gap-1.5 h-[72px]">
+      <!-- Each button fills its whole column (the gap between bars is padding, so there are no
+           dead strips), and a sideways drag across the row scrubs. -->
+      <div
+        role="group"
+        aria-label="Weekly TSS over the last 12 weeks. Tap a bar for details."
+        class="flex items-end h-[72px] -mx-[3px] touch-pan-y select-none"
+        onpointerdown={weekPicker.down}
+        onpointermove={(e) => weekPicker.move(e, weeks.length)}
+        onpointerup={weekPicker.end}
+        onpointercancel={weekPicker.end}
+      >
         {#each weeks as w, i (i)}
           <button
             type="button"
-            aria-label="Week of {format(w.start, 'd MMM')}: {w.tss} TSS, planned {w.planned}"
+            aria-label="Week of {format(w.start, 'd MMM')}: {w.tss} TSS{hasPlan ? `, planned ${w.planned}` : ''}"
             aria-pressed={i === activeWeek}
             class="relative flex-1 h-full p-0 border-0 bg-transparent cursor-pointer"
-            onclick={() => (pickedWeek = pickedWeek === i ? null : i)}
-            onpointerenter={(e) => { if (e.pointerType === "mouse") pickedWeek = i; }}
-            onpointerleave={(e) => { if (e.pointerType === "mouse") pickedWeek = null; }}
+            style="-webkit-tap-highlight-color: transparent"
+            onclick={() => weekPicker.click(i)}
+            onpointerenter={(e) => weekPicker.enter(e, i)}
+            onpointerleave={(e) => weekPicker.leave(e)}
           >
             {#if w.planned > 0}
-              <span aria-hidden="true" class="absolute bottom-0 left-0 right-0 rounded border border-dashed border-text2" style="height: {Math.max(3, Math.round((w.planned / maxTss) * 72))}px"></span>
+              <span aria-hidden="true" class="absolute bottom-0 inset-x-[3px] rounded border border-dashed border-text2" style="height: {Math.max(3, Math.round((w.planned / maxTss) * 72))}px"></span>
             {/if}
-            <span aria-hidden="true" class="absolute bottom-0 left-0 right-0 rounded" style="height: {Math.max(2, Math.round((w.tss / maxTss) * 72))}px; background: {i === activeWeek ? 'var(--blue)' : 'var(--bg3)'}"></span>
+            <span aria-hidden="true" class="absolute bottom-0 inset-x-[3px] rounded" style="height: {Math.max(2, Math.round((w.tss / maxTss) * 72))}px; background: {i === activeWeek ? 'var(--blue)' : 'var(--bg3)'}"></span>
           </button>
         {/each}
       </div>
-      <div class="flex justify-between items-center font-mono text-[10px] text-text2">
+      <div class="flex justify-between items-center font-mono text-[11px] text-text2">
         <span>{format(weeks[0].start, "d MMM")}</span><span>{format(weeks[5].start, "d MMM")}</span><span>{format(weeks[11].start, "d MMM")}</span>
       </div>
       <div class="flex gap-4 text-[11px] text-text2">
         <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-3 h-2 rounded-sm bg-bg3"></span>Actual</span>
-        <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-3 h-2 rounded-sm border border-dashed border-text2"></span>Planned</span>
+        {#if hasPlan && weeks.some((w) => w.planned > 0)}<span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-3 h-2 rounded-sm border border-dashed border-text2"></span>Planned</span>{/if}
       </div>
     </section>
   {/if}

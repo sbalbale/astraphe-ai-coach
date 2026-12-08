@@ -482,6 +482,7 @@
   show={addSleepOpen}
   onClose={() => (addSleepOpen = false)}
   onSaved={handleSleepSaved}
+  night={n?.rawDate ? format(subDays(parseISO(n.rawDate), 1), 'yyyy-MM-dd') : undefined}
 />
 
 {#if viewport.wide && !showConnectPrompt && hasData}
@@ -601,7 +602,7 @@
         <h2 class="m-0 font-display font-normal text-[22px]">Stages</h2>
         <div class="flex items-center gap-3">
           <span class="font-mono text-[11px] text-text2">{nightData.bedtime} → {nightData.wakeup}</span>
-          <button type="button" class="h-11 px-3.5 rounded-[14px] border border-border bg-transparent text-text0 text-[13px] font-medium cursor-pointer" onclick={() => (addSleepOpen = true)}>+ Log</button>
+          <button type="button" data-log-sleep class="h-11 px-3.5 rounded-[14px] border border-border bg-transparent text-text0 text-[13px] font-medium cursor-pointer" onclick={() => (addSleepOpen = true)}>+ Log</button>
         </div>
       </div>
       {#if nightData.stagesAvailable}

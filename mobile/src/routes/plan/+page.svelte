@@ -7,6 +7,9 @@
   import type { Action } from 'svelte/action';
   import { untrack } from 'svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
+  import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
+  import { isPremiumRequired } from '$lib/apiError';
+  import { sportLabel, zoneNumber } from '$lib/components/wide/today/todayWide';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { api, errorMessage } from '$lib/api';
@@ -79,6 +82,8 @@
 
   type PlannedWorkout = RawPlanItem & {
     id: string;
+    /** 1–5 from primary_zone (0: strength / mobility or unknown), as the wide calendar colours it. */
+    zone: number;
     /** Raw training_plans.structure intervals (numeric targets) for the session sheet. */
     intervals?: Workout['structure'];
     isoDate: string; // yyyy-MM-dd (local)
@@ -133,6 +138,8 @@
         date: parseIsoLocal(w.date),
         title: w.title,
         type: w.sport,
+        intensity: w.primary_zone,
+        zone: w.sport === 'strength' || w.sport === 'mobility' ? 0 : zoneNumber(w.primary_zone),
         duration: w.duration_minutes != null ? `${w.duration_minutes} min` : undefined,
         tss: w.projected_tss,
         context: w.description,
@@ -276,7 +283,12 @@
   }
   /** Throws ApiError when the save fails (the editor shows it and stays open). */
   async function saveEdit(w: Workout): Promise<void> {
-    await trainingStore.updateWorkout(w, viewMonthRange.startIso, viewMonthRange.endIso);
+    try {
+      await trainingStore.updateWorkout(w, viewMonthRange.startIso, viewMonthRange.endIso);
+    } catch (e) {
+      onPlanWriteError(e);
+      throw e;
+    }
     if (!w.id) {
       // New session: show its day.
       selectDate(new Date(w.date + 'T12:00:00'));
@@ -310,7 +322,12 @@
   const STATE_LABEL: Record<SessionLinkState, string> = { linked: 'Linked', mark: 'Done', missed: 'Missed', today: '', future: '' };
   /** Throws ApiError on failure (PlanLinkPanel shows it). */
   async function setPlanDone(planId: string, done: boolean): Promise<void> {
-    await trainingStore.setCompleted(planId, done, viewMonthRange.startIso, viewMonthRange.endIso);
+    try {
+      await trainingStore.setCompleted(planId, done, viewMonthRange.startIso, viewMonthRange.endIso);
+    } catch (e) {
+      onPlanWriteError(e);
+      throw e;
+    }
   }
   async function reloadPlan(): Promise<void> {
     await trainingStore.fetchWorkouts(viewMonthRange.startIso, viewMonthRange.endIso);
@@ -334,6 +351,7 @@
       await trainingStore.deleteTrainingPlan(planId, viewMonthRange.startIso, viewMonthRange.endIso);
       closeWorkout();
     } catch (e) {
+      onPlanWriteError(e);
       planActionError = errorMessage(e, "Couldn't remove the session. Try again.");
     } finally {
       removingPlanWorkout = false;
@@ -458,7 +476,15 @@
   }
 
   /** Session category → colour/label, matching the plan legend (VO2, threshold, endurance, recovery, strength). */
-  function classify(w: RawPlanItem): { color: string; label: string } {
+  function classify(w: RawPlanItem & { zone?: number }): { color: string; label: string } {
+    // The session's zone (primary_zone) decides, as on the wide calendar; words are the fallback.
+    const t0 = (w.type ?? '').toLowerCase();
+    if (t0 === 'strength' || t0 === 'mobility') return { color: 'var(--text2)', label: 'Strength' };
+    const z = w.zone ?? 0;
+    if (z >= 4) return { color: `var(--zone-${z})`, label: 'Key session' };
+    if (z === 3) return { color: 'var(--zone-3)', label: 'Tempo' };
+    if (z === 2) return { color: 'var(--zone-2)', label: 'Endurance' };
+    if (z === 1) return { color: 'var(--zone-1)', label: 'Recovery' };
     const key = `${w.intensity ?? ''} ${w.type ?? ''} ${w.title ?? ''}`.toLowerCase();
     if (/\b(rest|off)\b/.test(key)) return { color: 'transparent', label: 'Rest' };
     if (/vo2|anaerobic|sprint|max/.test(key)) return { color: 'var(--zone-5)', label: 'Key session' };
@@ -469,13 +495,25 @@
     const t = (w.type ?? '').toLowerCase();
     if (t.includes('run')) return { color: 'var(--zone-1)', label: 'Run' };
     if (t.includes('bike') || t.includes('ride')) return { color: 'var(--zone-2)', label: 'Ride' };
-    return { color: 'var(--blue)', label: w.type ? String(w.type) : 'Session' };
+    return { color: 'var(--blue)', label: w.type ? sportLabel(w.type as Workout['sport']) : 'Session' };
+  }
+  /** "Key session · Row" for the sheet header; no repeat when the category is the sport ("Strength"). */
+  function sheetKicker(w: PlannedWorkout): string {
+    const cat = sessionLabel(w);
+    const sport = w.type ? sportLabel(w.type as Workout['sport']) : '';
+    return sport && sport.toLowerCase() !== cat.toLowerCase() ? `${cat} · ${sport}` : cat;
+  }
+  /** A write was refused because the account has no premium access any more (trial ended,
+   * downgraded): refresh the tier, so the page swaps to the premium note. */
+  function onPlanWriteError(e: unknown) {
+    if (isPremiumRequired(e)) void authStore.refreshUser({ token: true });
   }
   const sessionColor = (w: RawPlanItem) => classify(w).color;
   const sessionLabel = (w: RawPlanItem) => classify(w).label;
   const SESSION_LEGEND = [
     { label: 'VO2', color: 'var(--zone-5)' },
     { label: 'Threshold', color: 'var(--zone-4)' },
+    { label: 'Tempo', color: 'var(--zone-3)' },
     { label: 'Endurance', color: 'var(--zone-2)' },
     { label: 'Recovery', color: 'var(--zone-1)' },
     { label: 'Strength', color: 'var(--text2)' }
@@ -632,7 +670,11 @@
     const out: PlannedWorkout[] = [];
     for (let i = 0; i < 7; i++) {
       const iso = format(addDays(start, i), 'yyyy-MM-dd');
-      for (const o of workoutsByIso[iso] ?? []) if (o.id !== w.id && backendTrainingPlanId(o)) out.push(o);
+      // Sessions on other days that could move themselves: not done, and not on a past day.
+      for (const o of workoutsByIso[iso] ?? []) {
+        if (o.isoDate === w.isoDate || !backendTrainingPlanId(o) || o.isoDate < todayIso || rawPlan(o)?.completed) continue;
+        out.push(o);
+      }
     }
     return out;
   }
@@ -644,6 +686,7 @@
       try {
         await trainingStore.rescheduleWorkouts(changes, viewMonthRange.startIso, viewMonthRange.endIso);
       } catch (e) {
+        onPlanWriteError(e);
         planActionError = errorMessage(e, "Couldn't update the plan. Try again.");
         return;
       }
@@ -657,6 +700,10 @@
   function moveSession(w: PlannedWorkout, iso: string) {
     const id = backendTrainingPlanId(w);
     if (!id || !iso || iso === w.isoDate) return;
+    if (iso < todayIso) {
+      planActionError = 'Pick today or a later day.';
+      return;
+    }
     return applySchedule([{ id, date: iso }], iso);
   }
 
@@ -844,6 +891,7 @@
       try {
         await trainingStore.rescheduleWorkouts(changes, viewMonthRange.startIso, viewMonthRange.endIso);
       } catch (e) {
+        onPlanWriteError(e);
         wideError = errorMessage(e, "Couldn't update the plan. Try again.");
         wideToast = null;
         return;
@@ -894,6 +942,7 @@
       wideSelId = null;
       wideToast = { message: `${s.title} removed.`, canUndo: false, undo: [] };
     } catch (e) {
+      onPlanWriteError(e);
       wideError = errorMessage(e, "Couldn't remove the session. Try again.");
     } finally {
       wideSaving = false;
@@ -1006,7 +1055,7 @@
 {:else}
 <div class="flex flex-col gap-4">
   {#if !hasPremiumAccess(authStore.tier)}
-    <EmptyStateCard icon="calendar-plus" tone="blue" eyebrow="Premium" title="Training plans are a premium feature" message="Your coach builds and adjusts a week-by-week plan around your goal and recovery. Upgrade to premium to use it." />
+    <PremiumNote feature="plan" />
   {:else if planLoadFailed}
     {@render planLoadError()}
   {:else if planCheckPending}
@@ -1047,15 +1096,18 @@
         {@const sel = iso === selectedIso}
         {@const first = (workoutsByIso[iso] ?? [])[0]}
         {@const mark = dayMarkFor(iso)}
+        {@const isToday = iso === todayIso}
         <button
           type="button"
           role="tab"
           aria-selected={sel}
+          aria-current={isToday ? 'date' : undefined}
+          aria-label="{isToday ? 'Today, ' : ''}{format(d, 'EEEE d MMMM')}"
           class="h-[72px] rounded-[14px] flex flex-col items-center justify-center gap-1 cursor-pointer {sel ? 'bg-text0 text-bg0 border border-text0' : 'bg-bg2 text-text0 border border-border'}"
           onclick={() => selectDate(d)}
         >
-          <span class="font-mono text-[11px] opacity-75">{format(d, 'EEE')}</span>
-          <span class="text-base font-medium">{format(d, 'd')}</span>
+          <span class="font-mono text-[11px] {isToday ? (sel ? 'text-bg0' : 'text-blue') : 'opacity-75'}">{isToday ? 'Today' : format(d, 'EEE')}</span>
+          <span class="text-base font-medium {isToday && !sel ? 'text-blue' : ''}">{format(d, 'd')}</span>
           <span class="h-4 flex items-center justify-center">
             {#if mark}<PlanDayMark {mark} size={14} />{:else}<span aria-hidden="true" class="w-1 h-1 rounded-full" style="background: {first ? sessionColor(first) : 'transparent'}"></span>{/if}
           </span>
@@ -1203,7 +1255,7 @@
 
       <div class="flex justify-between items-start gap-3">
         <div class="flex flex-col gap-1.5 min-w-0">
-          <span class="font-mono text-[11px] text-blue">{format(sw.date, 'EEE d MMM')} · {sessionLabel(sw)}{sw.type ? ` · ${sw.type}` : ''}</span>
+          <span class="font-mono text-[11px] text-blue">{format(sw.date, 'EEE d MMM')} · {sheetKicker(sw)}</span>
           <h1 id="sess-title" class="m-0 font-display font-normal text-[32px] leading-[1.05]">{sw.title ?? sw.type ?? 'Session'}</h1>
         </div>
         <button type="button" aria-label="Close" class="shrink-0 w-11 h-11 rounded-full bg-bg3 border-0 text-text1 flex items-center justify-center cursor-pointer" onclick={closeWorkout}>
@@ -1334,7 +1386,7 @@
         {#if sheetMode === 'move'}
           <section aria-label="Move session" class="flex flex-col gap-3 p-4 rounded-[20px] bg-bg3/60 border border-border">
             <span class="font-mono text-[11px] text-text2">Move to</span>
-            <DatePicker bind:value={moveDate} ariaLabel="New date for this session" buttonClass="h-11 px-3 rounded-xl border border-border bg-bg1 text-sm text-text0" />
+            <DatePicker bind:value={moveDate} min={todayIso} ariaLabel="New date for this session" buttonClass="h-11 px-3 rounded-xl border border-border bg-bg1 text-sm text-text0" />
             <div class="flex gap-2">
               <button type="button" class="flex-1 h-11 rounded-xl border border-border bg-transparent text-text0 text-sm font-medium cursor-pointer" onclick={() => (sheetMode = 'none')}>Cancel</button>
               <button type="button" class="flex-1 h-11 rounded-xl border-0 bg-blue text-[#0B1420] text-sm font-medium cursor-pointer disabled:opacity-40 disabled:cursor-default" disabled={savingPlan || !moveDate || moveDate === sw.isoDate} onclick={() => moveSession(sw, moveDate)}>{savingPlan ? 'Moving…' : 'Move here'}</button>
@@ -1345,7 +1397,7 @@
           <section aria-label="Swap session" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg3/60 border border-border">
             <span class="font-mono text-[11px] text-text2">Swap days with</span>
             {#if others.length === 0}
-              <p class="m-0 text-[13px] text-text2">No other sessions this week</p>
+              <p class="m-0 text-[13px] text-text2">No other upcoming sessions this week</p>
             {/if}
             {#each others as o (o.id)}
               <button type="button" class="flex items-center gap-3 px-3 py-2.5 rounded-xl border border-border bg-bg1 text-left cursor-pointer disabled:opacity-40" disabled={savingPlan} onclick={() => swapSessions(sw, o)}>

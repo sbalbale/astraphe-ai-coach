@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   averageCompletedTss,
+  clampWeeksBack,
   percentages,
   rampRatePerWeek,
   rangeStart,
@@ -86,5 +87,15 @@ describe('zones', () => {
       { started_at: '2025-01-01T08:00:00', sport: 'Swim' }
     ];
     expect(sportsLabel(w, new Date(2026, 9, 1))).toBe('Bike + Run');
+  });
+});
+
+describe('clampWeeksBack', () => {
+  it('keeps a selection inside the range so the chart and zones agree', () => {
+    expect(clampWeeksBack(11, 6)).toBe(5);
+    expect(clampWeeksBack(30, 12)).toBe(11);
+    expect(clampWeeksBack(3, 12)).toBe(3);
+    expect(clampWeeksBack(-2, 12)).toBe(0);
+    expect(clampWeeksBack(4, 0)).toBe(0);
   });
 });

@@ -6,6 +6,9 @@
    * A workout with no id is a new session (saved with POST).
    */
   import Modal from '$lib/components/Modal.svelte';
+  import { confirm } from '$lib/confirm';
+  import { openOverlay } from '$lib/actions/historyOverlay.svelte';
+  import { renderCoachMarkdownToSafeHtml } from '$lib/coachMarkdown';
   import { errorMessage } from '$lib/apiError';
   import DatePicker from '$lib/components/DatePicker.svelte';
   import DropdownSelect from '$lib/components/DropdownSelect.svelte';
@@ -46,12 +49,57 @@
   let showSet = $state(false);
   let set = $state({ reps: 6, work: 3, zone: '5', rest: 2 });
 
+  /** The draft as it opened, to tell whether anything was changed. */
+  let initial = '';
+  /** Notes with markdown (the coach's tables, bold…) show rendered until "Edit notes". */
+  let editNotes = $state(false);
   $effect(() => {
     // A fresh draft each time the editor opens.
-    draft = workout ? toDraft(workout) : null;
+    // (Built in a local first: reading `draft` back here would make the effect depend on it.)
+    const fresh = workout ? toDraft(workout) : null;
+    draft = fresh;
+    initial = fresh ? JSON.stringify(fresh) : '';
     error = null;
     showSet = false;
+    editNotes = !hasMarkdown(fresh?.notes ?? '');
   });
+
+  function hasMarkdown(text: string): boolean {
+    return /(^|\n)\s*\|.*\||\*\*|__|(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s|>)/.test(text);
+  }
+
+  const dirty = () => !!draft && JSON.stringify($state.snapshot(draft)) !== initial;
+
+  /**
+   * Backdrop, Esc, Cancel, ×, Back: ask before throwing away changes. Keeping on editing after
+   * Back (which already used up the modal's history entry) re-arms Back with an entry of its own.
+   */
+  let asking = false;
+  let releaseKeep: (() => void) | null = null;
+  async function requestClose() {
+    if (asking) return;
+    if (!dirty()) return close();
+    asking = true;
+    const ok = await confirm({
+      title: 'Discard changes?',
+      message: 'Your changes to this session will be lost.',
+      confirmText: 'Discard',
+      cancelText: 'Keep editing',
+      confirmTone: 'danger'
+    });
+    asking = false;
+    if (ok) return close();
+    releaseKeep?.();
+    releaseKeep = openOverlay(() => {
+      releaseKeep = null;
+      void requestClose();
+    });
+  }
+  function close() {
+    releaseKeep?.();
+    releaseKeep = null;
+    onClose();
+  }
 
   const isNew = $derived(!!workout && !workout.id);
   const blocksOn = $derived(!!draft && hasBlocks(draft.sport));
@@ -84,7 +132,7 @@
     error = null;
     try {
       await onSave(fromDraft(draft, workout));
-      onClose();
+      close();
     } catch (err) {
       error = errorMessage(err, "Couldn't save the session. Try again.");
     } finally {
@@ -104,7 +152,7 @@
   const row = 'grid grid-cols-3 sm:grid-cols-[minmax(0,1fr)_4.5rem_4.75rem_3.75rem_6.5rem] gap-1.5 items-center';
 </script>
 
-<Modal show={!!workout && !!draft} title={isNew ? 'Plan a session' : 'Edit session'} {onClose}>
+<Modal show={!!workout && !!draft} title={isNew ? 'Plan a session' : 'Edit session'} onClose={requestClose}>
   {#if draft}
     <form novalidate onsubmit={save} class="flex flex-col gap-4">
       {#if error}
@@ -225,14 +273,24 @@
       {/if}
 
       <div>
-        <label for="pse-notes" class={label}>Notes</label>
-        <textarea id="pse-notes" rows="4" bind:value={draft.notes} class="{field} resize-y min-h-[88px] leading-relaxed"></textarea>
+        {#if editNotes}
+          <label for="pse-notes" class={label}>Notes</label>
+          <textarea id="pse-notes" rows="4" bind:value={draft.notes} class="{field} resize-y min-h-[88px] leading-relaxed"></textarea>
+        {:else}
+          <div class="flex items-center justify-between mb-1">
+            <span class="text-[11px] text-text2">Notes</span>
+            <button type="button" class="h-8 px-2 -mr-2 border-0 bg-transparent text-[12px] text-blue cursor-pointer" onclick={() => (editNotes = true)}>Edit notes</button>
+          </div>
+          <div class="max-h-[240px] overflow-y-auto p-3 rounded-lg border border-border bg-glass2 prose prose-invert max-w-none text-[13px] leading-relaxed text-text0 prose-p:my-1.5 prose-ul:my-1.5 prose-table:my-1 [&_table]:w-full [&_table]:text-[12px] [&_th]:text-left [&_th]:text-text2 [&_th]:font-medium [&_td]:align-top [&_th]:pr-2 [&_td]:pr-2">
+            {@html renderCoachMarkdownToSafeHtml(draft.notes)}
+          </div>
+        {/if}
       </div>
 
       <div class="flex items-center justify-between gap-3 pt-1">
         <span class="font-mono text-[12px] text-text2">{formatStepDuration(total)} · {tss} TSS</span>
         <span class="flex gap-2">
-          <Button size="sm" full={false} variant="ghost" onclick={onClose}>Cancel</Button>
+          <Button size="sm" full={false} variant="ghost" onclick={requestClose}>Cancel</Button>
           <Button size="sm" full={false} type="submit" disabled={saving}>{saving ? 'Saving…' : isNew ? 'Add to plan' : 'Save'}</Button>
         </span>
       </div>

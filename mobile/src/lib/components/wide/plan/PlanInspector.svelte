@@ -2,11 +2,12 @@
   import { formatStepDuration } from '$lib/utils/stepDuration';
   /**
    * Wide Plan inspector (right column): the selected day's session, its stats and steps,
-   * plus Move (to another day this week; swaps when that day has a session), Swap (ask the
-   * coach for a different session) and Remove.
+   * plus Move (to another day this week; swaps when that day has a session), Ask coach (the
+   * coach swaps it for a different session; unlike the phone sheet Swap, which trades days)
+   * and Remove.
    */
   import { format } from 'date-fns';
-  import { fmtDur, isMovable, type WideSession } from './planWide';
+  import { fmtDur, moveHint, type WideSession } from './planWide';
   import type { Workout } from '$lib/types/training';
   import PlanLinkPanel from '$lib/components/linking/PlanLinkPanel.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
@@ -109,11 +110,10 @@
           .filter((x) => x.iso !== s.isoDate && x.iso >= todayIso)
           .map((x) => {
             const there = (byIso[x.iso] ?? []).find((o) => o.id !== s.id);
-            const swaps = Boolean(there && isMovable(there, todayIso));
             return {
               iso: x.iso,
               label: format(x.d, 'EEE d MMM'),
-              hint: there ? (swaps ? `Swaps with ${there.title.toLowerCase()}` : `Joins ${there.title.toLowerCase()}`) : 'Currently rest',
+              hint: moveHint(s, x.iso, byIso, todayIso),
               color: there ? zoneColor(there.zone) : 'var(--bg3)'
             };
           })
@@ -229,8 +229,9 @@
           <button
             type="button"
             class="flex-1 h-11 rounded-xl border border-popover-border bg-transparent text-text0 text-[13px] font-medium cursor-pointer hover:border-text3"
+            title="Ask your coach to swap this session for a different one"
             onclick={onswap}
-          >Swap</button>
+          >Ask coach</button>
           <button
             type="button"
             disabled={saving}

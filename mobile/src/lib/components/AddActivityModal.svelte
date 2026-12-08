@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { errorMessage } from '$lib/apiError';
+  import { confirm } from '$lib/confirm';
+  import { openOverlay } from '$lib/actions/historyOverlay.svelte';
   import Modal from './Modal.svelte';
   import DropdownSelect from './DropdownSelect.svelte';
   import DatePicker from './DatePicker.svelte';
@@ -244,7 +247,53 @@
     error = '';
   }
 
-  function handleClose() {
+  // --- Unsaved input: closing asks first ---
+  // What the form held when it opened; anything else is typed input a close would throw away.
+  const openedWith = untrack(() => JSON.stringify($state.snapshot(form)));
+  const dirty = $derived(JSON.stringify(form) !== openedWith);
+  let askingDiscard = false;
+
+  // While there is unsaved input, an extra history entry sits above the modal's own, so
+  // Back asks too instead of dropping the input (and Keep editing puts the entry back).
+  let releaseGuard: (() => void) | null = null;
+  let closed = false;
+  function holdBack() {
+    if (!releaseGuard && !closed) releaseGuard = openOverlay(onGuardBack);
+  }
+  function dropGuard() {
+    const r = releaseGuard;
+    releaseGuard = null;
+    r?.();
+  }
+  function onGuardBack() {
+    releaseGuard = null; // Back already took the entry
+    void handleClose(true);
+  }
+  $effect(() => {
+    const want = show && dirty;
+    untrack(() => (want ? holdBack() : dropGuard()));
+  });
+  $effect(() => () => dropGuard());
+
+  async function handleClose(fromBack = false) {
+    if (askingDiscard) return;
+    if (dirty && !saving) {
+      askingDiscard = true;
+      const discard = await confirm({
+        title: 'Discard changes?',
+        message: isEditMode ? 'Your edits to this activity will be lost.' : 'What you entered will be lost.',
+        confirmText: 'Discard',
+        cancelText: 'Keep editing',
+        confirmTone: 'danger'
+      });
+      askingDiscard = false;
+      if (!discard) {
+        if (fromBack && show && dirty) holdBack();
+        return;
+      }
+    }
+    closed = true;
+    dropGuard();
     resetForm();
     onClose();
   }
@@ -443,6 +492,8 @@
     saving = true;
     try {
       await onSaved(payload);
+      closed = true;
+      dropGuard();
       resetForm();
       onClose();
     } catch (e) {
@@ -453,7 +504,7 @@
   }
 </script>
 
-<Modal {show} title={modalTitle} onClose={handleClose}>
+<Modal {show} title={modalTitle} onClose={() => void handleClose()}>
   <form novalidate onsubmit={handleSubmit} class="flex flex-col gap-4">
     {#if error}
       <p class="text-[12px] text-red font-medium">{error}</p>

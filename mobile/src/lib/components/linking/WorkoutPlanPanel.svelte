@@ -137,6 +137,11 @@
     });
   }
 
+  function openPicker() {
+    error = null;
+    picking = true;
+  }
+
   function pick(c: PlanCandidate) {
     void linkTo(c.id, c.title, data?.linked ?? null, !c.has_other_workout && c.completed);
   }
@@ -214,7 +219,7 @@
         actualTss={data.workout.tss ?? null}
       />
       <div class="grid grid-cols-2 gap-2">
-        <button type="button" disabled={busy} class="h-11 rounded-xl border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={() => (picking = true)}>Change session</button>
+        <button type="button" disabled={busy} class="h-11 rounded-xl border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={openPicker}>Change session</button>
         <button type="button" disabled={busy} class="h-11 rounded-xl border border-red/40 bg-transparent text-red text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={unlink}>Unlink</button>
       </div>
     {:else}
@@ -230,9 +235,9 @@
           </div>
         </div>
       {/if}
-      <button type="button" disabled={busy} class="h-12 rounded-xl border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={() => (picking = true)}>Link to a planned session…</button>
+      <button type="button" disabled={busy} class="h-12 rounded-xl border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer disabled:opacity-50" onclick={openPicker}>Link to a planned session…</button>
     {/if}
-    {#if error}
+    {#if error && !picking}
       <p role="alert" class="m-0 text-[13px] text-red">{error}</p>
     {/if}
   </section>
@@ -261,8 +266,12 @@
       rows={data.candidates}
       workoutSport={data.workout.sport}
       {busy}
+      {error}
       onpick={pick}
-      onclose={() => (picking = false)}
+      onclose={() => {
+        picking = false;
+        error = null;
+      }}
     />
   {/if}
 {/if}

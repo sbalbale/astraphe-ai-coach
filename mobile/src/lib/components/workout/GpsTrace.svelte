@@ -12,6 +12,7 @@
   import 'maplibre-gl/dist/maplibre-gl.css';
   import { onMount, tick, untrack } from 'svelte';
   import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
+  import { focusableWithin } from '$lib/actions/modalDialog';
   import type { Map as MapLibreMap } from 'maplibre-gl';
 
   // OpenFreeMap vector tiles (free, no API key) with a small dark style. Text labels use
@@ -241,8 +242,34 @@
     if (mapExpanded && closeButton) closeButton.focus({ preventScroll: true });
   });
 
+  let mapPanel = $state<HTMLDivElement | null>(null);
+
   function onWindowKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && mapExpanded) closeMap();
+    if (!mapExpanded) return;
+    if (e.key === 'Escape') {
+      closeMap();
+      return;
+    }
+    // aria-modal: keep Tab / Shift+Tab inside the expanded map (close button, map, attribution).
+    if (e.key === 'Tab' && mapPanel) {
+      // Move focus ourselves: MapLibre keeps hidden focusable controls in the panel, so the
+      // browser's own order can step past the last visible one and out of the dialog.
+      // MapLibre's attribution toggle is a <summary>, which the shared list leaves out.
+      const extra = Array.from(mapPanel.querySelectorAll<HTMLElement>('summary'));
+      const items = [...focusableWithin(mapPanel), ...extra]
+        .filter((el) => el.getClientRects().length > 0)
+        .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+      if (items.length === 0) return;
+      e.preventDefault();
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      const next =
+        at === -1
+          ? e.shiftKey
+            ? items.length - 1
+            : 0
+          : (at + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+      items[next].focus();
+    }
   }
 
   function bumpMapResize() {
@@ -615,6 +642,7 @@
         {/if}
 
         <div
+          bind:this={mapPanel}
           class="map-panel"
           class:expanded={mapExpanded}
           role={mapExpanded ? 'dialog' : undefined}

@@ -4,6 +4,7 @@
 
 <script lang="ts">
   import { anchoredPopover, popoverEscape } from '$lib/actions/anchoredPopover';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
 
   let {
     id,
@@ -42,6 +43,9 @@
       activeIndex = Math.max(0, options.findIndex((o) => o.value === value));
     }
   }
+
+  // Back closes the open list instead of leaving the page.
+  useHistoryOverlay(() => open, () => close());
 
   function close() {
     open = false;

@@ -13,7 +13,7 @@
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import PasswordStrengthMeter from '$lib/components/ui/PasswordStrengthMeter.svelte';
 
-  // Mirrors [auth] minimum_password_length in supabase/config.toml (the server enforces it).  let step = $state<'form' | 'verify'>('form');
+  let step = $state<'form' | 'verify'>('form');
 
   let name = $state('');
   let email = $state('');

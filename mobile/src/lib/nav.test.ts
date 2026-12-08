@@ -113,3 +113,54 @@ describe('installInAppLinkInterceptor', () => {
     anchor.remove();
   });
 });
+
+import { backTo, previousEntryPath, recordHistoryEntry } from './nav';
+
+describe('backTo', () => {
+  function at(index: number) {
+    history.replaceState({ 'sveltekit:history': index }, '');
+  }
+  afterEach(() => {
+    sessionStorage.clear();
+  });
+
+  it('records each entry and finds the previous one', () => {
+    at(3);
+    recordHistoryEntry(new URL('https://a.test/profile'));
+    at(4);
+    recordHistoryEntry(new URL('https://a.test/profile/privacy?x=1'));
+    expect(previousEntryPath()).toBe('/profile');
+  });
+
+  it('steps back when the previous entry is the target', () => {
+    const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+    at(1);
+    recordHistoryEntry(new URL('https://a.test/profile'));
+    at(2);
+    recordHistoryEntry(new URL('https://a.test/profile/privacy'));
+    backTo('/profile');
+    expect(back).toHaveBeenCalledOnce();
+    expect(gotoMock).not.toHaveBeenCalled();
+    back.mockRestore();
+  });
+
+  it('navigates in place when the previous entry is another page', () => {
+    const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+    at(1);
+    recordHistoryEntry(new URL('https://a.test/dashboard'));
+    at(2);
+    recordHistoryEntry(new URL('https://a.test/profile/privacy'));
+    backTo('/profile');
+    expect(back).not.toHaveBeenCalled();
+    expect(gotoMock).toHaveBeenCalledWith('/profile', { keepFocus: true, noScroll: true, replaceState: true });
+    backTo('/profile', { anyPrevious: true });
+    expect(back).toHaveBeenCalledOnce();
+    back.mockRestore();
+  });
+
+  it('navigates when nothing is known (deep link)', () => {
+    at(7);
+    backTo('/profile');
+    expect(gotoMock).toHaveBeenCalledWith('/profile', { keepFocus: true, noScroll: true, replaceState: true });
+  });
+});

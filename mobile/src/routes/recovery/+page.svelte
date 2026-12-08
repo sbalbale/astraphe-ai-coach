@@ -397,7 +397,7 @@
             aria-label={day.missing ? `Select ${day.label}: no recovery score` : `Select ${day.label}: ${day.score}/100`}
             aria-pressed={i === dayIndex}
             class="flex items-end h-full p-0 border-0 bg-transparent cursor-pointer"
-            onclick={() => { endPickerValue = day.date; dayIndex = 6; }}
+            onclick={() => (dayIndex = i)}
           >
             <span
               aria-hidden="true"
@@ -407,7 +407,7 @@
           </button>
         {/each}
       </div>
-      <div class="grid grid-cols-7 gap-2 text-center font-mono text-[10px] text-text2">
+      <div class="grid grid-cols-7 gap-2 text-center font-mono text-[11px] text-text2">
         {#each days as day, i (day.date)}
           <span class={i === dayIndex ? 'text-text0' : ''}>{day.day}</span>
         {/each}

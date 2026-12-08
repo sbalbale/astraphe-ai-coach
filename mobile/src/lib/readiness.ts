@@ -49,6 +49,18 @@ export const BAND_COPY: Record<ReadinessBand, { verdict: string; range: string; 
   high: { verdict: 'Good to train', range: '≥ 67', action: 'Push if possible', color: 'var(--teal)' }
 };
 
+/** Free accounts have no training plan, so their copy doesn't mention one. */
+const NO_PLAN_COPY: Record<ReadinessBand, { verdict: string; action: string }> = {
+  low: { verdict: 'Recovery day', action: 'Keep it easy' },
+  mid: { verdict: 'Train normally', action: 'Train normally' },
+  high: { verdict: 'Good to train', action: 'Push if possible' }
+};
+
+/** The band's copy; `hasPlan` false (free accounts) drops the plan wording. */
+export function bandCopy(band: ReadinessBand, hasPlan: boolean): { verdict: string; range: string; action: string; color: string } {
+  return hasPlan ? BAND_COPY[band] : { ...BAND_COPY[band], ...NO_PLAN_COPY[band] };
+}
+
 /** Verdict for a readiness score ("No data" without one). */
 export function readinessLabel(score: number | null | undefined): string {
   return score == null || !Number.isFinite(score) ? 'No data' : BAND_COPY[readinessBand(score)].verdict;

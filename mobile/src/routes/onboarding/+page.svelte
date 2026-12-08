@@ -8,7 +8,10 @@
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { convertPace, normalizeUnits, kgToLbRoundedHalf, lbToKg, cmToFtIn, ftInToCm, type Units } from '$lib/utils/units';
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { onMount } from 'svelte';
+  import { authStore } from '$lib/stores/authStore.svelte';
+  import { previousEntryPath } from '$lib/nav';
 
   let initialized = $state(false);
   let saving = $state(false);
@@ -90,7 +93,15 @@
       subtitle: 'Weight and height for your profile. You can change them later in Personal info.'
     }
   ] as const;
-  let step = $state(0);
+  /**
+   * The step lives in the URL (?step=1…4) so browser / phone Back goes to the previous step
+   * and a reload stays on the current one. Typed answers are kept in sessionStorage until
+   * setup is saved, so a reload doesn't lose them.
+   */
+  const step = $derived(
+    Math.min(STEPS.length - 1, Math.max(0, (parseInt(page.url.searchParams.get('step') ?? '1', 10) || 1) - 1))
+  );
+  const stepHref = (i: number) => `/onboarding?step=${i + 1}`;
   const current = $derived(STEPS[step]);
   const isLastStep = $derived(step === STEPS.length - 1);
 
@@ -152,8 +163,62 @@
     ftpRaw = p?.ftp_watts ? String(p.ftp_watts) : '';
     pace = p?.threshold_pace ? String(p.threshold_pace) : '';
 
+    restoreDraft();
     initialized = true;
+    // Don't open on a step whose earlier steps aren't filled in (e.g. a stale ?step=4).
+    const reachable = firstIncompleteStep();
+    if (step > reachable) void goto(stepHref(reachable), { replaceState: true, keepFocus: true, noScroll: true });
   });
+
+  const DRAFT_KEY = $derived(`astraphe:onboarding-draft:${authStore.user?.id ?? 'anon'}`);
+
+  function restoreDraft() {
+    try {
+      const raw = sessionStorage.getItem(DRAFT_KEY);
+      if (!raw) return;
+      const d = JSON.parse(raw) as Record<string, unknown>;
+      const num = (v: unknown) => (typeof v === 'number' ? v : NaN);
+      if (typeof d.sport === 'string') sport = d.sport;
+      if (d.units === 'metric' || d.units === 'imperial') units = d.units;
+      if (d.timeFormat === '12h' || d.timeFormat === '24h') timeFormat = d.timeFormat;
+      if (typeof d.dob === 'string') dob = d.dob;
+      if (d.gender === 'male' || d.gender === 'female' || d.gender === '') gender = d.gender;
+      weightKg = num(d.weightKg);
+      heightCm = num(d.heightCm);
+      weightLb = num(d.weightLb);
+      heightFt = num(d.heightFt);
+      heightIn = num(d.heightIn);
+      if (typeof d.maxHrRaw === 'string') maxHrRaw = d.maxHrRaw;
+      if (typeof d.ftpRaw === 'string') ftpRaw = d.ftpRaw;
+      if (typeof d.pace === 'string') pace = d.pace;
+    } catch {
+      // a broken draft just means starting from the profile
+    }
+  }
+
+  $effect(() => {
+    if (!initialized) return;
+    const n = (v: number) => (Number.isFinite(v) ? v : null);
+    const draft = {
+      sport, units, timeFormat, dob, gender,
+      weightKg: n(Number(weightKg)), heightCm: n(Number(heightCm)), weightLb: n(Number(weightLb)),
+      heightFt: n(Number(heightFt)), heightIn: n(Number(heightIn)),
+      maxHrRaw: optionalNumericText(maxHrRaw), ftpRaw: optionalNumericText(ftpRaw), pace
+    };
+    try {
+      sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    } catch {
+      // storage blocked: the draft just isn't kept
+    }
+  });
+
+  function clearDraft() {
+    try {
+      sessionStorage.removeItem(DRAFT_KEY);
+    } catch {
+      // ignore
+    }
+  }
 
   const haveSport = $derived(!!sport?.trim());
   const haveUnits = $derived(units === 'metric' || units === 'imperial');
@@ -175,9 +240,21 @@
     return canSubmit;
   });
 
+  /** The first step whose required answers are missing (or the last step). */
+  function firstIncompleteStep(): number {
+    if (!(haveUnits && haveTime)) return 0;
+    if (!haveAboutYou) return 1;
+    if (!haveSport) return 2;
+    return STEPS.length - 1;
+  }
+
+  /** Back: step back in history when that's where we came from, so Back and Forward stay in step. */
   function back() {
     saveError = null;
-    if (step > 0) step -= 1;
+    if (step === 0) return;
+    const prev = previousEntryPath();
+    if (prev === stepHref(step - 1) || (step === 1 && prev === '/onboarding')) history.back();
+    else void goto(stepHref(step - 1), { replaceState: true, keepFocus: true, noScroll: true });
   }
 
   /** Optional numeric fields use `type="number"`; bind values may be number or empty, never call .trim() blindly. */
@@ -191,7 +268,7 @@
     e.preventDefault();
     if (!stepComplete) return;
     if (!isLastStep) {
-      step += 1;
+      void goto(stepHref(step + 1), { keepFocus: true, noScroll: true });
       return;
     }
     void handleSubmit();
@@ -226,6 +303,7 @@
       if (paceTrim) payload.threshold_pace = paceTrim;
 
       await athleteStore.updateProfile(payload);
+      clearDraft();
       goto('/dashboard', { replaceState: true });
     } catch (e) {
       saveError = errorMessage(e, "Couldn't save your setup. Try again.");

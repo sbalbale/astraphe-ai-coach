@@ -249,6 +249,10 @@ content_path = "./supabase/templates/confirm.html"
 subject = "Reset your Astraphe password"
 content_path = "./supabase/templates/recovery.html"
 
+[auth.email.template.email_change]
+subject = "Confirm your new Astraphe email"
+content_path = "./supabase/templates/email_change.html"
+
 # Uncomment to customize notification email template
 # [auth.email.notification.password_changed]
 # enabled = true

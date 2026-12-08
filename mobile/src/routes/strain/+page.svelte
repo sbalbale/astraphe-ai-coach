@@ -366,7 +366,7 @@
         </svg>
         <div class="absolute inset-0 flex flex-col items-center justify-center">
           <span class="font-display text-[42px] leading-none">{Math.round(score)}</span>
-          <span class="font-mono text-[10px] text-text2">/ 100</span>
+          <span class="font-mono text-[11px] text-text2">/ 100</span>
         </div>
       </div>
       <div class="flex flex-col gap-1.5">

@@ -447,6 +447,29 @@ describe('coach conversations', () => {
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(body).toEqual({ title: 'My chat' });
   });
+
+  it('submitCoachMessageAsync throws ApiError with the status and the server reason', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ status: 'accepted', conversation_id: 'c1' }));
+    expect(await api.submitCoachMessageAsync({ message: 'hi', recent_tss: 0 })).toEqual({ status: 'accepted', conversation_id: 'c1' });
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'Premium membership required for AI Coach.' }, false, 403));
+    const err = await api.submitCoachMessageAsync({ message: 'hi', recent_tss: 0 }).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(403);
+    expect(err.message).toBe('Premium membership required for AI Coach.');
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'Internal error' }, false, 500));
+    await expect(api.submitCoachMessageAsync({ message: 'hi', recent_tss: 0 })).rejects.toThrow("Couldn't send your message");
+  });
+
+  it('uploadCoachDocument keeps the server reason and status', async () => {
+    const file = new File(['x'], 'plan.pdf', { type: 'application/pdf' });
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'This PDF is a scan; there is no text to read.' }, false, 422));
+    const err = await api.uploadCoachDocument(file).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(422);
+    expect(err.message).toBe('This PDF is a scan; there is no text to read.');
+    fetchMock.mockRejectedValue(new TypeError('offline'));
+    expect(await api.uploadCoachDocument(file).catch((e) => e.status)).toBe(0);
+  });
 });
 
 describe('initializeCoach', () => {

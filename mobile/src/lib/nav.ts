@@ -48,3 +48,65 @@ export function installInAppLinkInterceptor(): () => void {
 	document.addEventListener('click', handler, true);
 	return () => document.removeEventListener('click', handler, true);
 }
+
+/*
+ * Which in-app page each history entry holds, by SvelteKit's history index, so an
+ * "‹ Profile" button can step back to the page it names instead of stacking a new copy
+ * of it. Kept in sessionStorage so it survives a reload. The root layout records every
+ * navigation (afterNavigate → recordHistoryEntry).
+ */
+const HISTORY_PATHS_KEY = 'astraphe:history-paths';
+const INDEX_KEY = 'sveltekit:history';
+
+function historyIndex(): number | null {
+  if (typeof history === 'undefined') return null;
+  const i = history.state?.[INDEX_KEY];
+  return typeof i === 'number' ? i : null;
+}
+
+function readHistoryPaths(): Record<string, string> {
+  try {
+    const raw = sessionStorage.getItem(HISTORY_PATHS_KEY);
+    const v = raw ? JSON.parse(raw) : null;
+    return v && typeof v === 'object' ? (v as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Root layout, afterNavigate: remember which page the current history entry shows. */
+export function recordHistoryEntry(url: URL): void {
+  const idx = historyIndex();
+  if (idx == null || typeof sessionStorage === 'undefined') return;
+  const map = readHistoryPaths();
+  map[idx] = url.pathname + url.search;
+  // Entries ahead of this one are gone once a new page is pushed; keep the map small.
+  for (const k of Object.keys(map)) if (Number(k) > idx || Number(k) < idx - 50) delete map[k];
+  try {
+    sessionStorage.setItem(HISTORY_PATHS_KEY, JSON.stringify(map));
+  } catch {
+    // storage full or blocked: back buttons just navigate
+  }
+}
+
+/** The in-app page on the history entry before this one, if we know it. */
+export function previousEntryPath(): string | null {
+  const idx = historyIndex();
+  if (idx == null || typeof sessionStorage === 'undefined') return null;
+  return readHistoryPaths()[idx - 1] ?? null;
+}
+
+/**
+ * "‹ Back to X": step back in history when the previous entry is X (so Back after it
+ * doesn't return here), otherwise go to X in place of this entry. `anyPrevious` steps
+ * back to whatever in-app page came before (for pages reached from many places).
+ */
+export function backTo(href: string, opts: { anyPrevious?: boolean } = {}): void {
+  const prev = previousEntryPath();
+  const target = new URL(href, 'http://x').pathname;
+  if (prev && (opts.anyPrevious || new URL(prev, 'http://x').pathname === target)) {
+    history.back();
+    return;
+  }
+  void goto(href, { keepFocus: true, noScroll: true, replaceState: true });
+}

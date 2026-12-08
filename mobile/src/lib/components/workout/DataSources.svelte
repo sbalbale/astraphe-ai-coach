@@ -1,7 +1,14 @@
 <script lang="ts">
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
 
-  let { workout }: { workout: any } = $props();
+  let {
+    workout,
+    features = null,
+  }: {
+    workout: any;
+    /** What the recording carries (recordingFeatures), once the detail has loaded. */
+    features?: string[] | null;
+  } = $props();
 
   let expanded = $state(false);
 
@@ -33,7 +40,7 @@
     return out;
   });
 
-  /** What each provider contributes, for the one-line summary under its name. */
+  /** What each provider can contribute, for the one-line summary under its name. */
   const SOURCE_PROVIDES: Record<string, string> = {
     garmin: 'GPS · Streams · Power · Laps',
     strava: 'Activity title · Segments',
@@ -42,6 +49,14 @@
     intervals_icu: 'Intervals · Power · Laps',
     manual: 'Logged by hand',
   };
+
+  /** Providers that deliver the recording itself: describe what this one actually has. */
+  const RECORDING_SOURCES = new Set(['garmin', 'intervals_icu', 'healthkit']);
+
+  function provides(source: string): string {
+    if (features && RECORDING_SOURCES.has(source)) return features.length ? features.join(' · ') : 'Summary only';
+    return SOURCE_PROVIDES[source] ?? '';
+  }
 
   const sources = $derived(Object.keys(effectiveSourceIds));
   const primary = $derived(workout?.primary_source ?? workout?.source ?? '');
@@ -65,7 +80,7 @@
             <span class="font-mono text-[11px] font-normal text-text2">Primary</span>
           {/if}
         </span>
-        <span class="truncate text-[13px] text-text2">{SOURCE_PROVIDES[source] ?? ''}</span>
+        <span class="truncate text-[13px] text-text2">{provides(source)}</span>
       </div>
     </div>
   {/each}

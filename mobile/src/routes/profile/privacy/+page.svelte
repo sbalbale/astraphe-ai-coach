@@ -1,13 +1,10 @@
 <script lang="ts">
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import ToggleSwitch from '$lib/components/ToggleSwitch.svelte';
-  import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
-  import { confirm } from '$lib/confirm';
-  import { errorMessage } from '$lib/apiError';
+  import { navTo } from '$lib/nav';
 
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { authStore } from '$lib/stores/authStore.svelte';
 
   const defaultSettings = {
     share_data: false,
@@ -19,7 +16,6 @@
   
   let saving = $state(false);
   let saveError = $state<string | null>(null);
-  let deleteError = $state<string | null>(null);
 
   onMount(async () => {
     try {
@@ -50,27 +46,6 @@
     }
   }
 
-  async function handleDeleteAccount() {
-    const ok = await confirm({
-      title: 'Delete account?',
-      message: 'Permanently delete your account and wipe all personal data from our servers? This cannot be undone.',
-      confirmText: 'Delete Account',
-      cancelText: 'Cancel',
-      confirmTone: 'danger'
-    });
-    if (ok) {
-      deleteError = null;
-      try {
-        await athleteStore.deleteAccount();
-      } catch (err) {
-        console.error('[Privacy] Account deletion failed:', err);
-        deleteError = errorMessage(err, "Couldn't delete your account. Try again.");
-        return;
-      }
-      await authStore.signOut();
-      goto('/auth/signin');
-    }
-  }
 </script>
 
 <div class="flex flex-col gap-4 pb-6">
@@ -105,9 +80,8 @@
   <div class="flex flex-col gap-2">
     <span class="font-mono text-[11px] text-red">Danger zone</span>
     <section aria-label="Delete account" class="flex flex-col gap-3 p-5 rounded-[24px] bg-red-dim border border-red/30">
-      <p class="m-0 text-sm leading-[1.45] text-text0">Deleting your account removes your workouts, biometrics and coach history. This can't be undone.</p>
-      {#if deleteError}<p role="alert" class="m-0 text-[13px] text-red">{deleteError}</p>{/if}
-      <button type="button" class="h-12 rounded-[14px] border border-red/70 bg-transparent text-red text-sm font-medium cursor-pointer" onclick={handleDeleteAccount}>Delete account</button>
+      <p class="m-0 text-sm leading-[1.45] text-text0">Deleting your account removes your workouts, plan, biometrics and coach history. This can't be undone.</p>
+      <button type="button" class="h-12 rounded-[14px] border border-red/70 bg-transparent text-red text-sm font-medium cursor-pointer" onclick={() => navTo('/profile/delete-account')}>Delete account</button>
     </section>
   </div>
 </div>

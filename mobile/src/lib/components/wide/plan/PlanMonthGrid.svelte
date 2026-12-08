@@ -79,11 +79,10 @@
         {@const inMonth = isSameMonth(d, viewMonth)}
         {@const dropTarget = dragId !== null && !past}
         {@const shown = visibleCount(rowHeights[wi] ?? 0, items.length)}
+        <!-- The cell is a drop target and a mouse shortcut for its day button; keyboard users get
+             the day button and each session's own button (no nested interactive roles). -->
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
-          role="button"
-          tabindex="0"
-          aria-pressed={sel}
-          aria-label="{format(d, 'EEE d MMM')}: {items.length ? items.map((s) => s.title).join(', ') : 'rest'}"
           class="h-full min-h-0 p-2.5 gap-1 overflow-hidden rounded-[14px] flex flex-col items-start text-left text-text0 cursor-pointer transition-colors {sel
             ? 'bg-accent-surface border border-blue'
             : today
@@ -92,12 +91,6 @@
                 ? 'bg-bg1 border border-dashed border-text3'
                 : 'bg-bg1 border border-rail-border hover:border-text3'}"
           onclick={() => onpick(iso)}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onpick(iso);
-            }
-          }}
           ondragover={(e) => {
             if (!past && dragId !== null) e.preventDefault();
           }}
@@ -107,7 +100,16 @@
             if (from && !past) ondrop(from, iso);
           }}
         >
-          <span class="shrink-0 font-mono text-[11px] leading-4 font-medium {today ? 'text-blue' : inMonth ? 'text-text1' : 'text-text3'}">{format(d, 'd')}</span>
+          <button
+            type="button"
+            aria-pressed={sel}
+            aria-label="{format(d, 'EEE d MMM')}{today ? ', today' : ''}: {items.length ? items.map((s) => s.title).join(', ') : 'rest'}"
+            class="shrink-0 self-stretch p-0 border-0 bg-transparent text-left cursor-pointer rounded-sm font-mono text-[11px] leading-4 font-medium {today ? 'text-blue' : inMonth ? 'text-text1' : 'text-text3'}"
+            onclick={(e) => {
+              e.stopPropagation();
+              onpick(iso);
+            }}
+          >{format(d, 'd')}</button>
           {#each items.slice(0, shown) as s (s.id)}
             <PlanSessionChip
               {s}

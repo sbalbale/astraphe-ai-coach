@@ -6,8 +6,9 @@
   import { format } from 'date-fns';
   import { api } from '$lib/api';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import { authStore } from '$lib/stores/authStore.svelte';
   import { currentRecoveryState, readinessScoreFromRow } from '$lib/utils/biometrics';
-  import { BAND_COPY, readinessBand } from '$lib/readiness';
+  import { bandCopy, readinessBand } from '$lib/readiness';
   import type { Workout } from '$lib/types/training';
   import { connectedSourcesLabel, sessionMeta, weekLoad, weekRange } from './coachContext';
 
@@ -16,6 +17,12 @@
 
   let planned = $state<Workout[]>([]);
   $effect(() => {
+    // Plans are premium: no plan request for free accounts (the chat doesn't show this pane
+    // to them either).
+    if (!authStore.premium) {
+      planned = [];
+      return;
+    }
     let cancelled = false;
     api.getWorkouts(range.start, range.end).then(
       (rows) => {
@@ -33,7 +40,8 @@
   );
   /** Today's readiness only; yesterday's carried-over number would read as today's. */
   const readiness = $derived(recovery.hasTodayRow ? readinessScoreFromRow(recovery.row) : null);
-  const band = $derived(readiness != null ? BAND_COPY[readinessBand(readiness)] : null);
+  // Free accounts have no plan: wording without "as planned".
+  const band = $derived(readiness != null ? bandCopy(readinessBand(readiness), authStore.premium) : null);
 
   const load = $derived(weekLoad(athleteStore.workouts, planned, range));
   const today = $derived(planned.find((w) => w.date === todayIso) ?? null);

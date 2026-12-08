@@ -17,6 +17,7 @@
     rows,
     workoutSport,
     busy = false,
+    error = null,
     onpick,
     onclose
   }: {
@@ -25,6 +26,8 @@
     rows: PlanCandidate[];
     workoutSport: string;
     busy?: boolean;
+    /** A failed link. Shown here: the panel underneath is covered by the sheet. */
+    error?: string | null;
     onpick: (c: PlanCandidate) => void;
     onclose: () => void;
   } = $props();
@@ -65,6 +68,10 @@
     </div>
     <button type="button" aria-label="Close" class="shrink-0 w-11 h-11 rounded-full border-0 bg-border text-text0 cursor-pointer flex items-center justify-center" onclick={onclose}><UiIcon name="close" size={16} /></button>
   </div>
+
+  {#if error}
+    <p role="alert" class="m-0 px-3.5 py-2.5 rounded-xl bg-red-dim border border-red/30 text-[13px] leading-snug text-text0">{error}</p>
+  {/if}
 
   {#if !pending}
     <label for="wsp-q" class="sr-only">Search sessions</label>

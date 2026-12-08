@@ -5,17 +5,18 @@
    * weekly TSS and time in zones side by side. Selecting a week in either chart also
    * points the zones panel at that week.
    */
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { addDays, differenceInCalendarDays, format, startOfWeek } from 'date-fns';
   import { api } from '$lib/api';
   import type { Workout } from '$lib/types/training';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import { authStore } from '$lib/stores/authStore.svelte';
   import { formCssColor } from '$lib/scoreColors';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import LoadChart from './LoadChart.svelte';
   import WeeklyTssChart from './WeeklyTssChart.svelte';
   import ZonesPanel from './ZonesPanel.svelte';
-  import { rampRatePerWeek, rangeStart, weeklyBuckets, type LoadRow, type ZonePeriod } from './trendsWide';
+  import { clampWeeksBack, rampRatePerWeek, rangeStart, weeklyBuckets, type LoadRow, type ZonePeriod } from './trendsWide';
 
   /** Weeks shown (6, 12 or 26); the page's header tabs drive it. */
   let { range }: { range: number } = $props();
@@ -26,23 +27,30 @@
   let planned = $state<Workout[]>([]);
   let loaded = $state(false);
 
+  /** Plans are premium: free accounts don't fetch them, so no planned bars or legend. */
+  const hasPlan = $derived(authStore.premium);
   onMount(async () => {
     athleteStore.fetchAll();
     const start = format(rangeStart(today, MAX_WEEKS), 'yyyy-MM-dd');
-    const end = format(addDays(startOfWeek(today, { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
-    const [metrics, plan] = await Promise.all([
-      api.get<{ trainingLoadData?: LoadRow[] }>(`/v1/athlete/metrics?start_date=${start}&end_date=${format(today, 'yyyy-MM-dd')}`),
-      api.getWorkouts(start, end)
-    ]);
+    const metrics = await api.get<{ trainingLoadData?: LoadRow[] }>(
+      `/v1/athlete/metrics?start_date=${start}&end_date=${format(today, 'yyyy-MM-dd')}`
+    );
     rows = metrics?.trainingLoadData ?? [];
-    planned = plan ?? [];
     loaded = true;
   });
+  let planFetched = false;
+  $effect(() => {
+    if (!hasPlan || planFetched) return;
+    planFetched = true;
+    const start = format(rangeStart(today, MAX_WEEKS), 'yyyy-MM-dd');
+    const end = format(addDays(startOfWeek(today, { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
+    void api.getWorkouts(start, end).then((plan) => (planned = plan ?? []));
+  });
 
-  const weeks = $derived(weeklyBuckets(rows, planned, range, today));
+  const weeks = $derived(weeklyBuckets(rows, hasPlan ? planned : [], range, today));
   /** Selected week as weeks before the current one (stable across range changes). */
   let selBack = $state(0);
-  const sel = $derived(Math.max(0, weeks.length - 1 - selBack));
+  const sel = $derived(weeks.length - 1 - clampWeeksBack(selBack, weeks.length));
 
   let zonePeriod = $state<ZonePeriod>('week');
   let zoneOffset = $state(0);
@@ -53,9 +61,18 @@
     zonePeriod = 'week';
     zoneOffset = -selBack;
   }
-  // Paging the zones panel by week moves the chart selection with it.
+  // The chart and the zones panel show the same week: paging the zones by week moves the
+  // chart selection, and both stay inside the range (a shorter range pulls an older pick
+  // in to its oldest week, in both places).
   $effect(() => {
-    if (zonePeriod === 'week') selBack = -zoneOffset;
+    const n = range;
+    if (zonePeriod === 'week') {
+      const back = clampWeeksBack(-zoneOffset, n);
+      if (zoneOffset !== -back) zoneOffset = -back;
+      selBack = back;
+    } else {
+      selBack = clampWeeksBack(untrack(() => selBack), n);
+    }
   });
 
   const latest = $derived(rows.length ? [...rows].sort((a, b) => a.date.localeCompare(b.date))[rows.length - 1] : null);
@@ -101,7 +118,7 @@
           <div class="h-[240px] rounded-[24px] bg-bg2 animate-pulse"></div>
         {/if}
       </div>
-      <ZonesPanel workouts={athleteStore.workouts} {hrZones} {ftp} {lthr} {today} bind:period={zonePeriod} bind:offset={zoneOffset} />
+      <ZonesPanel workouts={athleteStore.workouts} {hrZones} {ftp} {lthr} {today} bind:period={zonePeriod} bind:offset={zoneOffset} minWeekOffset={-(range - 1)} />
     </div>
   </div>
 {/if}

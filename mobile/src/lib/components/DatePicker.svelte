@@ -10,6 +10,7 @@
     endOfWeek,
     format,
     isAfter,
+    isBefore,
     isSameDay,
     isSameMonth,
     parseISO,
@@ -22,6 +23,7 @@
   let {
     id,
     value = $bindable(),
+    min,
     max,
     disabled = false,
     placeholder = 'Select date',
@@ -35,6 +37,8 @@
   }: {
     id?: string;
     value: string; // YYYY-MM-DD
+    /** Earliest pickable day (YYYY-MM-DD); earlier days are disabled. */
+    min?: string;
     max?: string; // YYYY-MM-DD
     disabled?: boolean;
     placeholder?: string;
@@ -69,6 +73,12 @@
     return Number.isNaN(d.getTime()) ? null : d;
   });
 
+  const minDate = $derived.by(() => {
+    if (!min) return null;
+    const d = new Date(min + 'T00:00:00');
+    return Number.isNaN(d.getTime()) ? null : d;
+  });
+
   let viewMonth = $state<Date>(new Date());
 
   $effect(() => {
@@ -89,6 +99,7 @@
     if (disabled) return false;
     // Compare calendar days: 'now' (with a time) must not count as after a max of today.
     if (maxDate && isAfter(startOfDay(d), maxDate)) return false;
+    if (minDate && isBefore(startOfDay(d), minDate)) return false;
     return true;
   };
 
@@ -141,7 +152,7 @@
     'w-full flex items-center justify-between gap-2 bg-bg3 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
 
   const displayLabel = $derived(
-    selectedDate ? format(selectedDate, 'MMM d, yyyy') : placeholder
+    selectedDate ? format(selectedDate, 'EEE d MMM yyyy') : placeholder
   );
 
   const dow = WEEKDAY_LETTERS;
@@ -157,8 +168,16 @@
         : startOfMonth(addMonths(viewMonth, 1)) > maxDate)
   );
 
-  const yearMin = 1900;
-  const yearMax = $derived((maxDate ?? new Date()).getFullYear());
+  const prevDisabled = $derived(
+    !!minDate &&
+      (yearMode
+        ? viewMonth.getFullYear() - 1 < minDate.getFullYear()
+        : endOfMonth(subMonths(viewMonth, 1)) < minDate)
+  );
+
+  const yearMin = $derived(minDate ? minDate.getFullYear() : 1900);
+  // With only a minimum (future dates, e.g. moving a planned session) offer a few years ahead.
+  const yearMax = $derived(maxDate ? maxDate.getFullYear() : new Date().getFullYear() + (minDate ? 2 : 0));
   const years = $derived.by(() => {
     const ys: number[] = [];
     for (let y = yearMax; y >= yearMin; y--) ys.push(y);
@@ -213,8 +232,9 @@
       <div class="flex items-center justify-between mb-2">
         <button
           type="button"
-          class="w-9 h-9 rounded-lg border-0 bg-transparent text-text1 flex items-center justify-center cursor-pointer"
+          class="w-9 h-9 rounded-lg border-0 bg-transparent flex items-center justify-center {prevDisabled ? 'text-text2/40 cursor-not-allowed' : 'text-text1 cursor-pointer'}"
           aria-label={yearMode ? 'Previous year' : 'Previous month'}
+          disabled={prevDisabled}
           onclick={() => (viewMonth = yearMode ? subMonths(viewMonth, 12) : subMonths(viewMonth, 1))}
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>

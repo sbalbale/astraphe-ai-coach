@@ -13,6 +13,8 @@
   import TestNotificationCard from '$lib/components/notifications/TestNotificationCard.svelte';
   import { api } from '$lib/api';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import { authStore } from '$lib/stores/authStore.svelte';
+  import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import { requestPushPermission, initPushNotifications, hasWebPushSubscription } from '$lib/services/pushNotifications';
   import { isStandaloneDisplayMode } from '$lib/utils/pwa';
@@ -54,6 +56,10 @@
   let testStatus = $state<'sent' | 'no_devices' | 'rate_limited' | 'error' | null>(null);
 
   const groups = groupedTypes();
+
+  /** Written by the coach, so premium only: free accounts see these off and locked. */
+  const PREMIUM_TYPES: NotificationTypeId[] = ['debrief', 'reply', 'weekly'];
+  const locked = (id: NotificationTypeId) => !authStore.premium && PREMIUM_TYPES.includes(id);
 
   async function detectPermission() {
     const ua = navigator.userAgent;
@@ -174,13 +180,16 @@
 
       {#each groups as g (g.name)}
         {@render sectionLabel(g.name)}
+        {#if g.name === 'Coach' && !authStore.premium}
+          <div class="px-1"><PremiumNote feature="coach" compact /></div>
+        {/if}
         <section aria-label={g.name} class="bg-bg2 border border-border rounded-[24px] px-4 flex flex-col">
           {#each g.rows as meta, i (meta.id)}
             <NotificationTypeRow
               {meta}
-              prefs={prefs.types[meta.id]}
+              prefs={locked(meta.id) ? { ...prefs.types[meta.id], on: false } : prefs.types[meta.id]}
               first={i === 0}
-              disabled={!loaded || saving}
+              disabled={!loaded || saving || locked(meta.id)}
               ontoggle={() => toggleType(meta.id)}
               onoption={(v) => setOption(meta.id, v)}
               onchannel={(c) => setChannel(meta.id, c)}

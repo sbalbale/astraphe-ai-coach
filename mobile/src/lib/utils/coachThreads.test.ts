@@ -15,7 +15,10 @@ import {
   safeAppHref,
   triggerLabel,
   unreadCount,
-  unreadLabel
+  unreadLabel,
+  waitingStatusLine,
+  isNearBottom,
+  revealScrollTop
 } from './coachThreads';
 
 describe('coach threads', () => {
@@ -163,5 +166,28 @@ describe('notification click into an open app', () => {
     expect(focus).toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
     expect(clients.openWindow).not.toHaveBeenCalled();
+  });
+});
+
+describe('waiting bubble', () => {
+  it("doesn't repeat the step the list already shows", () => {
+    const steps = [{ label: 'Looked through your workouts' }];
+    expect(waitingStatusLine(steps, 'Looked through your workouts…')).toBeNull();
+  });
+  it('keeps a status the list does not show', () => {
+    expect(waitingStatusLine([{ label: 'Looked through your workouts' }], 'Putting it together…')).toBe('Putting it together…');
+    expect(waitingStatusLine(undefined, undefined)).toBe('Reviewing your data…');
+  });
+});
+
+describe('chat scrolling', () => {
+  it('counts the last 80px as the bottom', () => {
+    expect(isNearBottom({ scrollTop: 920, clientHeight: 1000, scrollHeight: 2000 })).toBe(true);
+    expect(isNearBottom({ scrollTop: 400, clientHeight: 1000, scrollHeight: 2000 })).toBe(false);
+  });
+  it('shows a long reply from its start and a short one at the bottom', () => {
+    expect(revealScrollTop(1200, 3000)).toBe(1200);
+    expect(revealScrollTop(1200, 900)).toBe(900);
+    expect(revealScrollTop(-20, 900)).toBe(0);
   });
 });

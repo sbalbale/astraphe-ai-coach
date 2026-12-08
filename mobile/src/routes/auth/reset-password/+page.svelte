@@ -12,10 +12,12 @@
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import PasswordStrengthMeter from '$lib/components/ui/PasswordStrengthMeter.svelte';
 
-  /** This page's own rule (checked in handleUpdate); the server may also enforce one. */  let password = $state('');
+  let password = $state('');
   let confirmPassword = $state('');
   let loading = $state(false);
   let sessionReady = $state(false);
+  /** No session came from the link (missing, used or expired): stop the spinner. */
+  let linkInvalid = $state(false);
   let done = $state(false);
   let errorMsg = $state('');
 
@@ -25,6 +27,7 @@
   function markSessionReady() {
     if (sessionReady !== false) return;
     sessionReady = true;
+    linkInvalid = false;
   }
 
   /** Clear local session without supabase.auth.signOut() — avoids NavigatorLock contention. */
@@ -66,6 +69,18 @@
       }
     });
 
+    // Supabase puts a failed link's reason in the URL (?error=…&error_code=otp_expired or the hash).
+    const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const query = new URLSearchParams(location.search);
+    if (query.get('error') || query.get('error_code') || hash.get('error') || hash.get('error_code')) {
+      linkInvalid = true;
+    }
+    // A link with nothing to exchange can't sign in; one with a code gets a fair wait.
+    const hasToken = query.has('code') || hash.has('access_token');
+    const invalidTimer = setTimeout(() => {
+      if (!sessionReady) linkInvalid = true;
+    }, hasToken ? 10000 : 4000);
+
     // Defer getSession so it doesn't race hash exchange on first paint
     const sessionTimer = setTimeout(() => {
       void supabase.auth.getSession().then(({ data }) => {
@@ -78,6 +93,7 @@
     return () => {
       subscription.unsubscribe();
       clearTimeout(sessionTimer);
+      clearTimeout(invalidTimer);
       if (finishFallbackTimer) clearTimeout(finishFallbackTimer);
     };
   });
@@ -138,6 +154,24 @@
     </div>
     <h1 class="font-display text-[36px] leading-[1.1] text-text0 mb-2">Password updated</h1>
     <p class="text-[16px] text-text2">Redirecting you to sign in…</p>
+  </AuthShell>
+{:else if !sessionReady && linkInvalid}
+  <AuthShell centered>
+    <div class="w-14 h-14 rounded-2xl bg-red-dim border border-red/20 text-red flex items-center justify-center mb-6">
+      <UiIcon name="link" size={24} />
+    </div>
+    <h1 class="font-display text-[36px] leading-[1.1] text-text0 mb-2">Link expired or invalid</h1>
+    <p class="text-[16px] text-text2 mb-8 max-w-[32ch]">
+      Reset links work once, within an hour, on the device that asked for them. Request a new one to continue.
+    </p>
+    <a
+      href="/auth/forgot-password"
+      class="inline-flex items-center justify-center w-full h-14 rounded-[18px] bg-blue text-on-accent text-[16px] font-medium no-underline"
+    >Send a new link</a>
+    <a
+      href="/auth/signin"
+      class="mt-3 inline-flex items-center justify-center w-full h-14 rounded-[18px] border border-border text-text0 text-[16px] font-medium no-underline hover:border-text2/60 transition-colors"
+    >Back to sign in</a>
   </AuthShell>
 {:else if !sessionReady}
   <AuthShell centered>

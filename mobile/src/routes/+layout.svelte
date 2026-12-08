@@ -7,7 +7,8 @@
   import { createScrollRestorer } from '$lib/scrollRestore';
   import NoticeHost from '$lib/components/NoticeHost.svelte';
   import { resolve } from '$app/paths';
-  import { installInAppLinkInterceptor, navTo } from '$lib/nav';
+  import { installInAppLinkInterceptor, navTo, recordHistoryEntry } from '$lib/nav';
+  import { safeRedirectPath, signInPathFor } from '$lib/utils/safeRedirect';
   import { isStandaloneDisplayMode } from '$lib/utils/pwa';
   import WideNav from '$lib/components/WideNav.svelte';
   import CommandPalette from '$lib/components/CommandPalette.svelte';
@@ -42,6 +43,7 @@
     analysisNavEpoch.bump();
     overlayAfterNavigate();
     scroll.after(nav);
+    if (nav.to) recordHistoryEntry(nav.to.url);
   });
 
   /** Same pathname but ?workout_id= — plain <a href="/training"> may not navigate; force list view. */
@@ -72,7 +74,7 @@
   
   let isAuthRoute = $derived($page.url.pathname.startsWith('/auth'));
   let isAuthFlowRoute = $derived(
-    ['/auth/callback', '/auth/reset-password'].includes($page.url.pathname)
+    ['/auth/callback', '/auth/reset-password', '/auth/account-deleted'].includes($page.url.pathname)
   );
   let isOnboardingRoute = $derived($page.url.pathname === '/onboarding');
   // The MCP OAuth consent screen: needs to render standalone (no Sidebar/BottomNav) and,
@@ -82,9 +84,15 @@
   // and docs/MCP_SERVER.md.
   let isOAuthRoute = $derived($page.url.pathname.startsWith('/oauth/'));
   let isNoShellRoute = $derived(isAuthRoute || isOnboardingRoute || isOAuthRoute);
-  /** Workout detail (map hero) and Me pages draw their own header, so the page header steps aside. */
+  /**
+   * Workout detail (map hero), Me pages and Upgrade draw their own header, so the page header
+   * steps aside. Matched on the route, not the path, so a 404 under /profile keeps its title.
+   */
   let hidePageHeader = $derived(
-    ($page.url.pathname === '/training' && $page.url.searchParams.has('workout_id')) || $page.url.pathname.startsWith('/profile') || $page.url.pathname === '/readiness'
+    ($page.url.pathname === '/training' && $page.url.searchParams.has('workout_id')) ||
+      !!$page.route.id?.startsWith('/profile') ||
+      $page.route.id === '/upgrade' ||
+      $page.url.pathname === '/readiness'
   );
   let mobileSubtabs = $derived(subtabsFor($page.url.pathname));
   /** Wide layouts: pages with their own header (workout detail, Me, Readiness, Coach, …) opt out. */
@@ -166,7 +174,14 @@
       .then((handle) => { cleanup = () => handle.remove(); })
       .catch(() => { /* Not in Capacitor context */ });
 
+    // Pick up tier changes (trial ended, premium approved) when the user comes back to the app.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void authStore.refreshUser({ minIntervalMs: 5 * 60_000 });
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
     return () => {
+      document.removeEventListener('visibilitychange', onVisible);
       removeLinkInterceptor();
       navigator.serviceWorker?.removeEventListener('message', onWorkerMessage);
       cleanup?.();
@@ -191,7 +206,10 @@
     }
 
     if (!authStore.user) {
-      if (!isAuthRoute && !isOAuthRoute) goto('/auth/signin', { replaceState: true });
+      // Keep the page they asked for, so sign-in can bring them back to it.
+      if (!isAuthRoute && !isOAuthRoute) {
+        goto(signInPathFor($page.url.pathname, $page.url.search), { replaceState: true });
+      }
       return;
     }
 
@@ -216,7 +234,8 @@
     // Signed in but on an auth route: onboarding until profile is complete, then home.
     // Exempt callback/reset-password so email deep-link flows can complete.
     if (isAuthRoute && !isAuthFlowRoute) {
-      goto(needsOnboarding ? '/onboarding' : '/dashboard', { replaceState: true });
+      const back = safeRedirectPath($page.url.searchParams.get('redirect'), $page.url.origin);
+      goto(needsOnboarding ? '/onboarding' : back, { replaceState: true });
       return;
     }
 

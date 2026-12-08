@@ -59,3 +59,8 @@ export async function apiErrorFrom(res: Response, fallback: string = SAVE_FAILED
 export function errorMessage(e: unknown, fallback: string = SAVE_FAILED): string {
   return e instanceof ApiError ? e.message : fallback;
 }
+
+/** The backend refused because the account has no premium access (403 "Premium membership required…"). */
+export function isPremiumRequired(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 403 && /premium membership required/i.test(e.message);
+}

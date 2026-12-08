@@ -159,3 +159,8 @@ export function sportsLabel(workouts: ZoneWorkout[], since: Date): string {
     .map(([k]) => k)
     .join(' + ');
 }
+
+/** A "weeks before this one" selection kept inside a range of `weeks` weeks (0 = this week). */
+export function clampWeeksBack(back: number, weeks: number): number {
+  return Math.max(0, Math.min(Math.max(0, weeks - 1), Math.round(back) || 0));
+}

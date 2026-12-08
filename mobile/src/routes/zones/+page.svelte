@@ -10,7 +10,9 @@
   import { workoutDurationSecs } from '$lib/utils/workoutDuration';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import DashedNote from '$lib/components/ui/DashedNote.svelte';
-  import { goto } from '$app/navigation';
+  import { goto, replaceState } from '$app/navigation';
+  import { page } from '$app/state';
+  import { authStore } from '$lib/stores/authStore.svelte';
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import MonthNavigator from '$lib/components/MonthNavigator.svelte';
@@ -36,7 +38,11 @@
   let sport = $state('all');
 
   type WindowMode = 'week' | 'month';
-  let windowMode = $state<WindowMode>('week');
+  // The period lives in the URL (?week=YYYY-MM-DD or ?month=YYYY-MM), so a reload keeps it.
+  const initialParams = untrack(() => page.url.searchParams);
+  const urlWeek = /^\d{4}-\d{2}-\d{2}$/.test(initialParams.get('week') ?? '') ? initialParams.get('week')! : null;
+  const urlMonth = /^\d{4}-\d{2}$/.test(initialParams.get('month') ?? '') ? initialParams.get('month')! : null;
+  let windowMode = $state<WindowMode>(urlMonth && !urlWeek ? 'month' : 'week');
 
   const pad2 = (n: number) => String(n).padStart(2, '0');
   const toDateInputValue = (d: Date) =>
@@ -53,8 +59,8 @@
   };
 
   // Default to "today" in local time for inputs.
-  let selectedDay = $state(toDateInputValue(new Date()));
-  let selectedMonth = $state(toMonthInputValue(new Date()));
+  let selectedDay = $state(urlWeek ?? (urlMonth ? `${urlMonth}-01` : toDateInputValue(new Date())));
+  let selectedMonth = $state(urlMonth ?? (urlWeek ? urlWeek.slice(0, 7) : toMonthInputValue(new Date())));
   let dayPickerValue = $state('');
   let monthPickerValue = $state('');
 
@@ -185,16 +191,24 @@
     const cached = zonesAnalysisMemo.get(scopeKey);
     if (cached !== undefined) {
       zonesAnalysisText = cached;
+      zonesAnalysisLoading = false;
       return;
     }
 
     zonesAnalysisText = null;
     const requestKey = `zones-analysis:${scopeKey}`;
     activeZonesAnalysisKey = requestKey;
+    // Coach analysis is premium; free accounts get the local summary (zoneSummary).
+    if (!authStore.premium) {
+      zonesAnalysisLoading = false;
+      return;
+    }
+    zonesAnalysisLoading = true;
 
-    (async () => {
+    // Each request may be an LLM generation: wait until the period settles, so paging past
+    // five weeks asks once, for the week you land on (the cleanup cancels the skipped ones).
+    const timer = setTimeout(async () => {
       try {
-        zonesAnalysisLoading = true;
         const windowStartStr = format(windowStart, 'yyyy-MM-dd');
         // The backend rejects days after tomorrow (422), so the current week / month ends today.
         const now = new Date();
@@ -213,7 +227,8 @@
       } finally {
         if (activeZonesAnalysisKey === requestKey) zonesAnalysisLoading = false;
       }
-    })();
+    }, 450);
+    return () => clearTimeout(timer);
   });
 
   // Memoize distribution calculation
@@ -303,6 +318,38 @@
     return splitInsight(percentages(zoneSeconds), total);
   });
 
+  /** Week ⇄ Month keeps the period in view: the week's month, or a week of that month. */
+  function switchMode(next: WindowMode) {
+    if (next === windowMode) return;
+    if (next === 'month') {
+      selectedMonth = selectedDay.slice(0, 7);
+    } else if (selectedDay.slice(0, 7) !== selectedMonth) {
+      // The month's last week (or this week, for the current month).
+      const last = toDateInputValue(endOfMonth(new Date(`${selectedMonth}-01T12:00:00`)));
+      selectedDay = last > todayDayMax ? todayDayMax : last;
+    }
+    windowMode = next;
+  }
+
+  // Keep the period in the URL (replaced, not pushed: paging weeks adds no Back steps).
+  $effect(() => {
+    const key = windowMode === 'week' ? 'week' : 'month';
+    const value = windowMode === 'week' ? selectedDay : selectedMonth;
+    untrack(() => {
+      if (viewport.wide) return;
+      const url = new URL(page.url);
+      if (url.searchParams.get(key) === value && !url.searchParams.has(key === 'week' ? 'month' : 'week')) return;
+      url.searchParams.delete('week');
+      url.searchParams.delete('month');
+      url.searchParams.set(key, value);
+      try {
+        replaceState(url, page.state);
+      } catch {
+        /* router not started yet */
+      }
+    });
+  });
+
   // Wide layouts show zones on the combined Trends & zones page.
   $effect(() => {
     if (viewport.wide) void goto('/trends', { replaceState: true, keepFocus: true, noScroll: true });
@@ -313,7 +360,7 @@
     pageHeader.eyebrow = 'Heart rate & power';
     pageHeader.segments = [{ value: 'week', label: 'Week' }, { value: 'month', label: 'Month' }];
     pageHeader.segment = windowMode;
-    pageHeader.onSegment = (v) => (windowMode = v as WindowMode);
+    pageHeader.onSegment = (v) => switchMode(v as WindowMode);
     return releaseHeader;
   });
 </script>
@@ -325,17 +372,30 @@
       <p class="text-[11px] font-mono">Syncing…</p>
     </div>
   {:else if !hasProfile || !hasZoneDefinitions}
-    <EmptyStateCard
-      icon="gauge"
-      tone="blue"
-      eyebrow="Not set up"
-      title="Set your thresholds"
-      message="Zones need your max or lactate-threshold heart rate, plus FTP for power zones. Not sure? Your coach can estimate them from your recent rides."
-      actionLabel="Estimate from my rides"
-      onAction={() => goto(`/chat?prompt=${encodeURIComponent('Estimate my max heart rate, threshold heart rate and FTP from my last 6 weeks of rides.')}`)}
-      secondaryLabel="Enter them myself"
-      onSecondary={() => goto('/profile/training-settings')}
-    />
+    {#if authStore.premium}
+      <EmptyStateCard
+        icon="gauge"
+        tone="blue"
+        eyebrow="Not set up"
+        title="Set your thresholds"
+        message="Zones need your max or lactate-threshold heart rate, plus FTP for power zones. Not sure? Your coach can estimate them from your recent rides."
+        actionLabel="Estimate from my rides"
+        onAction={() => goto(`/chat?prompt=${encodeURIComponent('Estimate my max heart rate, threshold heart rate and FTP from my last 6 weeks of rides.')}`)}
+        secondaryLabel="Enter them myself"
+        onSecondary={() => goto('/profile/training-settings')}
+      />
+    {:else}
+      <!-- Free: no coach to ask, so entering them is the way in. -->
+      <EmptyStateCard
+        icon="gauge"
+        tone="blue"
+        eyebrow="Not set up"
+        title="Set your thresholds"
+        message="Zones need your max or lactate-threshold heart rate, plus FTP for power zones. Not sure? Start with your max heart rate from a recent hard effort."
+        actionLabel="Enter them myself"
+        onAction={() => goto('/profile/training-settings')}
+      />
+    {/if}
     <DashedNote>
       <div class="flex flex-col gap-3.5 py-1" aria-hidden="true">
         {#each [1, 2, 3, 4, 5] as zn (zn)}

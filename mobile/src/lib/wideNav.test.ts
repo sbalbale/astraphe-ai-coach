@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NAV_TABS } from './navTabs';
-import { PALETTE_PAGES, WIDE_NAV, filterPalette, groupPalette } from './wideNav';
+import { PALETTE_PAGES, WIDE_NAV, filterPalette, firstPaletteIndex, groupPalette, paletteItems, workoutsNeedLoading } from './wideNav';
 
 describe('WIDE_NAV', () => {
   it('mirrors the five tabs with 1–5 shortcuts', () => {
@@ -38,5 +38,35 @@ describe('groupPalette', () => {
     const groups = groupPalette(PALETTE_PAGES);
     expect(groups.map((g) => g.name)).toEqual(['Go to', 'Settings']);
     expect(groups[0].rows[0].label).toBe('Today');
+  });
+});
+
+describe('palette items', () => {
+  const hits = PALETTE_PAGES.slice(0, 2);
+  it('puts "Ask coach" first while typing, for accounts that can use the coach', () => {
+    const items = paletteItems(hits, 'run', true);
+    expect(items[0]).toEqual({ kind: 'ask' });
+    expect(firstPaletteIndex(items)).toBe(1);
+    expect(firstPaletteIndex(paletteItems([], 'zzz', true))).toBe(0);
+  });
+  it('has no "Ask coach" for free accounts or an empty query', () => {
+    expect(paletteItems(hits, 'run', false).some((i) => i.kind === 'ask')).toBe(false);
+    expect(paletteItems(hits, '  ', true).some((i) => i.kind === 'ask')).toBe(false);
+    expect(paletteItems([], 'zzz', false)).toEqual([]);
+    expect(firstPaletteIndex(paletteItems(hits, 'run', false))).toBe(0);
+  });
+});
+
+describe('palette workouts', () => {
+  const now = 1_000_000_000;
+  it('loads when never loaded or the last try failed', () => {
+    expect(workoutsNeedLoading(0, now, '', '3:a:c')).toBe(true);
+  });
+  it('reuses a fresh list for the same workouts', () => {
+    expect(workoutsNeedLoading(now - 60_000, now, '3:a:c', '3:a:c')).toBe(false);
+  });
+  it('reloads when stale or when the workouts changed', () => {
+    expect(workoutsNeedLoading(now - 6 * 60_000, now, '3:a:c', '3:a:c')).toBe(true);
+    expect(workoutsNeedLoading(now - 60_000, now, '3:a:c', '4:z:c')).toBe(true);
   });
 });

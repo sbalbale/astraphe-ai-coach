@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { format, isValid, parseISO } from 'date-fns';
   import { errorMessage } from '$lib/apiError';
+  import { ensureFocusAfterClose } from '$lib/utils/focusFallback';
   import Modal from './Modal.svelte';
   import DatePicker from './DatePicker.svelte';
   import TimePicker from './TimePicker.svelte';
@@ -8,10 +10,13 @@
     show,
     onClose,
     onSaved,
+    night,
   }: {
     show: boolean;
     onClose: () => void;
     onSaved: (payload: object) => Promise<void>;
+    /** The night being viewed (its bedtime date, YYYY-MM-DD); "Night of" starts there. */
+    night?: string;
   } = $props();
 
   function yesterdayStr() {
@@ -25,7 +30,21 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
-  let nightOf = $state(yesterdayStr());
+  const isDay = (s: string | undefined): s is string => !!s && s.length === 10 && isValid(parseISO(s));
+  /** Night of the viewed night, or last night; never after last night (it hasn't ended). */
+  function defaultNight(): string {
+    const y = yesterdayStr();
+    return isDay(night) && night <= y ? night : y;
+  }
+
+  let nightOf = $state(defaultNight());
+  // Each time the form opens, start on the night being viewed.
+  let wasOpen = false;
+  $effect.pre(() => {
+    if (show && !wasOpen) nightOf = defaultNight();
+    wasOpen = show;
+  });
+  const nightLabel = $derived(isDay(nightOf) ? format(parseISO(nightOf), 'EEE d MMM yyyy') : '');
   let bedtime = $state('22:00');
   let wakeTime = $state('06:30');
 
@@ -49,6 +68,8 @@
 
   const computed = $derived(computeTimes());
   const durationMin = $derived(computed?.durationMin ?? 0);
+  /** A wake time that hasn't happened yet (e.g. last night with a 22:00 bedtime and a wake time later today). */
+  const wakeInFuture = $derived(!!computed && computed.wakeupDt.getTime() > Date.now());
 
   function formatDuration(mins: number) {
     if (mins <= 0) return '--';
@@ -63,19 +84,25 @@
     wakeTime.length === 5 &&
     durationMin >= 30 &&
     durationMin <= 720 &&
+    !wakeInFuture &&
     !saving
   );
 
   function resetForm() {
-    nightOf = yesterdayStr();
+    nightOf = defaultNight();
     bedtime = '22:00';
     wakeTime = '06:30';
     error = '';
   }
 
+  // If the layout changed while open (phone <-> wide), the button that opened the form is
+  // gone: send focus to the new layout's Log sleep button, else the page heading.
+  const TRIGGER = '[data-log-sleep]';
+
   function handleClose() {
     resetForm();
     onClose();
+    ensureFocusAfterClose(TRIGGER);
   }
 
   async function handleSubmit(e: Event) {
@@ -102,6 +129,7 @@
       await onSaved(payload);
       resetForm();
       onClose();
+      ensureFocusAfterClose(TRIGGER);
     } catch (e) {
       error = errorMessage(e, "Couldn't save your sleep. Try again.");
     } finally {
@@ -122,6 +150,7 @@
         id="sleep-night"
         bind:value={nightOf}
         max={todayStr()}
+        label={nightLabel}
         ariaLabel="Night of"
         buttonClass="p-2.5 text-sm"
       />
@@ -153,7 +182,9 @@
     <div class="px-3 py-3 bg-bg3 border border-border rounded-xl">
       <p class="text-[11px] text-text2 font-mono mb-0.5">Duration</p>
       <p class="text-sm font-medium text-text0 tabular-nums">{formatDuration(durationMin)}</p>
-      {#if durationMin > 0 && durationMin < 30}
+      {#if wakeInFuture}
+        <p class="text-[12px] text-red mt-1">That wake time hasn't happened yet. Pick an earlier night or time.</p>
+      {:else if durationMin > 0 && durationMin < 30}
         <p class="text-[12px] text-red mt-1">Duration seems too short (min 30 min).</p>
       {:else if durationMin > 720}
         <p class="text-[12px] text-red mt-1">Duration over 12 hours — check your times.</p>

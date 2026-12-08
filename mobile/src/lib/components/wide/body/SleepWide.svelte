@@ -186,7 +186,7 @@
   <section aria-label="Sleep summary" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">
     <div class="flex justify-between items-center">
       <h2 class="m-0 font-display font-normal text-[26px]">Summary</h2>
-      <button type="button" class="h-9 px-3 rounded-[10px] border border-popover-border bg-transparent text-text0 text-[13px] font-medium cursor-pointer inline-flex items-center gap-1.5" onclick={onLog}><UiIcon name="plus" size={14} />Log sleep</button>
+      <button type="button" data-log-sleep class="h-9 px-3 rounded-[10px] border border-popover-border bg-transparent text-text0 text-[13px] font-medium cursor-pointer inline-flex items-center gap-1.5" onclick={onLog}><UiIcon name="plus" size={14} />Log sleep</button>
     </div>
     {#if night}
       <dl class="m-0 grid grid-cols-2 gap-2">

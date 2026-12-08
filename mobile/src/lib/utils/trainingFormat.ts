@@ -3,8 +3,10 @@
  * Workouts are API rows (`/v1/workouts`), so fields are read defensively.
  */
 import { format, addDays } from 'date-fns';
-import { formatWorkoutDistance, type Units as MeasurementUnits } from '$lib/utils/units';
+import { formatWorkoutDistance, workoutDistanceParts, type Units as MeasurementUnits } from '$lib/utils/units';
 import type { UiIconName } from '$lib/components/ui/UiIcon.svelte';
+import { workoutEffort } from '$lib/utils/manualWorkout';
+import { workoutDurationSecs } from '$lib/utils/workoutDuration';
 
 type W = Record<string, any> | null | undefined;
 
@@ -127,10 +129,47 @@ export function splitTime(secs: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
-export function splitDistance(meters: number, units: MeasurementUnits): string {
+/** Distance unit of the splits table's Dist column: rows in metres, swims in m / yd, else km / mi. */
+function splitDistanceUnit(units: MeasurementUnits, sport = ''): 'm' | 'yd' | 'km' | 'mi' {
+  const s = sport.toLowerCase();
+  if (s === 'row' || s === 'rowing') return 'm';
+  if (s === 'swim' || s === 'swimming') return units === 'imperial' ? 'yd' : 'm';
+  return units === 'imperial' ? 'mi' : 'km';
+}
+
+export function splitDistance(meters: number, units: MeasurementUnits, sport = ''): string {
   const m = Number(meters) || 0;
   if (m <= 0) return '—';
-  return (units === 'imperial' ? m / 1609.344 : m / 1000).toFixed(m < 1000 ? 2 : 1);
+  switch (splitDistanceUnit(units, sport)) {
+    case 'm':
+      return String(Math.round(m));
+    case 'yd':
+      return String(Math.round(m / 0.9144));
+    case 'mi':
+      return (m / 1609.344).toFixed(m < 1000 ? 2 : 1);
+    default:
+      return (m / 1000).toFixed(m < 1000 ? 2 : 1);
+  }
+}
+
+/**
+ * Column headers for the splits table, with their units, since the cells carry none:
+ * "Dist (m)", "Pace (/500m)", "Speed (km/h)".
+ */
+export function splitColumnLabels(
+  units: MeasurementUnits,
+  sport = ''
+): { distance: string; rate: string; usePace: boolean } {
+  const s = sport.toLowerCase();
+  const row = s === 'row' || s === 'rowing';
+  const usePace = row || s === 'run' || s === 'running';
+  const imperial = units === 'imperial';
+  const rateUnit = row ? '/500m' : usePace ? (imperial ? '/mi' : '/km') : imperial ? 'mph' : 'km/h';
+  return {
+    distance: `Dist (${splitDistanceUnit(units, sport)})`,
+    rate: `${usePace ? 'Pace' : 'Speed'} (${rateUnit})`,
+    usePace,
+  };
 }
 
 export function splitPace(secs: number | null): string {
@@ -171,4 +210,66 @@ export function streamChannels(streams: StreamsLike): string[] {
 export function sampleRateLabel(streams: StreamsLike): string | null {
   const r = Number(streams?.resolution_seconds);
   return Number.isFinite(r) && r > 0 ? `${r < 1 ? r.toFixed(1) : Math.round(r)} s` : null;
+}
+
+// --- Manual workouts ---
+
+/**
+ * Figures for a workout logged by hand: everything the Log form takes (duration,
+ * distance, avg / max HR, power, effort) plus the estimated TSS. Missing ones are left out,
+ * except duration and TSS, which always show.
+ */
+export type FigureTile = { k: string; v: string; unit?: string };
+
+export function manualWorkoutTiles(w: W, units: MeasurementUnits): FigureTile[] {
+  const secs = workoutDurationSecs(w);
+  let duration = '--';
+  if (secs != null && secs > 0) {
+    const h = Math.floor(secs / 3600);
+    const m = Math.round((secs % 3600) / 60);
+    duration = h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
+  }
+  const tiles: FigureTile[] = [{ k: 'Duration', v: duration }];
+  const meters = Number(w?.distance_m);
+  if (Number.isFinite(meters) && meters > 0) {
+    const d = workoutDistanceParts(meters, units, w?.sport ?? '');
+    tiles.push({ k: 'Distance', v: d.value, unit: d.unit });
+  }
+  const avgHr = positiveRounded(w?.avg_hr);
+  if (avgHr != null) tiles.push({ k: 'Avg HR', v: String(avgHr), unit: 'bpm' });
+  const maxHr = positiveRounded(w?.max_hr);
+  if (maxHr != null) tiles.push({ k: 'Max HR', v: String(maxHr), unit: 'bpm' });
+  const watts = positiveRounded(w?.avg_power_w ?? w?.average_watts);
+  if (watts != null) tiles.push({ k: 'Avg power', v: String(watts), unit: 'W' });
+  const effort = workoutEffort(w);
+  if (effort != null) tiles.push({ k: 'Effort', v: String(effort), unit: '/ 10' });
+  const tss = positiveRounded(w?.tss);
+  tiles.push({ k: 'Est. TSS', v: tss == null ? '--' : String(tss) });
+  return tiles;
+}
+
+// --- Data sources ---
+
+/**
+ * What a recording actually carries, for the Data sources line ("GPS · Heart rate · Laps").
+ * Empty when there is nothing beyond the summary.
+ */
+export function recordingFeatures(streams: StreamsLike, lapCount: number): string[] {
+  const ts = streams?.time_series ?? {};
+  const has = (k: string) => Array.isArray(ts[k]) && (ts[k] as unknown[]).length > 1;
+  const out: string[] = [];
+  if (has('latlng')) out.push('GPS');
+  if (has('heartrate')) out.push('Heart rate');
+  if (has('watts')) out.push('Power');
+  if (has('velocity_smooth') && !has('latlng')) out.push('Speed');
+  if (lapCount >= 2) out.push('Laps');
+  return out;
+}
+
+/** Distance for a stat tile as number + small unit ("27860" + "m"), "—" when none was recorded. */
+export function distanceTile(meters: unknown, units: MeasurementUnits, sport = ''): { v: string; unit?: string } {
+  const m = Number(meters);
+  if (!Number.isFinite(m) || m <= 0) return { v: '—' };
+  const p = workoutDistanceParts(m, units, sport);
+  return { v: p.value, unit: p.unit };
 }

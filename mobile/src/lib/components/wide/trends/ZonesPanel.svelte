@@ -23,6 +23,7 @@
     lthr,
     period = $bindable<ZonePeriod>('week'),
     offset = $bindable(0),
+    minWeekOffset = -Infinity,
     today
   }: {
     workouts: Record<string, unknown>[];
@@ -31,10 +32,13 @@
     lthr: number;
     period?: ZonePeriod;
     offset?: number;
+    /** Oldest week the Week view can page back to (the trend charts' range). */
+    minWeekOffset?: number;
     today: Date;
   } = $props();
 
   const atNow = $derived(offset === 0);
+  const atOldest = $derived(period === 'week' && offset <= minWeekOffset);
   const win = $derived(zoneWindow(period, offset, today));
   const anchor = $derived(hrZoneAnchorLabel(athleteStore.profile as any) ?? (lthr ? `LTHR ${lthr}` : null));
   // Load older workouts when this view reaches back past what's loaded (the store starts with
@@ -112,7 +116,7 @@
       <span class="font-mono text-[11px] text-text2">{sub}</span>
     </div>
     <div class="flex items-center gap-2 shrink-0">
-      <button type="button" aria-label="Previous period" class="w-9 h-9 rounded-[10px] border border-border bg-bg1 text-text1 flex items-center justify-center cursor-pointer" onclick={() => (offset -= 1)}>
+      <button type="button" aria-label="Previous period" disabled={atOldest} class="w-9 h-9 rounded-[10px] border border-border bg-bg1 flex items-center justify-center {atOldest ? 'text-text3/50 cursor-default' : 'text-text1 cursor-pointer'}" onclick={() => { if (!atOldest) offset -= 1; }}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
       </button>
       <button type="button" aria-label="Next period" disabled={atNow} class="w-9 h-9 rounded-[10px] border border-border bg-bg1 flex items-center justify-center {atNow ? 'text-text3/50 cursor-default' : 'text-text1 cursor-pointer'}" onclick={() => { if (!atNow) offset += 1; }}>

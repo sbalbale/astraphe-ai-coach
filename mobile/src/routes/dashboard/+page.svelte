@@ -64,6 +64,7 @@
   import { daySessions } from '$lib/components/wide/today/todayWide';
   import PhoneSessionCard from '$lib/components/dashboard/PhoneSessionCard.svelte';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
+  import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
   import { isProfileComplete } from '$lib/utils/profile';
   import { addDays } from 'date-fns';
   import CalibrationBadge from '$lib/components/CalibrationBadge.svelte';
@@ -115,8 +116,13 @@
     athleteStore.days_on_platform > 0 &&
     athleteStore.days_on_platform < 42
   );
+  /** Plans and coach chat are premium (or trial): free accounts get the premium note instead. */
+  const premium = $derived(authStore.premium);
+
   // --- Today's planned sessions (hardest first: the first is the key session) ---
   let plannedWorkouts = $state<Workout[]>([]);
+  /** The first plan answer (rows or failure) is in: until then a placeholder, never "Rest day". */
+  let plannedLoaded = $state(false);
   const todayIso = $derived(format(greetingNow, 'yyyy-MM-dd'));
   /** Bumped when the wide layout moves a session, so today's plan reloads. */
   let planReload = $state(0);
@@ -128,16 +134,26 @@
     void planReload;
     // Wide draws its own week (WideToday fetches it); this is the phone card's request.
     if (viewport.wide) return;
+    if (!premium) {
+      // No plan for free accounts, so no /v1/training-plans request either.
+      plannedWorkouts = [];
+      plannedFailed = false;
+      return;
+    }
     let cancelled = false;
     api.getWorkoutsOrThrow(iso, iso).then(
       (rows) => {
         if (cancelled) return;
         plannedWorkouts = rows;
         plannedFailed = false;
+        plannedLoaded = true;
       },
       (e) => {
         console.warn('[Dashboard] planned workouts failed:', e);
-        if (!cancelled) plannedFailed = true;
+        if (!cancelled) {
+          plannedFailed = true;
+          plannedLoaded = true;
+        }
       }
     );
     return () => {
@@ -171,7 +187,7 @@
   /** Any planned session in the next four weeks counts as "has a plan". */
   let hasUpcomingPlan = $state(false);
   $effect(() => {
-    if (!showConnectPrompt) return;
+    if (!showConnectPrompt || !premium) return;
     const from = todayIso;
     let cancelled = false;
     api.getWorkouts(from, format(addDays(new Date(from + 'T12:00:00'), 28), 'yyyy-MM-dd')).then(
@@ -185,6 +201,7 @@
     };
   });
 
+  // Free accounts have no plan step (plans are premium): the card shows "x of 2".
   const setupSteps = $derived<SetupStep[]>([
     {
       title: 'Create your profile',
@@ -200,13 +217,17 @@
       actionLabel: 'Connect',
       onAction: () => goto('/profile/connections'),
     },
-    {
-      title: 'Get your first plan',
-      detail: 'Tell your coach your goal — it builds week 1',
-      done: hasUpcomingPlan,
-      actionLabel: 'Start',
-      onAction: () => goto(`/chat?prompt=${encodeURIComponent('Build me a plan for my goal.')}`),
-    },
+    ...(premium
+      ? [
+          {
+            title: 'Get your first plan',
+            detail: 'Tell your coach your goal — it builds week 1',
+            done: hasUpcomingPlan,
+            actionLabel: 'Start',
+            onAction: () => goto(`/chat?prompt=${encodeURIComponent('Build me a plan for my goal.')}`),
+          },
+        ]
+      : []),
   ]);
 
 
@@ -502,6 +523,7 @@
         </div>
       </div>
     </DashedNote>
+    {#if premium}
     <DashedNote>
       <div class="flex items-center gap-5">
         <div class="w-[72px] h-[48px] shrink-0 flex items-end gap-1.5" aria-hidden="true">
@@ -515,6 +537,7 @@
         </div>
       </div>
     </DashedNote>
+    {/if}
   {:else if !hasData}
     <EmptyStateCard
       icon="refresh"
@@ -575,12 +598,17 @@
         provisional={waitingForSleep}
         readiness={waitingForSleep ? null : wideReadiness}
         coachNote={analysisText ?? fallbackSummary}
+        {premium}
         onPlanChanged={() => planReload++}
       />
     {:else}
     <!-- Today's sessions: every one planned, the hardest first -->
-    {#if plannedFailed}
+    {#if !premium}
+      <PremiumNote feature="plan" />
+    {:else if plannedFailed}
       <LoadErrorCard title="Couldn't load today's plan" compact onretry={() => planReload++} />
+    {:else if !plannedLoaded}
+      <div aria-busy="true" aria-label="Loading today's session" class="h-[200px] rounded-[24px] bg-bg2 animate-pulse"></div>
     {:else if todaySessions.length > 0}
       {#each todaySessions as w, i (w.id)}
         <PhoneSessionCard workout={w} {ftp} label={i === 0 ? 'Key session' : 'Also today'} provisional={waitingForSleep} />
@@ -651,13 +679,17 @@
     </Card>
     {/if}
 
-    <!-- AI Summary -->
-    <a href={resolve('/chat')} class="flex items-start gap-3 px-5 py-4 rounded-[20px] bg-bg1 border border-dashed border-border">
+    <!-- AI Summary: opens the coach for premium; plain text for free (coach chat is premium). -->
+    <svelte:element
+      this={premium ? 'a' : 'div'}
+      href={premium ? resolve('/chat') : undefined}
+      class="flex items-start gap-3 px-5 py-4 rounded-[20px] bg-bg1 border border-dashed border-border"
+    >
       <span aria-hidden="true" class="shrink-0 w-7 h-7 rounded-full bg-blue-dim text-blue flex items-center justify-center">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 18c3-8 13-8 16 0"></path><path d="M8 18c1.5-4 6.5-4 8 0"></path></svg>
       </span>
       <span class="text-[13px] leading-[1.45] text-text1">{analysisText ?? fallbackSummary}</span>
-    </a>
+    </svelte:element>
     {/if}
   {/if}
 </div>

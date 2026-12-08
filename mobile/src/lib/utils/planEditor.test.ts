@@ -64,6 +64,19 @@ describe('planEditor', () => {
     d.blocks[1].ftp = 400;
     expect(draftErrors(d)).toEqual(['Give the session a name.', 'Block 1 needs a length.', 'Block 2: %FTP must be between 1 and 300.']);
   });
+
+  it('a cleared %FTP field (null from bind:value, or "") means no power target', () => {
+    const d = toDraft(speed);
+    d.blocks[1].ftp = 80;
+    expect(fromDraft(d, speed).structure[1].target_power_percent_ftp).toBe(80);
+    for (const cleared of [null, ''] as const) {
+      d.blocks[1].ftp = cleared;
+      expect(draftErrors(d)).toEqual([]);
+      const saved = fromDraft(d, speed);
+      expect(saved.structure[1]).not.toHaveProperty('target_power_percent_ftp');
+      expect(saved.projected_tss).toBe(estimateTss(d));
+    }
+  });
 });
 
 describe('minutes:seconds fields', () => {

@@ -1,15 +1,18 @@
 <script lang="ts">
   import { localDay } from '$lib/utils/localDay';
   import { onMount } from 'svelte';
+  import { afterNavigate } from '$app/navigation';
   import { format, subDays } from 'date-fns';
   import { api } from '$lib/api';
   import { navTo } from '$lib/nav';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import { authStore } from '$lib/stores/authStore.svelte';
+  import { BarPicker } from '$lib/utils/barPick.svelte';
   import { currentRecoveryState, firstPositiveFiniteNumber, readinessScoreFromRow } from '$lib/utils/biometrics';
   import {
-    BAND_COPY,
     FORM_WEIGHT,
     RECOVERY_WEIGHT,
+    bandCopy,
     baseline,
     readinessBand,
     readinessBreakdown,
@@ -19,11 +22,29 @@
   import type { Workout } from '$lib/types/training';
 
   let todaySessions = $state<Workout[]>([]);
-  onMount(async () => {
+  /** Plans are premium: free accounts never fetch or name a plan session. */
+  const hasPlan = $derived(authStore.premium);
+  onMount(() => {
     athleteStore.fetchAll();
-    const iso = format(new Date(), 'yyyy-MM-dd');
-    todaySessions = await api.getWorkouts(iso, iso);
   });
+  let sessionsFetched = false;
+  $effect(() => {
+    if (!hasPlan || sessionsFetched) return;
+    sessionsFetched = true;
+    const iso = format(new Date(), 'yyyy-MM-dd');
+    void api.getWorkouts(iso, iso).then((w) => (todaySessions = w ?? []));
+  });
+
+  // "‹ Today" goes back when this page was opened from another page in the app (such as
+  // Recovery's "How recovery feeds today's readiness"), otherwise to Today.
+  let cameFromApp = false;
+  afterNavigate(({ from }) => {
+    cameFromApp = !!from?.url && from.url.pathname !== '/readiness';
+  });
+  function goBack() {
+    if (cameFromApp && typeof history !== 'undefined' && history.length > 1) history.back();
+    else navTo('/dashboard');
+  }
 
   const now = new Date();
   const todayIso = format(now, 'yyyy-MM-dd');
@@ -75,6 +96,12 @@
     mid: "You're mostly recovered. Good enough for today's planned session — not a day to add extra.",
     low: 'Recovery is low today. Keep it easy or take the rest; pushing now costs more than it gains.'
   };
+  const SUMMARY_NO_PLAN: Record<ReadinessBand, string> = {
+    high: "You're well recovered and carrying freshness. A good day for quality work.",
+    mid: "You're mostly recovered. Fine for a normal session — not a day to add extra.",
+    low: SUMMARY.low
+  };
+  const copy = $derived(bandCopy(band, hasPlan));
 
   // --- drivers: last 14 days vs 30-day baseline ---
   const last14 = $derived(Array.from({ length: 14 }, (_, i) => format(subDays(now, 13 - i), 'yyyy-MM-dd')));
@@ -145,17 +172,20 @@
       };
     })
   );
-  let pickedDay = $state<number | null>(null);
-  const shownDay = $derived(trend[pickedDay ?? trend.length - 1]);
+  // Hover previews a bar, a click / tap pins it, clicking the pinned bar unpins it.
+  const picker = new BarPicker();
+  const shownIndex = $derived(Math.min(picker.active(trend.length - 1), trend.length - 1));
+  const shownDay = $derived(trend[shownIndex]);
   const trendScores = $derived(trend.map((t) => t.score).filter((s): s is number => s != null));
   const trendAvg = $derived(trendScores.length ? Math.round(trendScores.reduce((a, b) => a + b, 0) / trendScores.length) : null);
   const bandColor = (s: number) => (s >= 67 ? 'var(--teal)' : s >= 34 ? 'var(--amber)' : 'var(--red)');
 
-  const session = $derived(todaySessions[0] ?? null);
+  const session = $derived(hasPlan ? (todaySessions[0] ?? null) : null);
 </script>
 
 <div class="flex flex-col gap-4 pt-1 pb-6">
-  <button type="button" class="self-start h-11 flex items-center gap-1 border-0 bg-transparent p-0 text-sm text-text1 cursor-pointer" onclick={() => navTo('/dashboard')}>
+  <h1 class="sr-only">Readiness</h1>
+  <button type="button" class="self-start h-11 flex items-center gap-1 border-0 bg-transparent p-0 text-sm text-text1 cursor-pointer" onclick={goBack}>
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>Today
   </button>
 
@@ -171,11 +201,11 @@
       <div class="flex items-end gap-4">
         <span class="font-display text-[96px] leading-[0.85]">{score}</span>
         <span class="flex flex-col gap-1 pb-1.5">
-          <span class="font-mono text-[11px]" style="color: {BAND_COPY[band].color}">{BAND_COPY[band].verdict}</span>
+          <span class="font-mono text-[11px]" style="color: {copy.color}">{copy.verdict}</span>
           {#if delta !== null}<span class="text-[13px] text-text2">{delta > 0 ? '+' : delta < 0 ? '−' : '±'}{Math.abs(delta)} {scoreDate === todayIso ? 'vs yesterday' : 'vs the day before'}</span>{/if}
         </span>
       </div>
-      <p class="m-0 text-[15px] leading-normal text-text1">{SUMMARY[band]}</p>
+      <p class="m-0 text-[15px] leading-normal text-text1">{(hasPlan ? SUMMARY : SUMMARY_NO_PLAN)[band]}</p>
     </header>
 
     <!-- How it's built -->
@@ -251,20 +281,31 @@
           </span>
         </div>
       {/if}
-      <div role="group" aria-label="Readiness over the last 14 days. Tap a day for details." class="flex items-end gap-1 h-[84px]">
+      <!-- Each button fills its whole column (the gap between bars is padding, so there are no
+           dead strips), and a sideways drag across the row scrubs, so thin bars are easy to pick. -->
+      <div
+        role="group"
+        aria-label="Readiness over the last 14 days. Tap a day for details."
+        class="flex items-end h-[84px] -mx-0.5 touch-pan-y select-none"
+        onpointerdown={picker.down}
+        onpointermove={(e) => picker.move(e, trend.length)}
+        onpointerup={picker.end}
+        onpointercancel={picker.end}
+      >
         {#each trend as t, i (t.date)}
           <button
             type="button"
             aria-label="{format(new Date(t.date + 'T12:00:00'), 'EEEE d MMMM')}: readiness {t.score ?? 'no data'}"
-            aria-pressed={i === (pickedDay ?? trend.length - 1)}
-            class="flex-1 h-full p-0 border-0 bg-transparent flex items-end cursor-pointer"
-            onclick={() => (pickedDay = pickedDay === i ? null : i)}
-            onpointerenter={(e) => { if (e.pointerType === 'mouse') pickedDay = i; }}
-            onpointerleave={(e) => { if (e.pointerType === 'mouse') pickedDay = null; }}
+            aria-pressed={i === shownIndex}
+            class="flex-1 h-full px-0.5 py-0 border-0 bg-transparent flex items-end cursor-pointer"
+            style="-webkit-tap-highlight-color: transparent"
+            onclick={() => picker.click(i)}
+            onpointerenter={(e) => picker.enter(e, i)}
+            onpointerleave={(e) => picker.leave(e)}
           >
             <span
               class="block w-full rounded-[5px]"
-              style="height: {t.score != null ? Math.max(4, Math.round((t.score / 100) * 84)) : 4}px; background: {t.score != null ? bandColor(t.score) : 'var(--bg3)'}; opacity: {i === (pickedDay ?? trend.length - 1) ? 1 : 0.4}"
+              style="height: {t.score != null ? Math.max(4, Math.round((t.score / 100) * 84)) : 4}px; background: {t.score != null ? bandColor(t.score) : 'var(--bg3)'}; opacity: {i === shownIndex ? 1 : 0.4}"
             ></span>
           </button>
         {/each}
@@ -292,12 +333,12 @@
             Do <strong class="font-medium">{session.title}</strong> as written. If the first hard block feels above 7/10, cut it short.
           {/if}
         {:else}
-          Nothing planned today. {band === 'low' ? 'Rest or keep any movement very easy.' : band === 'high' ? 'A good day to add quality work if you want it.' : 'An easy aerobic session or a rest day both fit.'}
+          {hasPlan ? 'Nothing planned today. ' : ''}{band === 'low' ? 'Rest or keep any movement very easy.' : band === 'high' ? 'A good day to add quality work if you want it.' : 'An easy aerobic session or a rest day both fit.'}
         {/if}
       </p>
       <div class="grid grid-cols-3 gap-1.5 text-[11px] text-center">
         {#each (['low', 'mid', 'high'] as const) as b (b)}
-          <span class="py-2 px-1 rounded-[10px] {band === b ? 'bg-bg0 border border-blue text-text0' : 'bg-bg3 text-text2'}">{BAND_COPY[b].range}<br />{BAND_COPY[b].action}</span>
+          <span class="py-2 px-1 rounded-[10px] {band === b ? 'bg-bg0 border border-blue text-text0' : 'bg-bg3 text-text2'}">{bandCopy(b, hasPlan).range}<br />{bandCopy(b, hasPlan).action}</span>
         {/each}
       </div>
       {#if session}

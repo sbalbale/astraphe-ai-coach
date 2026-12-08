@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // vi.mock() factories are hoisted above all top-level code, so any variables they
 // reference must be created via vi.hoisted() to avoid a temporal-dead-zone error.
-const authStoreMock = vi.hoisted(() => ({ user: { id: 'ath-1' } as { id: string } | null }));
+const authStoreMock = vi.hoisted(() => ({ user: { id: 'ath-1' } as { id: string } | null, premium: true }));
 vi.mock('./authStore.svelte', () => ({ authStore: authStoreMock }));
 
 const apiMock = vi.hoisted(() => ({
@@ -52,6 +52,7 @@ function resolveAllTier2(overrides: Partial<Record<keyof typeof apiMock, unknown
 beforeEach(() => {
   localStorage.clear();
   authStoreMock.user = { id: 'ath-1' };
+  authStoreMock.premium = true;
   Object.values(apiMock).forEach((fn) => fn.mockReset());
   // Safety net: fetchAll()'s fire-and-forget timezone-sync call hits this even when
   // a test's profile mock matches the current offset (e.g. background-refresh races),
@@ -112,6 +113,16 @@ describe('fetchAll (full fetch path)', () => {
     await vi.waitFor(() => expect(athleteStore.metrics).toEqual({ ctl_trend: [] }));
     expect(athleteStore.readiness).toBe(80);
     expect(athleteStore.plan).toEqual({ plan: [] });
+  });
+
+  it('skips the premium-only legacy plan request for free accounts', async () => {
+    authStoreMock.premium = false;
+    resolveAllTier1();
+    resolveAllTier2();
+    await athleteStore.fetchAll();
+    await vi.waitFor(() => expect(athleteStore.metrics).toEqual({ ctl_trend: [] }));
+    expect(apiMock.getPlan).not.toHaveBeenCalled();
+    expect(athleteStore.plan).toBeNull();
   });
 
   it('is a no-op re-entrant call while already loading', async () => {

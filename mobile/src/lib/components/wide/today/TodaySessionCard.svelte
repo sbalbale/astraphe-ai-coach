@@ -1,20 +1,25 @@
 <script lang="ts">
   /**
    * Wide Today: the selected day's session (design: WToday "Session").
-   * Move reschedules within the week (swapping with that day's session); Swap / Add a session
-   * hand the change to the coach, which can pick an alternative workout.
+   * Move reschedules within the week (swapping with that day's session), with the same rules as
+   * /plan: only upcoming sessions that aren't done, never into the past. "Ask coach" / "Add a
+   * session" hand the change to the coach, which can pick an alternative workout (the phone
+   * sheet's Swap trades days instead, so the label here says who does the swapping).
    */
   import { resolve } from '$app/paths';
   import { format } from 'date-fns';
   import { navTo } from '$lib/nav';
   import { sessionNotesSummary } from '$lib/utils/sessionNotes';
   import type { Workout } from '$lib/types/training';
+  import { popoverEscape } from '$lib/actions/anchoredPopover';
   import {
     ZONE_RANGE_LABEL,
+    canMoveSession,
     profileBars,
     sessionTarget,
     sportLabel,
     statDuration,
+    swapPartner,
     zoneNumber
   } from './todayWide';
 
@@ -58,25 +63,40 @@
       : `${dayLabel} · Rest`
   );
   const bars = $derived(profileBars(workout));
-  const canMove = $derived(!!workout && !workout.completed);
+  const canMove = $derived(!!workout && canMoveSession(workout, todayIso));
 
   let menu = $state<'move' | null>(null);
   $effect(() => {
     void dayIso;
     menu = null;
   });
+  // Esc closes the "Move to" menu (and only the menu: the helper claims the key).
+  $effect(() => {
+    if (menu !== 'move') return;
+    return popoverEscape(() => (menu = null));
+  });
+
+  const week = $derived(days.flatMap((d) => byIso[format(d, 'yyyy-MM-dd')] ?? []));
 
   const moveTargets = $derived(
     days
       .map((d) => format(d, 'yyyy-MM-dd'))
       .filter((iso) => iso !== dayIso)
       .map((iso) => {
-        const other = (byIso[iso] ?? []).find((w) => !w.completed);
+        const others = (byIso[iso] ?? []).filter((w) => w.id !== workout?.id);
+        const other = workout ? swapPartner(workout, iso, week, todayIso) : null;
         const past = iso < todayIso;
+        const stay = others.length - (other ? 1 : 0);
         return {
           iso,
           label: format(new Date(iso + 'T12:00:00'), 'EEEE d MMM'),
-          hint: past ? 'In the past' : other ? `Swaps with ${other.title.toLowerCase()}` : 'Nothing planned',
+          hint: past
+            ? 'In the past'
+            : other
+              ? `Swaps with ${other.title}${stay > 0 ? ` (${stay} more stays)` : ''}`
+              : others.length
+                ? `Joins ${others.length === 1 ? others[0].title : `${others.length} sessions`}`
+                : 'Nothing planned',
           zone: other ? zoneNumber(other.primary_zone) : 0,
           disabled: past
         };
@@ -144,7 +164,7 @@
   </div>
 
   <div class="relative flex gap-2.5 items-center">
-    <button type="button" class={ghost} onclick={swap}>{workout ? 'Swap' : 'Add a session'}</button>
+    <button type="button" class={ghost} title={workout ? 'Ask your coach to swap this session for a different one' : undefined} onclick={swap}>{workout ? 'Ask coach' : 'Add a session'}</button>
     {#if canMove}
       <button
         type="button"

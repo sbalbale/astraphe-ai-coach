@@ -193,7 +193,7 @@ export async function focusOrOpenClient(clients: SwClients, origin: string, targ
 /**
  * A coach-reply push while the chat is on screen: the athlete is watching the reply arrive,
  * so the notification is pointless. True when a visible app window is on /chat.
- * (The chat page doesn't keep the open conversation in its URL, so it's any chat.)
+ * (Any chat: the push doesn't say which thread is on screen.)
  */
 export async function chatIsOnScreen(clients: Pick<SwClients, 'matchAll'>, origin: string): Promise<boolean> {
   const list = await clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -224,4 +224,34 @@ export function notificationTarget(
   const id = data?.conversation_id;
   if (typeof id === 'string' && id.trim()) return coachThreadUrl(id.trim());
   return typeof data?.url === 'string' ? data.url : undefined;
+}
+
+/**
+ * The status line inside a pending reply's bubble, or null when the step list above it
+ * already says the same thing ("Looked through your workouts" / "Looked through your workouts…").
+ */
+export function waitingStatusLine(
+  steps: { label: string }[] | null | undefined,
+  statusText: string | null | undefined
+): string | null {
+  const text = (statusText ?? '').trim() || 'Reviewing your data…';
+  const bare = text.replace(/…$/, '').trim();
+  if ((steps ?? []).some((s) => s.label.trim() === bare)) return null;
+  return text;
+}
+
+/** Within `slack` px of the bottom: new content may keep the view pinned there. */
+export function isNearBottom(
+  el: { scrollTop: number; clientHeight: number; scrollHeight: number },
+  slack = 80
+): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= slack;
+}
+
+/**
+ * Where to scroll so a new message shows from its start: its top (`startTop`, in scroll
+ * coordinates), or the bottom when the whole message already fits below that point.
+ */
+export function revealScrollTop(startTop: number, maxScrollTop: number): number {
+  return Math.max(0, Math.min(startTop, maxScrollTop));
 }

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canMoveSession,
   daySessions,
   moveChanges,
+  swapPartner,
   profileBars,
   readinessStatus,
   sessionTarget,
@@ -66,29 +68,41 @@ describe('formatting', () => {
 });
 
 describe('moveChanges', () => {
+  const today = '2026-11-02';
   const week = [
     { id: 'a', date: '2026-11-02', completed: false },
     { id: 'b', date: '2026-11-04', completed: false },
-    { id: 'c', date: '2026-11-05', completed: true }
+    { id: 'c', date: '2026-11-05', completed: true },
+    { id: 'missed', date: '2026-11-01', completed: false }
   ];
 
   it('moves to a free day', () => {
-    expect(moveChanges(week[0], '2026-11-03', week)).toEqual([{ id: 'a', date: '2026-11-03' }]);
+    expect(moveChanges(week[0], '2026-11-03', week, today)).toEqual([{ id: 'a', date: '2026-11-03' }]);
   });
 
   it('swaps with the target day session', () => {
-    expect(moveChanges(week[0], '2026-11-04', week)).toEqual([
+    expect(moveChanges(week[0], '2026-11-04', week, today)).toEqual([
       { id: 'a', date: '2026-11-04' },
       { id: 'b', date: '2026-11-02' }
     ]);
+    expect(swapPartner(week[0], '2026-11-04', week, today)?.id).toBe('b');
   });
 
   it('does not move a completed session out of its day', () => {
-    expect(moveChanges(week[0], '2026-11-05', week)).toEqual([{ id: 'a', date: '2026-11-05' }]);
+    expect(moveChanges(week[0], '2026-11-05', week, today)).toEqual([{ id: 'a', date: '2026-11-05' }]);
+    expect(moveChanges(week[2], '2026-11-06', week, today)).toEqual([]);
   });
 
   it('is a no-op for the same day', () => {
-    expect(moveChanges(week[0], '2026-11-02', week)).toEqual([]);
+    expect(moveChanges(week[0], '2026-11-02', week, today)).toEqual([]);
+  });
+
+  it('never moves into the past or swaps an upcoming session back into it', () => {
+    expect(moveChanges(week[0], '2026-11-01', week, today)).toEqual([]);
+    // A missed session from yesterday can't be moved, so 'b' never lands in the past.
+    expect(moveChanges(week[3], '2026-11-04', week, today)).toEqual([]);
+    expect(canMoveSession(week[3], today)).toBe(false);
+    expect(canMoveSession(week[0], today)).toBe(true);
   });
 });
 

@@ -57,7 +57,7 @@
   </div>
   <div class="flex gap-3.5 text-[11px] text-text2">
     <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-2 h-2 rounded-sm bg-popover-border"></span>Completed</span>
-    <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-2 h-2 box-border rounded-sm border border-dashed border-text3"></span>Planned</span>
+    {#if weeks.some((w) => w.planned > 0)}<span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-2 h-2 box-border rounded-sm border border-dashed border-text3"></span>Planned</span>{/if}
     {#if avg}<span class="ml-auto">Avg {avg} / wk</span>{/if}
   </div>
 </section>

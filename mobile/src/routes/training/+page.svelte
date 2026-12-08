@@ -17,7 +17,6 @@
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
-  import { hasPremiumAccess } from '$lib/utils/tier';
   import { api, errorMessage } from '$lib/api';
   import { notice } from '$lib/notice.svelte';
   import { goto } from '$app/navigation';
@@ -50,13 +49,14 @@
     clearWorkoutDetailFromCache,
     preloadWorkoutDetail,
   } from '$lib/stores/workoutDetailCache';
-  import { formatElevationMeters, formatWorkoutDistance, normalizeUnits } from '$lib/utils/units';
+  import { formatElevationMeters, normalizeUnits } from '$lib/utils/units';
   import { supportsPaceChart } from '$lib/utils/paceChart';
   import { intervalsToSplits, lapsToSplits } from '$lib/utils/lapSplits';
   import StreamCharts from '$lib/components/workout/StreamCharts.svelte';
   import GpsTrace from '$lib/components/workout/GpsTrace.svelte';
   import LapStrip from '$lib/components/workout/LapStrip.svelte';
   import DataSources from '$lib/components/workout/DataSources.svelte';
+  import SplitsTable from '$lib/components/workout/SplitsTable.svelte';
   import WorkoutPlanPanel from '$lib/components/linking/WorkoutPlanPanel.svelte';
   import AddActivityModal from '$lib/components/AddActivityModal.svelte';
   import WideTrainingList from '$lib/components/wide/training/WideTrainingList.svelte';
@@ -72,10 +72,8 @@
     getWorkoutLabel,
     hasAnyHrZone,
     sportIcon,
-    splitDistance as formatSplitDistance,
-    splitPace,
-    splitSpeed as formatSplitSpeed,
-    splitTime,
+    recordingFeatures,
+    distanceTile,
     weekEyebrow,
     formatHoursMinutes,
   } from '$lib/utils/trainingFormat';
@@ -226,12 +224,13 @@
 
   const detailSplits = $derived.by(() => {
     const w = selectedWorkout;
-    if (!w) return { splits: [], source: 'laps' as string };
+    if (!w) return { splits: [], source: 'laps' as string, fromLaps: false };
     const sport = w.sport ?? '';
     if (sport === 'row' && (detailIntervals?.intervals?.length ?? 0) > 0) {
       return {
         splits: intervalsToSplits(detailIntervals!.intervals),
         source: detailIntervals?.source ?? 'laps',
+        fromLaps: false,
       };
     }
     if (detailLaps.length >= 2) {
@@ -239,9 +238,10 @@
         // Lap numbers shown 1-based: Garmin's lap_index starts at 0, Strava's at 1.
         splits: lapsToSplits(detailLaps, sport, measurementUnits).map((s, i) => ({ ...s, split_number: i + 1 })),
         source: 'laps',
+        fromLaps: true,
       };
     }
-    return { splits: [], source: 'laps' };
+    return { splits: [], source: 'laps', fromLaps: false };
   });
 
 
@@ -392,6 +392,19 @@
     }
     if (!hasWorkouts) return;
 
+    // The wide layout opened this one by itself, and it has since gone from the list (deleted,
+    // maybe on another device): not a link the user followed, so drop it and let the
+    // auto-pick choose again instead of showing "Workout not found".
+    if (id === autoPickedId && !(athleteStore.workouts || []).some((w) => String(w?.id) === id)) {
+      selectedWorkout = null;
+      untrack(() => {
+        autoPickedId = null;
+        if (deepLinkedWorkout && String(deepLinkedWorkout.id) === id) deepLinkedWorkout = null;
+        goto(resolve('/training'), { keepFocus: true, noScroll: true, replaceState: true });
+      });
+      return;
+    }
+
     const match = findLoadedWorkout(id);
     if (!match) {
       // Never leave another workout on screen under this id.
@@ -515,7 +528,7 @@
   }
 
   async function loadWorkoutAnalysis(workoutId: string) {
-    if (!hasPremiumAccess(authStore.tier)) return;
+    if (!authStore.premium) return;
 
     if (workoutAnalysisMemo.has(workoutId)) {
       workoutAnalysisText = workoutAnalysisMemo.get(workoutId) ?? null;
@@ -718,6 +731,12 @@
       : null
   );
   let wideAutoPicked = false;
+  /** The workout the wide layout opened on its own (not a deep link or a click). */
+  let autoPickedId: string | null = null;
+  function autoPick(w: any) {
+    if (w?.id) autoPickedId = String(w.id);
+    openWorkout(w);
+  }
   $effect(() => {
     if (!wideLayout || wideSelected) return;
     const all = athleteStore.workouts || [];
@@ -725,14 +744,14 @@
     if (workoutIdFromUrl && String(selectedWorkout?.id) !== String(workoutIdFromUrl)) return;
     const first = wideWeekWorkouts[0];
     if (first) {
-      openWorkout(first);
+      autoPick(first);
       return;
     }
     // First visit with nothing this week: jump to the most recent workout.
     if (!workoutIdFromUrl && !wideAutoPicked) {
       wideAutoPicked = true;
       const latest = newestFirst(all)[0];
-      if (latest) openWorkout(latest);
+      if (latest) autoPick(latest);
     }
   });
 
@@ -748,10 +767,16 @@
   // --- Workout detail (design) ---
   let detailTab = $state('overview');
   let showAllSplits = $state(false);
-  $effect(() => { void selectedWorkout?.id; detailTab = 'overview'; showAllSplits = false; });
-  // Splits table cells (units live in the column, not the cell).
-  const splitDistance = (meters: number) => formatSplitDistance(meters, measurementUnits);
-  const splitSpeed = (r: any) => formatSplitSpeed(r, measurementUnits);
+  /** Selected lap (strip or splits row): kept across tab switches, reset with the workout. */
+  let selectedLap = $state<number | null>(null);
+  let lapsSection = $state<HTMLElement | null>(null);
+  $effect(() => { void selectedWorkout?.id; detailTab = 'overview'; showAllSplits = false; selectedLap = null; });
+  // A splits row picked below a long table: bring the lap strip and its detail into view.
+  function showPickedLap(i: number | null) {
+    if (i == null || !lapsSection) return;
+    const r = lapsSection.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > window.innerHeight) lapsSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
 </script>
 
 {#if addActivityOpen}
@@ -796,9 +821,14 @@
         <ManualWorkoutDetail
           workout={sel}
           sportLabel={getWorkoutLabel(sel.sport)}
+          units={measurementUnits}
           onEdit={openEditActivity}
           onDelete={deleteSelectedWorkout}
-        />
+        >
+          {#if authStore.premium}
+            <WorkoutPlanPanel workoutId={String(sel.id)} />
+          {/if}
+        </ManualWorkoutDetail>
       </div>
     {:else if sel}
       <WideWorkoutDetail
@@ -806,6 +836,7 @@
         streams={detailStreams}
         laps={detailLaps}
         splits={detailSplits.splits}
+        splitsFromLaps={detailSplits.fromLaps}
         zoneDefs={mergedHrZoneDefs}
         units={measurementUnits}
         use24h={(athleteStore.profile as any)?.time_format === '24h'}
@@ -818,7 +849,7 @@
         onRetry={() => (detailReloadEpoch += 1)}
         missingPaceStream={detailMissingPaceStream}
         analysis={{
-          premium: hasPremiumAccess(authStore.tier),
+          premium: authStore.premium,
           loading: workoutAnalysisLoading,
           text: workoutAnalysisMemo.get(String(sel.id)) ?? null
         }}
@@ -880,10 +911,15 @@
           <ManualWorkoutDetail
             workout={selectedWorkout}
             sportLabel={getWorkoutLabel(selectedWorkout.sport)}
+            units={measurementUnits}
             onBack={closeWorkout}
             onEdit={openEditActivity}
             onDelete={deleteSelectedWorkout}
-          />
+          >
+            {#if authStore.premium}
+              <WorkoutPlanPanel workoutId={String(selectedWorkout.id)} />
+            {/if}
+          </ManualWorkoutDetail>
         {:else}
         <!-- Detailed Workout View (map hero + tabs) -->
         {@const sel = selectedWorkout}
@@ -942,13 +978,13 @@
             <dl class="m-0 grid grid-cols-4 gap-1.5">
               {#each [
                 { k: 'Duration', v: `${Math.floor(selSecs / 3600)}:${String(Math.floor((selSecs % 3600) / 60)).padStart(2, '0')} h` },
-                { k: 'Distance', v: formatWorkoutDistance(sel.distance_m, measurementUnits, sel.sport) },
+                { k: 'Distance', ...distanceTile(sel.distance_m, measurementUnits, sel.sport) },
                 { k: 'Avg HR', v: sel.avg_hr ? String(sel.avg_hr) : '--' },
                 { k: 'Avg W', v: formatAvgPower(sel) }
               ] as stat (stat.k)}
                 <div class="p-2.5 rounded-[14px] bg-bg2 flex flex-col-reverse gap-0.5">
-                  <dt class="text-[10px] text-text2">{stat.k}</dt>
-                  <dd class="m-0 text-[15px] font-medium truncate">{stat.v}</dd>
+                  <dt class="text-[11px] text-text2">{stat.k}</dt>
+                  <dd class="m-0 text-[15px] font-medium truncate">{stat.v}{#if 'unit' in stat && stat.unit}<span class="ml-0.5 text-[11px] font-normal text-text2">{stat.unit}</span>{/if}</dd>
                 </div>
               {/each}
             </dl>
@@ -966,10 +1002,10 @@
             </div>
 
             {#if detailTab === 'overview'}
-              {#if selectedWorkout?.id}
+              {#if selectedWorkout?.id && authStore.premium}
                 <WorkoutPlanPanel workoutId={String(selectedWorkout.id)} streams={detailStreams} zones={mergedHrZoneDefs} />
               {/if}
-              {#if hasPremiumAccess(authStore.tier)}
+              {#if authStore.premium}
                 <section aria-label="Coach analysis" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg1 border border-dashed border-border">
                   <span class="font-mono text-[11px] text-blue">Coach analysis</span>
                   {#if workoutAnalysisLoading && !workoutAnalysisMemo.has(selectedWorkout.id)}
@@ -984,6 +1020,7 @@
                   <p class="m-0 text-sm leading-[1.5] text-text1">
                     This session added {Math.round(selectedWorkout.tss || 0)} TSS to your acute load. {selectedWorkout.tss > 80 ? 'Make recovery a priority tonight.' : 'A good aerobic contribution.'}
                   </p>
+                  <p class="m-0 text-[12px] text-text2">Coach analysis is a premium feature. <a href="/upgrade" class="text-blue underline-offset-2 hover:underline">Upgrade to premium</a></p>
                 </section>
               {/if}
 
@@ -1056,41 +1093,21 @@
                 <div class="rounded-[24px] bg-bg2 animate-pulse" style="height: 160px;"></div>
               {:else if detailLaps.length >= 2 || showSplitsTable}
                 {#if detailLaps.length >= 2}
-                  <section aria-label="Laps" class="bg-bg2 border border-border rounded-[24px] p-5">
-                    <LapStrip laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} />
+                  <section aria-label="Laps" bind:this={lapsSection} class="bg-bg2 border border-border rounded-[24px] p-5 scroll-mt-4">
+                    <LapStrip laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} bind:selectedLap />
                   </section>
                 {/if}
                 {#if showSplitsTable}
-                {@const usePace = sel.sport === 'row' || sel.sport === 'run'}
-                {@const showWatts = detailSplits.splits.some((r) => Number(r.average_watts) > 0)}
                   <section aria-label="Splits" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3">
                     <h2 class="m-0 font-display font-normal text-[22px]">Splits</h2>
-                    <div class="w-full overflow-x-auto">
-                      <table class="w-full border-collapse text-[13px]">
-                        <thead>
-                          <tr class="text-right font-mono text-[11px] text-text2">
-                            <th scope="col" class="py-1.5 text-left font-normal">Lap</th>
-                            <th scope="col" class="font-normal">Time</th>
-                            <th scope="col" class="font-normal">Dist</th>
-                            <th scope="col" class="font-normal">{usePace ? 'Pace' : 'Speed'}</th>
-                            <th scope="col" class="font-normal">HR</th>
-                            {#if showWatts}<th scope="col" class="font-normal">Watts</th>{/if}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {#each detailSplits.splits as r (r.split_number)}
-                            <tr class="border-t border-border text-right font-mono text-xs tabular-nums">
-                              <th scope="row" class="py-2 text-left font-sans font-medium">{r.split_number}</th>
-                              <td>{splitTime(r.elapsed_time)}</td>
-                              <td>{splitDistance(r.distance)}</td>
-                              <td>{usePace ? splitPace(r.pace_seconds) : splitSpeed(r)}</td>
-                              <td class="text-text1">{r.average_heartrate ? Math.round(r.average_heartrate) : '—'}</td>
-                              {#if showWatts}<td>{Number(r.average_watts) > 0 ? Math.round(Number(r.average_watts)) : '—'}</td>{/if}
-                            </tr>
-                          {/each}
-                        </tbody>
-                      </table>
-                    </div>
+                    <SplitsTable
+                      splits={detailSplits.splits}
+                      sport={sel.sport}
+                      units={measurementUnits}
+                      selectable={detailSplits.fromLaps && detailLaps.length === detailSplits.splits.length}
+                      bind:selected={selectedLap}
+                      onselect={showPickedLap}
+                    />
                   </section>
                 {/if}
               {:else if detailLoadFailed}
@@ -1102,7 +1119,7 @@
 
             {#if detailTab === 'data'}
               <section aria-label="Data sources" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-4">
-                <DataSources workout={selectedWorkout} />
+                <DataSources workout={selectedWorkout} features={detailLoading || detailHydrating ? null : recordingFeatures(detailStreams, detailLaps.length)} />
                 {#if hasActivityDetailSource(sel)}
                   {#if sel.strava_activity_id && sel.strava_streams_fetched === false && !detailHydrating && !detailStreams}
                     <p class="m-0 text-[13px] text-text2 leading-relaxed">Strava is linked, but stream data has not been imported for this workout yet. Reconnect Strava or run the Strava backfill script to load charts and GPS.</p>

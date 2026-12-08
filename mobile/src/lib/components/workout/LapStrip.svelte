@@ -19,14 +19,75 @@
     sport,
     zones = [],
     measurementUnits = 'metric',
+    selectedLap = $bindable(null),
   }: {
     laps: ActivityLap[];
     sport: string;
     zones?: ZoneDef[];
     measurementUnits?: Units;
+    /** Index into `laps` (bindable, so the parent can keep it across tabs and select from the splits table). */
+    selectedLap?: number | null;
   } = $props();
 
-  let selectedLap = $state<number | null>(null);
+  // Bars can be a few px wide (56 laps on a phone), so the whole strip is the target:
+  // press and slide along it, and the lap under the pointer is shown.
+  let stripEl = $state<HTMLDivElement | null>(null);
+  let scrubbing = false;
+  let scrubMoved = false;
+  let scrubStartX = 0;
+
+  function lapIndexAt(clientX: number): number | null {
+    if (!stripEl) return null;
+    const bars = stripEl.querySelectorAll<HTMLElement>('[data-lap]');
+    let best: number | null = null;
+    let bestDist = Infinity;
+    bars.forEach((el, i) => {
+      const r = el.getBoundingClientRect();
+      const d = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    });
+    return best;
+  }
+
+  function onStripPointerDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    scrubbing = true;
+    scrubMoved = false;
+    scrubStartX = e.clientX;
+  }
+
+  function onStripPointerMove(e: PointerEvent) {
+    if (!scrubbing) return;
+    if (!scrubMoved && Math.abs(e.clientX - scrubStartX) < 6) return;
+    if (!scrubMoved) {
+      scrubMoved = true;
+      try {
+        stripEl?.setPointerCapture(e.pointerId);
+      } catch {
+        /* pointer already gone */
+      }
+    }
+    const i = lapIndexAt(e.clientX);
+    if (i != null) selectedLap = i;
+  }
+
+  function onStripPointerUp(e: PointerEvent) {
+    if (!scrubbing) return;
+    scrubbing = false;
+    if (scrubMoved) return;
+    // A tap: the nearest bar, so a tap in a 1 px gap or beside a thin bar still lands.
+    const i = lapIndexAt(e.clientX);
+    if (i != null) selectedLap = selectedLap === i ? null : i;
+  }
+
+  function onLapClick(e: MouseEvent, i: number) {
+    // Pointer taps are handled on the strip; this is the keyboard (Enter / Space) path.
+    if (e.detail !== 0) return;
+    selectedLap = selectedLap === i ? null : i;
+  }
 
   function lapBarColor(bpm: number | null): string {
     return hrZoneColorForBpm(zones, bpm);
@@ -86,19 +147,30 @@
   <div class="flex min-w-0 flex-col gap-3">
     <div class="flex items-baseline justify-between gap-2">
       <h2 class="m-0 font-display font-normal text-[22px]">Laps</h2>
-      <span class="font-mono text-[11px] text-text2">{laps.length} laps · tap for detail</span>
+      <span class="font-mono text-[11px] text-text2">{laps.length} laps · {laps.length > 20 ? 'tap or slide for detail' : 'tap for detail'}</span>
     </div>
 
-    <div role="group" aria-label="Lap strip, colored by heart-rate zone" class="flex h-10 w-full min-w-0" style="gap: {gapPx}px;">
+    <div
+      role="group"
+      aria-label="Lap strip, colored by heart-rate zone"
+      bind:this={stripEl}
+      class="-my-2 flex h-14 w-full min-w-0 items-center py-2 touch-pan-y select-none"
+      style="gap: {gapPx}px;"
+      onpointerdown={onStripPointerDown}
+      onpointermove={onStripPointerMove}
+      onpointerup={onStripPointerUp}
+      onpointercancel={() => (scrubbing = false)}
+    >
       {#each laps as lap, i (lap.lap_index ?? i)}
         <!-- Selection is an inset outline: a border would force a 4px floor on thin bars. -->
         <button
           type="button"
+          data-lap={i}
           class="h-10 cursor-pointer border-0 p-0 {laps.length > 40 ? 'rounded-sm' : 'rounded-md'} {selectedLap === i ? 'outline outline-2 -outline-offset-2 outline-text0' : ''}"
           style="flex: {Math.max(Number(lap.elapsed_time) || 0, 1)} 1 0; min-width: {barMinWidth}; background: {lapBarColor(lap.average_heartrate)}; opacity: {selectedLap === null || selectedLap === i ? 1 : 0.4};"
           aria-label={lapAriaLabel(lap, i)}
           aria-pressed={selectedLap === i}
-          onclick={() => (selectedLap = selectedLap === i ? null : i)}
+          onclick={(e) => onLapClick(e, i)}
         ></button>
       {/each}
     </div>

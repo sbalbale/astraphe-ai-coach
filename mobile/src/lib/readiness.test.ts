@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseline, formToScore, readinessBand, readinessBreakdown, readinessLabel, sparkline } from './readiness';
+import { BAND_COPY, bandCopy, baseline, formToScore, readinessBand, readinessBreakdown, readinessLabel, sparkline } from './readiness';
 
 describe('readinessBreakdown', () => {
   it('matches the backend blend: 0.7 × recovery + 0.3 × sigmoid(tsb)', () => {
@@ -70,5 +70,17 @@ describe('sparkline', () => {
 
   it('needs at least two points', () => {
     expect(sparkline([1, null], null)).toBeNull();
+  });
+});
+
+describe('bandCopy', () => {
+  it('keeps the plan wording for plan holders and drops it for free accounts', () => {
+    expect(bandCopy('mid', true)).toEqual(BAND_COPY.mid);
+    for (const b of ['low', 'mid', 'high'] as const) {
+      const c = bandCopy(b, false);
+      expect(`${c.verdict} ${c.action}`).not.toMatch(/plan/i);
+      expect(c.range).toBe(BAND_COPY[b].range);
+      expect(c.color).toBe(BAND_COPY[b].color);
+    }
   });
 });

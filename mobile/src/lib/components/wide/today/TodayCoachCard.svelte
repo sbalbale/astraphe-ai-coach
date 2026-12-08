@@ -2,11 +2,13 @@
   /**
    * Wide Today: the coach's note for today plus quick prompts. Chips and the composer open
    * the coach with the question in the composer (/chat?prompt=…) rather than answering inline.
+   * Free accounts (premium=false) get only the note and a one-line premium hint.
    */
   import { resolve } from '$app/paths';
   import { navTo } from '$lib/nav';
+  import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
 
-  let { note, fill = false }: { note: string; fill?: boolean } = $props();
+  let { note, fill = false, premium = true }: { note: string; fill?: boolean; premium?: boolean } = $props();
 
   const CHIPS = ['Legs feel heavy', 'Only have 45 min', 'What should I eat?'];
   let question = $state('');
@@ -32,11 +34,16 @@
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path></svg>
       Coach
     </span>
-    <a href={resolve('/chat')} class="text-[12px] text-text1 no-underline hover:text-text0">Open full chat</a>
+    {#if premium}
+      <a href={resolve('/chat')} class="text-[12px] text-text1 no-underline hover:text-text0">Open full chat</a>
+    {/if}
   </div>
   <div class="flex-1 min-h-0 overflow-y-auto">
     <p class="m-0 text-[15px] leading-[1.55] text-text0/90">{note}</p>
   </div>
+  {#if !premium}
+    <PremiumNote feature="coach" compact />
+  {:else}
   <div class="flex flex-wrap gap-2">
     {#each CHIPS as c (c)}
       <button
@@ -64,4 +71,5 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>
     </button>
   </form>
+  {/if}
 </section>

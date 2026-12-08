@@ -18,14 +18,15 @@
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import type { ActivityLap, ActivityStreams, ZoneDef } from '$lib/services/activityService';
   import type { ActivitySplit } from '$lib/utils/lapSplits';
-  import { formatElevationMeters, formatWorkoutDistance, type Units } from '$lib/utils/units';
-  import { formatAvgPower, getDurationSecs, getWorkoutLabel, positiveRounded } from '$lib/utils/trainingFormat';
+  import { formatElevationMeters, type Units } from '$lib/utils/units';
+  import { formatAvgPower, getDurationSecs, getWorkoutLabel, positiveRounded, recordingFeatures, distanceTile } from '$lib/utils/trainingFormat';
 
   let {
     workout,
     streams,
     laps,
     splits,
+    splitsFromLaps = false,
     zoneDefs,
     units,
     use24h = false,
@@ -48,6 +49,8 @@
     streams: ActivityStreams | null;
     laps: ActivityLap[];
     splits: ActivitySplit[];
+    /** Splits are the laps themselves (not rowing intervals): table rows select a lap. */
+    splitsFromLaps?: boolean;
     zoneDefs: ZoneDef[];
     units: Units;
     use24h?: boolean;
@@ -71,9 +74,12 @@
   } = $props();
 
   let tab = $state<'overview' | 'charts' | 'laps' | 'data'>('overview');
+  /** Selected lap: kept across tab switches, reset with the workout. */
+  let selectedLap = $state<number | null>(null);
   $effect(() => {
     void workout?.id;
     tab = 'overview';
+    selectedLap = null;
   });
 
   const latlng = $derived(streams?.time_series?.latlng);
@@ -99,9 +105,9 @@
   );
   const title = $derived(workout?.title || `${getWorkoutLabel(workout?.sport)} session`);
 
-  const tiles = $derived([
+  const tiles = $derived<Array<{ k: string; v: string; unit?: string }>>([
     { k: 'Duration', v: `${Math.floor(secs / 3600)}:${String(Math.floor((secs % 3600) / 60)).padStart(2, '0')} h` },
-    { k: 'Distance', v: formatWorkoutDistance(workout?.distance_m, units, workout?.sport) },
+    { k: 'Distance', ...distanceTile(workout?.distance_m, units, workout?.sport) },
     { k: 'Avg HR', v: workout?.avg_hr ? String(workout.avg_hr) : '--' },
     { k: 'Avg W', v: formatAvgPower(workout) }
   ]);
@@ -184,7 +190,7 @@
       {#each tiles as t (t.k)}
         <div class="px-3.5 py-3 rounded-2xl bg-bg2 flex flex-col-reverse gap-0.5 min-w-0">
           <dt class="text-[11px] text-text2">{t.k}</dt>
-          <dd class="m-0 text-[18px] font-medium truncate">{t.v}</dd>
+          <dd class="m-0 text-[18px] font-medium truncate">{t.v}{#if t.unit}<span class="ml-1 text-[12px] font-normal text-text2">{t.unit}</span>{/if}</dd>
         </div>
       {/each}
     </dl>
@@ -204,7 +210,7 @@
     {#if tab === 'overview'}
       <div class={cols}>
         <div class="flex flex-col gap-2.5 min-w-0">
-          {#if workout?.id}
+          {#if workout?.id && analysis.premium}
             <WorkoutPlanPanel workoutId={String(workout.id)} {streams} zones={zoneDefs} />
           {/if}
           <section aria-label="Coach analysis" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg1 border border-dashed border-popover-border">
@@ -220,6 +226,7 @@
               <p class="m-0 text-[14px] leading-[1.55] text-text1">
                 This session added {tss ?? 0} TSS to your acute load. {(tss ?? 0) > 80 ? 'Make recovery a priority tonight.' : 'A good aerobic contribution.'}
               </p>
+              <p class="m-0 text-[12px] text-text2">Coach analysis is a premium feature. <a href="/upgrade" class="text-blue underline-offset-2 hover:underline">Upgrade to premium</a></p>
             {/if}
           </section>
           <dl class="m-0 grid grid-cols-3 gap-2">
@@ -249,9 +256,6 @@
         <section aria-label="Power and heart rate" class="bg-bg2 border border-border rounded-[24px] p-5 min-h-[260px]">
           <StreamCharts {streams} {laps} sport={workout.sport} zones={zoneDefs} measurementUnits={units} />
         </section>
-        <div class="px-4 py-3.5 rounded-[18px] border border-dashed border-popover-border text-[13px] leading-[1.5] text-text1">
-          Drag across any chart to select a range. Averages for the selection appear under each chart.
-        </div>
       {:else}
         <p class="m-0 text-[13px] text-text2 px-1">No stream data stored for this workout.{showRepull ? ' Use “Repull data” on the Data tab to fetch it.' : ''}</p>
       {/if}
@@ -264,11 +268,11 @@
         <div class={cols}>
           {#if laps.length >= 2}
             <section aria-label="Laps" class="bg-bg2 border border-border rounded-[24px] p-4 min-w-0">
-              <LapStrip {laps} sport={workout.sport} zones={zoneDefs} measurementUnits={units} />
+              <LapStrip {laps} sport={workout.sport} zones={zoneDefs} measurementUnits={units} bind:selectedLap />
             </section>
           {/if}
           {#if splits.length >= 2}
-            <WideSplitsCard {splits} sport={workout.sport} {units} />
+            <WideSplitsCard {splits} sport={workout.sport} {units} selectable={splitsFromLaps && laps.length === splits.length} bind:selected={selectedLap} />
           {/if}
         </div>
       {:else if loadFailed}
@@ -281,7 +285,7 @@
     {#if tab === 'data'}
       <div class={cols}>
         <section aria-label="Data sources" class="bg-bg2 border border-border rounded-[24px] p-4 flex flex-col gap-4 min-w-0">
-          <DataSources {workout} />
+          <DataSources {workout} features={loading || hydrating ? null : recordingFeatures(streams, laps.length)} />
           {#if workout.strava_activity_id && workout.strava_streams_fetched === false && !hydrating && !streams}
             <p class="m-0 text-[13px] text-text2 leading-relaxed">Strava is linked, but stream data has not been imported for this workout yet.</p>
           {/if}

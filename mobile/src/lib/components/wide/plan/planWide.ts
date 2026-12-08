@@ -173,6 +173,26 @@ export function planDrop(
   return [{ id: from.id, date: toIso }];
 }
 
+/**
+ * Hint under a "Move to" day, naming the session that `planDrop` would swap with (titles as
+ * written, not lower-cased). A day with more than one session says how many stay put.
+ */
+export function moveHint(
+  from: WideSession,
+  toIso: string,
+  byIso: Record<string, WideSession[]>,
+  todayIso: string
+): string {
+  const others = (byIso[toIso] ?? []).filter((s) => s.id !== from.id);
+  if (others.length === 0) return 'Currently rest';
+  const swap = others.find((s) => isMovable(s, todayIso));
+  if (swap) {
+    const stay = others.length - 1;
+    return stay > 0 ? `Swaps with ${swap.title} (${stay} more stays)` : `Swaps with ${swap.title}`;
+  }
+  return others.length === 1 ? `Joins ${others[0].title}` : `Joins ${others.length} sessions`;
+}
+
 /** Undo for a set of changes: every moved session back to the date it had before. */
 export function inverseChanges(
   changes: { id: string; date: string }[],

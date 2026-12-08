@@ -358,7 +358,8 @@ export class AthleteState {
       results: Promise.allSettled([
         api.getAthleteMetrics(),
         api.getBiometricsPage({ limit: 60 }),
-        api.getPlan(),
+        // Legacy /v1/plan is premium-only (403 for free); don't send it for free accounts.
+        authStore.premium ? api.getPlan() : Promise.resolve(null),
         api.getCompletedWorkouts(200)
       ])
     };

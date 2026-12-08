@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  /** Set when a tab was picked from the keyboard: the next page's tabs take focus back. */
+  let refocusTab = false;
+</script>
+
 <script lang="ts">
   /**
    * Wide Body view: the three score tiles (design: WBody). They act as tabs, switching
@@ -5,6 +10,7 @@
    */
   import { goto } from '$app/navigation';
   import { format } from 'date-fns';
+  import { onMount } from 'svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { boundedScoreCssColor } from '$lib/scoreColors';
   import { baselineBefore, dayStrain, finite, formatMinutes, workoutsOn } from '$lib/utils/bodyWide';
@@ -114,22 +120,44 @@
     { id: 'strain' as const, name: 'Strain', href: '/strain', ...strain }
   ]);
 
-  function pick(t: Tab, href: string) {
+  function pick(t: Tab, href: string, fromKeyboard = false) {
     if (t === active) return;
+    // Each tab is its own page, so this component is replaced: keep keyboard focus on the tabs.
+    refocusTab = fromKeyboard || refocusTab;
     void goto(href, { keepFocus: true, noScroll: true });
   }
+
+  // ARIA tabs: one tab stop (the active tab); Left / Right / Home / End move between tabs,
+  // Enter or Space opens the focused one.
+  let tabEls = $state<HTMLButtonElement[]>([]);
+  function onKey(e: KeyboardEvent, i: number) {
+    const n = tiles.length;
+    const to =
+      e.key === 'ArrowRight' ? (i + 1) % n : e.key === 'ArrowLeft' ? (i - 1 + n) % n : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    tabEls[to]?.focus();
+  }
+  onMount(() => {
+    if (!refocusTab) return;
+    refocusTab = false;
+    tabEls[tiles.findIndex((t) => t.id === active)]?.focus();
+  });
 </script>
 
 <!-- Ring beside the text from 1280 px; above it on narrower wide screens, where a third of the row is too narrow for both. -->
 <div role="tablist" aria-label="Body scores" class="grid grid-cols-3 gap-4">
-  {#each tiles as t (t.id)}
+  {#each tiles as t, i (t.id)}
     {@const on = t.id === active}
     <button
+      bind:this={tabEls[i]}
       type="button"
       role="tab"
       aria-selected={on}
+      tabindex={on ? 0 : -1}
+      onkeydown={(e) => onKey(e, i)}
       class="min-w-0 rounded-[24px] p-5 flex flex-col items-start xl:flex-row xl:items-center gap-4 text-left cursor-pointer text-text0 border transition-colors {on ? 'bg-accent-surface border-blue' : 'bg-bg2 border-border hover:border-popover-border'}"
-      onclick={() => pick(t.id, t.href)}
+      onclick={(e) => pick(t.id, t.href, e.detail === 0)}
     >
       <span class="relative flex-none w-[104px] h-[104px]">
         <svg width="104" height="104" viewBox="0 0 112 112" aria-hidden="true" class="block -rotate-90">

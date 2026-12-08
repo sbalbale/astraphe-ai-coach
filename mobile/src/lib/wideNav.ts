@@ -125,3 +125,41 @@ export function groupPalette(rows: PaletteRow[]): { name: string; rows: PaletteR
   }
   return out;
 }
+
+/** A palette entry in arrow-key order: the "Ask coach" row or a page/workout result. */
+export type PaletteItem = { kind: 'ask' } | { kind: 'row'; row: PaletteRow };
+
+/**
+ * Arrow-key order: "Ask coach" first while there is a query and the account can use the
+ * coach (premium or trial), then every hit.
+ */
+export function paletteItems(hits: PaletteRow[], query: string, canAsk: boolean): PaletteItem[] {
+  return [
+    ...(query.trim() && canAsk ? [{ kind: 'ask' as const }] : []),
+    ...hits.map((row) => ({ kind: 'row' as const, row }))
+  ];
+}
+
+/** The row highlighted when results change: the first page/workout hit, else "Ask coach" (or 0). */
+export function firstPaletteIndex(items: PaletteItem[]): number {
+  const i = items.findIndex((it) => it.kind === 'row');
+  return i >= 0 ? i : 0;
+}
+
+/** Recent workouts in the palette are fetched again after this long. */
+export const PALETTE_WORKOUTS_TTL_MS = 5 * 60_000;
+
+/**
+ * Should the palette fetch its recent workouts on open? Yes when it never got them (or the
+ * last try failed, `fetchedAt` 0), when they're older than the TTL, or when the athlete's
+ * workouts changed since (`fetchedKey` vs `currentKey`).
+ */
+export function workoutsNeedLoading(
+  fetchedAt: number,
+  now: number,
+  fetchedKey: string,
+  currentKey: string,
+  ttlMs = PALETTE_WORKOUTS_TTL_MS
+): boolean {
+  return !fetchedAt || now - fetchedAt > ttlMs || fetchedKey !== currentKey;
+}

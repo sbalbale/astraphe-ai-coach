@@ -15,9 +15,11 @@
   import {
     RANGES,
     coachLine,
+    convertDraft,
     daysToGoal,
     fromUnit,
     gridValues,
+    parseWeightInput,
     r1,
     ratePerWeek,
     smooth,
@@ -258,6 +260,16 @@
   function step(d: number) {
     const v = parseFloat(draftVal);
     if (Number.isFinite(v)) draft = r1(v + d);
+    logError = null;
+  }
+  /** Switching units converts what's typed (the log and goal forms) instead of dropping it. */
+  function setUnit(id: WeightUnit) {
+    if (id === u) return;
+    draft = convertDraft(draft, u, id);
+    if (goalOpen) goalDraft = convertDraft(goalDraft, u, id) ?? '';
+    logError = null;
+    goalError = null;
+    unit = id;
   }
   function openLog() {
     logOpen = !logOpen;
@@ -274,8 +286,13 @@
 
   async function saveLog(ev: SubmitEvent) {
     ev.preventDefault();
-    const v = parseFloat(draftVal);
-    if (!(v > 0) || busy || fatInvalid) return;
+    if (busy || fatInvalid) return;
+    const parsed = parseWeightInput(draftVal, u);
+    if ('error' in parsed) {
+      logError = parsed.error;
+      return;
+    }
+    const v = parsed.value;
     busy = true;
     logError = null;
     const day = format(dayDate(logDay), 'yyyy-MM-dd');
@@ -343,9 +360,12 @@
   }
   async function saveGoal(ev: SubmitEvent) {
     ev.preventDefault();
-    const v = parseFloat(goalDraft);
-    if (!(v > 0)) return;
-    await putGoal(Math.round(fromUnit(v, u) * 100) / 100);
+    const parsed = parseWeightInput(goalDraft, u);
+    if ('error' in parsed) {
+      goalError = parsed.error.replace('a weight', 'a goal weight').replace('Weight should', 'A goal should');
+      return;
+    }
+    await putGoal(Math.round(fromUnit(parsed.value, u) * 100) / 100);
   }
   async function clearGoal() {
     await putGoal(null);
@@ -413,10 +433,12 @@
         <label for="goal-weight" class="sr-only">Goal weight</label>
         <input
           id="goal-weight"
-          type="number"
-          step="0.5"
+          type="text"
           inputmode="decimal"
+          autocomplete="off"
           bind:value={goalDraft}
+          oninput={() => (goalError = null)}
+          aria-invalid={!!goalError}
           class="flex-1 min-w-0 h-11 px-3 rounded-xl border border-popover-border bg-bg1 text-text0 text-[16px] font-medium outline-none"
         />
         <span class="text-[13px] text-text2">{u}</span>
@@ -471,7 +493,8 @@
 {#if loadFailed && !data}
   <LoadErrorCard title="Couldn't load your weigh-ins" compact={!wide} {retrying} onretry={retryLoad} />
 {:else}
-<div class={wide ? 'grid grid-cols-[minmax(0,1fr)_340px] gap-5 items-start' : 'flex flex-col gap-3'}>
+<!-- Side column only from 1024 px: on a portrait tablet it squeezed the chart narrower than the cards. -->
+<div class={wide ? 'grid grid-cols-1 min-[1024px]:grid-cols-[minmax(0,1fr)_340px] gap-5 items-start' : 'flex flex-col gap-3'}>
   <div class="flex flex-col gap-3 min-w-0">
     <!-- Headline -->
     <section aria-label="Current weight" class="flex justify-between items-end gap-3 px-1">
@@ -483,14 +506,14 @@
       <div class="flex flex-col items-end gap-2">
         <div role="radiogroup" aria-label="Units" class="flex gap-0.5 p-1 rounded-[10px] bg-bg2 border border-border">
           {#each ['lb', 'kg'] as const as id (id)}
-            <button type="button" role="radio" aria-checked={u === id} onclick={() => { unit = id; draft = null; }} class={seg(u === id)}>{id}</button>
+            <button type="button" role="radio" aria-checked={u === id} onclick={() => setUnit(id)} class={seg(u === id)}>{id}</button>
           {/each}
         </div>
         <button
           type="button"
           onclick={openLog}
           aria-expanded={logOpen}
-          class="h-10 px-3.5 rounded-xl border-0 bg-blue text-on-accent text-[13px] font-medium cursor-pointer"
+          class="h-10 px-3.5 rounded-xl border-0 bg-blue text-on-accent text-[13px] font-medium cursor-pointer whitespace-nowrap"
         >+ Log weight</button>
       </div>
     </section>
@@ -506,11 +529,13 @@
           <label for="weigh-in-value" class="sr-only">Weight in {u}</label>
           <input
             id="weigh-in-value"
-            type="number"
-            step="0.1"
+            type="text"
             inputmode="decimal"
+            autocomplete="off"
             value={draftVal}
-            oninput={(e) => (draft = (e.currentTarget as HTMLInputElement).value)}
+            oninput={(e) => { draft = (e.currentTarget as HTMLInputElement).value; logError = null; }}
+            aria-invalid={!!logError}
+            aria-describedby={logError ? 'weigh-in-error' : undefined}
             class="flex-1 min-w-0 h-[52px] px-3 rounded-[14px] border border-accent-surface-border bg-bg0 text-text0 text-[24px] font-medium text-center outline-none"
           />
           <button type="button" aria-label="Increase" onclick={() => step(0.1)} class="w-12 h-[52px] rounded-[14px] border border-accent-surface-border bg-transparent text-text0 text-[20px] cursor-pointer">+</button>
@@ -544,7 +569,7 @@
           {/each}
         </div>
         <span class="text-[12px] text-text1">Garmin weigh-ins (an Index scale, or entered in Garmin Connect) sync on their own. Log here for any other scale. Morning, after the bathroom, before eating is most consistent.</span>
-        {#if logError}<p role="alert" class="m-0 text-[12px] text-red">{logError}</p>{/if}
+        {#if logError}<p id="weigh-in-error" role="alert" class="m-0 text-[12px] text-red">{logError}</p>{/if}
         <button type="submit" disabled={busy || fatInvalid} class="h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-medium cursor-pointer disabled:opacity-60">Save {draftVal} {u}</button>
       </form>
     {/if}

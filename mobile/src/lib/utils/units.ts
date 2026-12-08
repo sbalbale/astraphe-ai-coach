@@ -73,7 +73,8 @@ export function formatWorkoutDistance(
   units: Units,
   sport = ''
 ): string {
-  if (meters == null || !Number.isFinite(meters)) return '—';
+  // Nothing recorded (strength, yoga…) reads "—", not "0.00 mi".
+  if (meters == null || !Number.isFinite(meters) || meters <= 0) return '—';
   const s = (sport || '').toLowerCase();
   if (s === 'row' || s === 'rowing') {
     return `${Math.round(meters)} m`;
