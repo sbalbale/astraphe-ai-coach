@@ -61,7 +61,8 @@
         <div role="group" aria-label="{meta.name}: channels" class="flex-1 flex gap-1 flex-wrap">
           <!-- Push is the channel that delivers: turning it off turns this notification off. -->
           <button type="button" aria-pressed={prefs.push} {disabled} class={chip(prefs.push)} title={prefs.push ? 'Turning push off turns this notification off' : undefined} onclick={() => onchannel('push')}>Push</button>
-          <span class="inline-flex items-center {chip(false, true)}">{canEmail ? 'Email · coming soon' : 'Email · n/a'}</span>
+          <!-- Email isn't sent yet; only types that will support it show the chip. -->
+          {#if canEmail}<span class="inline-flex items-center {chip(false, true)}">Email · coming soon</span>{/if}
         </div>
       </div>
     </div>

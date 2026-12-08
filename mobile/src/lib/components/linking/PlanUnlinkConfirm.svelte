@@ -25,7 +25,9 @@
   class="fixed inset-0 z-[70] flex {wide ? 'items-center justify-center p-8' : 'flex-col justify-end'}"
   role="presentation"
 >
-  <button type="button" aria-label="Cancel" class="absolute inset-0 border-0 bg-black/55 cursor-default" onclick={oncancel}></button>
+  <!-- Backdrop: click to cancel, but kept out of the tab order and the a11y tree so focus
+       starts (and stays) inside the dialog; Esc and the Cancel button cover keyboard users. -->
+  <button type="button" tabindex="-1" aria-hidden="true" class="absolute inset-0 border-0 bg-black/55 cursor-default" onclick={oncancel}></button>
   <div
     role="alertdialog"
     use:modalDialog={{ onEscape: oncancel }}
@@ -39,10 +41,8 @@
     <p class="m-0 text-[14px] leading-[1.55] text-text1">{unlinkText(source)}</p>
     <div class="grid grid-cols-2 gap-2">
       <button type="button" class="h-12 rounded-[14px] border border-popover-border bg-transparent text-text0 text-[15px] font-medium cursor-pointer" onclick={oncancel}>Cancel</button>
-      <!-- svelte-ignore a11y_autofocus -->
       <button
         type="button"
-        autofocus
         disabled={busy}
         class="h-12 rounded-[14px] border-0 bg-red text-bg0 text-[15px] font-medium cursor-pointer disabled:opacity-50"
         onclick={onconfirm}

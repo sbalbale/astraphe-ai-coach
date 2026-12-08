@@ -44,7 +44,7 @@ export function formatSegmentDistance(
   if (meters == null || !Number.isFinite(meters)) return '—';
   const s = (sport || '').toLowerCase();
   if (s === 'row' || s === 'rowing') {
-    return `${Math.round(meters)}m`;
+    return `${Math.round(meters)} m`;
   }
   return formatWorkoutDistance(meters, units, sport);
 }
@@ -76,7 +76,7 @@ export function formatWorkoutDistance(
   if (meters == null || !Number.isFinite(meters)) return '—';
   const s = (sport || '').toLowerCase();
   if (s === 'row' || s === 'rowing') {
-    return `${Math.round(meters)}m`;
+    return `${Math.round(meters)} m`;
   }
   if (s === 'swim' || s === 'swimming') {
     if (units === 'imperial') {

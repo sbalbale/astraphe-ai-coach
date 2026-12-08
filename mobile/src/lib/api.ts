@@ -234,20 +234,30 @@ export const api = {
     return null;
   },
 
-  async getWorkouts(startDate: string, endDate: string): Promise<Workout[]> {
+  /**
+   * Planned sessions in [startDate, endDate]. Throws when the request fails (HTTP error,
+   * network), so a caller can tell "no sessions" apart from "couldn't load".
+   * Malformed dates still resolve to [] without a request.
+   */
+  async getWorkoutsOrThrow(startDate: string, endDate: string): Promise<Workout[]> {
     if (!ISO_DATE_ONLY.test(startDate) || !ISO_DATE_ONLY.test(endDate)) {
       console.warn('[API] getWorkouts requires YYYY-MM-DD startDate and endDate.', { startDate, endDate });
       return [];
     }
+    const headers = await getAuthHeaders();
+    const qs = new URLSearchParams();
+    qs.set('start_date', startDate);
+    qs.set('end_date', endDate);
+    const res = await fetch(`${API_URL}/v1/training-plans?${qs.toString()}`, { headers });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    return Array.isArray(json) ? (json as Workout[]) : [];
+  },
+
+  /** Like getWorkoutsOrThrow, but a failed request resolves to []. */
+  async getWorkouts(startDate: string, endDate: string): Promise<Workout[]> {
     try {
-      const headers = await getAuthHeaders();
-      const qs = new URLSearchParams();
-      qs.set('start_date', startDate);
-      qs.set('end_date', endDate);
-      const res = await fetch(`${API_URL}/v1/training-plans?${qs.toString()}`, { headers });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      return Array.isArray(json) ? (json as Workout[]) : [];
+      return await api.getWorkoutsOrThrow(startDate, endDate);
     } catch (e) {
       console.warn("Failed to fetch planned workouts from backend.", e);
       return [];

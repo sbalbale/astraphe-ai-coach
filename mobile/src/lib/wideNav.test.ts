@@ -16,6 +16,12 @@ describe('WIDE_NAV', () => {
   });
 });
 
+describe('PALETTE_PAGES', () => {
+  it('gives every row a line icon (no uppercase text badges)', () => {
+    for (const r of PALETTE_PAGES) expect(r.icon).toMatch(/^M/);
+  });
+});
+
 describe('filterPalette', () => {
   it('returns everything for an empty query', () => {
     expect(filterPalette(PALETTE_PAGES, '  ')).toHaveLength(PALETTE_PAGES.length);

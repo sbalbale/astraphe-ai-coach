@@ -120,17 +120,24 @@
       op: s.kind === 'workout' ? 0.16 : 0.12
     }))
   );
+  /** Rendered width of the chart in px (0 until measured). Sizes band labels and axis ticks. */
+  let chartW = $state(0);
+  /** Width of an 11 px mono label as a percentage of the chart (about 0.6em a character). */
+  const labelPct = (text: string) => (chartW > 0 ? ((text.length * 6.7 + 4) / chartW) * 100 : text.length * 2);
   const bandLabels = $derived.by(() => {
     const out: { text: string; left: number; maxW: number; c: string }[] = [];
     let end = -Infinity;
     for (const s of visible) {
       if (s.kind === 'sleep' && (s.c[1] - s.c[0]) / span <= (wide ? 0.06 : 0.12)) continue;
-      const left = X(s.c[0]) / 10;
-      // A label may run past its band (min 14% wide); skip one that would collide.
+      const band = (X(s.c[1]) - X(s.c[0])) / 10;
+      // The workout's own title when it fits over its band, otherwise the short kind name.
+      const short = s.kind === 'detected' ? 'Detected' : s.kind === 'workout' ? 'Workout' : s.title;
+      const text = labelPct(s.title) <= Math.max(band, 14) ? s.title : short;
+      // A label may run past its band but is never cut short; keep it inside the chart and
+      // skip one that would collide with the previous label.
+      const maxW = Math.max(band, labelPct(text));
+      const left = Math.max(0, Math.min(X(s.c[0]) / 10, 100 - maxW));
       if (left < end) continue;
-      const maxW = Math.max((X(s.c[1]) - X(s.c[0])) / 10, 14);
-      const roomy = wide || (s.c[1] - s.c[0]) / span > 0.25;
-      const text = s.kind === 'sleep' || roomy ? s.title : s.kind === 'detected' ? 'Detected' : 'Workout';
       out.push({ text, left, maxW, c: COL[s.kind] });
       end = left + maxW;
     }
@@ -149,7 +156,9 @@
   const anchor = $derived(hrZoneAnchorLabel(athleteStore.profile));
 
   const ticks = $derived(
-    tickMinutes(a, b, !wide).map((m) => ({
+    // Sparse ticks whenever the chart itself is narrow: on a tablet the wide layout's chart
+    // column is under 300 px and the full set ran together ("00:0000:00").
+    tickMinutes(a, b, chartW > 0 ? chartW < 640 : !wide).map((m) => ({
       m,
       label: m >= len ? '24:00' : clock(m),
       shift: m === a ? '0' : m === b ? '-100%' : '-50%'
@@ -325,7 +334,7 @@
       <div class="bg-bg2 border border-border flex flex-col-reverse gap-0.5 {big ? 'p-3.5 rounded-2xl' : 'p-2.5 rounded-[14px]'}">
         <dt class="text-text2 text-[11px]">{x.k}</dt>
         <dd class="m-0 font-medium text-text0 {big ? 'text-[26px] tracking-[-0.02em]' : 'text-[18px]'}">
-          {x.v ?? '—'}<span class="text-text2 {big ? 'text-[12px]' : 'text-[11px]'}"> bpm</span>
+          {x.v ?? '—'}{' '}<span class="text-text2 {big ? 'text-[12px]' : 'text-[11px]'}">bpm</span>
         </dd>
       </div>
     {/each}
@@ -445,7 +454,7 @@
             >{l.text}</span>
           {/each}
         </div>
-        <div class="relative" style="height: {chartH}px">
+        <div class="relative" style="height: {chartH}px" bind:clientWidth={chartW}>
           <svg width="100%" height={chartH} viewBox="0 0 1000 200" preserveAspectRatio="none" role="img" aria-label="Heart rate across {dayLabel}, with sleep and workouts shaded" class="block">
             {#each bands as bd, i (i)}
               <rect x={bd.x.toFixed(1)} y="0" width={bd.w.toFixed(1)} height="200" fill={bd.c} fill-opacity={bd.op}></rect>
@@ -486,7 +495,7 @@
             style="-webkit-touch-callout: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent"
           ></div>
         </div>
-        <div aria-hidden="true" class="relative h-3.5 font-mono text-[10px] text-text3">
+        <div aria-hidden="true" class="relative h-4 font-mono text-[11px] text-text3">
           {#each ticks as t (t.m)}
             <span class="absolute top-0" style="left: {(X(t.m) / 10).toFixed(2)}%; transform: translateX({t.shift})">{t.label}</span>
           {/each}

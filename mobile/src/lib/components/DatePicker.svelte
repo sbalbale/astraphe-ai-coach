@@ -1,6 +1,7 @@
 <script lang="ts">
   import { WEEKDAY_LETTERS } from '$lib/utils/week';
   import { WEEK_STARTS_ON } from '$lib/utils/week';
+  import { anchoredPopover, popoverEscape, type PopoverAlign } from '$lib/actions/anchoredPopover';
   import {
     addDays,
     addMonths,
@@ -28,7 +29,8 @@
     ariaLabel,
     label = '',
     hideChevron = false,
-    marked = []
+    marked = [],
+    align = 'left'
   }: {
     id?: string;
     value: string; // YYYY-MM-DD
@@ -43,6 +45,8 @@
     hideChevron?: boolean;
     /** Days (yyyy-MM-dd) that have data; shown with a dot and a "Has data" legend. */
     marked?: string[];
+    /** Which edge of the trigger the calendar lines up with. */
+    align?: PopoverAlign;
   } = $props();
 
   const todayIso = format(new Date(), 'yyyy-MM-dd');
@@ -104,7 +108,7 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && open) { // closed: let Esc reach the enclosing dialog
       e.stopPropagation();
       close();
     }
@@ -121,15 +125,11 @@
       close();
     };
 
-    const onDocKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-
+    const offEscape = popoverEscape(close);
     document.addEventListener('pointerdown', onDocPointerDown, { capture: true });
-    document.addEventListener('keydown', onDocKey, { capture: true });
     return () => {
       document.removeEventListener('pointerdown', onDocPointerDown, { capture: true } as any);
-      document.removeEventListener('keydown', onDocKey, { capture: true } as any);
+      offEscape();
     };
   });
 
@@ -198,8 +198,9 @@
   {#if open}
     <div
       bind:this={popoverEl}
+      use:anchoredPopover={{ anchor: anchorEl, align }}
       class={
-        'absolute left-0 top-[calc(100%+8px)] w-[300px] max-w-[calc(100vw-32px)] rounded-[20px] border border-popover-border bg-popover shadow-[0_16px_40px_rgba(0,0,0,0.5)] p-4 z-50 ' +
+        'w-[300px] max-w-[calc(100vw-16px)] rounded-[20px] border border-popover-border bg-popover shadow-[0_16px_40px_rgba(0,0,0,0.5)] p-4 z-[70] ' +
         popoverClass
       }
       role="dialog"

@@ -5,7 +5,9 @@
   import { bpmRangeLabel } from '$lib/hrZoneDisplay';
   import { WEEK_STARTS_ON } from '$lib/utils/week';
   import type { Action } from 'svelte/action';
+  import { untrack } from 'svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { api } from '$lib/api';
   import { confirm } from '$lib/confirm';
@@ -208,9 +210,16 @@
     endIso: format(gridEnd, 'yyyy-MM-dd')
   }));
 
+  // Keyed on the range's strings, not the derived object: viewMonth is reassigned to an
+  // equal month in several places, and each new object used to refetch the same range.
+  const monthStartIso = $derived(viewMonthRange.startIso);
+  const monthEndIso = $derived(viewMonthRange.endIso);
+  const premium = $derived(hasPremiumAccess(authStore.tier));
   $effect(() => {
-    if (!hasPremiumAccess(authStore.tier)) return;
-    trainingStore.fetchWorkouts(viewMonthRange.startIso, viewMonthRange.endIso);
+    if (!premium) return;
+    const start = monthStartIso;
+    const end = monthEndIso;
+    untrack(() => trainingStore.fetchWorkouts(start, end));
   });
 
   function toggleView(v: AgendaView) {
@@ -249,6 +258,11 @@
     removingPlanWorkout = false;
   }
 
+  /** The calendar + inspector layout needs about 1024 px: at 768 (iPad portrait) the 300 px
+   *  inspector left each day ~40 px, so narrower wide screens get the phone layout, with the
+   *  shell header's Week / Month toggle. */
+  const wide = $derived(viewport.width >= 1024);
+
   // --- Manual edit (phone sheet and wide inspector share one editor) ---
   let editingWorkout = $state<Workout | null>(null);
   function editSelected() {
@@ -272,7 +286,7 @@
       selectedWorkout = plannedWorkouts.find((p) => backendTrainingPlanId(p) === w.id) ?? null;
     }
     // Wide: follow a session moved to another day.
-    if (viewport.wide && wideSelId === w.id) selectDate(new Date(w.date + 'T12:00:00'));
+    if (wide && wideSelId === w.id) selectDate(new Date(w.date + 'T12:00:00'));
     return true;
   }
 
@@ -416,7 +430,7 @@
   const weekStart = startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON });
   $effect(() => {
     // Phone week view only: the wide week view navigates to any week itself.
-    if (planView !== 'week' || viewport.wide) return;
+    if (planView !== 'week' || wide) return;
     const iso = trainingStore.selectedDate;
     const startIso = format(weekStart, 'yyyy-MM-dd');
     const endIso = format(addDays(weekStart, 6), 'yyyy-MM-dd');
@@ -511,31 +525,44 @@
 
   // --- No plan at all (design: empty states, page 7) ---
   /** Anything planned from today over the next 8 weeks (null until checked). */
-  let hasUpcoming = $state<boolean | null>(null);
+  let upcomingChecked = $state<boolean | null>(null);
+  /** Bumped by Retry to run the upcoming check again. */
+  let upcomingAttempt = $state(0);
   $effect(() => {
-    if (!hasPremiumAccess(authStore.tier)) return;
-    void trainingStore.workouts; // re-check after the store reloads (e.g. a plan was just built)
+    if (!premium) return;
+    void upcomingAttempt;
     let cancelled = false;
     const to = format(addDays(new Date(), 56), 'yyyy-MM-dd');
-    api.getWorkouts(todayIso, to).then(
+    // Once per load (and per Retry). It used to re-run on every store reload, which sent the
+    // same 8-week request 5–6 times per visit; a session added or built here lands in the
+    // store, which `storeHasUpcoming` already covers.
+    api.getWorkoutsOrThrow(todayIso, to).then(
       (rows) => {
-        if (!cancelled) hasUpcoming = rows.length > 0;
+        if (!cancelled) upcomingChecked = rows.length > 0;
       },
       () => {
-        if (!cancelled) hasUpcoming = true; // unknown: keep the normal calendar
+        if (!cancelled) upcomingChecked = true; // unknown: never offer "Build my plan" on a failure
       }
     );
     return () => {
       cancelled = true;
     };
   });
+  const storeHasUpcoming = $derived(trainingStore.workouts.some((w) => w.date >= todayIso));
+  const hasUpcoming = $derived(storeHasUpcoming ? true : upcomingChecked);
+  /** The month couldn't be loaded: show an error with Retry, not an empty calendar. */
+  const planLoadFailed = $derived(trainingStore.loadError && !trainingStore.isLoading);
   /** Only for athletes with no plan at all, never for an ordinary empty week. */
   const noPlanYet = $derived(
-    !trainingStore.isLoading && plannedWorkouts.length === 0 && hasUpcoming === false
+    !planLoadFailed && !trainingStore.isLoading && plannedWorkouts.length === 0 && hasUpcoming === false
   );
   /** Nothing loaded yet and the upcoming check hasn't answered: hold a skeleton, so an athlete
    * with no plan doesn't see the empty week flash before the "No plan yet" screen. */
-  const planCheckPending = $derived(plannedWorkouts.length === 0 && hasUpcoming === null);
+  const planCheckPending = $derived(!planLoadFailed && plannedWorkouts.length === 0 && hasUpcoming === null);
+  function retryPlanLoad() {
+    void reloadPlan();
+    upcomingAttempt++;
+  }
 
   const PLAN_GOALS = [
     { title: 'Raise my FTP', sub: '8–12 week build', prompt: 'Build me an 8–12 week plan to raise my FTP.' },
@@ -550,9 +577,9 @@
   $effect.pre(() => {
     const releaseHeader = claimPageHeader();
     if (noPlanYet || planCheckPending) return releaseHeader;
-    pageHeader.eyebrow = periodSummary;
+    pageHeader.eyebrow = planLoadFailed ? '' : periodSummary;
     // Wide: the page draws the design's header (arrows + Today + Week/Month) itself.
-    pageHeader.hideOnWide = true;
+    pageHeader.hideOnWide = wide;
     pageHeader.segments = [
       { value: 'week', label: 'Week' },
       { value: 'month', label: 'Month' }
@@ -728,7 +755,6 @@
   }
 
   // --- Wide (tablet / desktop): month or week calendar + inspector (design: WPlan) ---
-  const wide = $derived(viewport.wide);
   let wideView = $state<'week' | 'month'>('month');
   const wideSessions = $derived.by<WideSession[]>(() => {
     const unique = Array.from(new Map((trainingStore.workouts ?? []).map((w) => [w.id, w])).values());
@@ -754,6 +780,7 @@
       : `${format(wideWeekDays[0], 'd MMM')} – ${format(wideWeekDays[6], 'd MMM')}`
   );
   const wideKicker = $derived.by(() => {
+    if (planLoadFailed) return '';
     if (wideView === 'month') {
       const days = wideMonthWeeks.flat().filter((d) => isSameMonth(d, viewMonth));
       const t = totals(days, wideByIso);
@@ -881,6 +908,16 @@
   }
 </script>
 
+{#snippet planLoadError()}
+  <LoadErrorCard
+    title="Couldn't load your plan"
+    message="Your sessions are still saved. Check your connection and try again"
+    retrying={trainingStore.isLoading}
+    compact={!wide}
+    onretry={retryPlanLoad}
+  />
+{/snippet}
+
 {#if wide && hasPremiumAccess(authStore.tier) && !planCheckPending && !noPlanYet}
   <!-- Wide: calendar (month grid or week columns) + inspector, flush to the content edges. -->
   <div class="flex-1 min-h-[640px] -mr-10 -my-8 flex">
@@ -895,7 +932,9 @@
         ontoday={wideToday}
         onview={wideSetView}
       />
-      {#if trainingStore.isLoading && wideSessions.length === 0}
+      {#if planLoadFailed}
+        <div class="flex-1">{@render planLoadError()}</div>
+      {:else if trainingStore.isLoading && wideSessions.length === 0}
         <div aria-busy="true" aria-label="Loading plan" class="flex-1 rounded-[14px] bg-bg2 animate-pulse"></div>
       {:else if wideView === 'month'}
         <PlanMonthGrid
@@ -934,6 +973,7 @@
         />
       {/if}
     </div>
+    {#if !planLoadFailed}
     <PlanInspector
       date={selectedDate}
       {todayIso}
@@ -961,11 +1001,14 @@
       onundo={wideUndo}
       ondismiss={() => (wideToast = null)}
     />
+    {/if}
   </div>
 {:else}
 <div class="flex flex-col gap-4">
   {#if !hasPremiumAccess(authStore.tier)}
     <EmptyStateCard icon="calendar-plus" tone="blue" eyebrow="Premium" title="Training plans are a premium feature" message="Your coach builds and adjusts a week-by-week plan around your goal and recovery. Upgrade to premium to use it." />
+  {:else if planLoadFailed}
+    {@render planLoadError()}
   {:else if planCheckPending}
     <div aria-busy="true" aria-label="Loading plan" class="flex flex-col gap-4">
       <div class="h-[72px] rounded-[14px] bg-bg2 animate-pulse"></div>
@@ -1033,7 +1076,7 @@
         {@const steps = structuredSteps(w)}
         <section aria-label="Selected session" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3.5">
           <div class="flex justify-between items-center">
-            <span class="font-mono text-[11px]" style="color: var(--blue)">{format(w.date, 'EEE')} · {sessionLabel(w)}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class={linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}> · {#if linkStateOf(w) !== 'missed'}<UiIcon name="check" size={12} class="inline-block align-[-2px] mr-1" />{/if}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
+            <span class="font-mono text-[11px]" style="color: var(--blue)">{format(w.date, 'EEE')} · {sessionLabel(w)}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class={linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}>{' · '}{#if linkStateOf(w) !== 'missed'}<UiIcon name="check" size={12} class="inline-block align-[-2px] mr-1" />{/if}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
             <button type="button" class="min-h-8 flex items-center gap-1 border-0 bg-transparent p-0 font-mono text-[11px] text-text1 cursor-pointer" onclick={() => openWorkout(w)}>
               {Number.isFinite(Number(w.tss)) ? `${w.tss} TSS · ` : ''}Details
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
@@ -1065,8 +1108,8 @@
         {#each laterThisWeek as w (w.id)}
           <button type="button" class="flex justify-between items-center px-4 py-3.5 rounded-2xl bg-bg1 border border-border text-left w-full cursor-pointer" onclick={() => openWorkout(w)}>
             <span class="flex flex-col gap-0.5 min-w-0">
-              <span class="text-sm font-medium truncate">{w.title ?? w.type ?? 'Session'}{w.duration ? ` · ${w.duration}` : ''}</span>
-              <span class="text-xs text-text2">{format(w.date, 'EEE')} · {sessionLabel(w).toLowerCase()}</span>
+              <span class="text-sm font-medium truncate">{w.title ?? w.type ?? 'Session'}{w.duration && !String(w.title ?? '').includes(String(w.duration)) ? ` · ${w.duration}` : ''}</span>
+              <span class="text-xs text-text2">{format(w.date, 'EEE')} · {sessionLabel(w).replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}</span>
             </span>
             <span class="shrink-0 font-mono text-xs" style="color: {sessionColor(w)}">{Number.isFinite(Number(w.tss)) ? `${w.tss} TSS` : ''}</span>
           </button>
@@ -1121,7 +1164,7 @@
         <button type="button" class="flex items-center gap-3.5 px-5 py-4 rounded-[20px] bg-bg2 border border-border text-left w-full cursor-pointer" onclick={() => openWorkout(w)}>
           <span aria-hidden="true" class="shrink-0 w-1.5 h-11 rounded-[3px]" style="background: {sessionColor(w)}"></span>
           <span class="flex-1 min-w-0 flex flex-col gap-1">
-            <span class="font-mono text-[11px] text-text2">{format(w.date, 'EEE d MMM')}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class={linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}> · {#if linkStateOf(w) !== 'missed'}<UiIcon name="check" size={12} class="inline-block align-[-2px] mr-1" />{/if}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
+            <span class="font-mono text-[11px] text-text2">{format(w.date, 'EEE d MMM')}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class={linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}>{' · '}{#if linkStateOf(w) !== 'missed'}<UiIcon name="check" size={12} class="inline-block align-[-2px] mr-1" />{/if}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
             <span class="text-base font-medium truncate">{w.title ?? w.type ?? 'Session'}</span>
             <span class="text-xs text-text2">{[w.duration, Number.isFinite(Number(w.tss)) ? `${w.tss} TSS` : null].filter(Boolean).join(' · ')}</span>
           </span>
@@ -1331,6 +1374,10 @@
             />
           {/key}
         {/if}
+        <!-- Same rule as the wide inspector (canAct): a past or completed session can't be
+             moved, swapped, edited or removed; its link panel above is what's left to do. -->
+        {@const sheetCanAct = sw.isoDate >= todayIso && !plan?.completed}
+        {#if sheetCanAct}
         <div class="{plan ? '' : 'mt-auto'} shrink-0 flex gap-2">
           <button type="button" class="flex-1 h-12 rounded-[14px] border border-border bg-transparent text-text0 text-sm font-medium cursor-pointer {sheetMode === 'move' ? 'bg-bg3' : ''}" onclick={() => { moveDate = sw.isoDate; sheetMode = sheetMode === 'move' ? 'none' : 'move'; }}>Move</button>
           <button type="button" class="flex-1 h-12 rounded-[14px] border border-border bg-transparent text-text0 text-sm font-medium cursor-pointer {sheetMode === 'swap' ? 'bg-bg3' : ''}" onclick={() => (sheetMode = sheetMode === 'swap' ? 'none' : 'swap')}>Swap</button>
@@ -1347,6 +1394,7 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg>
           </button>
         </div>
+        {/if}
       {/if}
     </div>
   </div>

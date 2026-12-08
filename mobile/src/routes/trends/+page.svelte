@@ -163,7 +163,7 @@
       <div class="bg-bg2 border border-border rounded-2xl px-2.5 py-3 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">Fitness</dt><dd class="m-0 text-[19px] font-medium tracking-[-0.02em]">{fmt1(latest?.ctl)}</dd></div>
       <div class="bg-bg2 border border-border rounded-2xl px-2.5 py-3 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">Fatigue</dt><dd class="m-0 text-[19px] font-medium tracking-[-0.02em]">{fmt1(latest?.atl)}</dd></div>
       <div class="bg-bg2 border border-border rounded-2xl px-2.5 py-3 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">Form</dt><dd class="m-0 text-[19px] font-medium tracking-[-0.02em]" style="color: {latest?.tsb == null ? 'var(--text0)' : formCssColor(latest.tsb)}">{latest?.tsb == null ? '--' : `${latest.tsb > 0 ? '+' : ''}${latest.tsb.toFixed(1)}`}</dd></div>
-      <div class="bg-bg2 border border-border rounded-2xl px-2.5 py-3 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">FTP</dt><dd class="m-0 text-[19px] font-medium tracking-[-0.02em]">{ftp || '--'}{#if ftp}<span class="text-[11px] text-text2 font-normal"> W</span>{/if}</dd></div>
+      <div class="bg-bg2 border border-border rounded-2xl px-2.5 py-3 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">FTP</dt><dd class="m-0 text-[19px] font-medium tracking-[-0.02em]">{ftp || '--'}{#if ftp}{' '}<span class="text-[11px] text-text2 font-normal">W</span>{/if}</dd></div>
     </dl>
 
     <section aria-label="Training load" class="bg-bg2 border border-border rounded-[24px] px-5 pt-5 pb-3.5 flex flex-col gap-2.5">
@@ -177,9 +177,9 @@
         <div class="flex items-baseline justify-between gap-2" aria-live="polite">
           <span class="font-mono text-[11px] text-text2">{scrubIndex === null ? "Latest" : shown.label}</span>
           <span class="flex gap-3 text-xs font-mono tabular-nums">
-            <span><span class="text-text2">Fit </span><span style="color: var(--blue)">{shown.ctl.toFixed(1)}</span></span>
-            <span><span class="text-text2">Fat </span>{shown.atl.toFixed(1)}</span>
-            <span><span class="text-text2">Form </span><span style="color: {formCssColor(shown.tsb)}">{shown.tsb > 0 ? "+" : ""}{shown.tsb.toFixed(1)}</span></span>
+            <span><span class="text-text2">Fit</span> <span style="color: var(--blue)">{shown.ctl.toFixed(1)}</span></span>
+            <span><span class="text-text2">Fat</span> {shown.atl.toFixed(1)}</span>
+            <span><span class="text-text2">Form</span> <span style="color: {formCssColor(shown.tsb)}">{shown.tsb > 0 ? "+" : ""}{shown.tsb.toFixed(1)}</span></span>
           </span>
         </div>
       {/if}
@@ -221,14 +221,14 @@
     <section aria-label="Weekly TSS" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3">
       <div class="flex justify-between items-baseline">
         <h2 class="m-0 font-display font-normal text-2xl">Weekly TSS</h2>
-        <span class="font-mono text-[11px] text-text2">Avg {avgTss}{#if target} · target {target}{/if}</span>
+        <span class="font-mono text-[11px] text-text2">Avg {avgTss}{#if target}{` · target ${target}`}{/if}</span>
       </div>
       {#if activeInfo}
         <div class="flex items-baseline justify-between gap-2" aria-live="polite">
           <span class="font-mono text-[11px] text-text2">{activeInfo.current ? "This week · " : ""}{activeInfo.range}</span>
           <span class="flex gap-3 text-xs font-mono tabular-nums">
-            <span><span class="text-text2">TSS </span><span style="color: var(--blue)">{activeInfo.tss}</span></span>
-            <span><span class="text-text2">Plan </span>{activeInfo.planned > 0 ? activeInfo.planned : "—"}</span>
+            <span><span class="text-text2">TSS</span> <span style="color: var(--blue)">{activeInfo.tss}</span></span>
+            <span><span class="text-text2">Plan</span> {activeInfo.planned > 0 ? activeInfo.planned : "—"}</span>
           </span>
         </div>
       {/if}

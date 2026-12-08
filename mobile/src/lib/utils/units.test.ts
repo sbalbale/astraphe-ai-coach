@@ -63,8 +63,8 @@ describe('kg/lb conversions', () => {
 
 describe('formatSegmentDistance', () => {
   it('rowing always uses meters', () => {
-    expect(formatSegmentDistance(500, 'imperial', 'row')).toBe('500m');
-    expect(formatSegmentDistance(500, 'imperial', 'rowing')).toBe('500m');
+    expect(formatSegmentDistance(500, 'imperial', 'row')).toBe('500 m');
+    expect(formatSegmentDistance(500, 'imperial', 'rowing')).toBe('500 m');
   });
   it('null/non-finite returns em dash', () => {
     expect(formatSegmentDistance(null, 'metric', 'run')).toBe('—');
@@ -111,7 +111,7 @@ describe('formatWorkoutDistance', () => {
     expect(formatWorkoutDistance(null, 'metric')).toBe('—');
   });
   it('rowing always meters regardless of units', () => {
-    expect(formatWorkoutDistance(500, 'metric', 'rowing')).toBe('500m');
+    expect(formatWorkoutDistance(500, 'metric', 'rowing')).toBe('500 m');
   });
   it('swim imperial under a mile shows yards', () => {
     expect(formatWorkoutDistance(500, 'imperial', 'swim')).toBe('547 yd');

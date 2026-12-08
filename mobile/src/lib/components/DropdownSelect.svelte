@@ -3,6 +3,8 @@
 </script>
 
 <script lang="ts">
+  import { anchoredPopover, popoverEscape } from '$lib/actions/anchoredPopover';
+
   let {
     id,
     value = $bindable(),
@@ -48,7 +50,7 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && open) { // closed: let Esc reach the enclosing dialog
       e.stopPropagation();
       close();
     }
@@ -69,15 +71,11 @@
       close();
     };
 
-    const onDocKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-
+    const offEscape = popoverEscape(close);
     document.addEventListener('pointerdown', onDocPointerDown, { capture: true });
-    document.addEventListener('keydown', onDocKey, { capture: true });
     return () => {
       document.removeEventListener('pointerdown', onDocPointerDown, { capture: true } as any);
-      document.removeEventListener('keydown', onDocKey, { capture: true } as any);
+      offEscape();
     };
   });
 </script>
@@ -106,9 +104,9 @@
   {#if open}
     <div
       bind:this={popoverEl}
+      use:anchoredPopover={{ anchor: anchorEl, align, matchWidth: 'min' }}
       class={[
-        'absolute top-[calc(100%+8px)] min-w-full rounded-xl border border-popover-border bg-popover shadow-[0_8px_24px_rgba(0,0,0,0.35)] p-1 z-50',
-        align === 'right' ? 'right-0' : 'left-0',
+        'rounded-xl border border-popover-border bg-popover shadow-[0_8px_24px_rgba(0,0,0,0.35)] p-1 z-[70]',
         popoverClass
       ].join(' ')}
       role="listbox"

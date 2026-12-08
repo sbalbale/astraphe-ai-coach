@@ -399,8 +399,19 @@ export class AthleteState {
       }
       if (planData) this.plan = planData;
       if (workoutsData) {
-        this.workouts = workoutsData;
-        this.workoutsComplete = workoutsData.length < 200;
+        // A refresh brings back only the newest 200. Keep older pages that were already
+        // loaded (ensureWorkoutsFrom), so deep-linked or older-week workouts don't vanish.
+        const freshIds = new Set(workoutsData.map((w: any) => w?.id));
+        const freshOldest = (workoutsData as any[]).reduce<string | null>(
+          (m: string | null, w: any) => (w?.started_at && (!m || w.started_at < m) ? w.started_at : m),
+          null
+        );
+        const older =
+          workoutsData.length >= 200 && freshOldest
+            ? this.workouts.filter((w) => w?.started_at && w.started_at < freshOldest && !freshIds.has(w?.id))
+            : [];
+        this.workoutsComplete = workoutsData.length < 200 || (older.length > 0 && this.workoutsComplete);
+        this.workouts = [...workoutsData, ...older];
       }
 
       console.log('[AthleteStore] Tier 2 complete — charts and history ready');

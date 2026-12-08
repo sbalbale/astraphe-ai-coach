@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { anchoredPopover, popoverEscape } from '$lib/actions/anchoredPopover';
+
   let {
     id,
     value = $bindable(),
@@ -20,8 +22,6 @@
   let open = $state(false);
   let anchorEl = $state<HTMLElement | null>(null);
   let popoverEl = $state<HTMLElement | null>(null);
-  let hAlign = $state<'left' | 'right'>('left');
-  let vAlign = $state<'down' | 'up'>('down');
 
   const baseButton =
     'w-full flex items-center justify-between gap-2 bg-bg3 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
@@ -33,22 +33,6 @@
 
   function close() {
     open = false;
-  }
-
-  function computePlacement() {
-    const a = anchorEl;
-    if (!a) return;
-    const r = a.getBoundingClientRect();
-    const popW = 210;
-    const popH = 280;
-    const vw = window.innerWidth || 0;
-    const vh = window.innerHeight || 0;
-
-    // Prefer opening down+left, but flip if clipped.
-    const wouldClipRight = r.left + popW > vw - 8;
-    const wouldClipBottom = r.bottom + 8 + popH > vh - 8;
-    hAlign = wouldClipRight ? 'right' : 'left';
-    vAlign = wouldClipBottom ? 'up' : 'down';
   }
 
   function clampStep(step: number) {
@@ -81,7 +65,7 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && open) { // closed: let Esc reach the enclosing dialog
       e.stopPropagation();
       close();
     }
@@ -89,7 +73,6 @@
 
   $effect(() => {
     if (!open) return;
-    computePlacement();
     const onDocPointerDown = (e: PointerEvent) => {
       const t = e.target as Node | null;
       if (!t) return;
@@ -97,21 +80,11 @@
       if (popoverEl?.contains(t)) return;
       close();
     };
-    const onDocKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-    const onResize = () => computePlacement();
-    // Capture scroll from any container; modal sheets often scroll.
-    const onScroll = () => computePlacement();
+    const offEscape = popoverEscape(close);
     document.addEventListener('pointerdown', onDocPointerDown, { capture: true });
-    document.addEventListener('keydown', onDocKey, { capture: true });
-    window.addEventListener('resize', onResize);
-    window.addEventListener('scroll', onScroll, { capture: true } as any);
     return () => {
       document.removeEventListener('pointerdown', onDocPointerDown, { capture: true } as any);
-      document.removeEventListener('keydown', onDocKey, { capture: true } as any);
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('scroll', onScroll, { capture: true } as any);
+      offEscape();
     };
   });
 </script>
@@ -140,10 +113,9 @@
   {#if open}
     <div
       bind:this={popoverEl}
+      use:anchoredPopover={{ anchor: anchorEl }}
       class={[
-        'absolute w-[210px] rounded-xl border border-popover-border bg-popover shadow-[0_8px_24px_rgba(0,0,0,0.35)] p-2 z-50',
-        vAlign === 'up' ? 'bottom-[calc(100%+8px)]' : 'top-[calc(100%+8px)]',
-        hAlign === 'right' ? 'right-0' : 'left-0',
+        'w-[210px] rounded-xl border border-popover-border bg-popover shadow-[0_8px_24px_rgba(0,0,0,0.35)] p-2 z-[70]',
         popoverClass
       ].join(' ')}
       role="dialog"

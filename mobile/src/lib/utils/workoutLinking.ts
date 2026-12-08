@@ -39,14 +39,16 @@ export function unlinkConfirmText(p: Pick<PlanSummary, 'title' | 'date'>, source
   return `${p.title} on ${dayShort(p.date)} goes back to not done.${source === 'auto' ? ' It won’t be auto-matched again.' : ''}`;
 }
 
-export type PickerTag = { label: string; kind: 'here' | 'other' | 'done' | 'sport' } | null;
+export type PickerTag = { label: string; kind: 'here' | 'other' | 'done' } | null;
 
-/** Tag on a picker row (Linked here / Linked / Done · no file / Different sport). */
+/**
+ * Tag on a picker row (Linked here / Linked / Done · no file). A sport mismatch gets no tag:
+ * the row's fit reason already reads "different sport", and a tag repeated it.
+ */
 export function pickerTag(c: PlanCandidate): PickerTag {
   if (c.linked_here) return { label: 'Linked here', kind: 'here' };
   if (c.has_other_workout) return { label: 'Linked', kind: 'other' };
   if (c.completed) return { label: 'Done · no file', kind: 'done' };
-  if (!c.fit.sport_ok) return { label: 'Different sport', kind: 'sport' };
   return null;
 }
 

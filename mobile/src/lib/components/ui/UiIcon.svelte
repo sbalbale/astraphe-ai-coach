@@ -18,6 +18,7 @@
     | 'alert'
     | 'run'
     | 'swim'
+    | 'row'
     | 'strength'
     | 'mobility'
     | 'star'
@@ -95,6 +96,12 @@
     <path d="M2 14c1.5 1 3 1 4.5 0s3-1 4.5 0 3 1 4.5 0 3-1 4.5 0" />
     <circle cx="17" cy="6" r="1.5" />
     <path d="m6 11 4-4 3 2 2-2" />
+  {:else if name === 'row'}
+    <!-- Rower in a shell, oars crossing under the hull. -->
+    <circle cx="12" cy="5.5" r="1.5" />
+    <path d="M12 8.5v5M9 11h6" />
+    <path d="M2.5 14c4 2.2 15 2.2 19 0" />
+    <path d="m5 10 13 10M19 10 6 20" />
   {:else if name === 'strength'}
     <path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11" />
   {:else if name === 'mobility'}

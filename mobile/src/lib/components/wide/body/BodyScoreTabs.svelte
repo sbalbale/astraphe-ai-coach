@@ -120,6 +120,7 @@
   }
 </script>
 
+<!-- Ring beside the text from 1280 px; above it on narrower wide screens, where a third of the row is too narrow for both. -->
 <div role="tablist" aria-label="Body scores" class="grid grid-cols-3 gap-4">
   {#each tiles as t (t.id)}
     {@const on = t.id === active}
@@ -127,7 +128,7 @@
       type="button"
       role="tab"
       aria-selected={on}
-      class="rounded-[24px] p-5 flex gap-4 items-center text-left cursor-pointer text-text0 border transition-colors {on ? 'bg-accent-surface border-blue' : 'bg-bg2 border-border hover:border-popover-border'}"
+      class="min-w-0 rounded-[24px] p-5 flex flex-col items-start xl:flex-row xl:items-center gap-4 text-left cursor-pointer text-text0 border transition-colors {on ? 'bg-accent-surface border-blue' : 'bg-bg2 border-border hover:border-popover-border'}"
       onclick={() => pick(t.id, t.href)}
     >
       <span class="relative flex-none w-[104px] h-[104px]">

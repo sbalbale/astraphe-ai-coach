@@ -5,7 +5,7 @@ const saveWorkoutMock = vi.fn();
 const deleteTrainingPlanMock = vi.fn();
 vi.mock('../api', () => ({
   api: {
-    getWorkouts: (...args: unknown[]) => getWorkoutsMock(...args),
+    getWorkoutsOrThrow: (...args: unknown[]) => getWorkoutsMock(...args),
     saveWorkout: (...args: unknown[]) => saveWorkoutMock(...args),
     deleteTrainingPlan: (...args: unknown[]) => deleteTrainingPlanMock(...args)
   }
@@ -71,6 +71,21 @@ describe('fetchWorkouts', () => {
     getWorkoutsMock.mockRejectedValue(new Error('network down'));
     await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
     expect(trainingStore.isLoading).toBe(false);
+  });
+
+  it('flags a failed load and keeps the last good workouts', async () => {
+    getWorkoutsMock.mockResolvedValueOnce([workout({ id: 'a', date: '2026-05-21' })]);
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    expect(trainingStore.loadError).toBe(false);
+
+    getWorkoutsMock.mockRejectedValueOnce(new Error('HTTP 429'));
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    expect(trainingStore.loadError).toBe(true);
+    expect(trainingStore.workouts.map((w) => w.id)).toEqual(['a']);
+
+    getWorkoutsMock.mockResolvedValueOnce([]);
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    expect(trainingStore.loadError).toBe(false);
   });
 
   it('ignores a stale completion when a newer fetch has started', async () => {

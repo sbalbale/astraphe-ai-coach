@@ -1,6 +1,7 @@
 <script module lang="ts">
   import { SvelteMap } from 'svelte/reactivity';
   import { stripLeadingTimeOfDayGreeting } from '$lib/utils/greeting';
+  import { readinessLabel } from '$lib/readiness';
 
   const AI_SUMMARY_CACHE_KEY = 'astraphe:dashboard-ai-summary:v3';
 
@@ -62,6 +63,7 @@
   import WideToday from '$lib/components/wide/today/WideToday.svelte';
   import { daySessions } from '$lib/components/wide/today/todayWide';
   import PhoneSessionCard from '$lib/components/dashboard/PhoneSessionCard.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import { isProfileComplete } from '$lib/utils/profile';
   import { addDays } from 'date-fns';
   import CalibrationBadge from '$lib/components/CalibrationBadge.svelte';
@@ -119,15 +121,24 @@
   /** Bumped when the wide layout moves a session, so today's plan reloads. */
   let planReload = $state(0);
 
+  /** Today's plan request failed: show Retry instead of "Rest day". */
+  let plannedFailed = $state(false);
   $effect(() => {
     const iso = todayIso; // re-fetch when the day rolls over
     void planReload;
+    // Wide draws its own week (WideToday fetches it); this is the phone card's request.
+    if (viewport.wide) return;
     let cancelled = false;
-    api.getWorkouts(iso, iso).then(
+    api.getWorkoutsOrThrow(iso, iso).then(
       (rows) => {
-        if (!cancelled) plannedWorkouts = rows;
+        if (cancelled) return;
+        plannedWorkouts = rows;
+        plannedFailed = false;
       },
-      (e) => console.warn('[Dashboard] planned workouts failed:', e)
+      (e) => {
+        console.warn('[Dashboard] planned workouts failed:', e);
+        if (!cancelled) plannedFailed = true;
+      }
     );
     return () => {
       cancelled = true;
@@ -568,7 +579,9 @@
       />
     {:else}
     <!-- Today's sessions: every one planned, the hardest first -->
-    {#if todaySessions.length > 0}
+    {#if plannedFailed}
+      <LoadErrorCard title="Couldn't load today's plan" compact onretry={() => planReload++} />
+    {:else if todaySessions.length > 0}
       {#each todaySessions as w, i (w.id)}
         <PhoneSessionCard workout={w} {ftp} label={i === 0 ? 'Key session' : 'Also today'} provisional={waitingForSleep} />
       {/each}
@@ -598,11 +611,11 @@
             {#if todayReadiness === null}
               <span class="text-xs text-text2">No data</span>
             {:else if todayReadiness >= 67}
-              <span class="text-xs text-green">Good to train</span>
+              <span class="text-xs text-green">{readinessLabel(todayReadiness)}</span>
             {:else if todayReadiness >= 34}
-              <span class="text-xs text-amber">Moderate</span>
+              <span class="text-xs text-amber">{readinessLabel(todayReadiness)}</span>
             {:else}
-              <span class="text-xs text-red">Recovery day</span>
+              <span class="text-xs text-red">{readinessLabel(todayReadiness)}</span>
             {/if}
           </div>
           <dl class="m-0 flex-1 grid grid-cols-2 gap-x-3 gap-y-2.5">

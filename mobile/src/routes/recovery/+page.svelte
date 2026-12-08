@@ -154,7 +154,7 @@
       
       return {
         date: dateStr,
-        label: dateStr === todayStr ? 'Today' : format(d, 'MMM d'),
+        label: dateStr === todayStr ? 'Today' : format(d, 'd MMM'),
         day: dayLabel,
         score: b?.recovery_score || 0,
         hrv: b?.hrv_rmssd || 0,
@@ -365,7 +365,7 @@
         </p>
         {#if spo2Pct !== null || bodyTempDeltaDisplay !== null}
           <span class="font-mono text-[11px] text-text2">
-            {#if spo2Pct !== null}SpO2 {spo2Pct}%{/if}{#if spo2Pct !== null && bodyTempDeltaDisplay !== null} · {/if}{#if bodyTempDeltaDisplay !== null}Skin {formatSigned1dp(bodyTempDeltaDisplay, '°')}{/if}
+            {#if spo2Pct !== null}SpO2 {spo2Pct}%{/if}{#if spo2Pct !== null && bodyTempDeltaDisplay !== null}{' · '}{/if}{#if bodyTempDeltaDisplay !== null}Skin {formatSigned1dp(bodyTempDeltaDisplay, '°')}{/if}
           </span>
         {/if}
       </div>

@@ -168,6 +168,23 @@ describe('getWorkouts', () => {
   });
 });
 
+describe('getWorkoutsOrThrow', () => {
+  it('returns the array on success', async () => {
+    fetchMock.mockResolvedValue(jsonResponse([{ id: '1' }]));
+    expect(await api.getWorkoutsOrThrow('2026-05-01', '2026-05-20')).toEqual([{ id: '1' }]);
+  });
+
+  it('throws when the response is not ok, so callers can tell failure from empty', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(null, false, 429));
+    await expect(api.getWorkoutsOrThrow('2026-05-01', '2026-05-20')).rejects.toThrow('HTTP 429');
+  });
+
+  it('throws when the network fails', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(api.getWorkoutsOrThrow('2026-05-01', '2026-05-20')).rejects.toThrow();
+  });
+});
+
 describe('saveWorkout', () => {
   const uuidWorkout = { id: '11111111-1111-4111-8111-111111111111' } as any;
   const newWorkout = { id: 'temp-id' } as any;

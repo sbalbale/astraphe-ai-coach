@@ -13,6 +13,7 @@
   import TodayReadinessCard from './TodayReadinessCard.svelte';
   import TodayCoachCard from './TodayCoachCard.svelte';
   import { daySessions, moveChanges } from './todayWide';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
 
   let {
     todayIso,
@@ -48,16 +49,23 @@
 
   let week = $state<Workout[]>([]);
   let reloadTick = $state(0);
+  /** The week's plan request failed: show Retry, not a week of rest days. */
+  let weekFailed = $state(false);
   $effect(() => {
     const from = startIso;
     const to = endIso;
     void reloadTick;
     let cancelled = false;
-    api.getWorkouts(from, to).then(
+    api.getWorkoutsOrThrow(from, to).then(
       (rows) => {
-        if (!cancelled) week = rows;
+        if (cancelled) return;
+        week = rows;
+        weekFailed = false;
       },
-      () => {}
+      (e) => {
+        console.warn('[Today] week plan failed:', e);
+        if (!cancelled) weekFailed = true;
+      }
     );
     return () => {
       cancelled = true;
@@ -157,7 +165,9 @@
 {/snippet}
 
 {#snippet session()}
-  {#if sessions.length === 0}
+  {#if weekFailed}
+    <LoadErrorCard title="Couldn't load this week's plan" onretry={() => reloadTick++} />
+  {:else if sessions.length === 0}
     {@render card(null)}
   {:else}
     {#each sessions as w (w.id)}
@@ -167,7 +177,9 @@
 {/snippet}
 
 {#snippet weekStrip()}
+  {#if !weekFailed}
   <TodayWeekStrip {days} {byIso} selectedIso={selectedIso || todayIso} {todayIso} onSelect={(iso) => (selectedIso = iso)} />
+  {/if}
 {/snippet}
 
 {#if landscape}

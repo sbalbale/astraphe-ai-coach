@@ -49,7 +49,8 @@ describe('picker', () => {
   it('tags rows', () => {
     expect(pickerTag(cand({ linked_here: true }))?.label).toBe('Linked here');
     expect(pickerTag(cand({ completed: true }))?.label).toBe('Done · no file');
-    expect(pickerTag(cand({ fit: { ...cand().fit, sport_ok: false } }))?.label).toBe('Different sport');
+    // The fit reason already says "different sport"; no tag repeats it.
+    expect(pickerTag(cand({ fit: { ...cand().fit, sport_ok: false } }))).toBeNull();
     expect(pickerTag(cand())).toBeNull();
   });
 

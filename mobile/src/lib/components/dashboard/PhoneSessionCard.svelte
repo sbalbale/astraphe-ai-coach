@@ -63,11 +63,11 @@
   </div>
   <div class="grid grid-cols-2 gap-3 border-t border-border">
     <div class="flex flex-col gap-0.5 pt-2.5">
-      <span class="text-[26px] font-medium tracking-[-0.02em]">{workout.duration_minutes}<span class="text-[13px] text-text2 font-normal"> min</span></span>
+      <span class="text-[26px] font-medium tracking-[-0.02em]">{workout.duration_minutes}<span class="text-[13px] text-text2 font-normal">{' min'}</span></span>
       <span class="text-xs text-text2">Duration</span>
     </div>
     <div class="flex flex-col gap-0.5 pt-2.5">
-      <span class="text-[26px] font-medium tracking-[-0.02em]">{range.valueLabel}<span class="text-[13px] text-text2 font-normal"> {range.unit}</span></span>
+      <span class="text-[26px] font-medium tracking-[-0.02em]">{range.valueLabel}<span class="text-[13px] text-text2 font-normal">{` ${range.unit}`}</span></span>
       <span class="text-xs text-text2">{range.caption}</span>
     </div>
   </div>

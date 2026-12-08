@@ -167,7 +167,7 @@
   {:else}
     <!-- Score + verdict -->
     <header class="flex flex-col gap-2.5">
-      <span class="font-mono text-[11px] text-text2">{format(now, 'EEE dd MMM')} · Readiness</span>
+      <span class="font-mono text-[11px] text-text2">{format(now, 'EEE d MMM')} · Readiness</span>
       <div class="flex items-end gap-4">
         <span class="font-display text-[96px] leading-[0.85]">{score}</span>
         <span class="flex flex-col gap-1 pb-1.5">
@@ -245,9 +245,9 @@
         <div class="flex items-baseline justify-between gap-3" aria-live="polite">
           <span class="font-mono text-[11px] text-text2">{shownDay.date === todayIso ? 'Today' : format(new Date(shownDay.date + 'T12:00:00'), 'EEE d MMM')}</span>
           <span class="flex gap-3 font-mono text-xs tabular-nums">
-            <span><span class="text-text2">Ready </span><span style="color: {shownDay.score != null ? bandColor(shownDay.score) : 'var(--text2)'}">{shownDay.score ?? '--'}</span></span>
-            <span><span class="text-text2">Rec </span>{shownDay.recovery != null ? `${Math.round(shownDay.recovery)}%` : '--'}</span>
-            <span><span class="text-text2">Form </span>{shownDay.form != null ? `${shownDay.form > 0 ? '+' : ''}${shownDay.form.toFixed(1)}` : '--'}</span>
+            <span><span class="text-text2">Ready</span> <span style="color: {shownDay.score != null ? bandColor(shownDay.score) : 'var(--text2)'}">{shownDay.score ?? '--'}</span></span>
+            <span><span class="text-text2">Rec</span> {shownDay.recovery != null ? `${Math.round(shownDay.recovery)}%` : '--'}</span>
+            <span><span class="text-text2">Form</span> {shownDay.form != null ? `${shownDay.form > 0 ? '+' : ''}${shownDay.form.toFixed(1)}` : '--'}</span>
           </span>
         </div>
       {/if}
@@ -270,8 +270,8 @@
         {/each}
       </div>
       <div class="flex justify-between font-mono text-[11px] text-text2">
-        <span>{format(new Date(last14[0] + 'T12:00:00'), 'dd MMM')}</span>
-        <span>{format(new Date(last14[7] + 'T12:00:00'), 'dd MMM')}</span>
+        <span>{format(new Date(last14[0] + 'T12:00:00'), 'd MMM')}</span>
+        <span>{format(new Date(last14[7] + 'T12:00:00'), 'd MMM')}</span>
         <span class="text-text0">Today</span>
       </div>
       {#if shownDay?.workouts.length}

@@ -78,19 +78,21 @@
 {#if loaded && rows.length === 0}
   <EmptyStateCard icon="pulse" eyebrow="Nothing yet" title="No trends yet" message="Fitness and fatigue trends appear once a few weeks of workouts have synced or been logged." />
 {:else}
-  <div class="flex-1 min-h-0 flex flex-col gap-5">
-    <dl class="m-0 grid grid-cols-5 gap-2.5">
-      {#each tiles as t (t.k)}
-        <div class="bg-bg2 border border-border rounded-[18px] px-4 py-3.5 flex flex-col-reverse gap-1 min-w-0">
+  <div class="flex-1 min-[1100px]:min-h-0 flex flex-col gap-5">
+    <!-- Five across from ~1100 px; three over two on narrower wide screens so values fit. -->
+    <dl class="m-0 grid grid-cols-6 min-[1100px]:grid-cols-5 gap-2.5">
+      {#each tiles as t, i (t.k)}
+        <div class="bg-bg2 border border-border rounded-[18px] px-4 py-3.5 flex flex-col-reverse gap-1 min-w-0 {i < 3 ? 'col-span-2' : 'col-span-3'} min-[1100px]:col-span-1">
           <dt class="flex justify-between gap-2 text-[12px] text-text2"><span>{t.k}</span><span class="text-text3 truncate">{t.sub}</span></dt>
           <dd class="m-0 text-[26px] font-medium tracking-[-0.02em] truncate {t.color ? '' : 'text-text0'}" style={t.color ? `color: ${t.color}` : undefined}>{t.v}</dd>
         </div>
       {/each}
     </dl>
 
-    <!-- Two columns from ~1100 px; stacked on narrower wide screens (iPad portrait). -->
-    <div class="flex-1 min-h-0 grid gap-4 grid-cols-1 min-[1100px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-      <div class="flex flex-col gap-4 min-h-0">
+    <!-- Two columns from ~1100 px, filling the viewport. Stacked on narrower wide screens
+         (iPad portrait), where each card keeps its natural height and the page scrolls. -->
+    <div class="grid gap-4 grid-cols-1 min-[1100px]:flex-1 min-[1100px]:min-h-0 min-[1100px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+      <div class="flex flex-col gap-4 min-[1100px]:min-h-0">
         {#if loaded}
           <LoadChart {weeks} selected={sel} onselect={selectWeek} />
           <WeeklyTssChart {weeks} selected={sel} onselect={selectWeek} />

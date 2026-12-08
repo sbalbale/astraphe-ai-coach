@@ -61,23 +61,51 @@ export const WIDE_NAV: WideNavItem[] = [
   }
 ];
 
-export type PaletteRow = { group: string; tag: string; label: string; hint: string; href: string; key?: string };
+/**
+ * A ⌘K palette row. `icon` is an SVG path (24px box, line style) drawn in the row's
+ * badge; recent workouts use a sport `glyph` (a UiIcon name) instead.
+ */
+export type PaletteRow = {
+  group: string;
+  icon?: string;
+  glyph?: string;
+  label: string;
+  hint: string;
+  href: string;
+  key?: string;
+};
+
+const navIcon = (id: string) => WIDE_NAV.find((n) => n.id === id)?.icon ?? '';
+
+/** Line-icon paths for the palette's page and settings rows. */
+export const PALETTE_ICONS = {
+  trends: 'M4 19h16M5 15l4-4 3 3 7-7M15 7h4v4',
+  heartRate:
+    'M20.8 8.6a5 5 0 0 0-8.8-3.2 5 5 0 0 0-8.8 3.2c0 5.4 8.8 11 8.8 11s8.8-5.6 8.8-11zM7 11h3l1.5-2.5 2 5 1.5-2.5h2',
+  weight: 'M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zM9 11a3 3 0 0 1 6 0M12 11l1.5-2',
+  readiness: 'M4 17a8 8 0 1 1 16 0M12 17l4-5',
+  profile: 'M8 8a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 21a8 8 0 0 1 16 0',
+  apps: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+  settings: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
+  personal:
+    'M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM7 10a2 2 0 1 0 4 0a2 2 0 1 0-4 0M6.5 16a3 3 0 0 1 5 0M14 10h4M14 14h3'
+};
 
 /** Static rows of the ⌘K palette; recent workouts are added at runtime. */
 export const PALETTE_PAGES: PaletteRow[] = [
-  { group: 'Go to', tag: 'TOD', label: 'Today', hint: 'Session, readiness, coach note', href: '/dashboard', key: '1' },
-  { group: 'Go to', tag: 'LOG', label: 'Training log', hint: 'Activities, map, charts, laps', href: '/training', key: '2' },
-  { group: 'Go to', tag: 'TRD', label: 'Trends & zones', hint: 'Fitness, fatigue, weekly TSS, zones', href: '/trends' },
-  { group: 'Go to', tag: 'BDY', label: 'Body', hint: 'Recovery, sleep, strain', href: '/recovery', key: '3' },
-  { group: 'Go to', tag: 'HR', label: 'Heart rate', hint: 'Full day, sleep and workouts', href: '/heart-rate' },
-  { group: 'Go to', tag: 'KG', label: 'Weight', hint: 'Trend, goal, weigh-ins', href: '/weight' },
-  { group: 'Go to', tag: 'PLN', label: 'Plan', hint: 'Month and week calendar', href: '/plan', key: '4' },
-  { group: 'Go to', tag: 'CHT', label: 'Coach', hint: 'Conversations', href: '/chat', key: '5' },
-  { group: 'Go to', tag: 'RDY', label: 'Readiness', hint: 'What goes into today’s score', href: '/readiness' },
-  { group: 'Settings', tag: 'ME', label: 'Profile', hint: 'Account and preferences', href: '/profile' },
-  { group: 'Settings', tag: 'APP', label: 'Connected apps', hint: 'Garmin, WHOOP, Intervals.icu', href: '/profile/connections' },
-  { group: 'Settings', tag: 'FTP', label: 'Training settings', hint: 'FTP, threshold HR, zones', href: '/profile/training-settings' },
-  { group: 'Settings', tag: 'INF', label: 'Personal info', hint: 'Name, weight, birthday', href: '/profile/personal-info' }
+  { group: 'Go to', icon: navIcon('/dashboard'), label: 'Today', hint: 'Session, readiness, coach note', href: '/dashboard', key: '1' },
+  { group: 'Go to', icon: navIcon('/training'), label: 'Training log', hint: 'Activities, map, charts, laps', href: '/training', key: '2' },
+  { group: 'Go to', icon: PALETTE_ICONS.trends, label: 'Trends & zones', hint: 'Fitness, fatigue, weekly TSS, zones', href: '/trends' },
+  { group: 'Go to', icon: navIcon('/recovery'), label: 'Body', hint: 'Recovery, sleep, strain', href: '/recovery', key: '3' },
+  { group: 'Go to', icon: PALETTE_ICONS.heartRate, label: 'Heart rate', hint: 'Full day, sleep and workouts', href: '/heart-rate' },
+  { group: 'Go to', icon: PALETTE_ICONS.weight, label: 'Weight', hint: 'Trend, goal, weigh-ins', href: '/weight' },
+  { group: 'Go to', icon: navIcon('/plan'), label: 'Plan', hint: 'Month and week calendar', href: '/plan', key: '4' },
+  { group: 'Go to', icon: navIcon('/chat'), label: 'Coach', hint: 'Conversations', href: '/chat', key: '5' },
+  { group: 'Go to', icon: PALETTE_ICONS.readiness, label: 'Readiness', hint: 'What goes into today’s score', href: '/readiness' },
+  { group: 'Settings', icon: PALETTE_ICONS.profile, label: 'Profile', hint: 'Account and preferences', href: '/profile' },
+  { group: 'Settings', icon: PALETTE_ICONS.apps, label: 'Connected apps', hint: 'Garmin, WHOOP, Intervals.icu', href: '/profile/connections' },
+  { group: 'Settings', icon: PALETTE_ICONS.settings, label: 'Training settings', hint: 'FTP, threshold HR, zones', href: '/profile/training-settings' },
+  { group: 'Settings', icon: PALETTE_ICONS.personal, label: 'Personal info', hint: 'Name, weight, birthday', href: '/profile/personal-info' }
 ];
 
 /** Rows matching `query` (all rows when empty), in their original order. */

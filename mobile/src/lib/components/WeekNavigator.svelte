@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { popoverEscape } from '$lib/actions/anchoredPopover';
   import { WEEKDAY_LETTERS } from '$lib/utils/week';
   import { WEEK_STARTS_ON } from '$lib/utils/week';
   /**
@@ -91,14 +92,11 @@
     const onDown = (e: PointerEvent) => {
       if (rootEl && !rootEl.contains(e.target as Node)) open = false;
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') open = false;
-    };
+    const offEscape = popoverEscape(() => (open = false));
     document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('pointerdown', onDown);
-      document.removeEventListener('keydown', onKey);
+      offEscape();
     };
   });
 </script>

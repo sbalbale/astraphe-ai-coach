@@ -152,13 +152,13 @@
           <span class="px-2 py-6 text-center text-[13px] leading-normal text-text2">No workouts within two days match. Try another sport, or clear the search.</span>
         {/if}
         {#each groups as g (g.name)}
-          <span class="px-1 pt-1.5 pb-0.5 font-mono text-[11px] text-text3">{g.name}</span>
+          <span class="shrink-0 px-1 pt-1.5 pb-0.5 font-mono text-[11px] text-text3">{g.name}</span>
           {#each g.rows as r (r.id)}
             {@const tag = candidateTag(r)}
             <button
               type="button"
               disabled={busy}
-              class="w-full min-h-[68px] flex items-center gap-3 px-3 py-2.5 rounded-2xl text-left text-text0 cursor-pointer disabled:cursor-default {r.linked_here ? 'bg-accent-surface border border-accent-surface-border' : r.linked_to ? 'bg-bg1 border border-rail-border opacity-75' : 'bg-bg1 border border-rail-border hover:border-text3'}"
+              class="shrink-0 w-full min-h-[68px] flex items-center gap-3 px-3 py-2.5 rounded-2xl text-left text-text0 cursor-pointer disabled:cursor-default {r.linked_here ? 'bg-accent-surface border border-accent-surface-border' : r.linked_to ? 'bg-bg1 border border-rail-border opacity-75' : 'bg-bg1 border border-rail-border hover:border-text3'}"
               onclick={() => pick(r)}
             >
               <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl bg-border text-text1 flex items-center justify-center font-mono text-[11px]">{sportBadge(r.sport)}</span>

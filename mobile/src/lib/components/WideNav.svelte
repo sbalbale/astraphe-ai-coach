@@ -129,9 +129,9 @@
     {#if !collapsed}
       <span class="flex-1 min-w-0 flex flex-col gap-0.5">
         <span class="text-[13px] font-medium truncate">{name}</span>
-        <span class="font-mono text-[11px] text-text2">{fitnessLine}</span>
+        <!-- No trailing chevron: the 248px rail leaves ~140px here, just enough for the line on one row. -->
+        <span class="font-mono text-[11px] text-text2 whitespace-nowrap truncate" title={fitnessLine}>{fitnessLine}</span>
       </span>
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" class="text-text3" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
     {/if}
   </a>
 </nav>

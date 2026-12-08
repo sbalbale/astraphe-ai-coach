@@ -24,7 +24,7 @@
     `${w.current ? 'This week' : `Week of ${format(w.start, 'd MMM')}`}: ${w.tss} TSS${w.current ? ' so far' : ''}${w.planned ? `, ${w.planned} planned` : ''}`;
 </script>
 
-<section aria-label="Weekly TSS" class="flex-1 min-h-0 bg-bg2 border border-border rounded-[24px] px-5 py-5 flex flex-col gap-3">
+<section aria-label="Weekly TSS" class="flex-1 min-h-[260px] min-[1100px]:min-h-0 bg-bg2 border border-border rounded-[24px] px-5 py-5 flex flex-col gap-3">
   <div class="flex justify-between items-baseline gap-3">
     <h2 class="m-0 font-display font-normal text-[26px]">Weekly TSS</h2>
     <span aria-live="polite" class="font-mono text-[11px] text-text1">{readout}</span>

@@ -48,6 +48,8 @@ export class TrainingState {
   workouts = $state.raw<Workout[]>([]);
   selectedDate = $state<string>(format(new SvelteDate(), 'yyyy-MM-dd'));
   isLoading = $state(false);
+  /** True when the latest fetch failed; `workouts` then still holds the last good load. */
+  loadError = $state(false);
   /** Ignores stale HTTP completions when month/range changes quickly or effects overlap. */
   private fetchGeneration = 0;
 
@@ -65,6 +67,7 @@ export class TrainingState {
     this.fetchGeneration++; // drop any in-flight response
     this.workouts = [];
     this.isLoading = false;
+    this.loadError = false;
     this.selectedDate = format(new SvelteDate(), 'yyyy-MM-dd');
   }
 
@@ -74,8 +77,9 @@ export class TrainingState {
     const reqStart = startDate;
     const reqEnd = endDate;
     try {
-      const realWorkouts = await api.getWorkouts(reqStart, reqEnd);
+      const realWorkouts = await api.getWorkoutsOrThrow(reqStart, reqEnd);
       if (generation !== this.fetchGeneration) return;
+      this.loadError = false;
       const filtered = dedupeWorkoutsById(realWorkouts || [])
         .filter((w) => withinInclusive(w.date, reqStart, reqEnd))
         .slice()
@@ -83,6 +87,7 @@ export class TrainingState {
       this.workouts = filtered;
     } catch (error) {
       console.error('Failed to fetch workouts:', error);
+      if (generation === this.fetchGeneration) this.loadError = true;
     } finally {
       if (generation === this.fetchGeneration) {
         this.isLoading = false;

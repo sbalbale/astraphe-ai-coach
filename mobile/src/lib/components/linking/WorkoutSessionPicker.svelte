@@ -79,7 +79,7 @@
         <button
           type="button"
           disabled={busy || c.linked_here}
-          class="flex items-center gap-3 p-3 rounded-[14px] text-left cursor-pointer disabled:cursor-default {c.linked_here
+          class="shrink-0 flex items-center gap-3 p-3 rounded-[14px] text-left cursor-pointer disabled:cursor-default {c.linked_here
             ? 'bg-accent-surface border border-accent-surface-border'
             : 'bg-bg1 border border-rail-border hover:border-text3'}"
           onclick={() => choose(c)}
@@ -94,9 +94,7 @@
             <span
               class="shrink-0 font-mono text-[11px] px-1.5 py-1 rounded-md {tag.kind === 'here'
                 ? 'bg-accent-surface text-blue'
-                : tag.kind === 'sport'
-                  ? 'bg-bg3 text-text2'
-                  : 'bg-border text-text0'}">{tag.label}</span
+                : 'bg-border text-text0'}">{tag.label}</span
             >
           {/if}
         </button>

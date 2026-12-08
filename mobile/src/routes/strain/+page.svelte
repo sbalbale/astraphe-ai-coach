@@ -87,7 +87,7 @@
   });
 
   const windowEnd = $derived(clampedEndDay);
-  const rangeLabel = $derived(`${format(windowStart, 'MMM d')} – ${format(windowEnd, 'MMM d, yyyy')}`);
+  const rangeLabel = $derived(`${format(windowStart, 'd MMM')} – ${format(windowEnd, 'd MMM yyyy')}`);
   const canGoForward = $derived(format(windowEnd, 'yyyy-MM-dd') !== todayStr);
   /** The day picked in the 7-day strip; the header shows it. */
   const selectedDayStr = $derived(format(addDays(windowStart, dayIndex), 'yyyy-MM-dd'));
@@ -140,7 +140,7 @@
 
       return {
         date: dateStr,
-        label: dateStr === todayStr ? 'Today' : format(d, 'MMM d'),
+        label: dateStr === todayStr ? 'Today' : format(d, 'd MMM'),
         day: dayLabel,
         score: computedScore,
         // That day's values only; today's are a fallback for today alone (past days
@@ -407,7 +407,7 @@
               </span>
             {/if}
             <span class="text-xs text-text2">
-              {formatMinutes(getDurationSecs(w))}{#if w.avg_hr} · {w.avg_hr} bpm avg{/if}{#if tssVal !== null} · {tssVal} TSS{/if}
+              {formatMinutes(getDurationSecs(w))}{#if w.avg_hr}{` · ${w.avg_hr} bpm avg`}{/if}{#if tssVal !== null}{` · ${tssVal} TSS`}{/if}
             </span>
           </button>
         {/each}

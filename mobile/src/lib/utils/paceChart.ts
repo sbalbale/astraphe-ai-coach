@@ -48,7 +48,7 @@ export function cadenceUnitLabel(sport: string): string {
 }
 
 export function cadenceChartTitle(sport: string): string {
-  return coercePaceSport(sport) === 'row' ? 'Stroke Rate' : 'Cadence';
+  return coercePaceSport(sport) === 'row' ? 'Stroke rate' : 'Cadence';
 }
 
 export function cadenceColumnHeader(sport: string): string {

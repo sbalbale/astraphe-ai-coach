@@ -10,6 +10,8 @@
   import { api } from '$lib/api';
   import { commandPalette } from '$lib/stores/commandPalette.svelte';
   import { PALETTE_PAGES, filterPalette, groupPalette, type PaletteRow } from '$lib/wideNav';
+  import { modalDialog } from '$lib/actions/modalDialog';
+  import UiIcon, { type UiIconName } from '$lib/components/ui/UiIcon.svelte';
 
   let { left = 264 }: { left?: number } = $props();
 
@@ -21,20 +23,20 @@
 
   type ApiWorkout = { id: string; sport?: string; title?: string; started_at?: string; duration_seconds?: number; tss?: number };
 
-  function sportTag(sport: string | undefined): string {
+  function sportGlyph(sport: string | undefined): UiIconName {
     const s = (sport || '').toLowerCase();
-    if (s.includes('ride') || s.includes('bik') || s.includes('cycl')) return 'BIKE';
-    if (s.includes('run')) return 'RUN';
-    if (s.includes('swim')) return 'SWIM';
-    if (s.includes('strength') || s.includes('gym') || s.includes('weight')) return 'GYM';
-    return 'WKT';
+    if (s.includes('ride') || s.includes('bik') || s.includes('cycl')) return 'bike';
+    if (s.includes('run')) return 'run';
+    if (s.includes('swim')) return 'swim';
+    if (s.includes('strength') || s.includes('gym') || s.includes('weight')) return 'strength';
+    return 'pulse';
   }
 
-
+  /** "42m" / "1h 04m", matching the rest of the app. */
   function dur(sec: number | undefined): string {
     if (!sec || sec <= 0) return '';
     const m = Math.round(sec / 60);
-    return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` : `${m}m`;
+    return m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`;
   }
 
   async function loadWorkouts() {
@@ -44,7 +46,7 @@
     workoutRows = rows.map((w) => {
       const when = w.started_at ? format(new Date(w.started_at), 'EEE d MMM') : '';
       const hint = [when, dur(w.duration_seconds), w.tss ? `${Math.round(w.tss)} TSS` : ''].filter(Boolean).join(' · ');
-      return { group: 'Workouts', tag: sportTag(w.sport), label: w.title || 'Workout', hint, href: `/training?workout_id=${encodeURIComponent(w.id)}` };
+      return { group: 'Workouts', glyph: sportGlyph(w.sport), label: w.title || 'Workout', hint, href: `/training?workout_id=${encodeURIComponent(w.id)}` };
     });
   }
 
@@ -122,7 +124,8 @@
     role="dialog"
     aria-modal="true"
     aria-label="Search or ask"
-    class="fixed top-6 z-[61] w-[600px] max-w-[calc(100vw-120px)] rounded-[20px] bg-popover border border-popover-border shadow-[0_24px_60px_rgba(0,0,0,0.55)] overflow-hidden text-text0"
+    use:modalDialog={{ onEscape: close }}
+    class="fixed top-6 z-[61] w-[600px] max-w-[calc(100vw-120px)] rounded-[20px] bg-popover border border-popover-border shadow-[0_24px_60px_rgba(0,0,0,0.55)] overflow-hidden text-text0 outline-none"
     style="left: {left}px"
   >
     <div class="relative flex items-center gap-2.5 px-4 h-14 border-b border-border">
@@ -173,7 +176,13 @@
             onmouseenter={() => (active = i)}
             onclick={() => open(r)}
           >
-            <span aria-hidden="true" class="flex-none w-8 h-8 rounded-lg bg-bg3 flex items-center justify-center font-mono text-[11px] text-text1">{r.tag}</span>
+            <span aria-hidden="true" class="flex-none w-8 h-8 rounded-lg bg-bg3 flex items-center justify-center text-text1">
+              {#if r.glyph}
+                <UiIcon name={r.glyph as UiIconName} size={16} />
+              {:else if r.icon}
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d={r.icon}></path></svg>
+              {/if}
+            </span>
             <span class="flex-1 min-w-0 flex flex-col gap-px">
               <span class="text-[14px] truncate">{r.label}</span>
               {#if r.hint}<span class="text-[12px] text-text2 truncate">{r.hint}</span>{/if}

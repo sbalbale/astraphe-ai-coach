@@ -61,4 +61,29 @@ describe('modalDialog', () => {
     outer.destroy();
     expect(document.body.style.overflow).toBe('');
   });
+
+  it('leaves the dialog open when a popover inside it claims Escape first', async () => {
+    const onEscape = vi.fn();
+    const dialog = modalDialog(makeDialog(), { onEscape });
+    await flush();
+    let popoverOpen = true;
+    // A popover (DatePicker, SelectMenu…) listens in the capture phase and claims the key.
+    const popoverKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !popoverOpen) return;
+      e.preventDefault();
+      e.stopPropagation();
+      popoverOpen = false;
+    };
+    document.addEventListener('keydown', popoverKey, true);
+    const target = document.querySelector('#b') as HTMLElement;
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(popoverOpen).toBe(false);
+    expect(onEscape).not.toHaveBeenCalled();
+
+    // The next Escape (popover now closed) closes the dialog.
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    document.removeEventListener('keydown', popoverKey, true);
+    dialog.destroy();
+  });
 });

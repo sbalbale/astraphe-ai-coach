@@ -3,6 +3,8 @@
 </script>
 
 <script lang="ts">
+  import { anchoredPopover, popoverEscape } from '$lib/actions/anchoredPopover';
+
   let {
     id,
     value = $bindable(),
@@ -53,7 +55,7 @@
   }
 
   function onButtonKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && open) { // closed: let Esc reach the enclosing dialog
       e.stopPropagation();
       close();
     }
@@ -64,7 +66,7 @@
   }
 
   function onListKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && open) { // closed: let Esc reach the enclosing dialog
       e.stopPropagation();
       close();
       return;
@@ -94,14 +96,11 @@
       if (popoverEl?.contains(t)) return;
       close();
     };
-    const onDocKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
+    const offEscape = popoverEscape(close);
     document.addEventListener('pointerdown', onDocPointerDown, { capture: true });
-    document.addEventListener('keydown', onDocKey, { capture: true });
     return () => {
       document.removeEventListener('pointerdown', onDocPointerDown, { capture: true } as any);
-      document.removeEventListener('keydown', onDocKey, { capture: true } as any);
+      offEscape();
     };
   });
 
@@ -135,8 +134,9 @@
   {#if open}
     <div
       bind:this={popoverEl}
+      use:anchoredPopover={{ anchor: anchorEl, matchWidth: 'exact' }}
       class={
-        'absolute left-0 top-[calc(100%+8px)] w-full rounded-xl border border-popover-border bg-popover shadow-[0_8px_24px_rgba(0,0,0,0.35)] p-1.5 z-50 max-h-64 overflow-auto ' +
+        'rounded-xl border border-popover-border bg-popover shadow-[0_8px_24px_rgba(0,0,0,0.35)] p-1.5 z-[70] max-h-64 ' +
         popoverClass
       }
       role="listbox"

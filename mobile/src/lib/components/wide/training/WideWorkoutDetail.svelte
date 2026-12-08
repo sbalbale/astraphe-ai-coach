@@ -173,7 +173,8 @@
       </div>
     </header>
 
-    <dl class="m-0 grid grid-cols-4 gap-2">
+    <!-- Four across only when the pane is wide; at tablet width (~370px) they cut to "2:2…". -->
+    <dl class="m-0 grid {twoColumn ? 'grid-cols-4' : 'grid-cols-2'} gap-2">
       {#each tiles as t (t.k)}
         <div class="px-3.5 py-3 rounded-2xl bg-bg2 flex flex-col-reverse gap-0.5 min-w-0">
           <dt class="text-[11px] text-text2">{t.k}</dt>
@@ -244,7 +245,7 @@
           Drag across any chart to select a range. Averages for the selection appear under each chart.
         </div>
       {:else}
-        <p class="m-0 text-[13px] text-text2 px-1">No stream data stored for this workout.{#if showRepull} Use “Repull data” on the Data tab to fetch it.{/if}</p>
+        <p class="m-0 text-[13px] text-text2 px-1">No stream data stored for this workout.{showRepull ? ' Use “Repull data” on the Data tab to fetch it.' : ''}</p>
       {/if}
     {/if}
 

@@ -13,6 +13,7 @@ import {
   splitSpeed,
   splitTime,
   sportGlyph,
+  sportIcon,
   streamChannels,
   weekEyebrow
 } from './trainingFormat';
@@ -24,6 +25,8 @@ describe('trainingFormat', () => {
     expect(getWorkoutLabel(undefined)).toBe('Workout');
     expect(sportGlyph('Cycling')).toBe('Bike');
     expect(sportGlyph('yoga')).toBe('Other');
+    expect(sportIcon('rowing')).toBe('row');
+    expect(sportIcon('yoga')).toBe('pulse');
   });
 
   it('reads duration from seconds or start/end', () => {
@@ -38,6 +41,12 @@ describe('trainingFormat', () => {
     const w = { started_at: '2026-11-02T12:00:00', duration_seconds: 5100, distance_m: 44257, norm_power_w: 244 };
     expect(activityMeta(w, 'metric')).toBe('Mon 2 Nov · 1h 25m · 44.3 km · 244 W NP');
     expect(activityMeta(w, 'imperial')).toContain('27.5 mi');
+  });
+
+  it('shows swim distance in the same units as the workout detail', () => {
+    const swim = { started_at: '2026-11-02T12:00:00', duration_seconds: 2400, distance_m: 1275, sport: 'swim' };
+    expect(activityMeta(swim, 'imperial')).toContain('1394 yd');
+    expect(activityMeta(swim, 'metric')).toMatch(/· 1\.2\d km$/);
   });
 
   it('orders zones top-down and detects missing zones', () => {

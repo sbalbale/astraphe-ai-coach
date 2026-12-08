@@ -15,6 +15,7 @@
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import ConversationList from '$lib/components/wide/coach/ConversationList.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import CoachContextPane from '$lib/components/wide/coach/CoachContextPane.svelte';
   import { buildCoachSteps, coachStatusText, type CoachStep } from '$lib/coachProgress';
   import { COACH_REPLY_WAIT_MS, remainingReplyWaitMs } from '$lib/utils/coachReply';
@@ -53,6 +54,21 @@
   const initialText = $derived(greetingMessage || `${athleteStore.ctl > 0 ? `I can see your workouts, plan, recovery and sleep. Your fitness (CTL) is ${Math.round(athleteStore.ctl)}.` : 'Connect a device or log a workout so I have training data to work with.'} Ask about today's session or your plan.`);
   
   let conversations = $state<Conversation[]>([]);
+  /** The conversation list request failed (shown as an error with Retry, not as empty). */
+  let conversationsFailed = $state(false);
+  let conversationsRetrying = $state(false);
+  async function retryConversations() {
+    conversationsRetrying = true;
+    try {
+      const res = await api.getCoachConversations();
+      if (res) {
+        conversations = res.conversations || [];
+        conversationsFailed = false;
+      }
+    } finally {
+      conversationsRetrying = false;
+    }
+  }
   let conversationId = $state<string | null>(null);
   let messages = $state<Message[]>([]);
   let aiMemories = $state<string[]>([]);
@@ -248,8 +264,11 @@
     historyLoading = true;
     try {
       // 1. Load conversations list FIRST (so menu works immediately)
+      // getCoachConversations resolves null only on a failed request: flag it rather than
+      // showing "No past conversations yet" to an athlete with dozens of threads.
       const convoRes = await api.getCoachConversations();
       conversations = convoRes?.conversations || [];
+      conversationsFailed = !convoRes;
       historyLoaded = true;
 
       // 2. Load initialization data in the background (greeting + memories)
@@ -612,6 +631,7 @@
       try {
         const res = await api.getCoachConversations();
         conversations = res?.conversations || conversations;
+        if (res) conversationsFailed = false;
       } catch {}
     }
   }
@@ -673,6 +693,7 @@
       if (!conversations.some((c) => c.id === cid)) {
         const res = await api.getCoachConversations();
         conversations = res?.conversations || conversations;
+        if (res) conversationsFailed = false;
       }
       if (conversations.some((c) => c.id === cid)) {
         await selectConversation(cid);
@@ -705,13 +726,32 @@
 
 {#if wide}
   <div class="flex h-full min-h-0 w-full">
-    <ConversationList
-      {conversations}
-      activeId={conversationId}
-      onSelect={(id) => selectConversation(id)}
-      onNew={() => newChat()}
-      onDelete={(id) => deleteConversation(id)}
-    />
+    {#if conversationsFailed && conversations.length === 0}
+      <!-- Same frame as ConversationList, with an error in place of its "No past conversations yet". -->
+      <aside aria-label="Conversations" class="flex-none w-[260px] h-full box-border px-3.5 py-8 border-r border-rail-border flex flex-col gap-3 min-h-0">
+        <div class="shrink-0 flex justify-between items-end px-1.5">
+          <h1 class="m-0 font-display font-normal text-[32px] leading-none text-text0">Coach</h1>
+          <button
+            type="button"
+            aria-label="New conversation"
+            title="New conversation"
+            class="w-9 h-9 rounded-xl border border-popover-border bg-transparent text-text0 flex items-center justify-center cursor-pointer hover:border-text3"
+            onclick={() => newChat()}
+          >
+            <UiIcon name="plus" size={16} />
+          </button>
+        </div>
+        <LoadErrorCard title="Couldn't load your conversations" compact retrying={conversationsRetrying} onretry={retryConversations} />
+      </aside>
+    {:else}
+      <ConversationList
+        {conversations}
+        activeId={conversationId}
+        onSelect={(id) => selectConversation(id)}
+        onNew={() => newChat()}
+        onDelete={(id) => deleteConversation(id)}
+      />
+    {/if}
     <main class="flex-1 min-w-0 h-full flex flex-col">
       {@render chatColumn()}
     </main>
@@ -728,11 +768,15 @@
     <!-- Past conversations -->
     <div bind:this={convoMenuEl} class="absolute left-4 right-4 top-1 z-30 rounded-[20px] border border-border bg-bg2 shadow-[0_16px_40px_rgba(0,0,0,0.5)] overflow-hidden">
       <div class="flex items-center justify-between px-4 pt-3 pb-2">
-        <span class="font-mono text-[11px] {unreadN ? 'text-blue' : 'text-text2'}">Conversations · {unreadLabel(unreadN)}</span>
+        <span class="font-mono text-[11px] {unreadN ? 'text-blue' : 'text-text2'}">Conversations{conversationsFailed ? '' : ` · ${unreadLabel(unreadN)}`}</span>
         <button type="button" class="h-8 border-0 bg-transparent p-0 text-[13px] font-medium text-blue cursor-pointer" onclick={() => { convoMenuOpen = false; newChat(); }}>New chat</button>
       </div>
       <div class="max-h-[50dvh] overflow-y-auto">
-        {#if conversations.length === 0}
+        {#if conversationsFailed && conversations.length === 0}
+          <div class="px-3 pb-3">
+            <LoadErrorCard title="Couldn't load your conversations" compact retrying={conversationsRetrying} onretry={retryConversations} />
+          </div>
+        {:else if conversations.length === 0}
           <p class="m-0 px-4 pb-4 text-[13px] text-text2">No past conversations yet</p>
         {/if}
         {#each conversations as c (c.id)}
@@ -751,7 +795,7 @@
               type="button"
               class="w-10 h-10 shrink-0 rounded-xl border-0 bg-transparent text-text2 flex items-center justify-center cursor-pointer"
               onclick={(e) => { e.stopPropagation(); deleteConversation(c.id); }}
-              aria-label="Delete chat"
+              aria-label="Delete “{c.title || 'New chat'}”"
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg>
             </button>

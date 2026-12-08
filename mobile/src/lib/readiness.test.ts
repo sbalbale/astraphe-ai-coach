@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseline, formToScore, readinessBand, readinessBreakdown, sparkline } from './readiness';
+import { baseline, formToScore, readinessBand, readinessBreakdown, readinessLabel, sparkline } from './readiness';
 
 describe('readinessBreakdown', () => {
   it('matches the backend blend: 0.7 × recovery + 0.3 × sigmoid(tsb)', () => {
@@ -34,6 +34,13 @@ describe('formToScore / readinessBand', () => {
     expect(readinessBand(34)).toBe('mid');
     expect(readinessBand(66)).toBe('mid');
     expect(readinessBand(67)).toBe('high');
+  });
+
+  it('labels each band with one verdict', () => {
+    expect(readinessLabel(71)).toBe('Good to train');
+    expect(readinessLabel(50)).toBe('Train as planned');
+    expect(readinessLabel(20)).toBe('Recovery day');
+    expect(readinessLabel(null)).toBe('No data');
   });
 });
 

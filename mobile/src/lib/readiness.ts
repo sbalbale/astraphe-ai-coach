@@ -39,11 +39,20 @@ export function readinessBand(score: number): ReadinessBand {
   return score >= 67 ? 'high' : score >= 34 ? 'mid' : 'low';
 }
 
+/**
+ * The one source of the readiness verdict. Today, the Readiness page and the coach pane
+ * all read it from here, so the same score reads the same everywhere.
+ */
 export const BAND_COPY: Record<ReadinessBand, { verdict: string; range: string; action: string; color: string }> = {
-  low: { verdict: 'Take it easy', range: '< 34', action: 'Swap to easy', color: 'var(--red)' },
+  low: { verdict: 'Recovery day', range: '< 34', action: 'Swap to easy', color: 'var(--red)' },
   mid: { verdict: 'Train as planned', range: '34–66', action: 'As planned', color: 'var(--amber)' },
-  high: { verdict: 'Ready to push', range: '≥ 67', action: 'Push if possible', color: 'var(--teal)' }
+  high: { verdict: 'Good to train', range: '≥ 67', action: 'Push if possible', color: 'var(--teal)' }
 };
+
+/** Verdict for a readiness score ("No data" without one). */
+export function readinessLabel(score: number | null | undefined): string {
+  return score == null || !Number.isFinite(score) ? 'No data' : BAND_COPY[readinessBand(score)].verdict;
+}
 
 /** Mean and sample SD of the finite values. */
 export function baseline(values: Array<number | null | undefined>): { mean: number; sd: number } | null {

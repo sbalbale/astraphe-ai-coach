@@ -10,6 +10,7 @@
   import type { Workout } from '$lib/types/training';
   import PlanLinkPanel from '$lib/components/linking/PlanLinkPanel.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
+  import { popoverEscape } from '$lib/actions/anchoredPopover';
 
   let {
     date,
@@ -70,6 +71,11 @@
   $effect(() => {
     void selected?.id;
     moveOpen = false;
+  });
+  // Esc closes the open "Move to" menu (and only the menu: the helper claims the key).
+  $effect(() => {
+    if (!moveOpen) return;
+    return popoverEscape(() => (moveOpen = false));
   });
 
   const iso = $derived(format(date, 'yyyy-MM-dd'));

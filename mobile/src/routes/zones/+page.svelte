@@ -196,7 +196,9 @@
       try {
         zonesAnalysisLoading = true;
         const windowStartStr = format(windowStart, 'yyyy-MM-dd');
-        const windowEndStr = format(windowEnd, 'yyyy-MM-dd');
+        // The backend rejects days after tomorrow (422), so the current week / month ends today.
+        const now = new Date();
+        const windowEndStr = format(windowEnd > now ? now : windowEnd, 'yyyy-MM-dd');
         const res = await api.get<{ analysis: { content: string } }>(
           `/v1/analysis/time-in-zones?window_start=${windowStartStr}&window_end=${windowEndStr}&sport=${sport}`
         );
@@ -293,6 +295,7 @@
         return { zone: z.zone, name: z.name, color: z.color, hr, watts, secs, time: fmtDuration(secs), pct: total > 0 ? Math.round((secs / total) * 100) : 0 };
       });
   });
+  const zoneMaxPct = $derived(Math.max(...zoneRows.map((r) => Number(r.pct) || 0), 1));
   const zoneSummary = $derived.by(() => {
     const total = zoneSeconds.reduce((a, b) => a + b, 0);
     if (total === 0) return "Log a few heart-rate workouts and your zone split will show up here.";
@@ -354,11 +357,12 @@
       {#if zoneRows.every((z) => z.secs === 0)}
         <p class="m-0 text-[13px] text-text2">No heart-rate zone data for this period yet.</p>
       {/if}
+      <!-- Bars scale to the biggest zone (pct × 1.8 drew every zone ≥56% full width). -->
       {#each zoneRows as z (z.zone)}
         <div class="flex items-center gap-2.5">
           <span class="w-7 font-mono text-xs text-text1">Z{z.zone}</span>
           <div aria-hidden="true" class="flex-1 h-2.5 rounded-[5px] bg-bg3 overflow-hidden">
-            <div class="h-2.5 rounded-[5px]" style="width: {Math.max(z.pct * 1.8, z.secs > 0 ? 4 : 0)}%; background: {z.color}"></div>
+            <div class="h-2.5 rounded-[5px]" style="width: {z.secs > 0 ? Math.max((z.pct / zoneMaxPct) * 100, 4) : 0}%; background: {z.color}"></div>
           </div>
           <span class="w-12 text-right font-mono text-xs">{z.time}</span>
           <span class="w-9 text-right font-mono text-xs text-text2">{z.pct}%</span>
@@ -370,7 +374,7 @@
     <section aria-label="Zone definitions" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col">
       <div class="flex justify-between items-baseline pb-2">
         <h2 class="m-0 font-display font-normal text-[22px]">Your zones</h2>
-        <span class="font-mono text-[11px] text-text2">{#if zoneAnchor}{zoneAnchor}{/if}{#if zoneAnchor && ftp} · {/if}{#if ftp}FTP {ftp}{/if}</span>
+        <span class="font-mono text-[11px] text-text2">{[zoneAnchor, ftp ? `FTP ${ftp}` : null].filter(Boolean).join(' · ')}</span>
       </div>
       {#each zoneRows as z (z.zone)}
         <div class="grid grid-cols-[14px_1fr_auto_auto] gap-2.5 items-center py-2 border-t border-border text-[13px]">

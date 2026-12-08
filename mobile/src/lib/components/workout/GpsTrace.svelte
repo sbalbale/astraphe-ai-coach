@@ -10,7 +10,9 @@
   } from '$lib/hrZoneDisplay';
   import { decodePolyline } from '$lib/utils/polyline';
   import 'maplibre-gl/dist/maplibre-gl.css';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { pushState } from '$app/navigation';
+  import { page } from '$app/stores';
   import type { Map as MapLibreMap } from 'maplibre-gl';
 
   // OpenFreeMap vector tiles (free, no API key) with a small dark style. Text labels use
@@ -206,13 +208,49 @@
 
   let workerUrlSet = false;
 
+  let closeButton = $state<HTMLButtonElement | null>(null);
+  let focusBeforeOpen: HTMLElement | null = null;
+
+  // The expanded map gets its own (shallow) history entry, so the phone's Back gesture or
+  // the browser's Back button closes the map first instead of leaving the workout.
+  const mapInHistory = $derived(Boolean(($page.state as { gpsMap?: boolean }).gpsMap));
+
   function openMap() {
+    focusBeforeOpen = document.activeElement as HTMLElement | null;
     mapExpanded = true;
+    pushState('', { ...$page.state, gpsMap: true } as App.PageState);
   }
 
+  /** Close button, backdrop or Esc: pop our history entry; the effect below collapses the map. */
   function closeMap() {
-    mapExpanded = false;
+    if (!mapExpanded) return;
+    if (mapInHistory) {
+      history.back();
+      return;
+    }
+    collapseMap();
   }
+
+  $effect(() => {
+    // Back (gesture, button or closeMap) popped the map's entry.
+    if (!mapInHistory && untrack(() => mapExpanded)) collapseMap();
+  });
+
+  function collapseMap() {
+    if (!mapExpanded) return;
+    mapExpanded = false;
+    // The expand button is re-created on close; focus the new one, else what had focus.
+    void tick().then(() => {
+      const expand = mapContainer?.parentElement?.querySelector<HTMLElement>('.explore-overlay');
+      (expand ?? (focusBeforeOpen?.isConnected ? focusBeforeOpen : null))?.focus({ preventScroll: true });
+      focusBeforeOpen = null;
+    });
+  }
+
+  // Put focus in the expanded map dialog so screen readers and keyboards land on it.
+  $effect(() => {
+    if (mapExpanded && closeButton) closeButton.focus({ preventScroll: true });
+  });
 
   function onWindowKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && mapExpanded) closeMap();
@@ -301,7 +339,7 @@
 
   $effect(() => {
     routeLatLng;
-    closeMap();
+    untrack(() => closeMap());
   });
 
   function getZone(bpm: number, zoneList: ZoneDef[]): number {
@@ -575,13 +613,14 @@
   {#if routeLatLng.length < 2}
     <div class="text-text2 text-[11px] text-center py-8">No GPS data</div>
   {:else}
-    <div class="gps-map-slot {PREVIEW_HEIGHT}" aria-hidden={mapExpanded}>
+    <div class="gps-map-slot {PREVIEW_HEIGHT}">
       <div class="gps-map-shell" class:expanded={mapExpanded} class:hero={hero && !mapExpanded}>
         {#if mapExpanded}
           <button
             type="button"
             class="map-backdrop"
-            aria-label="Close map"
+            tabindex="-1"
+            aria-hidden="true"
             onclick={closeMap}
           ></button>
         {/if}
@@ -598,6 +637,7 @@
               type="button"
               class="map-close"
               aria-label="Close map"
+              bind:this={closeButton}
               onclick={closeMap}
             >
               <UiIcon name="close" size={16} />
@@ -697,13 +737,7 @@
     margin: 0;
     cursor: pointer;
     background: rgba(14, 14, 16, 0.8);
-    display: none;
-  }
-
-  @media (min-width: 768px) {
-    .map-backdrop {
-      display: block;
-    }
+    display: block;
   }
 
   .map-panel {

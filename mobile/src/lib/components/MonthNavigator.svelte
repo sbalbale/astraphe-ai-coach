@@ -3,6 +3,7 @@
    * Month header for a card: ‹ [Month ▾ / year] › plus a "This month" shortcut, with a
    * year + 12-month grid popover. `value` is `yyyy-MM`.
    */
+  import { popoverEscape } from '$lib/actions/anchoredPopover';
   import { addMonths, format, parse } from 'date-fns';
 
   let {
@@ -59,14 +60,11 @@
     const onDown = (e: PointerEvent) => {
       if (rootEl && !rootEl.contains(e.target as Node)) open = false;
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') open = false;
-    };
+    const offEscape = popoverEscape(() => (open = false));
     document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('pointerdown', onDown);
-      document.removeEventListener('keydown', onKey);
+      offEscape();
     };
   });
 </script>

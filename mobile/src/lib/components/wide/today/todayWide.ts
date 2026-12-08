@@ -1,6 +1,7 @@
 /** Pure helpers for the wide (tablet / desktop) Today layout. */
 import type { Interval, Workout, WorkoutZone } from '$lib/types/training';
 import { powerBand } from '$lib/utils/powerBand';
+import { readinessLabel } from '$lib/readiness';
 
 const ZONE_NUMBER: Record<WorkoutZone, number> = {
   Recovery: 1,
@@ -138,12 +139,13 @@ export function moveChanges(
   return out;
 }
 
-/** Readiness status line (same thresholds as the phone card). */
+/** Readiness status line: the shared label from $lib/readiness, plus a tone. */
 export function readinessStatus(score: number | null): { label: string; tone: 'green' | 'amber' | 'red' | 'muted' } {
-  if (score === null) return { label: 'No data', tone: 'muted' };
-  if (score >= 67) return { label: 'Good to train', tone: 'green' };
-  if (score >= 34) return { label: 'Train as planned', tone: 'amber' };
-  return { label: 'Recovery day', tone: 'red' };
+  const label = readinessLabel(score);
+  if (score === null) return { label, tone: 'muted' };
+  if (score >= 67) return { label, tone: 'green' };
+  if (score >= 34) return { label, tone: 'amber' };
+  return { label, tone: 'red' };
 }
 
 /** A day's sessions, hardest first (the first is the day's key session). */

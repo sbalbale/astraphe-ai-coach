@@ -1,6 +1,7 @@
 <script lang="ts">
   /** Wide Coach, left pane: title, new chat, filter, past conversations (design: WCoach). */
   import { conversationWhen, filterConversations } from './coachContext';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { isCoachThread, triggerLabel, unreadCount, unreadLabel, type CoachConversation } from '$lib/utils/coachThreads';
 
   type Conversation = CoachConversation;
@@ -69,7 +70,11 @@
             {#if c.unread}<span aria-hidden="true" class="flex-none w-2 h-2 rounded-full bg-blue"></span>{/if}
           </span>
           {#if isCoachThread(c)}
-            <span class="w-full font-mono text-[11px] truncate {c.unread ? 'text-blue' : 'text-text3'}">From your coach · {triggerLabel(c.trigger)}</span>
+            <!-- The 260px list only fits the trigger; the chat icon marks it as coach-started. -->
+            <span class="w-full flex items-center gap-1 font-mono text-[11px] {c.unread ? 'text-blue' : 'text-text3'}">
+              <UiIcon name="chat" size={12} class="flex-none" />
+              <span class="min-w-0 truncate">{triggerLabel(c.trigger)}</span>
+            </span>
           {/if}
           <span class="text-[11px] text-text2">{conversationWhen(c.updated_at || c.created_at)}</span>
         </button>

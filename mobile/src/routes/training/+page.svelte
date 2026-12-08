@@ -7,6 +7,7 @@
 
 <script lang="ts">
   import Spinner from '$lib/components/ui/Spinner.svelte';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import ManualWorkoutDetail from '$lib/components/workout/ManualWorkoutDetail.svelte';
   import { isManualWorkout } from '$lib/utils/manualWorkout';
@@ -68,7 +69,7 @@
     getHrZonePctsTopDown,
     getWorkoutLabel,
     hasAnyHrZone,
-    sportGlyph,
+    sportIcon,
     splitDistance as formatSplitDistance,
     splitPace,
     splitSpeed as formatSplitSpeed,
@@ -231,7 +232,8 @@
     }
     if (detailLaps.length >= 2) {
       return {
-        splits: lapsToSplits(detailLaps, sport, measurementUnits),
+        // Lap numbers shown 1-based: Garmin's lap_index starts at 0, Strava's at 1.
+        splits: lapsToSplits(detailLaps, sport, measurementUnits).map((s, i) => ({ ...s, split_number: i + 1 })),
         source: 'laps',
       };
     }
@@ -330,6 +332,53 @@
 
   const workoutIdFromUrl = $derived($page.url.searchParams.get('workout_id'));
 
+  /**
+   * A deep link to a workout older than the loaded pages: 'loading' while older pages are
+   * fetched, 'missing' when it isn't among the athlete's workouts at all.
+   */
+  let deepLinkMissingId = $state<string | null>(null);
+  let deepLinkResolvingId: string | null = null;
+  /**
+   * The last workout a deep link resolved to. The store's background refresh swaps its list
+   * back to the newest 200, which would otherwise drop an older deep-linked workout again.
+   */
+  let deepLinkedWorkout: any = null;
+
+  const findLoadedWorkout = (id: string) =>
+    (athleteStore.workouts || []).find((w) => String(w?.id) === String(id)) ??
+    (deepLinkedWorkout && String(deepLinkedWorkout.id) === String(id) ? deepLinkedWorkout : undefined);
+
+  /** Page back through older workouts until `id` turns up or history runs out. */
+  async function resolveDeepLink(id: string) {
+    if (deepLinkResolvingId === id) return;
+    deepLinkResolvingId = id;
+    try {
+      let stalls = 0;
+      for (let i = 0; i < 40 && !findLoadedWorkout(id) && !athleteStore.workoutsComplete; i++) {
+        const before = athleteStore.workouts?.length ?? 0;
+        // May first join a load already in flight for a nearer day, hence one free retry.
+        await athleteStore.ensureWorkoutsFrom('0000-01-01');
+        // No progress twice running (network error): stop rather than spin.
+        if ((athleteStore.workouts?.length ?? 0) === before) {
+          if (++stalls >= 2) break;
+        } else stalls = 0;
+      }
+    } finally {
+      if (deepLinkResolvingId === id) deepLinkResolvingId = null;
+    }
+    const hit = findLoadedWorkout(id);
+    if (hit) {
+      deepLinkedWorkout = hit;
+      // The list may have been swapped while paging: re-run the sync with the hit.
+      if (workoutIdFromUrl === id && String(selectedWorkout?.id) !== id) {
+        weekPickerValue = format(new Date(hit.started_at), 'yyyy-MM-dd');
+        selectedWorkout = hit;
+      }
+    } else if (workoutIdFromUrl === id) {
+      deepLinkMissingId = id;
+    }
+  }
+
   /** Keep detail view in sync with ?workout_id= (deep links, Training tab, browser back). */
   $effect(() => {
     const id = workoutIdFromUrl;
@@ -339,13 +388,29 @@
     }
     if (!hasWorkouts) return;
 
-    const match = (athleteStore.workouts || []).find((w) => String(w?.id) === String(id));
-    if (!match) return;
+    const match = findLoadedWorkout(id);
+    if (!match) {
+      // Never leave another workout on screen under this id.
+      selectedWorkout = null;
+      untrack(() => {
+        if (deepLinkMissingId !== id) void resolveDeepLink(id);
+      });
+      return;
+    }
+    deepLinkedWorkout = match;
 
     metric = 'history';
     weekPickerValue = format(new Date(match.started_at), 'yyyy-MM-dd');
     selectedWorkout = match;
   });
+
+  const deepLinkStatus = $derived<'idle' | 'loading' | 'missing'>(
+    !workoutIdFromUrl || String(selectedWorkout?.id) === String(workoutIdFromUrl)
+      ? 'idle'
+      : deepLinkMissingId === workoutIdFromUrl
+        ? 'missing'
+        : 'loading'
+  );
 
   const weekWorkouts = $derived.by(() => {
     const start = selectedWeekStart.getTime();
@@ -423,6 +488,7 @@
     if (!ok) return;
     try {
       await athleteStore.deleteWorkout(selectedWorkout.id);
+      deepLinkedWorkout = null;
       closeWorkout();
     } catch (e) {
       console.error(e);
@@ -633,14 +699,20 @@
   const wideWeekWorkouts = $derived(newestFirst(weekWorkouts));
   /** The detail only shows a workout from the week in the list (design). */
   const wideSelected = $derived(
-    selectedWorkout && weekWorkouts.some((w: any) => String(w?.id) === String(selectedWorkout.id)) ? selectedWorkout : null
+    selectedWorkout &&
+      (weekWorkouts.some((w: any) => String(w?.id) === String(selectedWorkout.id)) ||
+        // A deep-linked older workout the store's list no longer holds.
+        (String(selectedWorkout.id) === String(workoutIdFromUrl) &&
+          !(athleteStore.workouts || []).some((w: any) => String(w?.id) === String(selectedWorkout.id))))
+      ? selectedWorkout
+      : null
   );
   let wideAutoPicked = false;
   $effect(() => {
     if (!wideLayout || wideSelected) return;
     const all = athleteStore.workouts || [];
-    // A deep link that is still resolving (?workout_id= matches a loaded workout).
-    if (workoutIdFromUrl && !selectedWorkout && all.some((w: any) => String(w?.id) === String(workoutIdFromUrl))) return;
+    // A deep link that is still resolving (or wasn't found): never swap in another workout.
+    if (workoutIdFromUrl && String(selectedWorkout?.id) !== String(workoutIdFromUrl)) return;
     const first = wideWeekWorkouts[0];
     if (first) {
       openWorkout(first);
@@ -744,6 +816,15 @@
         onDelete={deleteSelectedWorkout}
         onRepull={() => repullWorkoutData()}
       />
+    {:else if deepLinkStatus === 'loading'}
+      <div class="flex-1 min-w-0 h-full flex items-center justify-center gap-2 text-text2 text-[14px]">
+        <Spinner size={16} label="Opening workout" />Opening workout…
+      </div>
+    {:else if deepLinkStatus === 'missing'}
+      <div class="flex-1 min-w-0 h-full flex flex-col items-center justify-center gap-2 text-text2 text-[14px]">
+        <span class="font-display text-[28px] text-text0">Workout not found</span>
+        <span>It may have been deleted. Pick one from the list.</span>
+      </div>
     {:else if wideWeekWorkouts.length === 0}
       <div class="flex-1 min-w-0 h-full flex flex-col items-center justify-center gap-2 text-text2 text-[14px]">
         <span class="font-display text-[28px] text-text0">No activity selected</span>
@@ -952,7 +1033,7 @@
                   <StreamCharts streams={detailStreams} laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} />
                 </section>
               {:else}
-                <p class="m-0 text-[13px] text-text2 px-1">No stream data stored for this workout.{#if showRepullDataButton} Use “Repull data” on the Data tab to fetch it.{/if}</p>
+                <p class="m-0 text-[13px] text-text2 px-1">No stream data stored for this workout.{showRepullDataButton ? ' Use “Repull data” on the Data tab to fetch it.' : ''}</p>
               {/if}
             {/if}
 
@@ -1024,15 +1105,27 @@
           </div>
         </div>
         {/if}
+      {:else if deepLinkStatus !== 'idle'}
+        <div class="flex flex-col items-start gap-3 pt-2">
+          <button type="button" aria-label="Back to training" class="w-11 h-11 rounded-full bg-bg1 border border-border text-text0 flex items-center justify-center cursor-pointer" onclick={closeWorkout}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
+          </button>
+          {#if deepLinkStatus === 'loading'}
+            <p class="m-0 flex items-center gap-2 text-sm text-text2"><Spinner size={16} label="Opening workout" />Opening workout…</p>
+          {:else}
+            <h1 class="m-0 font-display font-normal text-[28px]">Workout not found</h1>
+            <p class="m-0 text-sm text-text2">It may have been deleted.</p>
+          {/if}
+        </div>
       {:else}
         <div class="flex flex-col gap-3.5">
           <!-- This week -->
           <section aria-label="This week" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3.5">
             <WeekNavigator bind:value={weekPickerValue} max={format(new Date(), 'yyyy-MM-dd')} />
             <div class="grid grid-cols-3 gap-2">
-              <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{weekTotals.tss}{#if weeklyTarget}<span class="text-xs text-text2 font-normal"> / {weeklyTarget}</span>{/if}</span><span class="text-[11px] text-text2">TSS</span></div>
+              <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{weekTotals.tss}{#if weeklyTarget}<span class="text-xs text-text2 font-normal">{` / ${weeklyTarget}`}</span>{/if}</span><span class="text-[11px] text-text2">TSS</span></div>
               <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{weekWorkouts.length ? weekTotals.time : '—'}</span><span class="text-[11px] text-text2">Time</span></div>
-              <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{#if weekWorkouts.length}{weekTotals.distance}<span class="text-xs text-text2 font-normal"> {weekTotals.distanceUnit}</span>{:else}—{/if}</span><span class="text-[11px] text-text2">Distance</span></div>
+              <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{#if weekWorkouts.length}{weekTotals.distance}<span class="text-xs text-text2 font-normal">{` ${weekTotals.distanceUnit}`}</span>{:else}—{/if}</span><span class="text-[11px] text-text2">Distance</span></div>
             </div>
             {#if weeklyTarget}
               <div aria-hidden="true" class="h-1.5 rounded-[3px] bg-border overflow-hidden"><div class="h-1.5 rounded-[3px] bg-blue" style="width: {Math.min(100, Math.round((weekTotals.tss / weeklyTarget) * 100))}%"></div></div>
@@ -1066,7 +1159,7 @@
                 onmouseenter={() => w.id && onWorkoutCardIntent(w.id)}
                 ontouchstart={() => w.id && onWorkoutCardIntent(w.id)}
               >
-                <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl flex items-center justify-center font-mono text-[11px] font-medium {i === 0 && isCurrentWeek ? 'bg-blue-dim text-blue' : 'bg-bg3 text-text1'}">{sportGlyph(w.sport)}</span>
+                <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl flex items-center justify-center {i === 0 && isCurrentWeek ? 'bg-blue-dim text-blue' : 'bg-bg3 text-text1'}"><UiIcon name={sportIcon(w.sport)} size={18} /></span>
                 <span class="flex-1 min-w-0 flex flex-col gap-0.5">
                   <span class="text-sm font-medium truncate">{w.title || (getWorkoutLabel(w.sport) + ' Session')}</span>
                   <span class="text-xs text-text2 truncate">{activityMeta(w)}</span>

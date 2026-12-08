@@ -1,10 +1,10 @@
 <script lang="ts">
-  /** "‹ Back" link above a serif page title, for screens reached from another page (e.g. Me → Privacy). */
+  /** "‹ Back" link above a serif page title, for screens reached from another page (e.g. Profile → Privacy). */
   import { navTo } from '$lib/nav';
 
   let {
     title,
-    backLabel = 'Me',
+    backLabel = 'Profile',
     backHref = '/profile',
     subtitle = ''
   }: { title: string; backLabel?: string; backHref?: string; subtitle?: string } = $props();

@@ -7,6 +7,7 @@
   import { addDays, format, parseISO } from 'date-fns';
   import { api } from '$lib/api';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import type { WeightPayload } from '$lib/types/weight';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { cachedWeight, storeWeight } from '$lib/stores/bodyCache';
@@ -47,13 +48,26 @@
   let toast = $state<{ text: string; undo: () => Promise<void> } | null>(null);
   let busy = $state(false);
 
+  /** getWeight resolves null only when the request failed (an athlete with no weigh-ins
+   *  still gets a payload with empty entries), so null is an error, not "no data". */
+  let loadFailed = $state(false);
+  let retrying = $state(false);
   async function load() {
     const res = await api.getWeight();
     if (res) {
       data = res;
       storeWeight(res);
     }
+    loadFailed = !res;
     loading = false;
+  }
+  async function retryLoad() {
+    retrying = true;
+    try {
+      await load();
+    } finally {
+      retrying = false;
+    }
   }
   $effect(() => {
     void load();
@@ -423,13 +437,16 @@
   </section>
 {/snippet}
 
+{#if loadFailed && !data}
+  <LoadErrorCard title="Couldn't load your weigh-ins" compact={!wide} {retrying} onretry={retryLoad} />
+{:else}
 <div class={wide ? 'grid grid-cols-[minmax(0,1fr)_340px] gap-5 items-start' : 'flex flex-col gap-3'}>
   <div class="flex flex-col gap-3 min-w-0">
     <!-- Headline -->
     <section aria-label="Current weight" class="flex justify-between items-end gap-3 px-1">
       <div class="flex flex-col gap-1">
         <span class="font-mono text-[11px] text-text2">{isFat ? 'Body fat · smoothed' : 'Trend weight · today'}</span>
-        <span class="font-display leading-none {wide ? 'text-[64px]' : 'text-[52px]'}">{headVal}<span class="text-[18px] text-text2"> {isFat ? '%' : u}</span></span>
+        <span class="font-display leading-none {wide ? 'text-[64px]' : 'text-[52px]'}">{headVal}<span class="text-[18px] text-text2">{isFat ? '%' : ` ${u}`}</span></span>
         <span class="text-[13px]" style="color: {chg == null ? 'var(--text2)' : chg <= 0 ? 'var(--green)' : 'var(--amber)'}">{chgText}</span>
       </div>
       <div class="flex flex-col items-end gap-2">
@@ -595,3 +612,4 @@
     <div class="flex flex-col gap-3 min-w-0">{@render sideCol()}</div>
   {/if}
 </div>
+{/if}

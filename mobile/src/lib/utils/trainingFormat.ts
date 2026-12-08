@@ -3,7 +3,8 @@
  * Workouts are API rows (`/v1/workouts`), so fields are read defensively.
  */
 import { format, addDays } from 'date-fns';
-import type { Units as MeasurementUnits } from '$lib/utils/units';
+import { formatWorkoutDistance, type Units as MeasurementUnits } from '$lib/utils/units';
+import type { UiIconName } from '$lib/components/ui/UiIcon.svelte';
 
 type W = Record<string, any> | null | undefined;
 
@@ -63,6 +64,15 @@ export function sportGlyph(sport: string | null | undefined): string {
   return SPORT_GLYPHS[String(sport ?? '').toLowerCase()] ?? 'Other';
 }
 
+const GLYPH_ICONS: Record<string, UiIconName> = {
+  Bike: 'bike', Run: 'run', Swim: 'swim', Row: 'row', Gym: 'strength', Mob: 'mobility'
+};
+
+/** Line icon for a sport in the training lists (generic pulse for anything else). */
+export function sportIcon(sport: string | null | undefined): UiIconName {
+  return GLYPH_ICONS[sportGlyph(sport)] ?? 'pulse';
+}
+
 /** "1h 05m" / "42m". */
 export function formatHoursMinutes(secs: number): string {
   // Round to whole minutes first, so 1h 59m 30s reads "2h 00m", not "1h 60m".
@@ -80,7 +90,12 @@ export function activityMeta(w: W, units: MeasurementUnits): string {
   const secs = getDurationSecs(w);
   if (secs > 0) parts.push(formatHoursMinutes(secs));
   const meters = Number(w?.distance_m) || 0;
-  if (meters > 0) parts.push(units === 'imperial' ? `${(meters / 1609.344).toFixed(1)} mi` : `${(meters / 1000).toFixed(1)} km`);
+  if (meters > 0) {
+    // Swims (yd / m) and rows (m) read the same as the workout detail; the rest in km / mi.
+    const sport = String(w?.sport ?? '').toLowerCase();
+    if (['swim', 'swimming', 'row', 'rowing'].includes(sport)) parts.push(formatWorkoutDistance(meters, units, sport));
+    else parts.push(units === 'imperial' ? `${(meters / 1609.344).toFixed(1)} mi` : `${(meters / 1000).toFixed(1)} km`);
+  }
   const np = Number(w?.norm_power_w) || 0;
   if (np > 0) parts.push(`${np} W NP`);
   return parts.join(' · ');

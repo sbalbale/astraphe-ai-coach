@@ -91,7 +91,7 @@
   });
 
   const windowEnd = $derived(clampedEndDay);
-  const rangeLabel = $derived(`${format(windowStart, "MMM d")} – ${format(windowEnd, "MMM d, yyyy")}`);
+  const rangeLabel = $derived(`${format(windowStart, "d MMM")} – ${format(windowEnd, "d MMM yyyy")}`);
   const canGoForward = $derived(format(windowEnd, "yyyy-MM-dd") !== todayStr);
   /** The day picked in the 7-day strip; the header shows it. */
   const selectedDayStr = $derived(format(addDays(windowStart, nightIndex), 'yyyy-MM-dd'));
@@ -192,8 +192,8 @@
       );
 
       const isToday = displayDateStr === todayStr;
-      const dateLabel = isToday ? "Today" : format(d, "MMM d");
-      const shortLabel = format(d, "MMM d");
+      const dateLabel = isToday ? "Today" : format(d, "d MMM");
+      const shortLabel = format(d, "d MMM");
       const dow = format(d, "EE");
       const dayLabel = dow === "Thu" ? "Th" : dow.charAt(0);
       if (!b || (!b.sleep_score && !b.sleep_duration_min)) {
