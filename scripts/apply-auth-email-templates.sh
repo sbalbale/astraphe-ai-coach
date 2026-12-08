@@ -39,7 +39,8 @@ sep=''
 while IFS=: read -r section suffix file; do
   url="${SITE}/auth-email/${file}"
   # Fail before touching prod if a template isn't published yet.
-  curl -fsS -o /dev/null "$url" || { echo "not reachable: $url (merge to main first)" >&2; exit 1; }
+  # The site rewrites unknown paths to index.html with a 200, so check the body is a template.
+  curl -fsS "$url" | grep -q '{{ *\.' || { echo "not a published template: $url (merge to main first)" >&2; exit 1; }
   subject="$(subject_for "$section")"
   [ -n "$subject" ] || { echo "no subject for $section in $CONFIG" >&2; exit 1; }
   subject_json="$(printf '%s' "$subject" | sed 's/\\/\\\\/g; s/"/\\"/g')"
