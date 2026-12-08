@@ -250,6 +250,11 @@
     const end = monthEndIso;
     untrack(() => trainingStore.fetchWorkouts(start, end));
   });
+  // The plan read itself came back "premium required" (the server is the judge): show the
+  // premium note for this visit, quietly, and refresh the tier so the rest of the app agrees.
+  $effect(() => {
+    if (trainingStore.premiumRequired) untrack(onPlanReadRefused);
+  });
 
   function toggleView(v: AgendaView) {
     agendaView = v;
@@ -516,6 +521,13 @@
     premiumLost = true;
     void authStore.refreshUser({ token: true }).finally(() => (premiumLost = false));
   }
+  /** A plan read was refused with the premium 403. Unlike a write, this keeps the premium note
+   * up after the refresh too, so a tier the app still thinks is premium can't loop the read. */
+  function onPlanReadRefused() {
+    if (premiumLost) return;
+    premiumLost = true;
+    void authStore.refreshUser({ token: true });
+  }
   const sessionColor = (w: RawPlanItem) => classify(w).color;
   const sessionLabel = (w: RawPlanItem) => classify(w).label;
   const SESSION_LEGEND = [
@@ -586,8 +598,10 @@
       (rows) => {
         if (!cancelled) upcomingChecked = rows.length > 0;
       },
-      () => {
-        if (!cancelled) upcomingChecked = true; // unknown: never offer "Build my plan" on a failure
+      (e) => {
+        if (cancelled) return;
+        upcomingChecked = true; // unknown: never offer "Build my plan" on a failure
+        if (isPremiumRequired(e)) onPlanReadRefused();
       }
     );
     return () => {

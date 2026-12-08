@@ -15,17 +15,15 @@ from app.services.coach_tools import consistent_plan_fields
 from app.services.tiers import has_premium_access
 
 
-router = APIRouter(prefix="/v1/training-plans", tags=["Training Plans"])
-
-
 async def require_plan_premium(tier: str = Depends(get_current_user_tier)) -> None:
-    """Training plans are premium. Writes are gated; reads stay open for now (the app stops
-    calling them for free accounts)."""
+    """Training plans are premium: every route here, reads included, is 403 for free accounts
+    and expired trials (an expired trial's effective tier is already free)."""
     if not has_premium_access(tier):
         raise HTTPException(status_code=403, detail="Premium membership required for Training Plan.")
 
 
-_PREMIUM = [Depends(require_plan_premium)]
+# Applied to the whole router, so a new route can't be left open by accident.
+router = APIRouter(prefix="/v1/training-plans", tags=["Training Plans"], dependencies=[Depends(require_plan_premium)])
 
 # Canonical values match mobile Workout.sport (see mobile/src/lib/types/training.ts).
 _CANONICAL_SPORTS = frozenset(
@@ -175,7 +173,7 @@ def get_training_plans(
         raise HTTPException(status_code=500, detail="Failed to fetch training plans")
 
 
-@router.post("", dependencies=_PREMIUM)
+@router.post("")
 def create_training_plan(
     payload: WorkoutPayload,
     athlete_id: str = Depends(get_current_athlete),
@@ -215,7 +213,7 @@ def create_training_plan(
         raise HTTPException(status_code=500, detail="Failed to create training plan")
 
 
-@router.put("/{training_plan_id}", dependencies=_PREMIUM)
+@router.put("/{training_plan_id}")
 def update_training_plan(
     training_plan_id: str,
     payload: WorkoutPayload,
@@ -272,7 +270,7 @@ def update_training_plan(
         raise HTTPException(status_code=500, detail="Failed to update training plan")
 
 
-@router.delete("/{training_plan_id}", dependencies=_PREMIUM)
+@router.delete("/{training_plan_id}")
 def delete_training_plan(
     training_plan_id: str,
     athlete_id: str = Depends(get_current_athlete),
@@ -300,7 +298,7 @@ def delete_training_plan(
         raise HTTPException(status_code=500, detail="Failed to delete training plan")
 
 
-@router.delete("", dependencies=_PREMIUM)
+@router.delete("")
 def delete_training_plans(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
@@ -369,7 +367,7 @@ def link_candidates(
         _link_error(e)
 
 
-@router.post("/{training_plan_id}/link", dependencies=_PREMIUM)
+@router.post("/{training_plan_id}/link")
 def link_workout(
     training_plan_id: UUID,
     payload: LinkPayload,
@@ -384,7 +382,7 @@ def link_workout(
         _link_error(e)
 
 
-@router.delete("/{training_plan_id}/link", dependencies=_PREMIUM)
+@router.delete("/{training_plan_id}/link")
 def unlink_workout(
     training_plan_id: UUID,
     dismiss: bool = True,
@@ -402,7 +400,7 @@ def unlink_workout(
         _link_error(e)
 
 
-@router.post("/{training_plan_id}/dismiss", dependencies=_PREMIUM)
+@router.post("/{training_plan_id}/dismiss")
 def dismiss_suggestion(
     training_plan_id: UUID,
     payload: DismissPayload,

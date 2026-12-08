@@ -53,7 +53,13 @@ describe('trainingFormat', () => {
   it('shows swim distance in the same units as the workout detail', () => {
     const swim = { started_at: '2026-11-02T12:00:00', duration_seconds: 2400, distance_m: 1275, sport: 'swim' };
     expect(activityMeta(swim, 'imperial')).toContain('1394 yd');
-    expect(activityMeta(swim, 'metric')).toMatch(/· 1275 m$/);
+    expect(activityMeta({ ...swim, distance_m: 950 }, 'metric')).toMatch(/· 950 m$/);
+  });
+
+  it('shows a swim of a mile or more in mi, and 1 km or more in km', () => {
+    const swim = { started_at: '2026-11-02T12:00:00', duration_seconds: 2400, distance_m: 1850, sport: 'swim' };
+    expect(activityMeta(swim, 'imperial')).toMatch(/· 1\.15 mi$/);
+    expect(activityMeta({ ...swim, distance_m: 1500 }, 'metric')).toMatch(/· 1\.5 km$/);
   });
 
   it('orders zones top-down and detects missing zones', () => {
@@ -156,6 +162,8 @@ describe('distanceTile', () => {
     expect(distanceTile(27860, 'imperial', 'row')).toEqual({ v: '27860', unit: 'm' });
     expect(distanceTile(90752, 'imperial', 'bike')).toEqual({ v: '56.39', unit: 'mi' });
     expect(distanceTile(0, 'imperial', 'strength')).toEqual({ v: '—' });
+    expect(distanceTile(1850, 'imperial', 'swim')).toEqual({ v: '1.15', unit: 'mi' });
+    expect(distanceTile(1500, 'imperial', 'swim')).toEqual({ v: '1640', unit: 'yd' });
     expect(distanceTile(null, 'metric')).toEqual({ v: '—' });
   });
 });

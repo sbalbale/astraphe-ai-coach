@@ -2,7 +2,7 @@ import { format, isWithinInterval } from 'date-fns';
 import { SvelteDate } from 'svelte/reactivity';
 import type { Interval, Workout } from '../types/training';
 import { api } from '../api';
-import { ApiError } from '../apiError';
+import { ApiError, isPremiumRequired } from '../apiError';
 import { compareWorkouts } from '../utils/sessionOrder';
 
 function parseIsoLocal(yyyyMmDd: string): Date {
@@ -46,6 +46,9 @@ export class TrainingState {
   isLoading = $state(false);
   /** True when the latest fetch failed; `workouts` then still holds the last good load. */
   loadError = $state(false);
+  /** The last fetch was refused with the premium 403 (plans are premium): show the premium
+   * note, not an error. */
+  premiumRequired = $state(false);
   /** Ignores stale HTTP completions when month/range changes quickly or effects overlap. */
   private fetchGeneration = 0;
 
@@ -64,6 +67,7 @@ export class TrainingState {
     this.workouts = [];
     this.isLoading = false;
     this.loadError = false;
+    this.premiumRequired = false;
     this.selectedDate = format(new SvelteDate(), 'yyyy-MM-dd');
   }
 
@@ -76,14 +80,23 @@ export class TrainingState {
       const realWorkouts = await api.getWorkoutsOrThrow(reqStart, reqEnd);
       if (generation !== this.fetchGeneration) return;
       this.loadError = false;
+      this.premiumRequired = false;
       const filtered = dedupeWorkoutsById(realWorkouts || [])
         .filter((w) => withinInclusive(w.date, reqStart, reqEnd))
         .slice()
         .sort(sortByDateThenTitle);
       this.workouts = filtered;
     } catch (error) {
+      if (generation !== this.fetchGeneration) return;
+      if (isPremiumRequired(error)) {
+        // No plan access (trial ended, downgraded): no plan and no error banner.
+        this.workouts = [];
+        this.loadError = false;
+        this.premiumRequired = true;
+        return;
+      }
       console.error('Failed to fetch workouts:', error);
-      if (generation === this.fetchGeneration) this.loadError = true;
+      this.loadError = true;
     } finally {
       if (generation === this.fetchGeneration) {
         this.isLoading = false;

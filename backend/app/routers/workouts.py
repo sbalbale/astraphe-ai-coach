@@ -12,6 +12,7 @@ from app.services.processing import (
     recalculate_tss_history,
 )
 from app.dependencies import get_current_athlete, get_user_db
+from app.routers.training_plans import require_plan_premium
 from app.services.coach_workout_data import WORKOUT_LIST_COLUMNS, fetch_athlete_ftp
 from datetime import datetime, timezone, timedelta
 from typing import Optional
@@ -331,13 +332,14 @@ async def process_workout(
 # --- Planned session for a recorded workout ----------------------------------------------
 
 
-@router.get("/{workout_id}/plan-link")
+@router.get("/{workout_id}/plan-link", dependencies=[Depends(require_plan_premium)])
 def workout_plan_link(
     workout_id: UUID,
     athlete_id: str = Depends(get_current_athlete),
     db=Depends(get_user_db),
 ):
-    """The planned session this workout completes (if any), sessions within two days, and a suggestion."""
+    """The planned session this workout completes (if any), sessions within two days, and a
+    suggestion. Training plans are premium, so free accounts get the premium 403."""
     from app.services import plan_matching
 
     try:

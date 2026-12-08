@@ -73,6 +73,7 @@
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { api } from '$lib/api';
+  import { isPremiumRequired } from '$lib/apiError';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { format } from 'date-fns';
@@ -149,11 +150,18 @@
         plannedLoaded = true;
       },
       (e) => {
-        console.warn('[Dashboard] planned workouts failed:', e);
-        if (!cancelled) {
-          plannedFailed = true;
-          plannedLoaded = true;
+        if (cancelled) return;
+        plannedLoaded = true;
+        if (isPremiumRequired(e)) {
+          // No plan access after all (trial ended, downgraded): no Retry card; the tier
+          // refresh swaps the plan card for the premium note.
+          plannedWorkouts = [];
+          plannedFailed = false;
+          void authStore.refreshUser({ token: true });
+          return;
         }
+        console.warn('[Dashboard] planned workouts failed:', e);
+        plannedFailed = true;
       }
     );
     return () => {

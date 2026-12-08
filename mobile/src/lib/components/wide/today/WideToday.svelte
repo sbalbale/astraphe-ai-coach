@@ -78,11 +78,17 @@
         weekLoaded = true;
       },
       (e) => {
-        console.warn('[Today] week plan failed:', e);
-        if (!cancelled) {
-          weekFailed = true;
-          weekLoaded = true;
+        if (cancelled) return;
+        weekLoaded = true;
+        if (isPremiumRequired(e)) {
+          // No plan access after all: no error card; the tier refresh shows the premium note.
+          week = [];
+          weekFailed = false;
+          void authStore.refreshUser({ token: true });
+          return;
         }
+        console.warn('[Today] week plan failed:', e);
+        weekFailed = true;
       }
     );
     return () => {

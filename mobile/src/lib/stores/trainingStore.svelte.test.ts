@@ -98,6 +98,22 @@ describe('fetchWorkouts', () => {
     expect(trainingStore.loadError).toBe(false);
   });
 
+  it('treats the premium 403 as no plan, not a load error', async () => {
+    getWorkoutsMock.mockResolvedValueOnce([workout({ id: 'a', date: '2026-05-21' })]);
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+
+    getWorkoutsMock.mockRejectedValueOnce(new ApiError('Premium membership required for Training Plan.', 403));
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    expect(trainingStore.loadError).toBe(false);
+    expect(trainingStore.premiumRequired).toBe(true);
+    expect(trainingStore.workouts).toEqual([]);
+    expect(trainingStore.isLoading).toBe(false);
+
+    getWorkoutsMock.mockResolvedValueOnce([]);
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    expect(trainingStore.premiumRequired).toBe(false);
+  });
+
   it('ignores a stale completion when a newer fetch has started', async () => {
     let resolveFirst: (v: unknown) => void;
     getWorkoutsMock.mockImplementationOnce(

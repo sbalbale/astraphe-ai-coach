@@ -120,9 +120,19 @@ describe('formatWorkoutDistance', () => {
   it('swim imperial under a mile shows yards', () => {
     expect(formatWorkoutDistance(500, 'imperial', 'swim')).toBe('547 yd');
   });
-  it('swim over a mile still shows yards / metres, like its splits', () => {
-    expect(formatWorkoutDistance(2000, 'imperial', 'swimming')).toBe('2187 yd');
-    expect(formatWorkoutDistance(1850, 'metric', 'swim')).toBe('1850 m');
+  it('swim total switches to miles at 1760 yd and km at 1000 m', () => {
+    expect(formatWorkoutDistance(1650 * 0.9144, 'imperial', 'swim')).toBe('1650 yd');
+    expect(formatWorkoutDistance(1759 * 0.9144, 'imperial', 'swim')).toBe('1759 yd');
+    expect(formatWorkoutDistance(1609.344, 'imperial', 'swim')).toBe('1.0 mi');
+    expect(formatWorkoutDistance(1850, 'imperial', 'swimming')).toBe('1.15 mi');
+    expect(formatWorkoutDistance(999, 'metric', 'swim')).toBe('999 m');
+    expect(formatWorkoutDistance(1000, 'metric', 'swim')).toBe('1.0 km');
+    expect(formatWorkoutDistance(1500, 'metric', 'swim')).toBe('1.5 km');
+    expect(formatWorkoutDistance(1850, 'metric', 'swim')).toBe('1.85 km');
+  });
+  it('swim laps stay in yards / metres past a mile', () => {
+    expect(formatSegmentDistance(2000, 'imperial', 'swim')).toBe('2187 yd');
+    expect(formatSegmentDistance(1850, 'metric', 'swim')).toBe('1850 m');
   });
   it('imperial non-swim shows miles', () => {
     expect(formatWorkoutDistance(1609.344, 'imperial', 'run')).toBe('1.00 mi');
@@ -145,9 +155,10 @@ describe('workoutDistanceParts', () => {
   it('swim imperial under a mile returns yards', () => {
     expect(workoutDistanceParts(500, 'imperial', 'swim')).toEqual({ value: '547', unit: 'yd' });
   });
-  it('swim over a mile still returns yards / metres', () => {
-    expect(workoutDistanceParts(2000, 'imperial', 'swim')).toEqual({ value: '2187', unit: 'yd' });
-    expect(workoutDistanceParts(1850, 'metric', 'swim')).toEqual({ value: '1850', unit: 'm' });
+  it('swim total returns miles / km from a mile / km', () => {
+    expect(workoutDistanceParts(1850, 'imperial', 'swim')).toEqual({ value: '1.15', unit: 'mi' });
+    expect(workoutDistanceParts(1500, 'metric', 'swim')).toEqual({ value: '1.5', unit: 'km' });
+    expect(workoutDistanceParts(950, 'metric', 'swim')).toEqual({ value: '950', unit: 'm' });
   });
   it('imperial non-swim returns miles', () => {
     expect(workoutDistanceParts(1609.344, 'imperial', 'run')).toEqual({ value: '1.00', unit: 'mi' });

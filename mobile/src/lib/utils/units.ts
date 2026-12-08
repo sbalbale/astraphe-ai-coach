@@ -33,6 +33,31 @@ export function lbToKg(lb: number): number {
 
 export const KM_PER_MILE = 1.609344;
 export const METERS_PER_MILE = 1609.344;
+const METERS_PER_YARD = 0.9144;
+
+function isSwimSport(s: string): boolean {
+  return s === 'swim' || s === 'swimming';
+}
+
+/** "1.50" -> "1.5", "2.00" -> "2.0", "1.15" stays: two decimals, at most one trailing zero dropped. */
+function trimDecimal(n: number): string {
+  return n.toFixed(2).replace(/(\.\d)0$/, '$1');
+}
+
+/**
+ * A whole swim's distance (list rows, stat tiles): yards under a mile, then miles ("1650 yd",
+ * "1.15 mi"); metric mirrors it at 1 km ("950 m", "1.5 km"). Laps / splits stay in yd / m.
+ */
+export function swimTotalDistanceParts(meters: number, units: Units): { value: string; unit: string } {
+  if (units === 'imperial') {
+    const yd = Math.round(meters / METERS_PER_YARD);
+    if (yd < 1760) return { value: String(yd), unit: 'yd' };
+    return { value: trimDecimal(meters / METERS_PER_MILE), unit: 'mi' };
+  }
+  const m = Math.round(meters);
+  if (m < 1000) return { value: String(m), unit: 'm' };
+  return { value: trimDecimal(meters / 1000), unit: 'km' };
+}
 const FEET_PER_METER = 3.280839895;
 
 /** Lap / segment distance: rowing stays meters; run & bike use profile units. */
@@ -45,6 +70,10 @@ export function formatSegmentDistance(
   const s = (sport || '').toLowerCase();
   if (s === 'row' || s === 'rowing') {
     return `${Math.round(meters)} m`;
+  }
+  // Swim laps stay in yards / metres; only whole-swim totals switch to mi / km.
+  if (isSwimSport(s)) {
+    return units === 'imperial' ? `${Math.round(meters / METERS_PER_YARD)} yd` : `${Math.round(meters)} m`;
   }
   return formatWorkoutDistance(meters, units, sport);
 }
@@ -67,7 +96,7 @@ export function formatElevationMeters(meters: number | null | undefined, units: 
   return `${Math.round(meters)} m`;
 }
 
-/** Total workout distance for run / bike (and other non-row sports). */
+/** Total workout distance: rows in metres, swims per swimTotalDistanceParts, the rest km / mi. */
 export function formatWorkoutDistance(
   meters: number | null | undefined,
   units: Units,
@@ -79,9 +108,9 @@ export function formatWorkoutDistance(
   if (s === 'row' || s === 'rowing') {
     return `${Math.round(meters)} m`;
   }
-  if (s === 'swim' || s === 'swimming') {
-    // Swims always read in yards / metres, the same unit as their splits.
-    return units === 'imperial' ? `${Math.round(meters / 0.9144)} yd` : `${Math.round(meters)} m`;
+  if (isSwimSport(s)) {
+    const p = swimTotalDistanceParts(meters, units);
+    return `${p.value} ${p.unit}`;
   }
   if (units === 'imperial') {
     return `${(meters / METERS_PER_MILE).toFixed(2)} mi`;
@@ -90,7 +119,7 @@ export function formatWorkoutDistance(
   return `${Math.round(meters)} m`;
 }
 
-/** Value + unit label for split UI (e.g. strain page). */
+/** Total workout distance as value + unit (stat tiles, strain page). */
 export function workoutDistanceParts(
   meters: number | null | undefined,
   units: Units,
@@ -101,12 +130,7 @@ export function workoutDistanceParts(
   if (s === 'row' || s === 'rowing') {
     return { value: String(Math.round(meters)), unit: 'm' };
   }
-  if (s === 'swim' || s === 'swimming') {
-    // Swims always read in yards / metres, the same unit as their splits.
-    return units === 'imperial'
-      ? { value: String(Math.round(meters / 0.9144)), unit: 'yd' }
-      : { value: String(Math.round(meters)), unit: 'm' };
-  }
+  if (isSwimSport(s)) return swimTotalDistanceParts(meters, units);
   if (units === 'imperial') {
     return { value: (meters / METERS_PER_MILE).toFixed(2), unit: 'mi' };
   }

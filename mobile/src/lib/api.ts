@@ -267,8 +267,9 @@ export const api = {
   },
 
   /**
-   * Planned sessions in [startDate, endDate]. Throws when the request fails (HTTP error,
-   * network), so a caller can tell "no sessions" apart from "couldn't load".
+   * Planned sessions in [startDate, endDate]. Throws ApiError when the request fails (HTTP
+   * error, network), so a caller can tell "no sessions" apart from "couldn't load", and a
+   * premium-required 403 (plans are premium) apart from both (isPremiumRequired).
    * Malformed dates still resolve to [] without a request.
    */
   async getWorkoutsOrThrow(startDate: string, endDate: string): Promise<Workout[]> {
@@ -280,8 +281,13 @@ export const api = {
     const qs = new URLSearchParams();
     qs.set('start_date', startDate);
     qs.set('end_date', endDate);
-    const res = await fetch(`${API_URL}/v1/training-plans?${qs.toString()}`, { headers });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    let res: Response;
+    try {
+      res = await fetch(`${API_URL}/v1/training-plans?${qs.toString()}`, { headers });
+    } catch {
+      throw new ApiError(OFFLINE, 0);
+    }
+    if (!res.ok) throw await apiErrorFrom(res, "Couldn't load your plan.");
     const json = await res.json();
     return Array.isArray(json) ? (json as Workout[]) : [];
   },

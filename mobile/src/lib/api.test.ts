@@ -21,6 +21,7 @@ vi.mock('$lib/supabase', () => ({
 }));
 
 import { api, ApiError, errorMessage } from './api';
+import { isPremiumRequired } from './apiError';
 
 function jsonResponse(body: unknown, ok = true, status = 200) {
   return {
@@ -176,12 +177,27 @@ describe('getWorkoutsOrThrow', () => {
 
   it('throws when the response is not ok, so callers can tell failure from empty', async () => {
     fetchMock.mockResolvedValue(jsonResponse(null, false, 429));
-    await expect(api.getWorkoutsOrThrow('2026-05-01', '2026-05-20')).rejects.toThrow('HTTP 429');
+    const err = await api.getWorkoutsOrThrow('2026-05-01', '2026-05-20').catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(429);
+  });
+
+  it('throws a premium-required ApiError on the plan 403, so callers can stay quiet', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'Premium membership required for Training Plan.' }, false, 403));
+    const err = await api.getWorkoutsOrThrow('2026-05-01', '2026-05-20').catch((e) => e);
+    expect(isPremiumRequired(err)).toBe(true);
+  });
+
+  it('resolves [] for getWorkouts on the plan 403', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'Premium membership required for Training Plan.' }, false, 403));
+    expect(await api.getWorkouts('2026-05-01', '2026-05-20')).toEqual([]);
   });
 
   it('throws when the network fails', async () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
-    await expect(api.getWorkoutsOrThrow('2026-05-01', '2026-05-20')).rejects.toThrow();
+    const err = await api.getWorkoutsOrThrow('2026-05-01', '2026-05-20').catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(0);
   });
 });
 

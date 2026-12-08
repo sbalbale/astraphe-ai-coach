@@ -120,7 +120,7 @@ export function activityMeta(w: W, units: MeasurementUnits): string {
   if (secs > 0) parts.push(formatHoursMinutes(secs));
   const meters = Number(w?.distance_m) || 0;
   if (meters > 0) {
-    // Swims (yd / m) and rows (m) read the same as the workout detail; the rest in km / mi.
+    // Swims (yd / m, then mi / km) and rows (m) read the same as the workout detail; the rest km / mi.
     const sport = String(w?.sport ?? '').toLowerCase();
     if (['swim', 'swimming', 'row', 'rowing'].includes(sport)) parts.push(formatWorkoutDistance(meters, units, sport));
     else parts.push(units === 'imperial' ? `${(meters / 1609.344).toFixed(1)} mi` : `${(meters / 1000).toFixed(1)} km`);
