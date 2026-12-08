@@ -59,7 +59,7 @@
     /** The selected session's training_plans row (link fields), for the completion panel. */
     plan?: Workout | null;
     /** Marks the selected session done / not done without a workout. */
-    onsetdone: (done: boolean) => Promise<boolean>;
+    onsetdone: (done: boolean) => Promise<void>;
     /** Reload after a link change. */
     onlinkchanged: () => Promise<void>;
     onopen: () => void;

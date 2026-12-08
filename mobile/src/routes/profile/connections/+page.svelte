@@ -11,6 +11,8 @@
   import { HealthIntegration } from '$lib/integrations/health';
   import { api } from '$lib/api';
   import { getAuthHeaders } from '$lib/apiAuth';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
+  import { onMount } from 'svelte';
 
   const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
@@ -59,6 +61,25 @@
     const syncData = await api.getSyncStatus();
     if (syncData) athleteStore.syncStatus = syncData;
   }
+
+  // Fresh status on open. Without any status (none cached and the request failed) the rows
+  // would all read "Connect", inviting the user to link an app that is already linked, so
+  // show a load error with Retry instead.
+  let statusState = $state<'loading' | 'ready' | 'error'>('loading');
+  async function loadStatus() {
+    statusState = 'loading';
+    try {
+      athleteStore.syncStatus = await api.getSyncStatusOrThrow();
+      statusState = 'ready';
+    } catch {
+      statusState = 'error';
+    }
+  }
+  onMount(() => {
+    void loadStatus();
+  });
+  /** Rows are shown when the status is known (fresh, or cached while a refresh runs). */
+  const statusKnown = $derived(athleteStore.syncStatus != null);
 
   async function onAppUrlOpen(event: { url: string }) {
     if (!isOAuthConnectedDeepLink(event.url)) return;
@@ -292,6 +313,13 @@
     <p role="alert" class="m-0 px-4 py-3 rounded-[14px] bg-red-dim border border-red/30 text-[13px] text-red">{connectError}</p>
   {/if}
 
+  {#if !statusKnown}
+    {#if statusState === 'error'}
+      <LoadErrorCard title="Couldn't load your connected apps" compact onretry={loadStatus} />
+    {:else}
+      <p class="m-0 px-1 py-3 text-[13px] text-text2" role="status">Loading your connected apps…</p>
+    {/if}
+  {:else}
   {#each APPS as app (app.id)}
     {@const connected = integrations[app.id].connected}
     <div class="flex items-center gap-3 p-3.5 rounded-[20px] bg-bg2 border border-border">
@@ -364,6 +392,7 @@
       </form>
     {/if}
   </div>
+  {/if}
 </div>
 
 <Modal

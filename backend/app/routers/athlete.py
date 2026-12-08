@@ -556,11 +556,14 @@ async def delete_athlete_account(
     Permanently delete the account and all its data.
 
     Order matters: deleting the auth user cascades to the athlete row and everything
-    keyed on it, so it's one step that either happens or doesn't. (Deleting the athlete
-    first left an orphaned login that got 404s whenever the auth delete failed.)
-    WHOOP and Strava grants are revoked first, best effort.
+    keyed on it (every public table, premium_requests and push_tokens included), so it's
+    one step that either happens or doesn't. (Deleting the athlete first left an orphaned
+    login that got 404s whenever the auth delete failed.) WHOOP and Strava grants are
+    revoked first, best effort. After the auth delete, the files the cascade can't reach
+    (activity-streams/{athlete_id}/, coach-uploads/coach/{user_id}/) and every cached key
+    for the athlete are removed, best effort.
     """
-    from app.services.account_deletion import revoke_provider_grants
+    from app.services.account_deletion import clear_account_caches, delete_storage_objects, revoke_provider_grants
 
     res = await asyncio.to_thread(
         db.table("athletes").select("user_id").eq("id", athlete_id).maybe_single().execute
@@ -587,6 +590,7 @@ async def delete_athlete_account(
         await asyncio.to_thread(admin_db.table("athletes").delete().eq("id", athlete_id).execute)
     except Exception as e:
         print(f"[athlete.delete] athlete row cleanup failed athlete_id={athlete_id}: {e!r}")
-    for key in (f"state:{athlete_id}", f"profile:{athlete_id}"):
-        await _cache_del(key)
+    removed = await asyncio.to_thread(delete_storage_objects, admin_db, athlete_id, user_id)
+    print(f"[athlete.delete] storage cleanup athlete_id={athlete_id}: {removed}")
+    await clear_account_caches(athlete_id, user_id)
     return {"status": "success", "message": "Account deleted successfully"}

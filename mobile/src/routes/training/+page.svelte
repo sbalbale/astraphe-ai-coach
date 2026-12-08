@@ -9,6 +9,7 @@
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import ManualWorkoutDetail from '$lib/components/workout/ManualWorkoutDetail.svelte';
   import { isManualWorkout } from '$lib/utils/manualWorkout';
   import { confirm } from '$lib/confirm';
@@ -17,7 +18,8 @@
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { hasPremiumAccess } from '$lib/utils/tier';
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
+  import { notice } from '$lib/notice.svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/stores';
@@ -102,8 +104,8 @@
     const workoutId = editingWorkout?.id ?? selectedWorkout?.id;
     if (!workoutId) throw new Error('No workout selected');
 
+    // Throws ApiError on failure; AddActivityModal shows it and stays open.
     const result = await athleteStore.updateWorkout(workoutId, payload);
-    if (!result) throw new Error('Failed to update workout');
 
     if (typeof result === 'object') {
       const updated = { ...selectedWorkout, ...result };
@@ -168,6 +170,8 @@
   let detailLoading = $state(false);
   let detailHydrating = $state(false);
   let detailError = $state<string | null>(null);
+  /** The detail request failed with nothing cached: Charts / Laps show Retry, not "no laps". */
+  let detailLoadFailed = $state(false);
   let detailRepulling = $state(false);
   let detailReloadEpoch = $state(0);
   let lastRepullWorkoutId = $state<string | null>(null);
@@ -477,7 +481,9 @@
   });
 
   async function deleteSelectedWorkout() {
-    if (!selectedWorkout?.id) return;
+    // Captured now: Back while the confirm is open closes the detail (selectedWorkout → null).
+    const target = selectedWorkout;
+    if (!target?.id) return;
     const ok = await confirm({
       title: 'Delete workout?',
       message: 'Delete this workout? This cannot be undone.',
@@ -487,13 +493,14 @@
     });
     if (!ok) return;
     try {
-      await athleteStore.deleteWorkout(selectedWorkout.id);
-      deepLinkedWorkout = null;
-      closeWorkout();
+      await athleteStore.deleteWorkout(target.id);
     } catch (e) {
-      console.error(e);
-      alert('Failed to delete workout');
+      // Still there: keep the detail open and say so.
+      notice.error(errorMessage(e, "Couldn't delete the workout. Try again."));
+      return;
     }
+    deepLinkedWorkout = null;
+    if (selectedWorkout?.id === target.id) closeWorkout();
   }
 
   function openEditActivity() {
@@ -560,6 +567,7 @@
     void detailReloadEpoch;
 
     detailError = null;
+    detailLoadFailed = false;
     detailLoading = false;
     detailHydrating = false;
 
@@ -633,7 +641,9 @@
           zones: detail.zones,
         });
       } catch (e: unknown) {
-        if (!cancelled) detailError = e instanceof Error ? e.message : 'Failed to load workout details';
+        console.warn('[Training] Workout detail failed to load.', e);
+        // With cached streams/laps on screen, a failed refresh changes nothing visible.
+        if (!cancelled && !detailStreams && !detailLaps.length) detailLoadFailed = true;
       } finally {
         if (!cancelled) {
           detailLoading = false;
@@ -804,6 +814,8 @@
         loading={detailLoading}
         hydrating={detailHydrating}
         error={detailError}
+        loadFailed={detailLoadFailed}
+        onRetry={() => (detailReloadEpoch += 1)}
         missingPaceStream={detailMissingPaceStream}
         analysis={{
           premium: hasPremiumAccess(authStore.tier),
@@ -1023,8 +1035,10 @@
             {#if detailTab === 'charts'}
               {#if detailLoading || (detailHydrating && !detailStreams)}
                 <div class="rounded-[24px] bg-bg2 animate-pulse" style="height: 220px;"></div>
+              {:else if detailLoadFailed && !detailStreams}
+                <LoadErrorCard title="Couldn't load the charts" compact onretry={() => (detailReloadEpoch += 1)} />
               {:else if detailError}
-                <p class="m-0 text-[11px] text-red font-mono">{detailError}</p>
+                <p class="m-0 text-[13px] text-red">{detailError}</p>
               {:else if detailStreams}
                 {#if detailMissingPaceStream}
                   <p class="m-0 text-[13px] text-text2 leading-relaxed px-1">Pace stream unavailable for this activity (heart rate is still shown). Try refreshing imported data if streams were imported incorrectly.</p>
@@ -1079,6 +1093,8 @@
                     </div>
                   </section>
                 {/if}
+              {:else if detailLoadFailed}
+                <LoadErrorCard title="Couldn't load laps and splits" compact onretry={() => (detailReloadEpoch += 1)} />
               {:else}
                 <p class="m-0 text-[13px] text-text2 px-1">No laps or splits recorded for this workout.</p>
               {/if}

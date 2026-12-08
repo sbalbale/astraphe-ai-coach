@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
+  import { notice } from '$lib/notice.svelte';
+  import { historyOverlay } from '$lib/actions/historyOverlay.svelte';
   import { renderCoachMarkdownToSafeHtml, normalizeTypographyForWrap } from '$lib/coachMarkdown';
   import { buildMergedCoachPromptSuggestions } from '$lib/coachPromptSuggestions';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
@@ -373,6 +375,10 @@
     try {
       loading = true;
       await api.deleteCoachConversation(cid);
+    } catch (e) {
+      // The chat is still there: keep it in the list and say so.
+      notice.error(errorMessage(e, "Couldn't delete the chat. Try again."));
+      return;
     } finally {
       loading = false;
     }
@@ -526,11 +532,15 @@
       const t = e.target as Node | null;
       if (convoMenuEl && t && convoMenuEl.contains(t)) return;
       if (t instanceof Element && t.closest('[data-header-action="history"]')) return;
+      // A dialog opened from the list (Delete chat?) is not "outside": Cancel returns to the list.
+      if (t instanceof Element && t.closest('[aria-modal="true"]')) return;
       convoMenuOpen = false;
     };
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') convoMenuOpen = false;
     };
+    // The phone popover has no place in the wide layout (which lists chats in a column).
+    if (wide) convoMenuOpen = false;
 
     document.addEventListener('mousedown', onDocDown);
     window.addEventListener('keydown', onEsc);
@@ -766,7 +776,7 @@
 <div class="relative flex flex-col h-full min-h-0 w-full box-border">
   {#if convoMenuOpen}
     <!-- Past conversations -->
-    <div bind:this={convoMenuEl} class="absolute left-4 right-4 top-1 z-30 rounded-[20px] border border-border bg-bg2 shadow-[0_16px_40px_rgba(0,0,0,0.5)] overflow-hidden">
+    <div bind:this={convoMenuEl} use:historyOverlay={() => (convoMenuOpen = false)} class="absolute left-4 right-4 top-1 z-30 rounded-[20px] border border-border bg-bg2 shadow-[0_16px_40px_rgba(0,0,0,0.5)] overflow-hidden">
       <div class="flex items-center justify-between px-4 pt-3 pb-2">
         <span class="font-mono text-[11px] {unreadN ? 'text-blue' : 'text-text2'}">Conversations{conversationsFailed ? '' : ` · ${unreadLabel(unreadN)}`}</span>
         <button type="button" class="h-8 border-0 bg-transparent p-0 text-[13px] font-medium text-blue cursor-pointer" onclick={() => { convoMenuOpen = false; newChat(); }}>New chat</button>

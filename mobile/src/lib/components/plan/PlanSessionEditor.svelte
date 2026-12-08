@@ -6,6 +6,7 @@
    * A workout with no id is a new session (saved with POST).
    */
   import Modal from '$lib/components/Modal.svelte';
+  import { errorMessage } from '$lib/apiError';
   import DatePicker from '$lib/components/DatePicker.svelte';
   import DropdownSelect from '$lib/components/DropdownSelect.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -34,8 +35,8 @@
   }: {
     /** The session to edit (no id = a new one); null closes the editor. */
     workout: Workout | null;
-    /** Saves; resolves false when the save failed. */
-    onSave: (w: Workout) => Promise<boolean>;
+    /** Saves; throws (ApiError) when the save failed, which the editor shows. */
+    onSave: (w: Workout) => Promise<void>;
     onClose: () => void;
   } = $props();
 
@@ -82,9 +83,10 @@
     saving = true;
     error = null;
     try {
-      const ok = await onSave(fromDraft(draft, workout));
-      if (ok) onClose();
-      else error = "Couldn't save the session. Try again.";
+      await onSave(fromDraft(draft, workout));
+      onClose();
+    } catch (err) {
+      error = errorMessage(err, "Couldn't save the session. Try again.");
     } finally {
       saving = false;
     }

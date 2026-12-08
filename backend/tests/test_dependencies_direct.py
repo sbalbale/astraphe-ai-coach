@@ -333,13 +333,14 @@ def test_get_user_config_raises_401_for_auth_errors():
     assert exc_info.value.status_code == 401
 
 
-def test_get_user_config_falls_back_to_free_on_unexpected_error():
+def test_get_user_config_returns_503_on_unexpected_error():
+    # Never a silent "free": that gave premium users a 403 during a GoTrue blip.
     fake_db = MagicMock()
     with patch.object(deps, "_auth_get_user", AsyncMock(side_effect=RuntimeError("network blip"))):
-        result = _run_async(deps.get_user_config(credentials=_creds(), db=fake_db))
+        with pytest.raises(HTTPException) as exc_info:
+            _run_async(deps.get_user_config(credentials=_creds(), db=fake_db))
 
-    assert result.tier == "free"
-    assert result.user_id == ""
+    assert exc_info.value.status_code == 503
 
 
 # ---------------------------------------------------------------------------

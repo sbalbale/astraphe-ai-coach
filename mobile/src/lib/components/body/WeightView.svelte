@@ -5,7 +5,7 @@
    * `wide` moves the cards, goal and weigh-in list into a 340 px column.
    */
   import { addDays, format, parseISO } from 'date-fns';
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import type { WeightPayload } from '$lib/types/weight';
@@ -47,6 +47,10 @@
   let showAll = $state(false);
   let toast = $state<{ text: string; undo: () => Promise<void> } | null>(null);
   let busy = $state(false);
+  /** Failed writes, shown next to what was tried (log form, goal form, weigh-in list). */
+  let logError = $state<string | null>(null);
+  let goalError = $state<string | null>(null);
+  let listError = $state<string | null>(null);
 
   /** getWeight resolves null only when the request failed (an athlete with no weigh-ins
    *  still gets a payload with empty entries), so null is an error, not "no data". */
@@ -257,6 +261,7 @@
   }
   function openLog() {
     logOpen = !logOpen;
+    logError = null;
     draft = null;
     fatDraft = null;
     logDay = 0;
@@ -272,12 +277,19 @@
     const v = parseFloat(draftVal);
     if (!(v > 0) || busy || fatInvalid) return;
     busy = true;
+    logError = null;
     const day = format(dayDate(logDay), 'yyyy-MM-dd');
     const body: Record<string, unknown> = { weight_kg: Math.round(fromUnit(v, u) * 100) / 100, date: day };
     if (fatVal !== null) body.body_fat_pct = Math.round(fatVal * 10) / 10;
-    const res = await api.weightRequest('POST', '', body);
-    busy = false;
-    if (!res) return;
+    let res: Record<string, unknown>;
+    try {
+      res = await api.weightRequest('POST', '', body, "Couldn't save the weigh-in. Try again.");
+    } catch (e) {
+      logError = errorMessage(e, "Couldn't save the weigh-in. Try again.");
+      return;
+    } finally {
+      busy = false;
+    }
     const id = (res as { weigh_in?: { id?: string } }).weigh_in?.id;
     logOpen = false;
     toast = {
@@ -292,14 +304,20 @@
   async function remove(e: Entry) {
     if (busy) return;
     busy = true;
-    const ok = await api.weightRequest('DELETE', `/${e.id}`);
-    busy = false;
-    if (!ok) return;
+    listError = null;
+    try {
+      await api.weightRequest('DELETE', `/${e.id}`);
+    } catch (err) {
+      listError = errorMessage(err, "Couldn't delete the weigh-in. Try again.");
+      return;
+    } finally {
+      busy = false;
+    }
     hover = null;
     toast = {
       text: `Deleted ${r1(K(e.weight_kg))} ${u} from ${format(dayDate(e.o), 'EEE d MMM')}`,
       undo: async () => {
-        await api.weightRequest('POST', `/${e.id}/restore`);
+        await api.weightRequest('POST', `/${e.id}/restore`, undefined, "Couldn't restore the weigh-in. Try again.");
       }
     };
     await load();
@@ -309,28 +327,39 @@
     const t = toast;
     if (!t) return;
     toast = null;
-    await t.undo();
+    listError = null;
+    try {
+      await t.undo();
+    } catch (e) {
+      listError = errorMessage(e, "Couldn't undo that. Try again.");
+    }
     await load();
   }
 
   function toggleGoal() {
     goalOpen = !goalOpen;
+    goalError = null;
     goalDraft = goal != null ? r1(K(goal)) : now != null ? r1(K(now) - (u === 'kg' ? 1.5 : 3)) : '';
   }
   async function saveGoal(ev: SubmitEvent) {
     ev.preventDefault();
     const v = parseFloat(goalDraft);
     if (!(v > 0)) return;
-    if (await api.weightRequest('PUT', '/goal', { goal_weight_kg: Math.round(fromUnit(v, u) * 100) / 100 })) {
-      goalOpen = false;
-      await load();
-    }
+    await putGoal(Math.round(fromUnit(v, u) * 100) / 100);
   }
   async function clearGoal() {
-    if (await api.weightRequest('PUT', '/goal', { goal_weight_kg: null })) {
-      goalOpen = false;
-      await load();
+    await putGoal(null);
+  }
+  async function putGoal(kg: number | null) {
+    goalError = null;
+    try {
+      await api.weightRequest('PUT', '/goal', { goal_weight_kg: kg }, "Couldn't save your goal. Try again.");
+    } catch (e) {
+      goalError = errorMessage(e, "Couldn't save your goal. Try again.");
+      return;
     }
+    goalOpen = false;
+    await load();
   }
 
   const seg = (on: boolean) =>
@@ -396,6 +425,7 @@
           <button type="button" onclick={clearGoal} class="h-11 px-3 rounded-xl border border-popover-border bg-transparent text-text1 text-[13px] font-medium cursor-pointer">Clear</button>
         {/if}
       </form>
+      {#if goalError}<p role="alert" class="m-0 text-[12px] text-red">{goalError}</p>{/if}
     {/if}
   </section>
 
@@ -404,6 +434,7 @@
       <span class="font-mono text-[11px] text-text2">Weigh-ins</span>
       <span class="text-[11px] text-text3">{entries.length} in the last year</span>
     </div>
+    {#if listError}<p role="alert" class="m-0 px-1 text-[12px] text-red">{listError}</p>{/if}
     {#if toast}
       <div role="status" class="flex items-center gap-2.5 py-2 pr-2 pl-3 rounded-xl bg-accent-surface border border-accent-surface-border text-[13px]">
         <span class="flex-1">{toast.text}</span>
@@ -513,6 +544,7 @@
           {/each}
         </div>
         <span class="text-[12px] text-text1">Garmin weigh-ins (an Index scale, or entered in Garmin Connect) sync on their own. Log here for any other scale. Morning, after the bathroom, before eating is most consistent.</span>
+        {#if logError}<p role="alert" class="m-0 text-[12px] text-red">{logError}</p>{/if}
         <button type="submit" disabled={busy || fatInvalid} class="h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-medium cursor-pointer disabled:opacity-60">Save {draftVal} {u}</button>
       </form>
     {/if}

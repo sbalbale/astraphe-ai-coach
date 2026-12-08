@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { errorMessage } from '$lib/apiError';
   import DatePicker from '$lib/components/DatePicker.svelte';
   import SelectMenu from '$lib/components/SelectMenu.svelte';
   import BrandMark from '$lib/components/ui/BrandMark.svelte';
@@ -224,14 +225,10 @@
       const paceTrim = pace.trim();
       if (paceTrim) payload.threshold_pace = paceTrim;
 
-      const success = await athleteStore.updateProfile(payload);
-      if (success) {
-        goto('/dashboard', { replaceState: true });
-      } else {
-        saveError = 'Failed to save your setup. Please try again.';
-      }
-    } catch {
-      saveError = 'Something went wrong while saving. Please try again.';
+      await athleteStore.updateProfile(payload);
+      goto('/dashboard', { replaceState: true });
+    } catch (e) {
+      saveError = errorMessage(e, "Couldn't save your setup. Try again.");
     } finally {
       saving = false;
     }

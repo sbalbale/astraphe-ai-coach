@@ -499,16 +499,10 @@ async def get_user_config(
         is_auth_error = any(k in err_str for k in ("invalid", "expired", "unauthorized", "jwt", "token"))
         if is_auth_error:
             raise HTTPException(status_code=401, detail="Invalid or expired token")
-        defaults = TIER_DEFAULTS["free"]
-        return UserConfig(
-            user_id="",
-            tier="free",
-            gemini_model=fallback_model,
-            gemini_analysis_model=fallback_analysis,
-            rate_limit_rpm=defaults["rpm"],
-            rate_limit_rph=defaults["rph"],
-            is_admin=False,
-        )
+        # Not falling back to "free": during a GoTrue blip that answered a premium user
+        # with a spurious 403 "Premium membership required".
+        logger.warning("get_user_config: auth lookup failed: %s", e)
+        raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.")
 
 
 # ---------------------------------------------------------------------------

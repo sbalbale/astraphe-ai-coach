@@ -5,6 +5,7 @@
    * another recording's link or linking across sports. Bottom sheet on phone, dialog on wide.
    */
   import { modalDialog } from '$lib/actions/modalDialog';
+  import { historyOverlay } from '$lib/actions/historyOverlay.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import type { PlanCandidate } from '$lib/types/linking';
@@ -49,6 +50,7 @@
 <div
   role="dialog"
   use:modalDialog={{ onEscape: onclose }}
+  use:historyOverlay={onclose}
   aria-modal="true"
   aria-labelledby="wsp-title"
   class="fixed z-[71] box-border flex flex-col gap-3 bg-popover border-popover-border text-text0 {wide

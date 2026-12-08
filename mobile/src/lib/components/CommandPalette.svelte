@@ -11,6 +11,7 @@
   import { commandPalette } from '$lib/stores/commandPalette.svelte';
   import { PALETTE_PAGES, filterPalette, groupPalette, type PaletteRow } from '$lib/wideNav';
   import { modalDialog } from '$lib/actions/modalDialog';
+  import { historyOverlay } from '$lib/actions/historyOverlay.svelte';
   import UiIcon, { type UiIconName } from '$lib/components/ui/UiIcon.svelte';
 
   let { left = 264 }: { left?: number } = $props();
@@ -125,6 +126,7 @@
     aria-modal="true"
     aria-label="Search or ask"
     use:modalDialog={{ onEscape: close }}
+    use:historyOverlay={close}
     class="fixed top-6 z-[61] w-[600px] max-w-[calc(100vw-120px)] rounded-[20px] bg-popover border border-popover-border shadow-[0_24px_60px_rgba(0,0,0,0.55)] overflow-hidden text-text0 outline-none"
     style="left: {left}px"
   >

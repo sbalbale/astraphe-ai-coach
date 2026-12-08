@@ -7,6 +7,7 @@
    */
   import { format } from 'date-fns';
   import GpsTrace from '$lib/components/workout/GpsTrace.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import StreamCharts from '$lib/components/workout/StreamCharts.svelte';
   import LapStrip from '$lib/components/workout/LapStrip.svelte';
   import DataSources from '$lib/components/workout/DataSources.svelte';
@@ -33,6 +34,8 @@
     loading = false,
     hydrating = false,
     error = null,
+    loadFailed = false,
+    onRetry,
     missingPaceStream = false,
     analysis,
     showRepull = false,
@@ -54,6 +57,9 @@
     loading?: boolean;
     hydrating?: boolean;
     error?: string | null;
+    /** The detail request failed and nothing is cached: Charts and Laps offer Retry. */
+    loadFailed?: boolean;
+    onRetry?: () => void;
     missingPaceStream?: boolean;
     /** Coach analysis (trial/premium) or the free one-liner. */
     analysis: { premium: boolean; loading: boolean; text: string | null };
@@ -232,8 +238,10 @@
     {#if tab === 'charts'}
       {#if loading || (hydrating && !streams)}
         <div class="rounded-[24px] bg-bg2 animate-pulse h-[320px]"></div>
+      {:else if loadFailed && !streams}
+        <LoadErrorCard title="Couldn't load the charts" onretry={() => onRetry?.()} />
       {:else if error}
-        <p class="m-0 text-[11px] text-red font-mono">{error}</p>
+        <p class="m-0 text-[13px] text-red">{error}</p>
       {:else if streams}
         {#if missingPaceStream}
           <p class="m-0 text-[13px] text-text2 leading-relaxed px-1">Pace stream unavailable for this activity (heart rate is still shown). Try refreshing imported data if streams were imported incorrectly.</p>
@@ -263,6 +271,8 @@
             <WideSplitsCard {splits} sport={workout.sport} {units} />
           {/if}
         </div>
+      {:else if loadFailed}
+        <LoadErrorCard title="Couldn't load laps and splits" onretry={() => onRetry?.()} />
       {:else}
         <p class="m-0 text-[13px] text-text2 px-1">No laps or splits recorded for this workout.</p>
       {/if}

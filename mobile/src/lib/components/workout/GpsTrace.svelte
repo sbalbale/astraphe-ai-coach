@@ -11,8 +11,7 @@
   import { decodePolyline } from '$lib/utils/polyline';
   import 'maplibre-gl/dist/maplibre-gl.css';
   import { onMount, tick, untrack } from 'svelte';
-  import { pushState } from '$app/navigation';
-  import { page } from '$app/stores';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
   import type { Map as MapLibreMap } from 'maplibre-gl';
 
   // OpenFreeMap vector tiles (free, no API key) with a small dark style. Text labels use
@@ -211,30 +210,20 @@
   let closeButton = $state<HTMLButtonElement | null>(null);
   let focusBeforeOpen: HTMLElement | null = null;
 
-  // The expanded map gets its own (shallow) history entry, so the phone's Back gesture or
-  // the browser's Back button closes the map first instead of leaving the workout.
-  const mapInHistory = $derived(Boolean(($page.state as { gpsMap?: boolean }).gpsMap));
+  // The expanded map gets its own history entry (lib/actions/historyOverlay), so the phone's
+  // Back gesture or the browser's Back button closes the map first instead of leaving the
+  // workout; closing it any other way (or unmounting on resize) removes the entry again.
+  useHistoryOverlay(() => mapExpanded, () => collapseMap());
 
   function openMap() {
     focusBeforeOpen = document.activeElement as HTMLElement | null;
     mapExpanded = true;
-    pushState('', { ...$page.state, gpsMap: true } as App.PageState);
   }
 
-  /** Close button, backdrop or Esc: pop our history entry; the effect below collapses the map. */
+  /** Close button, backdrop or Esc. */
   function closeMap() {
-    if (!mapExpanded) return;
-    if (mapInHistory) {
-      history.back();
-      return;
-    }
     collapseMap();
   }
-
-  $effect(() => {
-    // Back (gesture, button or closeMap) popped the map's entry.
-    if (!mapInHistory && untrack(() => mapExpanded)) collapseMap();
-  });
 
   function collapseMap() {
     if (!mapExpanded) return;

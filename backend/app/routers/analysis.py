@@ -1066,11 +1066,22 @@ def _get_or_compute(
 ) -> Dict[str, Any]:
     fp = _analysis_fingerprint(analysis_type, context)
     cached = get_cached_analysis(db, athlete_id, analysis_type, scope_key)
+    premium = has_premium_access(tier)
     if analysis_cache_is_valid(cached, fp):
-        return {"content": cached.get("content"), "fingerprint": fp, "cached": True}
+        if premium or (cached or {}).get("model") == "fallback":
+            return {"content": cached.get("content"), "fingerprint": fp, "cached": True}
+        # AI text cached while the account had premium (e.g. during a trial): a free
+        # account gets the rule-based text. The cached analysis is kept for an upgrade.
+        return {
+            "content": _fallback_content(analysis_type, context),
+            "fingerprint": fp,
+            "cached": False,
+            "note": "tier_not_eligible",
+            "model": "fallback",
+        }
 
     # Only trial/premium get Gemini-generated narrative analysis.
-    if not has_premium_access(tier):
+    if not premium:
         fb = _fallback_content(analysis_type, context)
         upsert_analysis(
             db=db,
@@ -1261,6 +1272,9 @@ async def dashboard_summary_analysis(
 
     cached = await asyncio.to_thread(get_cached_analysis, db, athlete_id, "dashboard_summary", scope_key)
     flight_key = f"{athlete_id}:{scope_key}"
+    # A free account never sees AI text cached while it had premium (e.g. a trial).
+    if cached and not has_premium_access(tier) and cached.get("model") != "fallback":
+        cached = None
     if cached and cached.get("content"):
         stale = cached.get("fingerprint") != fp or is_retryable_failed_analysis(cached.get("model"))
         if stale and has_premium_access(tier) and await _claim_regen(flight_key):

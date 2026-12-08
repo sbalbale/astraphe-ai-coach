@@ -2,7 +2,10 @@
   import '../app.css';
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
-  import { afterNavigate, goto } from '$app/navigation';
+  import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
+  import { initOverlayHistory, overlayAfterNavigate, overlayBeforeNavigate } from '$lib/actions/historyOverlay.svelte';
+  import { createScrollRestorer } from '$lib/scrollRestore';
+  import NoticeHost from '$lib/components/NoticeHost.svelte';
   import { resolve } from '$app/paths';
   import { installInAppLinkInterceptor, navTo } from '$lib/nav';
   import { isStandaloneDisplayMode } from '$lib/utils/pwa';
@@ -26,8 +29,19 @@
   import { NOTIFICATION_OPEN_MESSAGE } from '$lib/utils/coachThreads';
   import { safeNotificationPath } from '$lib/services/pushNotifications';
 
-  afterNavigate(() => {
+  /** The element that scrolls the page (the window never does): see lib/scrollRestore. */
+  let scroller = $state<HTMLElement | null>(null);
+  const scroll = createScrollRestorer(() => scroller);
+
+  beforeNavigate((nav) => {
+    overlayBeforeNavigate(nav);
+    scroll.before(nav);
+  });
+
+  afterNavigate((nav) => {
     analysisNavEpoch.bump();
+    overlayAfterNavigate();
+    scroll.after(nav);
   });
 
   /** Same pathname but ?workout_id= — plain <a href="/training"> may not navigate; force list view. */
@@ -48,6 +62,10 @@
     viewport.width = innerWidth;
   });
   let wide = $derived(viewport.wide);
+  // The palette only exists on wide layouts: don't let it reappear after a resize round trip.
+  $effect(() => {
+    if (!wide) commandPalette.hide();
+  });
   let pushInitialized = false;
   // Plain (non-reactive) so writing it never re-runs the effect that reads it.
   let lastUserId: string | null = null;
@@ -110,6 +128,8 @@
   onMount(() => {
     // Remove the HTML-only pre-load indicator once Svelte has mounted
     document.getElementById('pre-load')?.remove();
+    // A reload with a modal or sheet open left its Back entry behind: drop it.
+    initOverlayHistory();
 
     if (isStandaloneDisplayMode()) {
       document.documentElement.classList.add('pwa-standalone');
@@ -220,7 +240,7 @@
     Astraphe
   </div>
 {:else if isNoShellRoute}
-  <div class="h-full bg-bg0 text-text0 font-sans overflow-y-auto">
+  <div bind:this={scroller} class="h-full bg-bg0 text-text0 font-sans overflow-y-auto">
     {@render props.children()}
   </div>
 {:else}
@@ -301,6 +321,7 @@
     {/if}
 
     <div
+      bind:this={scroller}
       class="flex-1 flex flex-col relative min-h-0 {$page.url.pathname === '/chat'
         ? 'overflow-hidden p-0'
         : wide
@@ -376,3 +397,4 @@
 {/snippet}
 
 <ConfirmHost />
+<NoticeHost />

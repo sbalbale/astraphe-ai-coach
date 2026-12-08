@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { errorMessage } from '$lib/apiError';
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import DatePicker from '$lib/components/DatePicker.svelte';
   import SelectMenu from '$lib/components/SelectMenu.svelte';
@@ -116,18 +117,20 @@
     // Empty fields are left alone rather than saved as a made-up value.
     if (Number.isFinite(nextWeightKg) && nextWeightKg > 0) payload.weight_kg = nextWeightKg;
     if (Number.isFinite(nextHeightCm) && nextHeightCm > 0) payload.height_cm = nextHeightCm;
-    const success = await athleteStore.updateProfile(payload);
-    saving = false;
-    if (success) {
-      dirty = false;
-      saved = true;
-      // Auto-hide after a short moment so it doesn't stick forever.
-      window.setTimeout(() => {
-        saved = false;
-      }, 2500);
-    } else {
-      saveError = athleteStore.lastProfileSaveError ?? 'Failed to save changes. Please try again.';
+    try {
+      await athleteStore.updateProfile(payload);
+    } catch (e) {
+      saveError = errorMessage(e, "Couldn't save your changes. Try again.");
+      return;
+    } finally {
+      saving = false;
     }
+    dirty = false;
+    saved = true;
+    // Auto-hide after a short moment so it doesn't stick forever.
+    window.setTimeout(() => {
+      saved = false;
+    }, 2500);
   }
 
   const field =

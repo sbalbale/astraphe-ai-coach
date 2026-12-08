@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-from app.dependencies import get_current_athlete, get_user_db
+from app.dependencies import get_current_athlete, get_current_user_tier, get_user_db
 from app.main import app
 from app.routers.training_plans import _to_workout_row
 
@@ -86,9 +86,10 @@ class _PlanDb:
         return self.query
 
 
-def _override(db):
+def _override(db, tier="premium"):
     app.dependency_overrides[get_current_athlete] = lambda: "athlete-1"
     app.dependency_overrides[get_user_db] = lambda: db
+    app.dependency_overrides[get_current_user_tier] = lambda: tier
 
 
 def _teardown():
@@ -274,3 +275,54 @@ def test_delete_training_plans_returns_500_on_failure():
         _teardown()
 
     assert res.status_code == 500
+
+
+# ---------------------------------------------------------------------------
+# Training plans are premium: writes refuse free accounts, reads stay open
+# ---------------------------------------------------------------------------
+
+import pytest
+
+
+@pytest.mark.parametrize(
+    "method,path,body",
+    [
+        ("POST", "/v1/training-plans", {"date": "2026-12-08", "sport": "run", "title": "Easy run"}),
+        ("PUT", "/v1/training-plans/p1", {"date": "2026-12-08", "sport": "run", "title": "Easy run"}),
+        ("DELETE", "/v1/training-plans/p1", None),
+        ("DELETE", "/v1/training-plans?start_date=2026-12-01&end_date=2026-12-31", None),
+        ("POST", "/v1/training-plans/00000000-0000-0000-0000-000000000001/link", {"workout_id": "00000000-0000-0000-0000-000000000002"}),
+        ("DELETE", "/v1/training-plans/00000000-0000-0000-0000-000000000001/link", None),
+        ("POST", "/v1/training-plans/00000000-0000-0000-0000-000000000001/dismiss", {"workout_id": "00000000-0000-0000-0000-000000000002"}),
+    ],
+)
+def test_plan_writes_need_premium(method, path, body):
+    db = _PlanDb()
+    _override(db, tier="free")
+    try:
+        with TestClient(app) as client:
+            res = client.request(method, path, json=body)
+    finally:
+        _teardown()
+    assert res.status_code == 403
+    assert res.json()["detail"] == "Premium membership required for Training Plan."
+
+
+def test_plan_reads_stay_open_for_free():
+    _override(_PlanDb([]), tier="free")
+    try:
+        with TestClient(app) as client:
+            res = client.get("/v1/training-plans")
+    finally:
+        _teardown()
+    assert res.status_code == 200
+
+
+def test_trial_can_write_plans():
+    _override(_PlanDb(), tier="trial")
+    try:
+        with TestClient(app) as client:
+            res = client.post("/v1/training-plans", json={"date": "2026-12-08", "sport": "run", "title": "Easy run"})
+    finally:
+        _teardown()
+    assert res.status_code != 403

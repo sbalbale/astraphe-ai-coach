@@ -8,6 +8,16 @@ from app.services import notification_prefs as np
 from app.services import notification_scheduler as ns
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _premium_athlete():
+    """Coach notes are premium; these tests are about everything else."""
+    with patch("app.services.tiers.athlete_has_premium", return_value=True) as m:
+        yield m
+
+
 def at(y, mo, d, h, mi=0):
     return datetime(y, mo, d, h, mi)
 

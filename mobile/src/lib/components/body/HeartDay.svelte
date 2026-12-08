@@ -7,6 +7,7 @@
    */
   import { addDays, format, parseISO, subDays } from 'date-fns';
   import { api } from '$lib/api';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import type { HeartRateDay } from '$lib/types/heartRate';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { bodyDate, rememberBodyDate } from '$lib/stores/bodyDate.svelte';
@@ -48,10 +49,16 @@
   let dragB = $state<number | null>(null);
 
   let reqId = 0;
+  /** The day's request failed (shown as "couldn't load" with Retry, never as "no heart rate"). */
+  let loadError = $state(false);
+  let retryTick = $state(0);
+  let retrying = $state(false);
   $effect(() => {
     const d = day;
+    void retryTick;
     rememberBodyDate(d, todayStr);
     const id = ++reqId;
+    loadError = false;
     // Show the cached day at once (no skeleton) and refresh it when stale. Without a
     // cached copy, clear the old day so its chart isn't shown under the new date.
     const cached = cachedHeartRateDay(d);
@@ -62,16 +69,31 @@
       prefetch(format(subDays(parseISO(d), 1), 'yyyy-MM-dd'));
     };
     if (cached && heartRateDayIsFresh(d, todayStr)) return done();
-    void loadHeartRateDay(d, api.getHeartRateDay).then((res) => {
-      if (id === reqId && res) data = res;
-      done();
-    });
+    void loadHeartRateDay(d, api.getHeartRateDay)
+      .then((res) => {
+        if (id === reqId && res) data = res;
+        done();
+      })
+      .catch(() => {
+        if (id === reqId) {
+          loadError = true;
+          loading = false;
+        }
+      })
+      .finally(() => {
+        if (id === reqId) retrying = false;
+      });
   });
+
+  function retryLoad() {
+    retrying = true;
+    retryTick++;
+  }
 
   /** Fetch a day into the cache ahead of time (the previous day: the usual next step). */
   function prefetch(d: string) {
     if (d < format(subDays(new Date(), MAX_BACK_DAYS), 'yyyy-MM-dd') || heartRateDayIsFresh(d, todayStr)) return;
-    void loadHeartRateDay(d, api.getHeartRateDay);
+    void loadHeartRateDay(d, api.getHeartRateDay).catch(() => {});
   }
 
   function setDay(d: string) {
@@ -426,6 +448,8 @@
 
     {#if loading && !data}
       <div class="bg-bg2 border border-border rounded-[24px] h-[260px] animate-pulse" aria-label="Loading heart rate"></div>
+    {:else if loadError && !data}
+      <LoadErrorCard title="Couldn't load heart rate for this day" compact={!wide} {retrying} onretry={retryLoad} />
     {:else if !hasData}
       <div class="bg-bg2 border border-border rounded-[24px] p-6 flex flex-col gap-1.5">
         <span class="text-[14px] font-medium">No heart rate for this day</span>

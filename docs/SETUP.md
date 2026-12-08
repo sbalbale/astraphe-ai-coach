@@ -67,6 +67,29 @@ Use:
 REDIS_URL=redis://127.0.0.1:6379
 ```
 
+## Local Email
+
+The local Supabase stack runs Mailpit. Auth emails (signup, password reset, magic link,
+email change) and the backend's own emails land there instead of real inboxes.
+
+Local emails: open http://127.0.0.1:55324
+
+The backend's transactional email (today: the admin notice for a new premium request from
+`/upgrade`) goes through `EMAIL_DELIVERY` in `backend/.env`:
+
+| Value | Behaviour |
+|---|---|
+| `mailpit` | POST to Mailpit's HTTP API at `MAILPIT_URL` (default `http://127.0.0.1:55324`). Sender defaults to `Astraphe <no-reply@astraphe.test>`, admin address to `admin@astraphe.test`. Use this locally. |
+| `resend` | Real email through Resend (`RESEND_API_KEY`), from `RESEND_FROM_EMAIL` to `ADMIN_NOTIFY_EMAIL`. Production. |
+| `off` | Nothing is sent (a log line instead). |
+| unset | `resend` when `RESEND_FROM_EMAIL` is set, otherwise `off`. |
+
+Don't set `RESEND_FROM_EMAIL` or `ADMIN_NOTIFY_EMAIL` in a local `.env`: with a real
+`RESEND_API_KEY` that would send real email.
+
+Premium requests are decided with `scripts/premium_requests.py` (see its docstring):
+`list`, `approve <id>`, `decline <id>`.
+
 ## Backend
 
 Create `backend/.env`:

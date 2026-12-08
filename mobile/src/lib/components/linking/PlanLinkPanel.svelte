@@ -13,7 +13,7 @@
   import { onDestroy } from 'svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { navTo } from '$lib/nav';
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
   import type { Workout } from '$lib/types/training';
   import type { WorkoutCandidate } from '$lib/types/linking';
   import {
@@ -42,8 +42,8 @@
     plan: Workout;
     todayIso: string;
     wide?: boolean;
-    /** Mark done / not done without a workout; resolves false on failure. */
-    onsetdone: (done: boolean) => Promise<boolean>;
+    /** Mark done / not done without a workout; throws (ApiError) on failure. */
+    onsetdone: (done: boolean) => Promise<void>;
     /** Reload the plan after a link change. */
     onchanged: () => Promise<void>;
   } = $props();
@@ -91,13 +91,20 @@
     if (toastTimer) clearTimeout(toastTimer);
   });
 
-  async function run(fn: () => Promise<boolean | void>): Promise<boolean> {
+  /** Runs a change; false (with `error` set) when it resolved false or threw. */
+  async function run(fn: () => Promise<boolean | void>, failMessage = "Couldn't update the session. Try again."): Promise<boolean> {
     busy = true;
     error = null;
     try {
-      const ok = await fn();
+      let ok: boolean | void;
+      try {
+        ok = await fn();
+      } catch (e) {
+        error = errorMessage(e, failMessage);
+        return false;
+      }
       if (ok === false) {
-        error = "Couldn't update the session. Try again.";
+        error = failMessage;
         return false;
       }
       invalidateWorkoutPlanLinks();
@@ -120,7 +127,8 @@
         }
         // Undo of a link: back to how it was (done by hand or not), without dismissing the workout.
         if (plan.id === planId && plan.completed_workout_id) {
-          return !!(await api.unlinkPlanWorkout(planId, { dismiss: false, done: prev.completed }));
+          await api.unlinkPlanWorkout(planId, { dismiss: false, done: prev.completed });
+          return;
         }
         return setDone(prev.completed);
       });
@@ -161,21 +169,22 @@
     const s = suggestion;
     if (!s) return;
     suggestion = null;
-    const ok = await api.dismissPlanSuggestion(plan.id, s.id);
-    if (!ok) error = "Couldn't update the session. Try again.";
-    else showToast(`Won't suggest ${s.title} for this session again.`);
+    try {
+      await api.dismissPlanSuggestion(plan.id, s.id);
+      showToast(`Won't suggest ${s.title} for this session again.`);
+    } catch (e) {
+      error = errorMessage(e, "Couldn't update the session. Try again.");
+    }
     await loadCandidates();
   }
 
   async function unlink() {
     const prevId = plan.completed_workout_id ?? null;
     const title = w?.title ?? 'workout';
-    const ok = await run(async () => !!(await api.unlinkPlanWorkout(plan.id)));
+    const ok = await run(() => api.unlinkPlanWorkout(plan.id).then(() => {}), `Couldn't unlink ${title}. Try again.`);
     sheet = 'none';
     if (ok) {
       showToast(`Unlinked. ${plan.title || 'The session'} is not done.`, prevId ? restoreTo({ workoutId: prevId, completed: true }) : undefined);
-    } else {
-      error = `Couldn't unlink ${title}. Try again.`;
     }
   }
 

@@ -9,6 +9,16 @@ from app.services import coach_notifications as cn
 from app.services import notification_prefs as np
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _premium_athlete():
+    """Coach notes are premium; these tests are about everything else."""
+    with patch("app.services.tiers.athlete_has_premium", return_value=True) as m:
+        yield m
+
+
 # --- settings ----------------------------------------------------------------------------
 
 def test_defaults_and_legacy_flags():

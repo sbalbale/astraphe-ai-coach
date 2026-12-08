@@ -173,6 +173,15 @@ class Settings(BaseSettings):
     # --- Resend Email ---
     RESEND_API_KEY: Optional[str] = None
     RESEND_AUDIENCE_ID: Optional[str] = None
+    # Transactional email (admin notices such as a new premium request).
+    # Verified Resend sender, e.g. "Astraphe <notifications@your-domain>". Unset = no email.
+    RESEND_FROM_EMAIL: Optional[str] = None
+    # Where admin notices go. Unset = no admin email (in "mailpit" mode: admin@astraphe.test).
+    ADMIN_NOTIFY_EMAIL: Optional[str] = None
+    # "resend" (real email), "mailpit" (local Supabase's Mailpit inbox, see MAILPIT_URL) or
+    # "off". Unset: "resend" when RESEND_FROM_EMAIL is set, otherwise "off".
+    EMAIL_DELIVERY: Optional[str] = None
+    MAILPIT_URL: str = "http://127.0.0.1:55324"
 
     # --- Redis ---
     # Local dev:  redis://localhost:6379

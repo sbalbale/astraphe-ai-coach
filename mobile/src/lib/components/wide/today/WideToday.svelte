@@ -6,7 +6,7 @@
    * Portrait: session, week, then readiness and coach side by side.
    */
   import { addDays, format, startOfWeek } from 'date-fns';
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
   import type { Workout } from '$lib/types/training';
   import TodaySessionCard from './TodaySessionCard.svelte';
   import TodayWeekStrip from './TodayWeekStrip.svelte';
@@ -97,19 +97,23 @@
     saving = true;
     error = null;
     try {
+      const done: Workout[] = [];
       let ok = true;
-      for (const c of changes) {
-        const current = week.find((w) => w.id === c.id);
-        if (!current) {
-          ok = false;
-          continue;
+      try {
+        for (const c of changes) {
+          const current = week.find((w) => w.id === c.id);
+          if (!current) throw new Error('unknown session');
+          await api.saveWorkout({ ...current, date: c.date });
+          done.push(current);
         }
-        const saved = await api.saveWorkout({ ...current, date: c.date });
-        if (!saved) ok = false;
+      } catch (e) {
+        ok = false;
+        error = errorMessage(e, "Couldn't update the plan. Try again.");
+        // Put back what already saved, so a half-done swap never leaves two sessions on one day.
+        for (const w of done.reverse()) await api.saveWorkout(w).catch(() => {});
       }
       reloadTick++;
       onPlanChanged?.();
-      if (!ok) error = "Couldn't update the plan. Try again.";
       return ok;
     } finally {
       saving = false;

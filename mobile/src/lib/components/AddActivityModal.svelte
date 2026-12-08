@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { errorMessage } from '$lib/apiError';
   import Modal from './Modal.svelte';
   import DropdownSelect from './DropdownSelect.svelte';
   import DatePicker from './DatePicker.svelte';
@@ -444,8 +445,8 @@
       await onSaved(payload);
       resetForm();
       onClose();
-    } catch {
-      error = 'Failed to save activity. Please try again.';
+    } catch (e) {
+      error = errorMessage(e, "Couldn't save the activity. Try again.");
     } finally {
       saving = false;
     }

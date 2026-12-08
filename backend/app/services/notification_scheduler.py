@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from app.services import coach_notifications as cn
 from app.services import notification_prefs as np
+from app.services import tiers
 from app.services.time_utils import coerce_timezone_offset_min, format_duration_min, local_datetime_from_timezone_offset
 
 logger = logging.getLogger(__name__)
@@ -165,6 +166,8 @@ def send_held_debriefs(db: Any, aid: str, prefs: dict, local_now: datetime, now_
     ).data or []
     if not held:
         return
+    if not tiers.athlete_has_premium(cn.admin_db(), aid):  # coach notes are premium
+        return
     key = f"{local_now.date().isoformat()}-{held[-1]['id']}"
     if not cn.claim(aid, "debrief_digest", key):
         return
@@ -223,14 +226,17 @@ def send_readiness(db: Any, aid: str, local_now: datetime) -> None:
     score = row.get("readiness_score")
     if not cn.claim(aid, "ready", today):
         return
-    plans = db.table("training_plans").select("title,duration_min,status").eq("athlete_id", aid).eq("planned_date", today).execute().data or []
-    session = next((p for p in plans if p.get("status") != "done"), None)
     title = f"Readiness {round(float(score))} · {_readiness_label(float(score))}"
-    body = (
-        f"Today: {session['title']}, {int(session.get('duration_min') or 0)} min."
-        if session
-        else "Nothing planned today. Rest well."
-    )
+    if tiers.athlete_has_premium(cn.admin_db(), aid):
+        plans = db.table("training_plans").select("title,duration_min,status").eq("athlete_id", aid).eq("planned_date", today).execute().data or []
+        session = next((p for p in plans if p.get("status") != "done"), None)
+        body = (
+            f"Today: {session['title']}, {int(session.get('duration_min') or 0)} min."
+            if session
+            else "Nothing planned today. Rest well."
+        )
+    else:  # training plans are premium: no plan wording for free accounts
+        body = "Tap to see last night's sleep and recovery."
     send_push_to_athlete(athlete_id=aid, title=title, body=body, db=db, data={"url": "/readiness", "type": "ready"})
 
 
@@ -288,6 +294,10 @@ def send_weekly(db: Any, aid: str, prefs: dict, local_now: datetime) -> None:
     end = last_completed_week_end(local_now.date())
     start = end - timedelta(days=6)
     week_key = iso_week_key(end)
+    # Coach notes are premium (and composing one spends model quota). Checked before the
+    # claim, so an upgrade later in the window still gets this week's note.
+    if not tiers.athlete_has_premium(cn.admin_db(), aid):
+        return
     log_id = cn.claim(aid, "weekly", week_key)
     if not log_id:
         return

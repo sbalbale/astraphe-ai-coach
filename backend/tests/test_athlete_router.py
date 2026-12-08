@@ -727,8 +727,14 @@ def test_delete_athlete_account_revokes_grants_then_deletes_auth_user():
     revoke = AsyncMock(return_value={"strava": True})
 
     _override(db, admin_db=admin_db)
+    order = []
+    admin_db.auth.admin.delete_user.side_effect = lambda _uid: order.append("auth")
+    storage = MagicMock(side_effect=lambda *_a: order.append("storage") or {})
+    caches = AsyncMock(side_effect=lambda *_a: order.append("caches") or 0)
     try:
-        with patch("app.services.account_deletion.revoke_provider_grants", revoke):
+        with patch("app.services.account_deletion.revoke_provider_grants", revoke), patch(
+            "app.services.account_deletion.delete_storage_objects", storage
+        ), patch("app.services.account_deletion.clear_account_caches", caches):
             with TestClient(app) as client:
                 res = client.request("DELETE", "/v1/athlete")
     finally:
@@ -737,6 +743,29 @@ def test_delete_athlete_account_revokes_grants_then_deletes_auth_user():
     assert res.status_code == 200
     revoke.assert_awaited_once()
     admin_db.auth.admin.delete_user.assert_called_once_with("user-1")
+    # Files and caches go only once the account itself is gone.
+    storage.assert_called_once_with(admin_db, "athlete-1", "user-1")
+    caches.assert_awaited_once_with("athlete-1", "user-1")
+    assert order == ["auth", "storage", "caches"]
+
+
+def test_delete_athlete_account_keeps_files_when_auth_delete_fails():
+    db = _AthleteDb()
+    db.table("athletes")._rows = {"user_id": "user-1"}
+    admin_db = MagicMock()
+    admin_db.auth.admin.delete_user.side_effect = RuntimeError("auth service down")
+    storage = MagicMock()
+    _override(db, admin_db=admin_db)
+    try:
+        with patch("app.services.account_deletion.revoke_provider_grants", AsyncMock(return_value={})), patch(
+            "app.services.account_deletion.delete_storage_objects", storage
+        ):
+            with TestClient(app) as client:
+                res = client.request("DELETE", "/v1/athlete")
+    finally:
+        _teardown()
+    assert res.status_code == 500
+    storage.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

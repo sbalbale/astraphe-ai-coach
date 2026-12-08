@@ -9,7 +9,7 @@
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
   import { confirm } from '$lib/confirm';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { hasPremiumAccess } from '$lib/utils/tier';
@@ -53,6 +53,7 @@
   } from '$lib/coachMarkdown';
   import type { Workout } from '$lib/types/training';
   import { modalDialog } from '$lib/actions/modalDialog';
+  import { historyOverlay } from '$lib/actions/historyOverlay.svelte';
   import PlanSessionEditor from '$lib/components/plan/PlanSessionEditor.svelte';
   import { blankWorkout } from '$lib/utils/planEditor';
   import { sessionNotesSummary } from '$lib/utils/sessionNotes';
@@ -273,13 +274,13 @@
   function planNew(iso: string) {
     editingWorkout = blankWorkout(iso);
   }
-  async function saveEdit(w: Workout): Promise<boolean> {
-    const ok = await trainingStore.updateWorkout(w, viewMonthRange.startIso, viewMonthRange.endIso);
-    if (!ok) return false;
+  /** Throws ApiError when the save fails (the editor shows it and stays open). */
+  async function saveEdit(w: Workout): Promise<void> {
+    await trainingStore.updateWorkout(w, viewMonthRange.startIso, viewMonthRange.endIso);
     if (!w.id) {
       // New session: show its day.
       selectDate(new Date(w.date + 'T12:00:00'));
-      return true;
+      return;
     }
     // The sheet holds a snapshot: show the saved session (or close if it left this month).
     if (selectedWorkout && backendTrainingPlanId(selectedWorkout) === w.id) {
@@ -287,7 +288,6 @@
     }
     // Wide: follow a session moved to another day.
     if (wide && wideSelId === w.id) selectDate(new Date(w.date + 'T12:00:00'));
-    return true;
   }
 
   /** The store's training_plans row behind a phone-view row (link fields, completed). */
@@ -308,8 +308,9 @@
   /** Spoken after a day's label on the calendar (the mark itself is visual). */
   const MARK_SUFFIX: Record<string, string> = { linked: ', completed', mark: ', done', missed: ', missed' };
   const STATE_LABEL: Record<SessionLinkState, string> = { linked: 'Linked', mark: 'Done', missed: 'Missed', today: '', future: '' };
-  async function setPlanDone(planId: string, done: boolean): Promise<boolean> {
-    return trainingStore.setCompleted(planId, done, viewMonthRange.startIso, viewMonthRange.endIso);
+  /** Throws ApiError on failure (PlanLinkPanel shows it). */
+  async function setPlanDone(planId: string, done: boolean): Promise<void> {
+    await trainingStore.setCompleted(planId, done, viewMonthRange.startIso, viewMonthRange.endIso);
   }
   async function reloadPlan(): Promise<void> {
     await trainingStore.fetchWorkouts(viewMonthRange.startIso, viewMonthRange.endIso);
@@ -328,13 +329,12 @@
     });
     if (!ok) return;
     removingPlanWorkout = true;
+    planActionError = null;
     try {
-      const deleted = await trainingStore.deleteTrainingPlan(
-        planId,
-        viewMonthRange.startIso,
-        viewMonthRange.endIso
-      );
-      if (deleted) closeWorkout();
+      await trainingStore.deleteTrainingPlan(planId, viewMonthRange.startIso, viewMonthRange.endIso);
+      closeWorkout();
+    } catch (e) {
+      planActionError = errorMessage(e, "Couldn't remove the session. Try again.");
     } finally {
       removingPlanWorkout = false;
     }
@@ -622,8 +622,8 @@
     }
     openedFromLink = wanted;
     selectDate(match.date);
-    openWorkout(match);
-    goto('/plan', { replaceState: true, keepFocus: true, noScroll: true });
+    // Drop ?session= first, then open: the sheet's Back entry must sit on the clean URL.
+    void goto('/plan', { replaceState: true, keepFocus: true, noScroll: true }).then(() => openWorkout(match));
   });
 
   /** Other sessions in the same Monday–Sunday week, for Swap. */
@@ -641,9 +641,10 @@
     savingPlan = true;
     planActionError = null;
     try {
-      const ok = await trainingStore.rescheduleWorkouts(changes, viewMonthRange.startIso, viewMonthRange.endIso);
-      if (!ok) {
-        planActionError = "Couldn't update the plan. Try again.";
+      try {
+        await trainingStore.rescheduleWorkouts(changes, viewMonthRange.startIso, viewMonthRange.endIso);
+      } catch (e) {
+        planActionError = errorMessage(e, "Couldn't update the plan. Try again.");
         return;
       }
       closeWorkout();
@@ -840,9 +841,10 @@
     wideSaving = true;
     wideError = null;
     try {
-      const ok = await trainingStore.rescheduleWorkouts(changes, viewMonthRange.startIso, viewMonthRange.endIso);
-      if (!ok) {
-        wideError = "Couldn't update the plan. Try again.";
+      try {
+        await trainingStore.rescheduleWorkouts(changes, viewMonthRange.startIso, viewMonthRange.endIso);
+      } catch (e) {
+        wideError = errorMessage(e, "Couldn't update the plan. Try again.");
         wideToast = null;
         return;
       }
@@ -888,13 +890,11 @@
     wideSaving = true;
     wideError = null;
     try {
-      const deleted = await trainingStore.deleteTrainingPlan(s.id, viewMonthRange.startIso, viewMonthRange.endIso);
-      if (deleted) {
-        wideSelId = null;
-        wideToast = { message: `${s.title} removed.`, canUndo: false, undo: [] };
-      } else {
-        wideError = "Couldn't remove the session. Try again.";
-      }
+      await trainingStore.deleteTrainingPlan(s.id, viewMonthRange.startIso, viewMonthRange.endIso);
+      wideSelId = null;
+      wideToast = { message: `${s.title} removed.`, canUndo: false, undo: [] };
+    } catch (e) {
+      wideError = errorMessage(e, "Couldn't remove the session. Try again.");
     } finally {
       wideSaving = false;
     }
@@ -995,7 +995,7 @@
       onremove={wideRemove}
       onedit={() => (editingWorkout = (wideSelected && trainingStore.workouts.find((x) => x.id === wideSelected?.id)) || null)}
       plan={wideSelected ? (trainingStore.workouts.find((x) => x.id === wideSelected.id) ?? null) : null}
-      onsetdone={(done) => (wideSelected ? setPlanDone(wideSelected.id, done) : Promise.resolve(false))}
+      onsetdone={(done) => (wideSelected ? setPlanDone(wideSelected.id, done) : Promise.resolve())}
       onlinkchanged={reloadPlan}
       onopen={wideOpenFull}
       onundo={wideUndo}
@@ -1194,6 +1194,7 @@
     <button type="button" class="absolute inset-0 bg-black/60" aria-label="Close" onclick={closeWorkout}></button>
     <div
       use:modalDialog={{ onEscape: closeWorkout }}
+      use:historyOverlay={closeWorkout}
       class="relative overflow-y-auto outline-none bg-bg1 border-border px-5 pt-2.5 flex flex-col gap-4 transition-[max-height,border-radius] duration-300 ease-out {wide ? 'w-full max-w-[640px] border rounded-[28px]' : sheetExpanded ? 'border-t rounded-none' : 'border-t rounded-t-[28px]'}"
       style="max-height: {sheetExpanded && !wide ? '100dvh' : '88dvh'}; height: {sheetExpanded && !wide ? '100dvh' : 'auto'}; padding-bottom: max(28px, env(safe-area-inset-bottom, 0px)); padding-top: {sheetExpanded && !wide ? 'max(10px, env(safe-area-inset-top, 0px))' : '10px'};"
       onscroll={(e) => { if (!wide && !sheetExpanded && (e.currentTarget as HTMLElement).scrollTop > 8) sheetExpanded = true; }}

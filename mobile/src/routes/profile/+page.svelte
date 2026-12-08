@@ -59,7 +59,7 @@
   const menu = $derived([
     { label: 'Personal info', meta: '', href: '/profile/personal-info' },
     { label: 'Training settings', meta: focus[0] ?? '', href: '/profile/training-settings' },
-    { label: 'Connected apps', meta: connectedCount ? `${connectedCount} connected` : 'None', href: '/profile/connections' },
+    { label: 'Connected apps', meta: athleteStore.syncStatus == null ? '' : connectedCount ? `${connectedCount} connected` : 'None', href: '/profile/connections' },
     { label: 'Notifications', meta: notificationsOn ? `${notificationsOn} on` : 'Off', href: '/profile/notifications' },
     { label: 'Privacy', meta: '', href: '/profile/privacy' }
   ]);

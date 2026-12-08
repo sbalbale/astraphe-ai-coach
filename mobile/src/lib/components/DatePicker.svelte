@@ -2,6 +2,7 @@
   import { WEEKDAY_LETTERS } from '$lib/utils/week';
   import { WEEK_STARTS_ON } from '$lib/utils/week';
   import { anchoredPopover, popoverEscape, type PopoverAlign } from '$lib/actions/anchoredPopover';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
   import {
     addDays,
     addMonths,
@@ -106,6 +107,9 @@
   function close() {
     open = false;
   }
+
+  // Back closes the calendar first (then an enclosing modal, then the page).
+  useHistoryOverlay(() => open, close);
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && open) { // closed: let Esc reach the enclosing dialog

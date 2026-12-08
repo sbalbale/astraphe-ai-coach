@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fade, slide } from 'svelte/transition';
   import { modalDialog } from '$lib/actions/modalDialog';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   
   interface Props {
@@ -13,6 +14,9 @@
   let { show, title, onClose, children }: Props = $props();
 
   const titleId = `modal-title-${Math.random().toString(36).slice(2, 9)}`;
+
+  // Back (gesture or browser button) closes the modal before it leaves the page.
+  useHistoryOverlay(() => show, () => onClose());
 </script>
 
 {#if show}

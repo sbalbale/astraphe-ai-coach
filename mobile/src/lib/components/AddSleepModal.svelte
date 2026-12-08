@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { errorMessage } from '$lib/apiError';
   import Modal from './Modal.svelte';
   import DatePicker from './DatePicker.svelte';
   import TimePicker from './TimePicker.svelte';
@@ -101,8 +102,8 @@
       await onSaved(payload);
       resetForm();
       onClose();
-    } catch {
-      error = 'Failed to save sleep entry. Please try again.';
+    } catch (e) {
+      error = errorMessage(e, "Couldn't save your sleep. Try again.");
     } finally {
       saving = false;
     }

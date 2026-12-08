@@ -2,6 +2,7 @@ import { format, isWithinInterval } from 'date-fns';
 import { SvelteDate } from 'svelte/reactivity';
 import type { Interval, Workout } from '../types/training';
 import { api } from '../api';
+import { ApiError } from '../apiError';
 
 function parseIsoLocal(yyyyMmDd: string): Date {
   // Create a local-time Date at noon to avoid timezone/DST edge shifting.
@@ -100,6 +101,7 @@ export class TrainingState {
     const next = idx >= 0 ? this.workouts.toSpliced(idx, 1, workout) : [...this.workouts, workout];
     this.workouts = dedupeWorkoutsById(next).slice().sort(sortByDateThenTitle);
 
+    // Throws ApiError on failure (see lib/apiError.ts); the optimistic copy stays until the next fetch.
     const saved = await api.saveWorkout(workout);
     if (saved?.id && saved.id !== workout.id) {
       const j = this.workouts.findIndex((w) => w.id === workout.id);
@@ -113,56 +115,79 @@ export class TrainingState {
     }
   }
 
+  /*
+   * Write methods follow the app-wide convention (lib/apiError.ts): resolve when the write
+   * landed, throw an ApiError with a user-facing message when it didn't.
+   */
+
   /**
    * Moves planned sessions to new dates (Move = one change, Swap = two that trade days),
    * saving each through the training-plans API, then refreshes the given range.
-   * Returns false if any session is unknown or a save fails.
+   * If a save fails, the ones already saved are put back on their old dates (so a half-done
+   * swap never leaves two sessions on one day), the range is refreshed, and it throws.
    */
   async rescheduleWorkouts(
     changes: { id: string; date: string }[],
     rangeStartIso: string,
     rangeEndIso: string
-  ): Promise<boolean> {
-    let ok = true;
-    for (const change of changes) {
-      const current = this.workouts.find((w) => w.id === change.id);
-      if (!current) {
-        ok = false;
-        continue;
+  ): Promise<void> {
+    const originals = changes.map((c) => this.workouts.find((w) => w.id === c.id));
+    if (originals.some((w) => !w)) {
+      throw new ApiError("Couldn't find that session. Refresh and try again.", 0);
+    }
+    const done: Workout[] = [];
+    let failure: unknown = null;
+    for (let i = 0; i < changes.length; i++) {
+      const current = originals[i]!;
+      try {
+        await api.saveWorkout({ ...current, date: changes[i].date });
+        done.push(current);
+      } catch (e) {
+        failure = e;
+        break;
       }
-      const saved = await api.saveWorkout({ ...current, date: change.date });
-      if (!saved) ok = false;
+    }
+    if (failure) {
+      // Best-effort rollback of the saves that went through.
+      for (const w of done.reverse()) {
+        await api.saveWorkout(w).catch(() => {});
+      }
     }
     await this.fetchWorkouts(rangeStartIso, rangeEndIso);
-    return ok;
+    if (failure) throw failure;
   }
 
-  /** Marks a planned session done (or not done); refreshes the given date range view. */
-  async setCompleted(id: string, completed: boolean, rangeStartIso: string, rangeEndIso: string): Promise<boolean> {
+  /** Marks a planned session done (or not done); refreshes the range. Throws ApiError on failure. */
+  async setCompleted(id: string, completed: boolean, rangeStartIso: string, rangeEndIso: string): Promise<void> {
     const current = this.workouts.find((w) => w.id === id);
-    if (!current) return false;
+    if (!current) throw new ApiError("Couldn't find that session. Refresh and try again.", 0);
     // Optimistic, so the toggle answers at once; the refetch below settles it.
     this.workouts = this.workouts.map((w) => (w.id === id ? { ...w, completed } : w));
-    const saved = await api.saveWorkout({ ...current, completed });
-    await this.fetchWorkouts(rangeStartIso, rangeEndIso);
-    return !!saved;
+    try {
+      await api.saveWorkout({ ...current, completed });
+    } finally {
+      await this.fetchWorkouts(rangeStartIso, rangeEndIso);
+    }
   }
 
-  /** Saves a manually edited planned session; refreshes the given date range view. */
-  async updateWorkout(workout: Workout, rangeStartIso: string, rangeEndIso: string): Promise<boolean> {
+  /** Saves a manually edited planned session; refreshes the range. Throws ApiError (and rolls back) on failure. */
+  async updateWorkout(workout: Workout, rangeStartIso: string, rangeEndIso: string): Promise<void> {
     const before = this.workouts;
     this.workouts = this.workouts.map((w) => (w.id === workout.id ? workout : w));
-    const saved = await api.saveWorkout(workout);
-    if (!saved) this.workouts = before;
-    await this.fetchWorkouts(rangeStartIso, rangeEndIso);
-    return !!saved;
+    try {
+      await api.saveWorkout(workout);
+    } catch (e) {
+      this.workouts = before;
+      throw e;
+    } finally {
+      await this.fetchWorkouts(rangeStartIso, rangeEndIso);
+    }
   }
 
-  /** Removes a planned session from `training_plans`; refreshes the given date range view. */
-  async deleteTrainingPlan(planId: string, rangeStartIso: string, rangeEndIso: string): Promise<boolean> {
-    const ok = await api.deleteTrainingPlan(planId);
-    if (ok) await this.fetchWorkouts(rangeStartIso, rangeEndIso);
-    return ok;
+  /** Removes a planned session; refreshes the range. Throws ApiError on failure. */
+  async deleteTrainingPlan(planId: string, rangeStartIso: string, rangeEndIso: string): Promise<void> {
+    await api.deleteTrainingPlan(planId);
+    await this.fetchWorkouts(rangeStartIso, rangeEndIso);
   }
 }
 

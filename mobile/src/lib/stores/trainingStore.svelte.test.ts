@@ -12,6 +12,7 @@ vi.mock('../api', () => ({
 }));
 
 import { trainingStore } from './trainingStore.svelte';
+import { ApiError } from '../apiError';
 import type { Workout } from '$lib/types/training';
 
 function workout(overrides: Partial<Workout> = {}): Workout {
@@ -173,21 +174,38 @@ describe('injectAIWorkout', () => {
 
 describe('deleteTrainingPlan', () => {
   it('refreshes the view on successful delete', async () => {
-    deleteTrainingPlanMock.mockResolvedValue(true);
+    deleteTrainingPlanMock.mockResolvedValue(undefined);
     getWorkoutsMock.mockResolvedValue([]);
-    const result = await trainingStore.deleteTrainingPlan('plan-1', '2026-05-01', '2026-05-31');
-    expect(result).toBe(true);
+    await expect(trainingStore.deleteTrainingPlan('plan-1', '2026-05-01', '2026-05-31')).resolves.toBeUndefined();
     expect(getWorkoutsMock).toHaveBeenCalledWith('2026-05-01', '2026-05-31');
   });
 
-  it('does not refresh when delete fails', async () => {
-    deleteTrainingPlanMock.mockResolvedValue(false);
-    const result = await trainingStore.deleteTrainingPlan('plan-1', '2026-05-01', '2026-05-31');
-    expect(result).toBe(false);
+  it('throws and does not refresh when delete fails', async () => {
+    deleteTrainingPlanMock.mockRejectedValue(new ApiError("Couldn't remove the session. Try again.", 500));
+    await expect(trainingStore.deleteTrainingPlan('plan-1', '2026-05-01', '2026-05-31')).rejects.toThrow("Couldn't remove");
     expect(getWorkoutsMock).not.toHaveBeenCalled();
   });
 });
 
+describe('setCompleted / updateWorkout', () => {
+  it('setCompleted throws on a failed save and still refreshes', async () => {
+    trainingStore.workouts = [workout({ id: 'a' })];
+    saveWorkoutMock.mockRejectedValue(new ApiError('Nope', 500));
+    getWorkoutsMock.mockResolvedValue([workout({ id: 'a' })]);
+    await expect(trainingStore.setCompleted('a', true, '2026-05-18', '2026-05-24')).rejects.toThrow('Nope');
+    expect(getWorkoutsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('updateWorkout rolls back and throws on a failed save', async () => {
+    trainingStore.workouts = [workout({ id: 'a', title: 'Old' })];
+    saveWorkoutMock.mockRejectedValue(new ApiError('Nope', 500));
+    getWorkoutsMock.mockRejectedValue(new Error('offline'));
+    await expect(
+      trainingStore.updateWorkout(workout({ id: 'a', title: 'New' }), '2026-05-18', '2026-05-24')
+    ).rejects.toThrow('Nope');
+    expect(trainingStore.workouts[0].title).toBe('Old');
+  });
+});
 
 describe('rescheduleWorkouts', () => {
   it('saves each session with its new date and refreshes the range', async () => {
@@ -200,7 +218,7 @@ describe('rescheduleWorkouts', () => {
       workout({ id: 'a', date: '2026-05-22', title: 'A' }),
       workout({ id: 'b', date: '2026-05-20', title: 'B' })
     ]);
-    const ok = await trainingStore.rescheduleWorkouts(
+    await trainingStore.rescheduleWorkouts(
       [
         { id: 'a', date: '2026-05-22' },
         { id: 'b', date: '2026-05-20' }
@@ -208,7 +226,6 @@ describe('rescheduleWorkouts', () => {
       '2026-05-18',
       '2026-05-24'
     );
-    expect(ok).toBe(true);
     expect(saveWorkoutMock).toHaveBeenCalledTimes(2);
     expect(saveWorkoutMock.mock.calls[0][0]).toMatchObject({ id: 'a', date: '2026-05-22' });
     expect(saveWorkoutMock.mock.calls[1][0]).toMatchObject({ id: 'b', date: '2026-05-20' });
@@ -219,20 +236,43 @@ describe('rescheduleWorkouts', () => {
     ]);
   });
 
-  it('reports failure for unknown sessions or failed saves but still refreshes', async () => {
+  it('throws for an unknown session without saving anything', async () => {
     trainingStore.workouts = [workout({ id: 'a', date: '2026-05-20' })];
-    saveWorkoutMock.mockResolvedValue(null);
+    await expect(
+      trainingStore.rescheduleWorkouts(
+        [
+          { id: 'missing', date: '2026-05-21' },
+          { id: 'a', date: '2026-05-23' }
+        ],
+        '2026-05-18',
+        '2026-05-24'
+      )
+    ).rejects.toBeInstanceOf(ApiError);
+    expect(saveWorkoutMock).not.toHaveBeenCalled();
+  });
+
+  it('rolls back a half-done swap, refreshes, and throws', async () => {
+    trainingStore.workouts = [
+      workout({ id: 'a', date: '2026-05-20', title: 'A' }),
+      workout({ id: 'b', date: '2026-05-22', title: 'B' })
+    ];
+    saveWorkoutMock
+      .mockImplementationOnce(async (w: Workout) => w) // a moves
+      .mockRejectedValueOnce(new ApiError('Nope', 500)) // b fails
+      .mockImplementationOnce(async (w: Workout) => w); // a put back
     getWorkoutsMock.mockResolvedValue([]);
-    const ok = await trainingStore.rescheduleWorkouts(
-      [
-        { id: 'missing', date: '2026-05-21' },
-        { id: 'a', date: '2026-05-23' }
-      ],
-      '2026-05-18',
-      '2026-05-24'
-    );
-    expect(ok).toBe(false);
-    expect(saveWorkoutMock).toHaveBeenCalledTimes(1);
+    await expect(
+      trainingStore.rescheduleWorkouts(
+        [
+          { id: 'a', date: '2026-05-22' },
+          { id: 'b', date: '2026-05-20' }
+        ],
+        '2026-05-18',
+        '2026-05-24'
+      )
+    ).rejects.toThrow('Nope');
+    expect(saveWorkoutMock).toHaveBeenCalledTimes(3);
+    expect(saveWorkoutMock.mock.calls[2][0]).toMatchObject({ id: 'a', date: '2026-05-20' });
     expect(getWorkoutsMock).toHaveBeenCalledTimes(1);
   });
 });

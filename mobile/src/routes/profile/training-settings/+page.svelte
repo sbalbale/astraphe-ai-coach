@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { errorMessage } from '$lib/apiError';
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import SelectMenu from '$lib/components/SelectMenu.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
@@ -92,10 +93,16 @@
 
   async function useMeasuredResting() {
     usingMeasured = true;
-    const ok = await athleteStore.updateProfile({ resting_hr_source: 'measured' });
-    if (ok) await athleteStore.refreshProfile();
-    usingMeasured = false;
-    if (ok) syncRestingFromProfile();
+    saveError = null;
+    try {
+      await athleteStore.updateProfile({ resting_hr_source: 'measured' });
+      await athleteStore.refreshProfile();
+      syncRestingFromProfile();
+    } catch (e) {
+      saveError = errorMessage(e, "Couldn't save your changes. Try again.");
+    } finally {
+      usingMeasured = false;
+    }
   }
 
   function setUnits(next: Units) {
@@ -138,17 +145,19 @@
       updates.threshold_hr = thresholdHR;
     }
 
-    const success = await athleteStore.updateProfile(updates);
-    saving = false;
-    if (success) {
-      syncRestingFromProfile();
-      saved = true;
-      window.setTimeout(() => {
-        saved = false;
-      }, 2500);
-    } else {
-      saveError = athleteStore.lastProfileSaveError ?? 'Failed to save changes. Please try again.';
+    try {
+      await athleteStore.updateProfile(updates);
+    } catch (e) {
+      saveError = errorMessage(e, "Couldn't save your changes. Try again.");
+      return;
+    } finally {
+      saving = false;
     }
+    syncRestingFromProfile();
+    saved = true;
+    window.setTimeout(() => {
+      saved = false;
+    }, 2500);
   }
 
   const anchorInput =

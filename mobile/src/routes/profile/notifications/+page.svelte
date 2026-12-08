@@ -105,11 +105,13 @@
     prefs = next;
     saving = true;
     saveError = null;
-    const ok = await athleteStore.updateProfile({ notification_settings: $state.snapshot(next) });
-    saving = false;
-    if (!ok) {
+    try {
+      await athleteStore.updateProfile({ notification_settings: $state.snapshot(next) });
+    } catch {
       prefs = prev;
       saveError = "Couldn't save that change. Check your connection and try again.";
+    } finally {
+      saving = false;
     }
   }
 

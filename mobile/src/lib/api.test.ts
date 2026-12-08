@@ -20,7 +20,7 @@ vi.mock('$lib/supabase', () => ({
   }
 }));
 
-import { api } from './api';
+import { api, ApiError, errorMessage } from './api';
 
 function jsonResponse(body: unknown, ok = true, status = 200) {
   return {
@@ -202,31 +202,64 @@ describe('saveWorkout', () => {
     expect(fetchMock.mock.calls[0][1].method).toBe('POST');
   });
 
-  it('returns null and swallows a non-ok response', async () => {
+  it('throws an ApiError with a plain fallback on a 500', async () => {
     fetchMock.mockResolvedValue(jsonResponse(null, false, 500));
-    expect(await api.saveWorkout(newWorkout)).toBeNull();
+    const err = await api.saveWorkout(newWorkout).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(500);
+    expect(err.message).toBe("Couldn't save the session. Try again.");
+  });
+});
+
+describe('write error convention', () => {
+  it("uses the server's readable detail", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'Date must be today or later.' }, false, 422));
+    await expect(api.post('/v1/x', {})).rejects.toThrow('Date must be today or later.');
+  });
+
+  it('ignores an unhelpful detail like "Internal error"', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'Internal error' }, false, 500));
+    await expect(api.post('/v1/x', {}, 'Fallback.')).rejects.toThrow('Fallback.');
+  });
+
+  it('says the server is busy on 503', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({}, false, 503));
+    await expect(api.post('/v1/x', {})).rejects.toThrow('busy');
+  });
+
+  it('maps a network failure to status 0 and an offline message', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    const err = await api.deleteWorkout('w1').catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(0);
+    expect(err.message).toContain('connection');
+  });
+
+  it('errorMessage falls back for non-API errors', () => {
+    expect(errorMessage(new ApiError('From server', 400), 'x')).toBe('From server');
+    expect(errorMessage(new TypeError('null.id'), 'Plain fallback')).toBe('Plain fallback');
   });
 });
 
 describe('deleteTrainingPlan', () => {
-  it('non-UUID id returns false without calling fetch', async () => {
-    expect(await api.deleteTrainingPlan('not-a-uuid')).toBe(false);
+  it('non-UUID id throws without calling fetch', async () => {
+    await expect(api.deleteTrainingPlan('not-a-uuid')).rejects.toBeInstanceOf(ApiError);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('404 returns false', async () => {
+  it('404 resolves (already gone)', async () => {
     fetchMock.mockResolvedValue(jsonResponse(null, false, 404));
-    expect(await api.deleteTrainingPlan('11111111-1111-4111-8111-111111111111')).toBe(false);
+    await expect(api.deleteTrainingPlan('11111111-1111-4111-8111-111111111111')).resolves.toBeUndefined();
   });
 
-  it('ok returns true', async () => {
+  it('ok resolves', async () => {
     fetchMock.mockResolvedValue(jsonResponse(null, true));
-    expect(await api.deleteTrainingPlan('11111111-1111-4111-8111-111111111111')).toBe(true);
+    await expect(api.deleteTrainingPlan('11111111-1111-4111-8111-111111111111')).resolves.toBeUndefined();
   });
 
-  it('other error status returns false via catch', async () => {
+  it('other error status throws', async () => {
     fetchMock.mockResolvedValue(jsonResponse(null, false, 500));
-    expect(await api.deleteTrainingPlan('11111111-1111-4111-8111-111111111111')).toBe(false);
+    await expect(api.deleteTrainingPlan('11111111-1111-4111-8111-111111111111')).rejects.toThrow("Couldn't remove the session");
   });
 });
 
@@ -234,15 +267,25 @@ describe('deleteWorkout / updateWorkout', () => {
   it('deleteWorkout success/failure', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
     expect(await api.deleteWorkout('w1')).toEqual({ ok: true });
-    fetchMock.mockResolvedValue(jsonResponse(null, false));
-    expect(await api.deleteWorkout('w1')).toBeNull();
+    fetchMock.mockResolvedValue(jsonResponse(null, false, 500));
+    await expect(api.deleteWorkout('w1')).rejects.toThrow("Couldn't delete the workout");
   });
 
   it('updateWorkout success/failure', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
     expect(await api.updateWorkout('w1', { title: 'x' })).toEqual({ ok: true });
-    fetchMock.mockResolvedValue(jsonResponse(null, false));
-    expect(await api.updateWorkout('w1', { title: 'x' })).toBeNull();
+    fetchMock.mockResolvedValue(jsonResponse(null, false, 500));
+    await expect(api.updateWorkout('w1', { title: 'x' })).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe('getHeartRateDay', () => {
+  it('returns the day on success and throws on failure (so error ≠ no data)', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ samples: [] }));
+    expect(await api.getHeartRateDay('2026-05-20')).toEqual({ samples: [] });
+    expect(fetchMock.mock.calls[0][0]).toContain('?date=2026-05-20');
+    fetchMock.mockResolvedValue(jsonResponse(null, false, 500));
+    await expect(api.getHeartRateDay('2026-05-20')).rejects.toBeInstanceOf(ApiError);
   });
 });
 
@@ -301,8 +344,8 @@ describe('deleteAthleteAccount', () => {
   it('success/failure', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
     expect(await api.deleteAthleteAccount()).toEqual({ ok: true });
-    fetchMock.mockResolvedValue(jsonResponse(null, false));
-    expect(await api.deleteAthleteAccount()).toBeNull();
+    fetchMock.mockResolvedValue(jsonResponse(null, false, 500));
+    await expect(api.deleteAthleteAccount()).rejects.toBeInstanceOf(ApiError);
   });
 });
 
@@ -312,14 +355,14 @@ describe('unlinkIntegration', () => {
     expect(await api.unlinkIntegration('strava')).toEqual({ status: 'success' });
   });
 
-  it('non-ok logs a warning with body text and returns null', async () => {
+  it('non-ok throws with a plain message', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 500, text: async () => 'server error' });
-    expect(await api.unlinkIntegration('strava')).toBeNull();
+    await expect(api.unlinkIntegration('strava')).rejects.toThrow("Couldn't disconnect");
   });
 
-  it('catches fetch throwing', async () => {
+  it('fetch throwing becomes an offline ApiError', async () => {
     fetchMock.mockRejectedValue(new Error('boom'));
-    expect(await api.unlinkIntegration('strava')).toBeNull();
+    await expect(api.unlinkIntegration('strava')).rejects.toMatchObject({ status: 0 });
   });
 });
 
@@ -344,6 +387,11 @@ describe('getSyncStatus', () => {
     fetchMock.mockRejectedValue(new Error('boom'));
     expect(await api.getSyncStatus()).toBeNull();
   });
+
+  it('getSyncStatusOrThrow throws so a failure never reads as "not connected"', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(null, false, 500));
+    await expect(api.getSyncStatusOrThrow()).rejects.toBeInstanceOf(ApiError);
+  });
 });
 
 describe('get<T> / post', () => {
@@ -362,11 +410,11 @@ describe('get<T> / post', () => {
     expect(await api.get('/v1/whatever')).toBeNull();
   });
 
-  it('post returns JSON on success and null otherwise', async () => {
+  it('post returns JSON on success and throws otherwise', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
     expect(await api.post('/v1/x', { a: 1 })).toEqual({ ok: true });
-    fetchMock.mockResolvedValue(jsonResponse(null, false));
-    expect(await api.post('/v1/x', { a: 1 })).toBeNull();
+    fetchMock.mockResolvedValue(jsonResponse(null, false, 500));
+    await expect(api.post('/v1/x', { a: 1 })).rejects.toThrow("Couldn't save. Try again.");
   });
 });
 
@@ -381,8 +429,8 @@ describe('coach conversations', () => {
   it('deleteCoachConversation success/failure', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
     expect(await api.deleteCoachConversation('c1')).toEqual({ ok: true });
-    fetchMock.mockResolvedValue(jsonResponse(null, false));
-    expect(await api.deleteCoachConversation('c1')).toBeNull();
+    fetchMock.mockResolvedValue(jsonResponse(null, false, 500));
+    await expect(api.deleteCoachConversation('c1')).rejects.toThrow("Couldn't delete the chat");
   });
 
   it('getCoachMessages success/failure', async () => {

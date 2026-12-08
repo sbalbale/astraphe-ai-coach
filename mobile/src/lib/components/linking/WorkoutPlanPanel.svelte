@@ -22,7 +22,7 @@
    */
   import { untrack } from 'svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { confirm } from '$lib/confirm';
   import type { ActivityStreams } from '$lib/services/activityService';
@@ -110,6 +110,8 @@
         await load(workoutId, true);
         onchange?.();
       }
+    } catch (e) {
+      error = errorMessage(e, "Couldn't update. Try again.");
     } finally {
       busy = false;
     }
@@ -141,9 +143,8 @@
 
   async function dismiss(c: PlanCandidate) {
     await run(async () => {
-      const ok = await api.dismissPlanSuggestion(c.id, workoutId);
-      if (!ok) error = "Couldn't update. Try again.";
-      return Boolean(ok);
+      await api.dismissPlanSuggestion(c.id, workoutId);
+      return true;
     });
   }
 
@@ -159,9 +160,10 @@
     });
     if (!ok) return;
     await run(async () => {
-      const res = await api.unlinkPlanWorkout(linked.id);
-      if (!res) {
-        error = "Couldn't unlink. Try again.";
+      try {
+        await api.unlinkPlanWorkout(linked.id);
+      } catch (e) {
+        error = errorMessage(e, "Couldn't unlink. Try again.");
         return false;
       }
       flash(`Unlinked from ${linked.title}.`, async () => {
@@ -245,7 +247,7 @@
           onclick={async () => {
             const u = toast?.undo;
             toast = null;
-            if (u) await u();
+            if (u) await u().catch((e) => (error = errorMessage(e, "Couldn't undo that. Try again.")));
           }}
         >Undo</button>
       {/if}
