@@ -129,16 +129,14 @@ npx supabase db push
 
 For production, use the workflow or the operational process for the deployed Supabase/Postgres instance.
 
-## Auth Email Templates (Manual k3s Step — Not Automated)
+## Auth Email Templates
 
-`supabase/templates/*.html` (confirmation, recovery, invite) are **not** wired into the production k3s `auth` (GoTrue) Deployment. CI only patches the `astraphe-api`/`astraphe-mcp` image tags and runs `supabase db push` for migrations — it never touches the auth pod's mailer config (see the note in `.github/workflows/deploy.yml` near the deploy steps). `supabase db push` / `supabase link` only push config for a Supabase Cloud-linked project; they have no effect on a self-hosted GoTrue pod's env vars.
+Production GoTrue (the k3s `auth` Deployment, namespace `supabase`) loads its email templates over HTTP from the web app:
 
-As a result, production currently sends GoTrue's generic default emails regardless of what's in `supabase/templates/`, until someone manually updates the live `auth` Deployment/Secret (outside this repo, since no `k8s/`/`infra/`/`deploy/` manifests are checked in here) to either:
+- **Template HTML:** `supabase/templates/*.html` is copied into the site build under `/auth-email/` by the "Publish auth email templates" step of `.github/workflows/firebase-hosting-merge.yml`, so every merge to main publishes the current templates (served with `Cache-Control: no-cache`). GoTrue fetches and caches them, so edits reach emails shortly after the Firebase deploy, with no auth restart.
+- **Template URLs and subjects:** `GOTRUE_MAILER_TEMPLATES_*` and `GOTRUE_MAILER_SUBJECTS_*` in the `supabase-env` Secret (loaded by the auth pod through `envFrom`). Set them with `scripts/apply-auth-email-templates.sh`, which reads the subjects from `supabase/config.toml`, checks each template URL is live, patches the Secret and restarts auth. Re-run it only when a subject changes or a template is added. CI's `ci-deployer` account is deliberately scoped to the `astraphe` namespace, so this step isn't in CI.
 
-- Set `GOTRUE_MAILER_TEMPLATES_CONFIRMATION` / `GOTRUE_MAILER_TEMPLATES_RECOVERY` / `GOTRUE_MAILER_TEMPLATES_INVITE` to publicly reachable URLs serving these template files, or
-- Mount them into the pod via a ConfigMap + volume mount and point the equivalent `*_content_path`-style config at them.
-
-Until that manual change is made, the styled templates (including the emailed 6-digit verification code in `confirm.html`) only render when testing locally via `npx supabase start` (which does read `supabase/config.toml`'s `[auth.email.template.*]` blocks) — not in production.
+Templates in use: confirm (signup, includes the 6-digit `{{ .Token }}`), recovery, email_change, invite and magic_link (delete-account code, must keep `{{ .Token }}`). Locally, `npx supabase start` reads the same files through `config.toml`'s `[auth.email.template.*]` blocks.
 
 ## Health And Verification
 

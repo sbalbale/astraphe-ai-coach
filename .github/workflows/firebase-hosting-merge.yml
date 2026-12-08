@@ -21,6 +21,14 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_KEY: ${{ secrets.VITE_SUPABASE_KEY }}
           VITE_VAPID_PUBLIC_KEY: ${{ secrets.VITE_VAPID_PUBLIC_KEY }}
+      - name: Publish auth email templates
+        # Production GoTrue (k3s `auth`) loads its email templates from these URLs
+        # (GOTRUE_MAILER_TEMPLATES_* in the supabase-env secret, set by
+        # scripts/apply-auth-email-templates.sh). Publishing them with the site
+        # means a merge that edits supabase/templates/ updates the emails too.
+        run: |
+          mkdir -p mobile/build/auth-email
+          cp supabase/templates/*.html mobile/build/auth-email/
       - name: Deploy to Firebase Hosting
         working-directory: mobile
         env:

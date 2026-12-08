@@ -29,6 +29,15 @@
         ]
       },
       {
+        "source": "/auth-email/**",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
         "source": "/sw.js",
         "headers": [
           {

@@ -269,12 +269,9 @@ jobs:
             BatchMode yes
           EOF
 
-      # NOTE: custom email templates (supabase/templates/*.html) are not
-      # deployed anywhere right now. The k3s `auth` (GoTrue) pod has no
-      # mailer-template env vars or volume mounts configured, so it's been
-      # sending its generic default emails since the migration regardless.
-      # Wiring the real templates back in needs a ConfigMap + Deployment
-      # change on the auth pod, not a file drop from CI — tracked separately.
+      # Auth email templates ship with the Firebase deploy (firebase-hosting-merge.yml,
+      # served under /auth-email/), and GoTrue loads them by URL; see
+      # docs/DEPLOYMENT.md "Auth Email Templates".
 
       - name: Deploy to k3s
         # astraphe-api runs in the k3s cluster (namespace `astraphe`).

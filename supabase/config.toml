@@ -259,10 +259,8 @@ content_path = "./supabase/templates/email_change.html"
 subject = "Your Astraphe code"
 content_path = "./supabase/templates/magic_link.html"
 
-# These templates apply to the local stack only. A hosted project keeps its own copies:
-# paste confirm.html, recovery.html, email_change.html, invite.html and magic_link.html into
-# Authentication -> Email Templates (Confirm signup, Reset password, Change email address,
-# Invite user, Magic link) with the subjects above.
+# Production uses the same files: the Firebase deploy publishes them under /auth-email/ and
+# GoTrue loads them by URL (subjects above, applied by scripts/apply-auth-email-templates.sh).
 
 # Uncomment to customize notification email template
 # [auth.email.notification.password_changed]
