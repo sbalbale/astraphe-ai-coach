@@ -7,7 +7,8 @@ import {
   nightWindowLabel,
   recoveryWhy,
   sourcesLabel,
-  workoutMeta
+  workoutMeta,
+  workoutStrainSplit
 } from './bodyWide';
 
 describe('nightWindowLabel / sourcesLabel / bodyEyebrow', () => {
@@ -84,8 +85,60 @@ describe('dayStrain', () => {
   });
 
   it('a rest day is all activity, and nothing at all is 0', () => {
-    expect(dayStrain({ strain_score: 12.4 }, [])).toEqual({ score: 12, workouts: [], activity: 12 });
+    expect(dayStrain({ strain_score: 12.4 }, [])).toEqual({ score: 12, workouts: [], activity: 12, cardio: 12, muscular: 0, hasLoads: false });
     expect(dayStrain(null, []).score).toBe(0);
+  });
+
+  it('counts everything as heart rate when the loads are missing', () => {
+    const r = dayStrain({ strain_score: 51 }, [{ strain_score: 16 }, { strain_score: 33 }]);
+    expect(r.muscular).toBe(0);
+    expect(r.cardio).toBe(51);
+    expect(r.workouts.every((p) => p.muscular === 0 && p.cardio === p.value)).toBe(true);
+    expect(r.hasLoads).toBe(false);
+  });
+
+  it('splits heart rate and muscular in proportion to the stored loads', () => {
+    // a lift: 30 cardio + 20 muscular load = 50 -> 28; plus all-day heart rate
+    const lift = { strain_score: score(50), strain_load_cv: 30, strain_load_nm: 20 };
+    const bio = { strain_score: score(80), strain_load_cv: 60, strain_load_nm: 20 };
+    const r = dayStrain(bio, [lift]);
+    expect(r.score).toBe(score(80));
+    expect(r.cardio + r.muscular).toBe(r.score);
+    expect(r.muscular).toBe(Math.round((r.score * 20) / 80));
+    expect(r.hasLoads).toBe(true);
+    // all-day activity is heart rate
+    expect(r.activity).toBeGreaterThan(0);
+    const p = r.workouts[0];
+    expect(p.cardio + p.muscular).toBe(p.value);
+    expect(p.muscular).toBe(Math.round((p.value * 20) / 50));
+  });
+
+  it('uses the workouts’ muscular load while the day row is stale', () => {
+    const row = { strain_score: score(60), strain_load_cv: 30, strain_load_nm: 30 };
+    const r = dayStrain({ strain_score: 10 }, [row]);
+    expect(r.score).toBe(score(60));
+    expect(r.muscular).toBe(Math.round(r.score / 2));
+    expect(r.cardio + r.muscular).toBe(r.score);
+  });
+
+  it('works from loads alone when the score is missing', () => {
+    const r = dayStrain(null, [{ strain_load_cv: 0, strain_load_nm: 36 }]);
+    expect(r.score).toBe(score(36));
+    expect(r.muscular).toBe(r.score);
+    expect(r.cardio).toBe(0);
+  });
+});
+
+describe('workoutStrainSplit', () => {
+  it('splits a workout by its loads and adds up to its strain', () => {
+    const s = workoutStrainSplit({ strain_score: 33, strain_load_cv: 45, strain_load_nm: 15 });
+    expect(s).toEqual({ score: 33, cardio: 25, muscular: 8 });
+  });
+
+  it('is all heart rate without loads, and falls back to TSS', () => {
+    expect(workoutStrainSplit({ strain_score: 20.4 })).toEqual({ score: 20, cardio: 20, muscular: 0 });
+    expect(workoutStrainSplit({ tss: 75 })).toEqual({ score: 50, cardio: 50, muscular: 0 });
+    expect(workoutStrainSplit({})).toEqual({ score: 0, cardio: 0, muscular: 0 });
   });
 });
 

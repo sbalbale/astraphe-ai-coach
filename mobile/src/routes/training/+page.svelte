@@ -11,7 +11,8 @@
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import ManualWorkoutDetail from '$lib/components/workout/ManualWorkoutDetail.svelte';
-  import { isManualWorkout } from '$lib/utils/manualWorkout';
+  import { isManualWorkout, workoutEffort } from '$lib/utils/manualWorkout';
+  import { formatRpe } from '$lib/utils/rpe';
   import { confirm } from '$lib/confirm';
   import WeekNavigator from '$lib/components/WeekNavigator.svelte';
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
@@ -62,6 +63,7 @@
   import AddActivityModal from '$lib/components/AddActivityModal.svelte';
   import WideTrainingList from '$lib/components/wide/training/WideTrainingList.svelte';
   import WideWorkoutDetail from '$lib/components/wide/training/WideWorkoutDetail.svelte';
+  import WorkoutEffort from '$lib/components/workout/WorkoutEffort.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import {
     activityMeta as formatActivityMeta,
@@ -123,6 +125,16 @@
       selectedWorkout = match;
       editingWorkout = match;
     }
+  }
+
+  /** Effort row: PATCH the session RPE (null clears it); the server recomputes strain, the refresh brings the day's back. */
+  async function saveSelectedRpe(rpe: number | null) {
+    const workoutId = selectedWorkout?.id;
+    if (!workoutId) throw new Error('No workout selected');
+    const result = await athleteStore.updateWorkout(workoutId, { rpe });
+    const match = (athleteStore.workouts || []).find((w) => String(w?.id) === String(workoutId));
+    if (String(selectedWorkout?.id) !== String(workoutId)) return;
+    selectedWorkout = typeof result === 'object' ? { ...selectedWorkout, ...(match ?? {}), ...result } : (match ?? { ...selectedWorkout, rpe });
   }
 
   let metric = $state('history');
@@ -840,6 +852,7 @@
           units={measurementUnits}
           onEdit={openEditActivity}
           onDelete={deleteSelectedWorkout}
+          onRpeSave={saveSelectedRpe}
         >
           {#if authStore.premium}
             <WorkoutPlanPanel workoutId={String(sel.id)} />
@@ -873,6 +886,7 @@
         repulling={detailRepulling}
         onEdit={openEditActivity}
         onDelete={deleteSelectedWorkout}
+        onRpeSave={saveSelectedRpe}
         onRepull={() => repullWorkoutData()}
       />
     {:else if deepLinkStatus === 'loading'}
@@ -931,6 +945,7 @@
             onBack={closeWorkout}
             onEdit={openEditActivity}
             onDelete={deleteSelectedWorkout}
+            onRpeSave={saveSelectedRpe}
           >
             {#if authStore.premium}
               <WorkoutPlanPanel workoutId={String(selectedWorkout.id)} />
@@ -1004,6 +1019,8 @@
                 </div>
               {/each}
             </dl>
+
+            <WorkoutEffort workout={sel} onSave={saveSelectedRpe} />
 
             <div role="tablist" aria-label="Workout sections" class="grid grid-cols-4 gap-0.5 p-1 rounded-[14px] bg-bg2 border border-border">
               {#each [['overview', 'Overview'], ['charts', 'Charts'], ['laps', 'Laps'], ['data', 'Data']] as [id, label] (id)}
@@ -1201,6 +1218,7 @@
             <span class="font-mono text-[11px] text-text2">{isCurrentWeek ? 'Recent activities' : 'Activities'}</span>
             {#each weekWorkouts as w, i (w?.id ?? w?.started_at)}
               {@const tssVal = Number.isFinite(Number(w?.tss)) && Number(w.tss) > 0 ? Math.round(Number(w.tss)) : null}
+              {@const rpe = workoutEffort(w)}
               <button
                 type="button"
                 class="flex items-center gap-3 px-3.5 py-3 rounded-[18px] bg-bg1 border border-border text-left w-full cursor-pointer"
@@ -1211,7 +1229,7 @@
                 <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl flex items-center justify-center {i === 0 && isCurrentWeek ? 'bg-blue-dim text-blue' : 'bg-bg3 text-text1'}"><UiIcon name={sportIcon(w.sport)} size={18} /></span>
                 <span class="flex-1 min-w-0 flex flex-col gap-0.5">
                   <span class="text-sm font-medium truncate">{w.title || (getWorkoutLabel(w.sport) + ' Session')}</span>
-                  <span class="text-xs text-text2 truncate">{activityMeta(w)}</span>
+                  <span class="text-xs text-text2 tabular-nums truncate">{[activityMeta(w), rpe != null ? `RPE ${formatRpe(rpe)}` : null].filter(Boolean).join(' · ')}</span>
                 </span>
                 <span class="flex flex-col items-end gap-0.5">
                   <span class="font-mono text-[13px]">{tssVal ?? '—'}</span>

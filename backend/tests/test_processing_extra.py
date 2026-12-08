@@ -280,7 +280,11 @@ def test_refresh_daily_strain_for_day_sync_updates_biometrics():
     db = _StrainDb(rows)
     strain = processing._refresh_daily_strain_for_day_sync(db, "athlete-1", date(2026, 5, 20))
     assert strain > 0
-    assert db.bio_query.updated_payload == {"strain_score": strain}
+    assert db.bio_query.updated_payload == {
+        "strain_score": strain,
+        "strain_load_cv": 30.0,  # 30 Z2 minutes x 1.0
+        "strain_load_nm": 0.9,  # 30 min x RPE 3 (Z2 estimate) / 10 x 0.10 ("other": no sport given)
+    }
 
 
 def test_workout_dates_for_athlete_dedupes_and_sorts():

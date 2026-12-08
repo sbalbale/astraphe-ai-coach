@@ -31,23 +31,20 @@
   const isToday = $derived(day === format(new Date(), 'yyyy-MM-dd'));
   const heading = $derived(isToday ? "What built today's strain" : `What built ${format(parseISO(day), 'EEEE')}'s strain`);
   /**
-   * Bar segments on the 0–100 scale: activity strain (all workouts, light blue), then day
-   * strain (all-day activity outside workouts, blue-grey), then the unused rest of the scale.
+   * Bar segments on the 0–100 scale: heart rate (workout zones and all-day activity, blue),
+   * then muscular load (session effort, blue-grey), then the unused rest of the scale.
    * Styled like the Heart-rate zones bar (separate rounded pills, 4 px gaps).
    */
   const barSegments = $derived.by(() => {
     const segs = [
-      { color: 'var(--blue)', pct: strain.workouts.reduce((a, p) => a + p.value, 0) },
-      { color: 'var(--steel)', pct: strain.activity }
+      { color: 'var(--blue)', pct: strain.cardio },
+      { color: 'var(--steel)', pct: strain.muscular }
     ].filter((s) => s.pct > 0);
     const rest = 100 - segs.reduce((a, s) => a + s.pct, 0);
     return rest > 0 ? [...segs, { color: 'var(--border)', pct: rest }] : segs;
   });
   const maxDay = $derived(Math.max(100, ...days.map((d) => d.score)));
 
-  function share(v: number): number {
-    return strain.score > 0 ? Math.max(2, Math.min(100, Math.round((v / strain.score) * 100))) : 0;
-  }
   function fmt1(v: number | null): string {
     return v === null ? '--' : v.toFixed(1);
   }
@@ -59,11 +56,20 @@
       <h2 class="m-0 font-display font-normal text-[26px]">{heading}</h2>
       <span class="font-mono text-[11px] text-text2">{strain.score} / 100</span>
     </div>
-    <!-- One pill per row below (workouts, then daily activity), then the unused scale. -->
-    <div class="flex gap-1 h-2.5" aria-hidden="true">
-      {#each barSegments as seg, i (i)}
-        <span class="rounded-[3px]" style="flex: {seg.pct} 1 0; min-width: 4px; background: {seg.color}"></span>
-      {/each}
+    <!-- Heart rate, then muscular, then the unused scale. -->
+    <div class="flex flex-col gap-2">
+      <div class="flex gap-1 h-2.5" aria-hidden="true">
+        {#each barSegments as seg, i (i)}
+          <span class="rounded-[3px]" style="flex: {seg.pct} 1 0; min-width: 4px; background: {seg.color}"></span>
+        {/each}
+      </div>
+      {#if strain.score > 0 && strain.hasLoads}
+        <span class="flex items-center gap-4 text-[12px] text-text1 tabular-nums">
+          <span class="inline-flex items-center gap-2"><span aria-hidden="true" class="w-2 h-2 rounded-sm bg-blue"></span>Heart rate {strain.cardio}</span>
+          <span class="inline-flex items-center gap-2"><span aria-hidden="true" class="w-2 h-2 rounded-sm bg-steel"></span>Muscular {strain.muscular}</span>
+        </span>
+        <p class="m-0 text-[12px] leading-4 text-text2 text-pretty">Muscular load is session effort × time × sport, for work heart rate misses</p>
+      {/if}
     </div>
     {#if strain.workouts.length === 0 && strain.activity === 0}
       <p class="m-0 text-[13px] text-text2">No workouts or all-day activity recorded for this day.</p>
@@ -74,14 +80,21 @@
         class="flex flex-col gap-2 px-4 py-3.5 rounded-2xl bg-bg1 border border-rail-border no-underline text-text0 hover:border-popover-border"
       >
         <span class="flex justify-between gap-3"><span class="text-[14px] font-medium truncate">{p.workout.title || 'Workout'}</span><span class="font-mono text-[14px] text-blue">+{p.value}</span></span>
-        <span aria-hidden="true" class="h-1.5 rounded-[3px] bg-border"><span class="block h-1.5 rounded-[3px] bg-blue" style="width: {share(p.value)}%"></span></span>
-        <span class="text-[12px] text-text2">{[workoutMeta(p.workout), 'open workout'].filter(Boolean).join(' · ')}</span>
+        <span aria-hidden="true" class="flex gap-1 h-1.5">
+          {#if p.cardio > 0}<span class="rounded-[3px] bg-blue" style="flex: {p.cardio} 1 0; min-width: 4px"></span>{/if}
+          {#if p.muscular > 0}<span class="rounded-[3px] bg-steel" style="flex: {p.muscular} 1 0; min-width: 4px"></span>{/if}
+          {#if p.value < 100}<span class="rounded-[3px] bg-border" style="flex: {100 - p.value} 1 0"></span>{/if}
+        </span>
+        <span class="text-[12px] text-text2">{[workoutMeta(p.workout), p.muscular > 0 ? `Heart rate ${p.cardio} · Muscular ${p.muscular}` : null, 'open workout'].filter(Boolean).join(' · ')}</span>
       </a>
     {/each}
     {#if strain.activity > 0}
       <div class="flex flex-col gap-2 px-4 py-3.5 rounded-2xl bg-bg1 border border-rail-border">
         <span class="flex justify-between"><span class="text-[14px] font-medium">Daily activity</span><span class="font-mono text-[14px] text-text1">+{strain.activity}</span></span>
-        <span aria-hidden="true" class="h-1.5 rounded-[3px] bg-border"><span class="block h-1.5 rounded-[3px] bg-steel" style="width: {share(strain.activity)}%"></span></span>
+        <span aria-hidden="true" class="flex gap-1 h-1.5">
+          <span class="rounded-[3px] bg-blue" style="flex: {strain.activity} 1 0; min-width: 4px"></span>
+          {#if strain.activity < 100}<span class="rounded-[3px] bg-border" style="flex: {100 - strain.activity} 1 0"></span>{/if}
+        </span>
         <span class="text-[12px] text-text2">Time active outside workouts, from your all-day heart rate</span>
       </div>
     {/if}

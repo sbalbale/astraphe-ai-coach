@@ -11,7 +11,7 @@ from fastapi import HTTPException, status
 from app.config import settings
 from app.models.biometrics import DailyBiometrics
 from app.models.workout import WorkoutPayload
-from app.services.algorithms import compute_strain_score
+from app.services.algorithms import workout_strain_fields
 from app.services.ai_coach import invalidate_context_cache
 from app.services import stream_storage
 from app.services.hr_zones import compute_zone_distribution, get_athlete_zones
@@ -535,7 +535,10 @@ def _hr_zone_columns_from_streams(db: Any, athlete_id: str, streams: dict[str, A
         out[f"hr_zone_{idx}_pct"] = max(0, min(100, pct_i))
         zone_minutes[idx] = (float(pct) / 100.0) * duration_min
     if zone_minutes:
-        out["strain_score"] = compute_strain_score(zone_minutes)
+        # Strain is scored by _update_workout_hr_zones_from_streams, which also knows the
+        # workout's sport and RPE (its neuromuscular load); these private keys are its inputs.
+        out["_zone_pcts"] = {z: float(zone_dist.get(f"Z{z}") or 0) for z in zone_minutes}
+        out["_duration_seconds"] = duration_min * 60.0
     return out
 
 
@@ -548,6 +551,22 @@ def _update_workout_hr_zones_from_streams(
     update = _hr_zone_columns_from_streams(db, athlete_id, streams)
     if not update:
         return False
+    zone_pcts = update.pop("_zone_pcts", None)
+    stream_seconds = update.pop("_duration_seconds", None)
+    if zone_pcts:
+        res = (
+            db.table("workouts")
+            .select("sport,rpe")
+            .eq("id", workout_id)
+            .maybe_single()
+            .execute()
+        )
+        row = (getattr(res, "data", None) or {}) if res else {}
+        update.update(
+            workout_strain_fields(
+                row.get("sport"), stream_seconds, zone_pcts, row.get("rpe")
+            )
+        )
     db.table("workouts").update(update).eq("id", workout_id).execute()
     return True
 

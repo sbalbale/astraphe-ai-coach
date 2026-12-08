@@ -8,6 +8,9 @@
   import DropdownSelect from './DropdownSelect.svelte';
   import DatePicker from './DatePicker.svelte';
   import TimePicker from './TimePicker.svelte';
+  import RpePicker from './workout/RpePicker.svelte';
+  import { workoutEffort } from '$lib/utils/manualWorkout';
+  import { normalizeRpe } from '$lib/utils/rpe';
 
   type ActivityMode = 'add' | 'edit';
   type NumericInputValue = string | number | undefined;
@@ -61,6 +64,8 @@
     maxHr: NumericInputValue;
     avgPowerW: NumericInputValue;
     normPowerW: NumericInputValue;
+    /** Session RPE 1–10, or null when not given. */
+    rpe: number | null;
   };
 
   function todayStr() {
@@ -193,7 +198,8 @@
       avgHr: '',
       maxHr: '',
       avgPowerW: '',
-      normPowerW: ''
+      normPowerW: '',
+      rpe: null
     };
   }
 
@@ -215,7 +221,8 @@
       avgHr: formatOptionalNumber(w?.avg_hr),
       maxHr: formatOptionalNumber(w?.max_hr),
       avgPowerW: formatOptionalNumber(w?.avg_power_w ?? w?.average_watts),
-      normPowerW: formatOptionalNumber(w?.norm_power_w)
+      normPowerW: formatOptionalNumber(w?.norm_power_w),
+      rpe: workoutEffort(w)
     };
   }
 
@@ -440,7 +447,8 @@
         { key: 'avg_hr', value: avgHr, changed: changed('avgHr') },
         { key: 'max_hr', value: maxHr, changed: changed('maxHr') },
         { key: 'avg_power_w', value: avgPowerW, changed: changed('avgPowerW') },
-        { key: 'norm_power_w', value: normPowerW, changed: changed('normPowerW') }
+        { key: 'norm_power_w', value: normPowerW, changed: changed('normPowerW') },
+        { key: 'rpe', value: normalizeRpe(form.rpe), changed: changed('rpe') }
       ]
     );
   }
@@ -538,6 +546,7 @@
       assignOptionalPayloadValue(payload, 'max_hr', maxHr.value, false);
       assignOptionalPayloadValue(payload, 'avg_power_w', avgPowerW.value, false);
       assignOptionalPayloadValue(payload, 'norm_power_w', normPowerW.value, false);
+      assignOptionalPayloadValue(payload, 'rpe', normalizeRpe(form.rpe), false);
     }
 
     saving = true;
@@ -644,6 +653,8 @@
         class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 outline-none focus:border-blue"
       />
     </div>
+
+    <RpePicker bind:value={form.rpe} optional clearable />
 
     <div class="grid grid-cols-2 gap-3">
       <div>

@@ -123,10 +123,10 @@ def test_compute_strain_score_zero_for_no_load():
     assert algorithms.compute_strain_score({1: 0.0, 2: 0.0}) == 0
 
 
-def test_compute_strain_score_strength_multiplier():
-    base = algorithms.compute_strain_score({2: 30.0}, sport="run")
-    strength = algorithms.compute_strain_score({2: 30.0}, sport="strength")
-    assert strength >= base
+def test_compute_strain_score_has_no_sport_factor():
+    # Heart-rate load alone; the sport's muscular part is neuromuscular_load's.
+    assert algorithms.compute_strain_score({2: 30.0}) == algorithms.strain_from_loads(30.0, 0.0)
+    assert not hasattr(algorithms, "NEUROMUSCULAR_MULTIPLIER")
 
 
 def test_compute_readiness_score_tsb_only():

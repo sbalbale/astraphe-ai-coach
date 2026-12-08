@@ -31,7 +31,7 @@
   import { normalizeUnits, workoutDistanceParts } from '$lib/utils/units';
   import { workoutDurationSecs } from '$lib/utils/workoutDuration';
   import { viewport } from '$lib/stores/viewport.svelte';
-  import { bodyEyebrow, dayStrain, workoutStrainContribution } from '$lib/utils/bodyWide';
+  import { bodyEyebrow, dayStrain, workoutStrainContribution, workoutStrainSplit } from '$lib/utils/bodyWide';
   import BodyScoreTabs from '$lib/components/wide/body/BodyScoreTabs.svelte';
   import StrainWide from '$lib/components/wide/body/StrainWide.svelte';
 
@@ -373,14 +373,14 @@
       tone="blue"
       eyebrow="Not set up"
       title="Track your strain"
-      message="Strain is how hard your day was: your workouts' heart-rate zones plus time spent active the rest of the day. Connect Garmin or WHOOP, or log sessions by hand."
+      message="Strain is how hard your day was: heart-rate load from workouts and the rest of the day, plus muscular load from how hard each session felt. Connect Garmin or WHOOP, or log sessions by hand."
       actionLabel="Connect an app"
       onAction={() => goto('/profile/connections')}
       secondaryLabel="Log an activity"
       onSecondary={() => goto('/training?log=1')}
     />
     <DashedNote label="Good to know" layout="inline">
-      Hand-logged sessions count too: without heart rate, strain comes from their duration and training load.
+      Hand-logged sessions count too. Muscular load comes from session effort (RPE) × time × sport, so lifting and rowing count beyond heart rate.
     </DashedNote>
   {:else if !hasData}
     <EmptyStateCard
@@ -396,23 +396,39 @@
     />
   {:else}
     <!-- Score -->
-    <section aria-label="Strain score" class="bg-bg2 border border-border rounded-[24px] px-5 py-5 flex gap-4 items-center">
-      <div class="relative w-[112px] h-[112px] shrink-0">
-        <svg width="112" height="112" viewBox="0 0 112 112" aria-hidden="true" class="block -rotate-90">
-          <circle cx="56" cy="56" r="48" fill="none" stroke="var(--border)" stroke-width="8"></circle>
-          <circle cx="56" cy="56" r="48" fill="none" stroke="var(--blue)" stroke-width="8" stroke-linecap="round" stroke-dasharray="{(Math.min(score, 100) / 100) * 301.6} 302"></circle>
-        </svg>
-        <div class="absolute inset-0 flex flex-col items-center justify-center">
-          <span class="font-display text-[42px] leading-none">{Math.round(score)}</span>
-          <span class="font-mono text-[11px] text-text2">/ 100</span>
+    <section aria-label="Strain score" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-4">
+      <div class="flex gap-4 items-center">
+        <div class="relative w-[112px] h-[112px] shrink-0">
+          <svg width="112" height="112" viewBox="0 0 112 112" aria-hidden="true" class="block -rotate-90">
+            <circle cx="56" cy="56" r="48" fill="none" stroke="var(--border)" stroke-width="8"></circle>
+            <circle cx="56" cy="56" r="48" fill="none" stroke="var(--blue)" stroke-width="8" stroke-linecap="round" stroke-dasharray="{(Math.min(score, 100) / 100) * 301.6} 302"></circle>
+          </svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center">
+            <span class="font-display text-[42px] leading-none">{Math.round(score)}</span>
+            <span class="font-mono text-[11px] text-text2">/ 100</span>
+          </div>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <span class="font-mono text-[11px] text-blue">{quality}</span>
+          <p class="m-0 text-sm leading-[1.45] text-text1">
+            {strainCopy(score, selectedDayStr === todayStr, hasPremiumAccess(authStore.tier))}
+          </p>
         </div>
       </div>
-      <div class="flex flex-col gap-1.5">
-        <span class="font-mono text-[11px] text-blue">{quality}</span>
-        <p class="m-0 text-sm leading-[1.45] text-text1">
-          {strainCopy(score, selectedDayStr === todayStr, hasPremiumAccess(authStore.tier))}
-        </p>
-      </div>
+      {#if d.strain.score > 0 && d.strain.hasLoads}
+        <div class="border-t border-border pt-4 flex flex-col gap-3">
+          <span aria-hidden="true" class="flex gap-1 h-2.5">
+            {#if d.strain.cardio > 0}<span class="rounded-[3px] bg-blue" style="flex: {d.strain.cardio} 1 0; min-width: 4px"></span>{/if}
+            {#if d.strain.muscular > 0}<span class="rounded-[3px] bg-steel" style="flex: {d.strain.muscular} 1 0; min-width: 4px"></span>{/if}
+            {#if d.strain.cardio + d.strain.muscular < 100}<span class="rounded-[3px] bg-border" style="flex: {100 - d.strain.cardio - d.strain.muscular} 1 0"></span>{/if}
+          </span>
+          <span class="flex items-center gap-4 text-[12px] text-text1 tabular-nums">
+            <span class="inline-flex items-center gap-2"><span aria-hidden="true" class="w-2 h-2 rounded-sm bg-blue"></span>Heart rate {d.strain.cardio}</span>
+            <span class="inline-flex items-center gap-2"><span aria-hidden="true" class="w-2 h-2 rounded-sm bg-steel"></span>Muscular {d.strain.muscular}</span>
+          </span>
+          <p class="m-0 text-[12px] leading-4 text-text2 text-pretty">Muscular load is session effort × time × sport, for work heart rate misses</p>
+        </div>
+      {/if}
     </section>
 
     <!-- Fitness / Fatigue / Form -->
@@ -428,6 +444,7 @@
         <span class="font-mono text-[11px] text-text2">Contributing</span>
         {#each d.workouts as w, i (w.id || w.started_at)}
           {@const strainVal = d.strain.workouts[i]?.value ?? 0}
+          {@const part = d.strain.workouts[i]}
           {@const tssVal = Number.isFinite(Number(w?.tss)) ? Math.round(Number(w.tss)) : null}
           {@const zp = [1, 2, 3, 4, 5].map((z) => Number(w?.[`hr_zone_${z}_pct`]) || 0)}
           <button type="button" class="flex flex-col gap-2.5 px-4 py-3.5 rounded-[18px] bg-bg1 border border-border text-left w-full cursor-pointer" onclick={() => openWorkoutDetails(w)}>
@@ -443,7 +460,7 @@
               </span>
             {/if}
             <span class="text-xs text-text2">
-              {formatMinutes(getDurationSecs(w))}{#if w.avg_hr}{` · ${w.avg_hr} bpm avg`}{/if}{#if tssVal !== null}{` · ${tssVal} TSS`}{/if}
+              {formatMinutes(getDurationSecs(w))}{#if w.avg_hr}{` · ${w.avg_hr} bpm avg`}{/if}{#if tssVal !== null}{` · ${tssVal} TSS`}{/if}{#if part && part.muscular > 0}{` · Heart rate ${part.cardio} · Muscular ${part.muscular}`}{/if}
             </span>
           </button>
         {/each}
@@ -475,11 +492,13 @@
   {#if selectedWorkout}
     {@const w = selectedWorkout}
     {@const strainVal = Math.round(workoutStrainContribution(w))}
+    {@const split = workoutStrainSplit(w)}
     {@const tssVal = Number.isFinite(Number(w?.tss)) ? Math.round(Number(w.tss)) : null}
     {@const secs = getDurationSecs(w)}
     {@const zp = [1, 2, 3, 4, 5].map((z) => Number(w?.[`hr_zone_${z}_pct`]) || 0)}
     {@const tiles = [
       { k: 'Strain', v: `+${strainVal}`, c: 'text-blue' },
+      split.muscular > 0 ? { k: 'Muscular', v: String(split.muscular), c: 'text-text0' } : null,
       { k: 'Duration', v: secs >= 3600 ? `${Math.floor(secs / 3600)}h ${String(Math.round((secs % 3600) / 60)).padStart(2, '0')}m` : formatMinutes(secs), c: 'text-text0' },
       tssVal !== null ? { k: 'TSS', v: String(tssVal), c: 'text-text0' } : null,
       w.avg_hr ? { k: 'Avg HR', v: `${w.avg_hr} bpm`, c: 'text-text0' } : null,

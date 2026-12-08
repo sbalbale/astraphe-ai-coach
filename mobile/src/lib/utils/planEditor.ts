@@ -1,7 +1,8 @@
 /**
  * Manual editing of a planned session: the form draft, block helpers, and turning the draft
- * back into a Workout to save. TSS is estimated here (the API stores what it is sent) with the
- * coach's numbers: hours × IF² × 100, IF per zone (or the block's %FTP).
+ * back into a Workout to save. TSS is a live preview here (the API recomputes it on save) with
+ * the coach's numbers: hours × IF² × 100, IF per zone (or the block's %FTP); strength and
+ * mobility at the athlete's TSS per hour.
  */
 import type { Interval, Workout, WorkoutZone } from '$lib/types/training';
 
@@ -27,8 +28,21 @@ export const ZONES: { value: WorkoutZone; label: string; z: number }[] = [
 
 /** Same intensity factors as the coach (backend coach_tools.ZONE_IF), by zone 1-5. */
 const ZONE_IF = [0, 0.55, 0.7, 0.85, 0.97, 1.1];
-/** Strength / mobility (backend coach_tools.GYM_IF): below zone 1, ~18 TSS per hour. */
-const GYM_IF = 0.42;
+/**
+ * Strength / mobility TSS per hour when the athlete's own isn't known (backend
+ * planned_tss_rates.DEFAULT_GYM_TSS_PER_HOUR). TSS is heart-rate only and lifting sits mostly
+ * below zone 1, so the backend plans these from the athlete's history (profile
+ * `gym_tss_per_hour`, median of their recent sessions) and this is the fallback.
+ */
+export const DEFAULT_GYM_TSS_PER_HOUR = 14;
+
+/** The athlete's TSS per hour for strength / mobility (GET /v1/athlete/profile `gym_tss_per_hour`). */
+export type GymRates = Partial<Record<'strength' | 'mobility', number>> | null | undefined;
+
+function gymRate(sport: Sport, rates: GymRates): number {
+  const r = Number(rates?.[sport as 'strength' | 'mobility']);
+  return Number.isFinite(r) && r >= 0 ? r : DEFAULT_GYM_TSS_PER_HOUR;
+}
 const MAX_MINUTES = 600;
 
 export type DraftBlock = {
@@ -187,7 +201,7 @@ export function draftMinutes(d: Draft): number {
   return Math.max(0, Number(d.hours) || 0) * 60 + Math.max(0, Number(d.mins) || 0);
 }
 
-export function estimateTss(d: Draft): number {
+export function estimateTss(d: Draft, gymRates?: GymRates): number {
   const fallback = ZONES.find((z) => z.value === d.zone)?.z ?? 2;
   if (hasBlocks(d.sport) && d.blocks.length) {
     const tss = d.blocks.reduce((a, b) => {
@@ -197,7 +211,8 @@ export function estimateTss(d: Draft): number {
     }, 0);
     return Math.round(tss);
   }
-  const intensity = hasBlocks(d.sport) ? ZONE_IF[fallback] : GYM_IF;
+  if (!hasBlocks(d.sport)) return Math.round((draftMinutes(d) / 60) * gymRate(d.sport, gymRates));
+  const intensity = ZONE_IF[fallback];
   return Math.round((draftMinutes(d) / 60) * intensity * intensity * 100);
 }
 
@@ -230,7 +245,7 @@ export function pastDateError(date: string, originalDate: string | undefined, to
 }
 
 /** The draft as the Workout to save (TSS re-estimated; untouched block fields kept). */
-export function fromDraft(d: Draft, original: Workout): Workout {
+export function fromDraft(d: Draft, original: Workout, gymRates?: GymRates): Workout {
   const total = draftMinutes(d);
   let structure: Interval[];
   let zone = d.zone;
@@ -260,7 +275,7 @@ export function fromDraft(d: Draft, original: Workout): Workout {
     sport: d.sport,
     primary_zone: zone,
     duration_minutes: Math.round(total),
-    projected_tss: Math.min(2000, estimateTss({ ...d, zone })),
+    projected_tss: Math.min(2000, estimateTss({ ...d, zone }, gymRates)),
     description: d.notes,
     structure
   };

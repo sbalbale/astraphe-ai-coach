@@ -1307,7 +1307,7 @@
         <section aria-label="Workout profile" class="flex flex-col gap-2">
           <div class="flex justify-between items-baseline">
             <span class="font-mono text-[11px] text-text2">Profile · tap a block</span>
-            {#if planFtp}<span class="font-mono text-[11px] text-text2">FTP {planFtp} W</span>{/if}
+            {#if planFtp && (sw.type === 'bike' || sw.type === 'row')}<span class="font-mono text-[11px] text-text2">FTP {planFtp} W</span>{/if}
           </div>
           <div class="relative h-24">
             <span aria-hidden="true" class="absolute left-0 right-0 top-3.5 border-t border-dashed border-text2/40"></span>

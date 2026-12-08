@@ -343,7 +343,8 @@ def test_hr_zone_columns_computes_distribution_and_strain():
     streams = {"heartrate": [150] * 120}  # 2 minutes of data
     out = intervals_icu._hr_zone_columns_from_streams(db, "athlete-1", streams)
     assert "avg_hr" in out
-    assert "strain_score" in out
+    # Strain is scored by _update_workout_hr_zones_from_streams (it knows sport and RPE).
+    assert out["_zone_pcts"] and out["_duration_seconds"] == 120.0
 
 
 def test_update_workout_hr_zones_from_streams_noop_when_no_update():

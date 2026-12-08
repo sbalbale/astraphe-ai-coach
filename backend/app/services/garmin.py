@@ -37,7 +37,7 @@ from app.config import settings
 from app.dependencies import get_admin_db
 from app.models.biometrics import DailyBiometrics
 from app.models.workout import WorkoutPayload
-from app.services.algorithms import compute_hrss_from_zones, compute_strain_score
+from app.services.algorithms import compute_hrss_from_zones, workout_strain_fields
 from app.services.ai_coach import invalidate_context_cache
 from app.services import stream_storage
 from app.services.hr_zones import compute_zone_distribution, get_athlete_zones
@@ -504,6 +504,27 @@ def _avg_pace_sec_km_from_speed(average_speed_mps: Any) -> int | None:
     return pace if pace <= MAX_PACE_SEC_KM else None
 
 
+def _garmin_rpe(activity: dict[str, Any]) -> float | None:
+    """
+    The athlete's post-activity RPE from the watch's self-evaluation, when the summary has it:
+    ``directWorkoutRpe`` / ``workoutRpe`` on Garmin's 0-100 scale (10 per CR10 step), so / 10.
+    None when the field is absent (most activities) or out of range.
+    """
+    summary = activity.get("summaryDTO") if isinstance(activity.get("summaryDTO"), dict) else {}
+    for src in (activity, summary):
+        for key in ("directWorkoutRpe", "workoutRpe"):
+            raw = src.get(key)
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                v = float(raw) / 10.0
+            except (TypeError, ValueError):
+                continue
+            if 1.0 <= v <= 10.0:
+                return round(v, 1)
+    return None
+
+
 def build_workout_payload(activity: dict[str, Any]) -> WorkoutPayload | None:
     """Map one entry from ``get_activities_by_date`` into a ``WorkoutPayload``."""
     activity_id = activity.get("activityId")
@@ -534,6 +555,7 @@ def build_workout_payload(activity: dict[str, Any]) -> WorkoutPayload | None:
         garmin_id = int(activity_id)
     except (TypeError, ValueError):
         garmin_id = None
+    rpe = _garmin_rpe(activity)
 
     return WorkoutPayload(
         source=PROVIDER,
@@ -552,6 +574,8 @@ def build_workout_payload(activity: dict[str, Any]) -> WorkoutPayload | None:
         max_hr=_round_int(activity.get("maxHR")),
         avg_pace_sec_km=_avg_pace_sec_km_from_speed(activity.get("averageSpeed")),
         title=activity.get("activityName") or None,
+        rpe=rpe,
+        rpe_source="vendor" if rpe is not None else None,
     )
 
 
@@ -854,7 +878,6 @@ def _update_workout_hr_zones_from_streams(
         update[f"hr_zone_{idx}_pct"] = max(0, min(100, pct_i))
         zone_minutes[idx] = (float(pct) / 100.0) * duration_min
     if zone_minutes:
-        update["strain_score"] = compute_strain_score(zone_minutes, sport=sport or "other")
         # build_workout_payload() never populates hr_zone_*_pct — Garmin's
         # activity-list summary doesn't include a zone breakdown, only the
         # downloaded FIT stream does — so process_and_save_workout()'s
@@ -865,9 +888,19 @@ def _update_workout_hr_zones_from_streams(
         # value — this only ever runs right after process_and_save_workout()
         # for the same workout, so a fresh read is needed to see what it wrote.
         existing = (
-            db.table("workouts").select("tss").eq("id", workout_id).maybe_single().execute()
+            db.table("workouts").select("tss,rpe").eq("id", workout_id).maybe_single().execute()
         )
-        existing_tss = (getattr(existing, "data", None) or {}).get("tss")
+        existing_row = getattr(existing, "data", None) or {}
+        existing_tss = existing_row.get("tss")
+        # Strain: these zones' heart-rate load + the workout's neuromuscular load (stored RPE).
+        update.update(
+            workout_strain_fields(
+                sport or "other",
+                duration_min * 60.0,
+                {z: (float(zone_dist.get(f"Z{z}") or 0)) for z in zone_minutes},
+                existing_row.get("rpe"),
+            )
+        )
         if not existing_tss:
             update["tss"] = compute_hrss_from_zones(
                 zone_minutes=zone_minutes,

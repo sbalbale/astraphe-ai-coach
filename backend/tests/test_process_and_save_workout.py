@@ -213,9 +213,9 @@ def test_resync_without_zones_recomputes_strain_from_stored_zones():
     with p1, p2, p3 as mock_update:
         _run_async(processing.process_and_save_workout(payload, "a", MagicMock(), skip_tss_recalc=True, skip_daily_strain_refresh=True))
     update_data = mock_update.call_args[0][2]
-    assert update_data["strain_score"] == processing.compute_strain_score(
-        {1: 0.17 * 3610 / 60, 2: 0.80 * 3610 / 60, 3: 0, 4: 0, 5: 0}, sport="bike"
-    )
+    assert update_data["strain_score"] == processing.workout_strain_fields(
+        "bike", 3610, {1: 17, 2: 80}
+    )["strain_score"]
     assert update_data["strain_score"] > 0
     assert "tss" not in update_data  # a 0.0 the summary can't derive doesn't replace 48
 
@@ -231,13 +231,16 @@ def test_resync_without_any_zones_keeps_the_stored_strain():
     assert "tss" not in update_data
 
 
-def test_new_workout_without_zones_still_starts_at_zero():
+def test_new_workout_without_zones_gets_only_its_neuromuscular_strain():
+    """A hand-logged lift has no heart rate but still scores (its muscular load)."""
     payload = _base_payload(source="garmin", sport="strength", duration_seconds=1800)
     p1, p2, p3 = _patch_common(created=True)
     with p1, p2, p3 as mock_update:
         _run_async(processing.process_and_save_workout(payload, "a", MagicMock(), skip_tss_recalc=True, skip_daily_strain_refresh=True))
     update_data = mock_update.call_args[0][2]
-    assert update_data["strain_score"] == 0
+    assert update_data["strain_load_cv"] == 0
+    assert update_data["strain_load_nm"] == round(30 * 0.6 * 0.6, 2)  # 30 min x RPE 6/10 x 0.60
+    assert update_data["strain_score"] == processing.workout_strain_fields("strength", 1800)["strain_score"] > 0
     assert update_data["tss"] == 0.0
 
 

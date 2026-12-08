@@ -15,7 +15,7 @@ export function isManualWorkout(w: Record<string, any> | null | undefined): bool
 export function workoutEffort(w: Record<string, any> | null | undefined): number | null {
   for (const k of ['rpe', 'perceived_exertion', 'effort']) {
     const n = Number(w?.[k]);
-    if (Number.isFinite(n) && n > 0 && n <= 10) return Math.round(n * 10) / 10;
+    if (Number.isFinite(n) && n >= 1 && n <= 10) return Math.round(n * 10) / 10;
   }
   return null;
 }

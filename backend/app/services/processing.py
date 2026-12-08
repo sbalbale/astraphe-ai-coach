@@ -20,8 +20,7 @@ from app.services.algorithms import (
     DEFAULT_BASELINE_SLEEP_MIN,
     MAX_DEBT_LEFT_MIN,
     SLEEP_DEBT_DECAY_RATE,
-    compute_strain_score,
-    NEUROMUSCULAR_MULTIPLIER,
+    workout_strain_fields,
     compute_recovery_score,
     compute_readiness_score,
     calculate_rhr_baseline,
@@ -397,9 +396,17 @@ def _workout_duration_seconds_from_row(row: dict) -> int:
 
 def _compute_daily_strain_from_workout_rows(rows: list[dict]) -> int:
     """Strain from workouts alone (no all-day heart rate); see app.services.day_strain."""
-    from app.services.day_strain import workout_zone_minutes
+    from app.services.day_strain import workouts_strain_parts
 
-    return compute_strain_score(workout_zone_minutes(rows))
+    return workouts_strain_parts(rows)["strain"]
+
+
+# Workout columns day strain needs (zones for the heart-rate load; sport, duration and RPE
+# for the neuromuscular load).
+DAY_STRAIN_WORKOUT_COLUMNS = (
+    "hr_zone_1_pct,hr_zone_2_pct,hr_zone_3_pct,hr_zone_4_pct,hr_zone_5_pct,"
+    "duration_seconds,started_at,ended_at,sport,rpe"
+)
 
 def _compute_sleep_score_without_architecture(actual_sleep_min: float, sleep_need_min: float, awake_min: float = 0.0) -> int:
     """Backup sleep score when a provider gives duration but no REM/deep/light stages."""
@@ -458,10 +465,7 @@ def _refresh_daily_strain_for_day_sync(
     day_start, day_end = _local_day_window_utc(day, offset_min)
     res = (
         db.table("workouts")
-        .select(
-            "hr_zone_1_pct,hr_zone_2_pct,hr_zone_3_pct,hr_zone_4_pct,hr_zone_5_pct,"
-            "duration_seconds,started_at,ended_at,sport"
-        )
+        .select(DAY_STRAIN_WORKOUT_COLUMNS)
         .eq("athlete_id", athlete_id)
         .gte("started_at", day_start)
         .lt("started_at", day_end)
@@ -469,12 +473,13 @@ def _refresh_daily_strain_for_day_sync(
     )
     rows = (res.data if res else None) or []
     # Workouts plus all-day heart rate outside them (app.services.day_strain).
-    from app.services.day_strain import compute_day_strain
+    from app.services.day_strain import compute_day_strain_parts
 
-    strain = compute_day_strain(db, athlete_id, day, rows)
-    db.table("biometrics").update({"strain_score": strain}).eq("athlete_id", athlete_id).eq(
-        "date", day.isoformat()
-    ).execute()
+    parts = compute_day_strain_parts(db, athlete_id, day, rows)
+    strain = parts["strain"]
+    db.table("biometrics").update(
+        {"strain_score": strain, "strain_load_cv": parts["cv"], "strain_load_nm": parts["nm"]}
+    ).eq("athlete_id", athlete_id).eq("date", day.isoformat()).execute()
     return strain
 
 
@@ -1136,23 +1141,40 @@ async def process_and_save_workout(
     if ended_at is None:
         ended_at = start_utc + timedelta(seconds=dedupe_dur_final)
 
-    strain_score = 0
+    # Session RPE: the payload's RPE fills or updates it, else the stored one stays.
+    stored_rpe = None if created else row.get("rpe")
+    stored_rpe_source = None if created else row.get("rpe_source")
+    rpe_update: dict[str, Any] = {}
+    incoming_rpe = getattr(payload, "rpe", None)
+    incoming_rpe_source = getattr(payload, "rpe_source", None) or ("user" if source == "manual" else "vendor")
+    # The athlete's own RPE (set in the app, or told to the coach) is never replaced by a provider's,
+    # including one they cleared (rpe_source 'user' with no rpe).
+    user_rpe_kept = stored_rpe_source in ("user", "coach") and incoming_rpe_source == "vendor"
+    if incoming_rpe is not None and not user_rpe_kept:
+        rpe_update = {"rpe": round(float(incoming_rpe), 1), "rpe_source": incoming_rpe_source}
+        effective_rpe = rpe_update["rpe"]
+    else:
+        effective_rpe = stored_rpe
+
+    # Strain = heart-rate load (zones) + neuromuscular load (sport x minutes x RPE). A workout
+    # without zones still gets its neuromuscular part, so a hand-logged lift scores.
+    strain_fields: dict[str, Any] = {}
+    stored_zones = {} if created else {i: row.get(f"hr_zone_{i}_pct") for i in range(1, 6)}
+    stored_zones = {i: v for i, v in stored_zones.items() if v is not None}
     if has_hr_zones and duration_seconds:
-        safe_hr_zones = {k: (v or 0.0) for k, v in hr_zones.items()}
-        zone_minutes = {
-            k: (v / 100.0) * (duration_seconds / 60.0) for k, v in safe_hr_zones.items()
-        }
-        strain_score = compute_strain_score(zone_minutes, sport=mapped_sport)
-    elif not created:
+        strain_fields = workout_strain_fields(mapped_sport, duration_seconds, hr_zones, effective_rpe)
+    elif stored_zones and duration_seconds:
         # A re-sync without zones (Garmin's activity summary has none; they come from the FIT
         # stream, which the poll doesn't download again) must not reset the strain the stream
-        # gave this workout to 0. Recompute it from the zones already stored, else keep it.
-        stored = {i: row.get(f"hr_zone_{i}_pct") for i in range(1, 6)}
-        if any(v is not None for v in stored.values()) and duration_seconds:
-            zone_minutes = {i: (float(v or 0) / 100.0) * (duration_seconds / 60.0) for i, v in stored.items()}
-            strain_score = compute_strain_score(zone_minutes, sport=mapped_sport)
-        else:
-            strain_score = None
+        # gave this workout to 0: recompute it from the zones already stored.
+        strain_fields = workout_strain_fields(mapped_sport, duration_seconds, stored_zones, effective_rpe)
+    elif duration_seconds and (created or recompute or not row.get("strain_score") or rpe_update):
+        # No heart rate at all: only the neuromuscular part (a hand-logged lift still scores).
+        # A plain re-sync keeps a strain already stored.
+        strain_fields = workout_strain_fields(mapped_sport, duration_seconds, None, effective_rpe)
+    elif created:
+        strain_fields = {"strain_score": 0}
+    strain_score = strain_fields.get("strain_score")
 
     # Likewise a TSS this payload can't derive (0.0) never replaces one already stored, e.g. the
     # heart-rate TSS the FIT stream gave an indoor row or a strength session.
@@ -1176,6 +1198,9 @@ async def process_and_save_workout(
         "avg_pace_sec_km": payload.avg_pace_sec_km,
         "tss": tss,
         "strain_score": strain_score,
+        "strain_load_cv": strain_fields.get("strain_load_cv"),
+        "strain_load_nm": strain_fields.get("strain_load_nm"),
+        **rpe_update,
         "hr_zone_1_pct": hr_zones.get(1),
         "hr_zone_2_pct": hr_zones.get(2),
         "hr_zone_3_pct": hr_zones.get(3),
@@ -1184,6 +1209,10 @@ async def process_and_save_workout(
     }
 
     update_data = _quality_filter_workout_update(row, source, update_data, recompute=recompute)
+    if "strain_score" not in update_data:
+        # The loads travel with the score they make up: when the score is kept, so are they.
+        update_data.pop("strain_load_cv", None)
+        update_data.pop("strain_load_nm", None)
     await asyncio.to_thread(_workouts_update_by_id_sync, db, workout_id, update_data)
     # Post-workout debrief. Batch/backfill callers pass skip_tss_recalc, and
     # post_workout_debrief also checks recency and claims each workout once, so history
@@ -1554,19 +1583,17 @@ def _process_and_save_biometrics(
     )
     day_workouts_res = (
         db.table("workouts")
-        .select(
-            "hr_zone_1_pct,hr_zone_2_pct,hr_zone_3_pct,hr_zone_4_pct,hr_zone_5_pct,"
-            "duration_seconds,started_at,ended_at,sport"
-        )
+        .select(DAY_STRAIN_WORKOUT_COLUMNS)
         .eq("athlete_id", athlete_id)
         .gte("started_at", _day_start_utc)
         .lt("started_at", _day_end_utc)
         .execute()
     )
     day_rows = (day_workouts_res.data if day_workouts_res else None) or []
-    from app.services.day_strain import compute_day_strain
+    from app.services.day_strain import compute_day_strain_parts
 
-    astraphe_strain_score = compute_day_strain(db, athlete_id, payload.date, day_rows)
+    day_strain_parts = compute_day_strain_parts(db, athlete_id, payload.date, day_rows)
+    astraphe_strain_score = day_strain_parts["strain"]
 
     metric_sources = dict(existing.get("metric_sources") or {})
     incoming_source = payload.source or "manual"
@@ -1733,6 +1760,8 @@ def _process_and_save_biometrics(
         "sleep_debt_min": int(round(next_night_debt)) if next_night_debt is not None else None,
         "readiness_score": readiness_score,
         "strain_score": astraphe_strain_score,
+        "strain_load_cv": day_strain_parts["cv"],
+        "strain_load_nm": day_strain_parts["nm"],
         "hrv_source": final_source,
         "metric_sources": metric_sources,
         "sleep_deep_pct": final_deep,

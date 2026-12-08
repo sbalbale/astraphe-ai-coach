@@ -43,4 +43,13 @@ describe('buildEditPayload', () => {
   it('sends null for a cleared field', () => {
     expect(buildEditPayload(original, noTiming, [{ key: 'max_hr', value: null, changed: true }])).toEqual({ max_hr: null });
   });
+
+  it('sends a changed RPE alone, and null when it was cleared', () => {
+    expect(buildEditPayload(original, noTiming, [
+      { key: 'title', value: 'Lift', changed: false },
+      { key: 'rpe', value: 8, changed: true }
+    ])).toEqual({ rpe: 8 });
+    expect(buildEditPayload(original, noTiming, [{ key: 'rpe', value: null, changed: true }])).toEqual({ rpe: null });
+    expect(buildEditPayload(original, noTiming, [{ key: 'rpe', value: 6, changed: false }])).toEqual({});
+  });
 });

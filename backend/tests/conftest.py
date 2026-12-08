@@ -85,6 +85,16 @@ def fresh_athlete_id_cache():
 
 
 @pytest.fixture(autouse=True)
+def fresh_gym_rate_cache():
+    """Strength / mobility TSS-per-hour rates are cached per process too."""
+    from app.services import planned_tss_rates
+
+    planned_tss_rates.clear_cache()
+    yield
+    planned_tss_rates.clear_cache()
+
+
+@pytest.fixture(autouse=True)
 def disable_startup_backfills(monkeypatch):
     """Prevent TestClient startup from scheduling real Strava/WHOOP API backfills."""
     monkeypatch.setattr(settings, "STRAVA_STARTUP_BACKFILL_ENABLED", False)

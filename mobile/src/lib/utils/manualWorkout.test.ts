@@ -18,6 +18,8 @@ describe('workoutEffort / workoutNotes', () => {
   it('reads an RPE in range and ignores junk', () => {
     expect(workoutEffort({ rpe: 7 })).toBe(7);
     expect(workoutEffort({ rpe: 0 })).toBeNull();
+    expect(workoutEffort({ rpe: 0.5 })).toBeNull();
+    expect(workoutEffort({ rpe: 1 })).toBe(1);
     expect(workoutEffort({ rpe: 42 })).toBeNull();
     expect(workoutEffort({})).toBeNull();
   });

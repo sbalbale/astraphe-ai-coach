@@ -623,7 +623,7 @@ class _FakeZonesDB:
     """
     Fake covering `_update_workout_hr_zones_from_streams`'s three call shapes:
     `.table("athletes").select(...).eq(...).maybe_single().execute()`,
-    `.table("workouts").select("tss").eq("id", ...).maybe_single().execute()`,
+    `.table("workouts").select("tss,rpe").eq("id", ...).maybe_single().execute()`,
     and `.table("workouts").update(...).eq("id", ...).execute()`.
     """
 
@@ -655,7 +655,7 @@ class _FakeZonesDB:
     def execute(self):
         if self._table == "athletes":
             return MagicMock(data=self._athlete_row)
-        if self._table == "workouts" and self._select_cols == "tss":
+        if self._table == "workouts" and str(self._select_cols).startswith("tss"):
             return MagicMock(data={"tss": self._existing_tss})
         return MagicMock(data=None)
 
@@ -680,7 +680,7 @@ def test_hr_zones_use_workout_duration_not_truncated_stream_length(monkeypatch):
     or a 26-minute effort with a 9-minute recording gets scored as if it
     were only 9 minutes long.
     """
-    from app.services.algorithms import compute_strain_score
+    from app.services.algorithms import workout_strain_fields
 
     monkeypatch.setattr(
         garmin_service, "compute_zone_distribution", lambda samples, zones: {"Z3": 100.0}
@@ -695,11 +695,12 @@ def test_hr_zones_use_workout_duration_not_truncated_stream_length(monkeypatch):
     )
 
     assert db.update_payload is not None
-    expected_strain = compute_strain_score({3: 26.0}, sport="row")
-    assert db.update_payload["strain_score"] == expected_strain
+    expected = workout_strain_fields("row", 1560, {3: 100.0})
+    assert db.update_payload["strain_score"] == expected["strain_score"]
+    assert db.update_payload["strain_load_cv"] == expected["strain_load_cv"]
     # The buggy (stream-length) computation would have used 9.0 minutes here
     # instead of 26.0, producing a strictly lower strain_score.
-    assert db.update_payload["strain_score"] > compute_strain_score({3: 9.0}, sport="row")
+    assert db.update_payload["strain_score"] > workout_strain_fields("row", 540, {3: 100.0})["strain_score"]
 
 
 def test_hr_zones_backfill_fills_missing_tss(monkeypatch):

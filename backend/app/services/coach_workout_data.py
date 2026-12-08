@@ -4,6 +4,7 @@ Shared workout query/format helpers for coach tools and routers.
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -11,6 +12,7 @@ from supabase import Client
 
 from app.models.biometrics import DailyBiometrics
 from app.models.workout import WorkoutPayload
+from app.services.day_strain import workout_row_strain_fields
 from app.services.hr_zones import get_athlete_zones
 from app.services.processing import (
     fetch_rows_newest_first,
@@ -32,7 +34,8 @@ from app.services.time_utils import (
 WORKOUT_LIST_COLUMNS = (
     "id, athlete_id, source, sport, title, started_at, ended_at, duration_seconds, "
     "distance_m, avg_hr, max_hr, avg_power_w, norm_power_w, avg_pace_sec_km, tss, "
-    "strain_score, strava_activity_id, strava_streams_fetched, intervals_source, "
+    "strain_score, strain_load_cv, strain_load_nm, rpe, rpe_source, "
+    "strava_activity_id, strava_streams_fetched, intervals_source, "
     "hr_zone_0_pct, hr_zone_1_pct, hr_zone_2_pct, hr_zone_3_pct, hr_zone_4_pct, "
     "hr_zone_5_pct, elevation_gain_m, primary_source, source_ids"
 )
@@ -155,6 +158,7 @@ def _compact_list_row(row: dict[str, Any]) -> dict[str, Any]:
         "distance_km": round(float(dist_m) / 1000.0, 2) if dist_m is not None else None,
         "tss": row.get("tss"),
         "strain_score": row.get("strain_score"),
+        "rpe": row.get("rpe"),
         "avg_hr": row.get("avg_hr"),
         "avg_power_w": row.get("avg_power_w"),
         "source": row.get("primary_source") or row.get("source"),
@@ -194,6 +198,11 @@ def format_workout_summary(row: dict[str, Any], *, lap_count: int | None = None)
         "source": row.get("primary_source") or row.get("source"),
         "tss": row.get("tss"),
         "strain_score": row.get("strain_score"),
+        # Session RPE (1-10) the athlete logged, and who set it: compare felt effort with HR / power.
+        "rpe": row.get("rpe"),
+        "rpe_source": row.get("rpe_source"),
+        "strain_load_cv": row.get("strain_load_cv"),
+        "strain_load_nm": row.get("strain_load_nm"),
         "norm_power_w": row.get("norm_power_w"),
         "avg_hr": row.get("avg_hr"),
         "max_hr": row.get("max_hr"),
@@ -414,6 +423,48 @@ def fetch_athlete_ftp(db: Client, athlete_id: str) -> int | None:
     except Exception:
         return None
 
+def parse_coach_rpe(value: Any) -> float | None:
+    """A session RPE the athlete told the coach: 1-10, one decimal; None if not given."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError("rpe must be a number from 1 to 10")
+    try:
+        rpe = float(value)
+    except (TypeError, ValueError) as e:
+        raise ValueError("rpe must be a number from 1 to 10") from e
+    if not 1.0 <= rpe <= 10.0:
+        raise ValueError("rpe must be between 1 and 10")
+    return round(rpe, 1)
+
+
+def parse_coach_number(
+    value: Any, name: str, lo: float, hi: float = math.inf, *, integer: bool = False
+) -> float | int | None:
+    """A workout number from the coach's tool call: finite and in [lo, hi]; None if not given.
+    The model's arguments are untrusted (a NaN or negative TSS would pollute the PMC)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a number")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"{name} must be a number") from e
+    if not math.isfinite(num) or not lo <= num <= hi:
+        bound = f"between {lo:g} and {hi:g}" if math.isfinite(hi) else f"at least {lo:g}"
+        raise ValueError(f"{name} must be {bound}")
+    return int(round(num)) if integer else num
+
+
+# Ranges for coach-supplied workout numbers.
+COACH_TSS_RANGE = (0, 1000)
+COACH_HR_RANGE = (20, 250)
+COACH_POWER_RANGE = (0, 2500)
+COACH_DURATION_MIN_RANGE = (1, 1440)
+COACH_PACE_SEC_KM_RANGE = (60, 3600)
+
+
 def build_log_workout_payload(
     db: Client,
     athlete_id: str,
@@ -425,7 +476,7 @@ def build_log_workout_payload(
 
     try:
         duration_minutes = int(args.get("duration_minutes", 0))
-    except (TypeError, ValueError) as e:
+    except (TypeError, ValueError, OverflowError) as e:
         raise ValueError("duration_minutes must be an integer") from e
     if duration_minutes < 1 or duration_minutes > 720:
         raise ValueError("duration_minutes must be between 1 and 720")
@@ -446,17 +497,23 @@ def build_log_workout_payload(
     avg_power = args.get("avg_power_w")
     norm_power = args.get("norm_power_w")
     if avg_power is not None:
-        avg_power = int(avg_power)
-        if avg_power < 1 or avg_power > 2000:
+        avg_power = parse_coach_number(avg_power, "avg_power_w", -math.inf, integer=True)
+        if avg_power is None or avg_power < 1 or avg_power > 2000:
             raise ValueError("avg_power_w out of range")
     if norm_power is not None:
-        norm_power = int(norm_power)
+        norm_power = parse_coach_number(norm_power, "norm_power_w", *COACH_POWER_RANGE, integer=True)
     elif avg_power is not None and sport == "bike":
         norm_power = avg_power
 
     title = str(args.get("title") or "").strip()
     if not title:
         title = f"{sport.title()} — {duration_minutes}m"
+    rpe = parse_coach_rpe(args.get("rpe"))
+    avg_hr = parse_coach_number(args.get("avg_hr"), "avg_hr", *COACH_HR_RANGE, integer=True)
+    max_hr = parse_coach_number(args.get("max_hr"), "max_hr", *COACH_HR_RANGE, integer=True)
+    distance_m = parse_coach_number(args.get("distance_m"), "distance_m", 0)
+    avg_pace = parse_coach_number(args.get("avg_pace_sec_km"), "avg_pace_sec_km", *COACH_PACE_SEC_KM_RANGE, integer=True)
+    tss = parse_coach_number(args.get("tss"), "tss", *COACH_TSS_RANGE)
 
     return WorkoutPayload(
         source="manual",
@@ -466,13 +523,15 @@ def build_log_workout_payload(
         duration_seconds=duration_seconds,
         average_power=avg_power,
         normalized_power=norm_power,
-        average_hr=int(args["avg_hr"]) if args.get("avg_hr") is not None else None,
-        max_hr=int(args["max_hr"]) if args.get("max_hr") is not None else None,
-        distance_m=float(args["distance_m"]) if args.get("distance_m") is not None else None,
-        avg_pace_sec_km=int(args["avg_pace_sec_km"]) if args.get("avg_pace_sec_km") is not None else None,
-        tss=float(args["tss"]) if args.get("tss") is not None else None,
+        average_hr=avg_hr,
+        max_hr=max_hr,
+        distance_m=distance_m,
+        avg_pace_sec_km=avg_pace,
+        tss=tss,
         title=title,
         ftp_at_time=fetch_athlete_ftp(db, athlete_id),
+        rpe=rpe,
+        rpe_source="coach" if rpe is not None else None,
     )
 
 
@@ -580,22 +639,31 @@ def _workout_patch_from_args(
         t = str(args["title"]).strip()
         update["title"] = t or None
 
-    for arg_key, col in (
-        ("avg_power_w", "avg_power_w"),
-        ("norm_power_w", "norm_power_w"),
-        ("avg_hr", "avg_hr"),
-        ("max_hr", "max_hr"),
-        ("distance_m", "distance_m"),
-        ("tss", "tss"),
+    for arg_key, lo, hi, integer in (
+        ("avg_power_w", *COACH_POWER_RANGE, True),
+        ("norm_power_w", *COACH_POWER_RANGE, True),
+        ("avg_hr", *COACH_HR_RANGE, True),
+        ("max_hr", *COACH_HR_RANGE, True),
+        ("distance_m", 0, math.inf, False),
+        ("tss", *COACH_TSS_RANGE, False),
     ):
-        if args.get(arg_key) is not None:
-            update[col] = args[arg_key]
+        value = parse_coach_number(args.get(arg_key), arg_key, lo, hi, integer=integer)
+        if value is not None:
+            update[arg_key] = value
+
+    rpe = parse_coach_rpe(args.get("rpe"))
+    if rpe is not None:
+        update["rpe"] = rpe
+        update["rpe_source"] = "coach"
 
     start = _parse_dt(existing.get("started_at"))
     duration = _duration_secs(existing)
 
-    if args.get("duration_minutes") is not None:
-        duration = int(args["duration_minutes"]) * 60
+    minutes = parse_coach_number(
+        args.get("duration_minutes"), "duration_minutes", *COACH_DURATION_MIN_RANGE, integer=True
+    )
+    if minutes is not None:
+        duration = minutes * 60
         update["duration_seconds"] = duration
 
     if args.get("on_date"):
@@ -629,9 +697,14 @@ def update_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> di
     if not row:
         return {"error": "workout_not_found"}
 
-    update_data = _workout_patch_from_args(db, athlete_id, row, args)
+    try:
+        update_data = _workout_patch_from_args(db, athlete_id, row, args)
+    except ValueError as e:
+        return {"error": str(e)}
     if not update_data:
         return {"error": "no_fields_to_update"}
+    # Strain (server-computed) follows the edited sport / duration / RPE.
+    update_data.update(workout_row_strain_fields({**row, **update_data}))
 
     workout_id = str(row["id"])
     try:
@@ -810,11 +883,15 @@ def update_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any
             from app.services.coach_tools import with_prescription_table
 
             update["description"] = with_prescription_table(row.get("description"), update["structure"])
+        from app.services.planned_tss_rates import gym_rate_for
+
+        sport = update.get("sport", row.get("sport"))
         update["duration_min"], update["target_tss"] = consistent_plan_fields(
             structure,
             update.get("duration_min", row.get("duration_min")),
             update.get("primary_zone", row.get("primary_zone")),
-            update.get("sport", row.get("sport")),
+            sport,
+            gym_rate_for(db, athlete_id, sport),
         )
 
     plan_id = str(row["id"])

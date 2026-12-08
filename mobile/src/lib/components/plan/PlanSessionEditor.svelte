@@ -15,6 +15,7 @@
   import Button from '$lib/components/ui/Button.svelte';
   import MinSecInput from './MinSecInput.svelte';
   import type { Workout } from '$lib/types/training';
+  import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { formatStepDuration } from '$lib/utils/stepDuration';
   import { format } from 'date-fns';
   import {
@@ -113,7 +114,9 @@
   });
   const blocksOn = $derived(!!draft && hasBlocks(draft.sport));
   const total = $derived(draft ? draftMinutes(draft) : 0);
-  const tss = $derived(draft ? estimateTss(draft) : 0);
+  /** The athlete's strength / mobility TSS per hour (from their history; 14 until the profile has it). */
+  const gymRates = $derived(athleteStore.profile?.gym_tss_per_hour);
+  const tss = $derived(draft ? estimateTss(draft, gymRates) : 0);
   const zoneOptions = ZONES.map((z) => ({ value: z.value, label: z.label }));
   const blockZones = [{ value: '0', label: '—' }, ...[1, 2, 3, 4, 5].map((z) => ({ value: String(z), label: `Z${z}` }))];
   const setZones = blockZones.slice(1);
@@ -141,7 +144,7 @@
     saving = true;
     error = null;
     try {
-      await onSave(fromDraft(draft, workout));
+      await onSave(fromDraft(draft, workout, gymRates));
       close();
     } catch (err) {
       error = errorMessage(err, "Couldn't save the session. Try again.");

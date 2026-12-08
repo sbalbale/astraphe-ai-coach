@@ -1,8 +1,9 @@
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Query
 from app.core.body_cache import LIST_TTL, bump_body_cache_sync, get_cached_sync, set_cached_sync
 from app.core.cache_invalidation import invalidate_athlete_caches
-from app.models.workout import WorkoutPayload, WorkoutUpdatePayload
+from app.models.workout import ClientWorkoutPayload, WorkoutUpdatePayload
 from app.services.algorithms import compute_tss_power
+from app.services.day_strain import workout_row_strain_fields
 from app.services.hr_activity_detection import dismiss_detection
 from app.services.processing import (
     HR_DETECTED_SOURCE,
@@ -11,7 +12,7 @@ from app.services.processing import (
     process_and_save_workout,
     recalculate_tss_history,
 )
-from app.dependencies import get_current_athlete, get_user_db
+from app.dependencies import action_rate_limit, get_current_athlete, get_user_db
 from app.routers.training_plans import require_plan_premium
 from app.services.coach_workout_data import WORKOUT_LIST_COLUMNS, fetch_athlete_ftp
 from datetime import datetime, timezone, timedelta
@@ -105,6 +106,13 @@ def _workout_update_data(payload: WorkoutUpdatePayload, existing: dict) -> dict:
         if field_name in fields:
             update_data[column_name] = getattr(payload, field_name)
 
+    if "rpe" in fields:
+        # The athlete's own value (null clears it, and strain falls back to its estimate).
+        # A clear stays the athlete's choice: rpe_source 'user' with no rpe, so a later
+        # Strava / Garmin re-sync doesn't fill the vendor's value back in.
+        update_data["rpe"] = payload.rpe
+        update_data["rpe_source"] = "user"
+
     start = payload.start_time if "start_time" in fields else _parse_dt(existing.get("started_at"))
     ended = payload.ended_at if "ended_at" in fields else _parse_dt(existing.get("ended_at"))
     duration = payload.duration_seconds if "duration_seconds" in fields else _duration_secs(existing)
@@ -135,6 +143,30 @@ def _workout_update_data(payload: WorkoutUpdatePayload, existing: dict) -> dict:
         update_data["duration_seconds"] = max(0, int((ended - start).total_seconds()))
 
     return update_data
+
+# Editing any of these changes the workout's strain (heart-rate + neuromuscular load).
+_STRAIN_INPUT_COLUMNS = frozenset(
+    {"sport", "rpe", "duration_seconds", "started_at", "ended_at"}
+    | {f"hr_zone_{z}_pct" for z in range(0, 6)}
+)
+
+# Editing any of these can change TSS or the day it counts on, so the PMC (CTL/ATL/TSB)
+# history is rebuilt. RPE, title and the like never affect TSS: an RPE tap only refreshes
+# that day's strain instead of re-upserting the athlete's whole PMC history.
+_TSS_INPUT_COLUMNS = frozenset(
+    {
+        "tss", "sport", "duration_seconds", "started_at", "ended_at",
+        "avg_power_w", "norm_power_w", "avg_hr", "max_hr", "distance_m", "avg_pace_sec_km",
+    }
+    | {f"hr_zone_{z}_pct" for z in range(0, 6)}
+)
+
+# Per-athlete cap on workout writes (PATCH / POST): each one queues strain / PMC recomputes.
+WORKOUT_WRITES_PER_MINUTE = 30
+_workout_write_limit = action_rate_limit(
+    "workout_write", WORKOUT_WRITES_PER_MINUTE, 60, "Too many workout changes. Try again in a minute."
+)
+
 
 def _patch_refresh_days(existing: dict, updated: dict) -> set:
     """Start instants whose (local) day needs its strain refreshed."""
@@ -180,18 +212,23 @@ def get_workouts(
         set_cached_sync(athlete_id, cache_name, rows, LIST_TTL)
     return rows
 
-@router.post("")
+@router.post("", dependencies=[Depends(_workout_write_limit)])
 async def ingest_workout(
-    payload: WorkoutPayload, 
+    payload: ClientWorkoutPayload,
     background_tasks: BackgroundTasks, 
     athlete_id: str = Depends(get_current_athlete), 
     db = Depends(get_user_db)
 ):
-    """Ingest a new workout and calculate analysis in the background."""
-    background_tasks.add_task(process_and_save_workout, payload, athlete_id, db)
-    return {"status": "success", "message": "Workout ingestion and analysis queued."}
+    """Save a new workout before answering (so the app's refetch right after sees it); the
+    fitness history, day strain and coach debrief still run in the background."""
+    # Whoever posts here is the athlete: their RPE is theirs (a vendor value never replaces it).
+    payload.rpe_source = "user" if payload.rpe is not None else None
+    # Was queued as a background task, so the app's refetch raced the insert and a logged
+    # activity only appeared after a reload. process_and_save_workout spawns its slow parts.
+    workout_id = await process_and_save_workout(payload, athlete_id, db)
+    return {"status": "success", "message": "Workout saved.", "workout_id": str(workout_id) if workout_id else None}
 
-@router.patch("/{workout_id}")
+@router.patch("/{workout_id}", dependencies=[Depends(_workout_write_limit)])
 def update_workout(
     workout_id: str,
     payload: WorkoutUpdatePayload,
@@ -226,6 +263,9 @@ def update_workout(
             # workout, which re-detection never overwrites or removes.
             update_data["source"] = "manual"
             update_data["primary_source"] = "manual"
+        if _STRAIN_INPUT_COLUMNS & update_data.keys():
+            # Strain is server-computed only, from the row as it will be saved (TSS is untouched).
+            update_data.update(workout_row_strain_fields({**existing, **update_data}))
 
         updated_res = (
             db.table("workouts")
@@ -252,9 +292,12 @@ def update_workout(
         if duration is not None:
             updated["duration_secs"] = duration
 
-        background_tasks.add_task(recalculate_tss_history, athlete_id, db)
-        for day in _patch_refresh_days(existing, updated):
-            background_tasks.add_task(_refresh_daily_strain_for_instant_sync, db, athlete_id, day)
+        changed = update_data.keys()
+        if _TSS_INPUT_COLUMNS & changed:
+            background_tasks.add_task(recalculate_tss_history, athlete_id, db)
+        if (_TSS_INPUT_COLUMNS | _STRAIN_INPUT_COLUMNS) & changed:
+            for day in _patch_refresh_days(existing, updated):
+                background_tasks.add_task(_refresh_daily_strain_for_instant_sync, db, athlete_id, day)
         # After the recomputes (background tasks run in order): drop the cached state
         # card, coach context and this athlete's workout detail/zones.
         bump_body_cache_sync(athlete_id)  # before responding: the app refetches the list right away
@@ -322,7 +365,7 @@ def delete_workout(
 
 @router.post("/calculate-tss")
 async def process_workout(
-    payload: WorkoutPayload,
+    payload: ClientWorkoutPayload,
     athlete_id: str = Depends(get_current_athlete),
     db=Depends(get_user_db),
 ):

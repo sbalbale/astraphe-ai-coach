@@ -16,6 +16,7 @@ from supabase import Client
 from app.config import settings
 from app.services.algorithms import compute_atl, compute_ctl
 from app.services import coach_workout_data as workout_data
+from app.services.planned_tss_rates import DEFAULT_GYM_TSS_PER_HOUR, gym_rate_for, is_gym_sport
 from app.services.text_format import normalize_markdown_notes
 from app.services.time_utils import athlete_local_date
 
@@ -33,25 +34,31 @@ FOCUS_ZONES = tuple(ZONE_IF.keys())
 # Intensity factor per HR zone number (Z1..Z5), same scale as ZONE_IF and the app's plan editor.
 _ZONE_NUMBER_IF = (0.0, 0.55, 0.70, 0.85, 0.97, 1.10)
 
-# Strength / mobility: heart rate sits mostly below zone 1, so a lifting hour scores ~15-20 TSS
-# (no neuromuscular multiplier on TSS; that is strain-only). IF 0.42 -> ~18 TSS per hour.
-GYM_IF = 0.42
+# Strength / mobility are priced per hour from the athlete's own history
+# (planned_tss_rates.gym_tss_per_hour): actual TSS is HR-only (no neuromuscular multiplier;
+# that is strain-only) and lifting sits mostly below zone 1. No published planned-TSS value for
+# strength fits an HR-based TSS (Friel's RPE x 10 or 50-70/h include muscular load HR TSS
+# doesn't count). Without enough history: DEFAULT_GYM_TSS_PER_HOUR (14/h, IF ~0.374).
 
 
-def planned_tss(structure: Any, duration_minutes: Any, focus_zone: Any, sport: Any = None) -> float:
+def planned_tss(
+    structure: Any, duration_minutes: Any, focus_zone: Any, sport: Any = None, gym_rate: float | None = None
+) -> float:
     """Planned TSS from the session's blocks, the way the app's plan editor estimates it:
     each block's (minutes / 60) x IF^2 x 100, with IF its %FTP target, else its HR zone, else the
-    session's focus zone. Without blocks, the whole duration at the focus zone.
+    session's focus zone. Without blocks, the whole duration at the focus zone. Strength /
+    mobility: hours x `gym_rate` (the athlete's TSS per hour; DEFAULT_GYM_TSS_PER_HOUR if None).
 
     (It used to be the whole duration at one fixed IF per focus zone, and never recomputed when
     the coach edited a session: a 60-min 55% / 65% FTP ride kept the 73 TSS of its original
     90-min version instead of ~39.)"""
-    if str(sport or "").lower() in ("strength", "mobility"):
+    if is_gym_sport(sport):
         try:
             mins = float(duration_minutes or 0) or float(blocks_total_minutes(structure) if isinstance(structure, list) else 0)
         except (TypeError, ValueError):
             mins = 0.0
-        return round((max(mins, 0.0) / 60.0) * GYM_IF * GYM_IF * 100.0, 1)
+        rate = DEFAULT_GYM_TSS_PER_HOUR if gym_rate is None else max(float(gym_rate), 0.0)
+        return round((max(mins, 0.0) / 60.0) * rate, 1)
     fallback = ZONE_IF.get(str(focus_zone or ""), ZONE_IF["Endurance"])
     total = 0.0
     counted = 0.0
@@ -562,12 +569,12 @@ def resize_structure(structure: Any, new_minutes: int) -> list[dict[str, Any]] |
 
 
 def consistent_plan_fields(
-    structure: Any, duration_minutes: Any, focus_zone: Any, sport: Any = None
+    structure: Any, duration_minutes: Any, focus_zone: Any, sport: Any = None, gym_rate: float | None = None
 ) -> tuple[int, int]:
     """(duration_min, target_tss) for a planned session, always computed here, never taken
     from the coach or the app: a session with blocks lasts as long as its blocks, and its
-    TSS comes from them (planned_tss). Strength / mobility count at GYM_IF (below zone 1),
-    as in the app's plan editor."""
+    TSS comes from them (planned_tss). Strength / mobility count at `gym_rate` TSS per hour
+    (the athlete's own, planned_tss_rates.gym_rate_for), as in the app's plan editor."""
     blocks_min = blocks_total_minutes(structure) if isinstance(structure, list) else 0
     try:
         duration = blocks_min or int(round(float(duration_minutes or 0)))
@@ -575,7 +582,7 @@ def consistent_plan_fields(
         duration = blocks_min
     if not blocks_min and str(sport or "").lower() in ("strength", "mobility"):
         focus_zone = "Recovery"
-    return duration, int(round(planned_tss(structure, duration, focus_zone, sport)))
+    return duration, int(round(planned_tss(structure, duration, focus_zone, sport, gym_rate)))
 
 
 _REP_NAME = re.compile(r"^(work|recovery)\s+(\d+)\s*/\s*(\d+)$", re.IGNORECASE)
@@ -761,7 +768,7 @@ def handle_schedule_workout(
         workout_json["duration_minutes"] = duration_minutes  # what the coach reads back
     workout_json["structure"] = clean_structure
     if duration_minutes > 0:
-        est_tss = planned_tss(clean_structure, duration_minutes, focus_zone, sport)
+        est_tss = planned_tss(clean_structure, duration_minutes, focus_zone, sport, gym_rate_for(db, athlete_id, sport))
 
     try:
         dup = (
@@ -1683,6 +1690,10 @@ _log_workout_decl = types.FunctionDeclaration(
             "avg_pace_sec_km": types.Schema(type=types.Type.INTEGER),
             "title": types.Schema(type=types.Type.STRING),
             "tss": types.Schema(type=types.Type.NUMBER, description="Override only if athlete states TSS"),
+            "rpe": types.Schema(
+                type=types.Type.NUMBER,
+                description="Session RPE 1-10 (how hard it felt), only if the athlete says it",
+            ),
         },
         required=["sport", "duration_minutes"],
     ),
@@ -1705,6 +1716,10 @@ _update_workout_decl = types.FunctionDeclaration(
             "distance_m": types.Schema(type=types.Type.NUMBER),
             "title": types.Schema(type=types.Type.STRING),
             "tss": types.Schema(type=types.Type.NUMBER),
+            "rpe": types.Schema(
+                type=types.Type.NUMBER,
+                description="Session RPE 1-10 (how hard it felt), only if the athlete says it",
+            ),
         },
         required=[],
     ),

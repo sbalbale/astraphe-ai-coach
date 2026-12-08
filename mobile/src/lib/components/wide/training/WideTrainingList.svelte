@@ -8,6 +8,8 @@
   import type { Units } from '$lib/utils/units';
   import { activityMeta, getWorkoutLabel, positiveRounded, sportIcon } from '$lib/utils/trainingFormat';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
+  import { workoutEffort } from '$lib/utils/manualWorkout';
+  import { formatRpe } from '$lib/utils/rpe';
 
   let {
     weekValue = $bindable(),
@@ -89,6 +91,7 @@
       {#each workouts as w (w?.id ?? w?.started_at)}
         {@const on = selectedId != null && String(w?.id) === selectedId}
         {@const tss = positiveRounded(w?.tss)}
+        {@const rpe = workoutEffort(w)}
         <li>
           <button
             type="button"
@@ -100,7 +103,7 @@
             <span aria-hidden="true" class="flex-none w-10 h-10 rounded-xl flex items-center justify-center {on ? 'bg-accent-surface text-blue' : 'bg-bg3 text-text1'}"><UiIcon name={sportIcon(w?.sport)} size={18} /></span>
             <span class="flex-1 min-w-0 flex flex-col gap-0.5">
               <span class="text-[14px] font-medium truncate">{w?.title || `${getWorkoutLabel(w?.sport)} session`}</span>
-              <span class="text-[12px] text-text2 truncate">{activityMeta(w, units)}</span>
+              <span class="text-[12px] text-text2 tabular-nums truncate">{[activityMeta(w, units), rpe != null ? `RPE ${formatRpe(rpe)}` : null].filter(Boolean).join(' · ')}</span>
             </span>
             <span class="flex flex-col items-end gap-0.5">
               <span class="font-mono text-[13px]">{tss ?? '—'}</span>

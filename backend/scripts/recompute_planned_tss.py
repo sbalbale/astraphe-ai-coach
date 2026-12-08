@@ -6,6 +6,10 @@ never recomputed it when it edited a session, so stored values drifted from the 
 (a 60-min 55% / 65% FTP ride showed 73 instead of ~39). Sessions whose value already matches
 are left alone.
 
+Strength / mobility sessions are recomputed too, at the athlete's own TSS per hour
+(planned_tss_rates: median of their past sessions, 14/h without history), since their TSS
+is heart-rate only.
+
 Usage (from backend/):
   python scripts/recompute_planned_tss.py                 # dry run, all athletes
   python scripts/recompute_planned_tss.py --athlete-id <uuid>
@@ -21,7 +25,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.dependencies import get_admin_db  # noqa: E402
-from app.services.coach_tools import planned_tss  # noqa: E402
+from app.services.coach_tools import consistent_plan_fields  # noqa: E402
+from app.services.planned_tss_rates import gym_rate_for, is_gym_sport  # noqa: E402
 from app.services.processing import _fetch_all_rows  # noqa: E402
 
 
@@ -43,11 +48,15 @@ def main() -> None:
     changes: dict[str, list[tuple[dict, int]]] = {}
     for r in _fetch_all_rows(query):
         blocks = [b for b in (r.get("structure") or []) if isinstance(b, dict) and (b.get("duration_minutes") or 0) > 0]
-        if not r.get("duration_min") or not blocks:
+        gym = is_gym_sport(r.get("sport"))
+        if not r.get("duration_min") or (not blocks and not gym):
             # No blocks: nothing better to compute from than the stored value (an imported
             # plan's own estimate), so it's kept rather than replaced by a zone default.
             continue
-        new = int(round(planned_tss(r.get("structure"), r.get("duration_min"), r.get("primary_zone"))))
+        rate = gym_rate_for(db, r["athlete_id"], r.get("sport"))
+        _, new = consistent_plan_fields(
+            r.get("structure") or [], r.get("duration_min"), r.get("primary_zone"), r.get("sport"), rate
+        )
         if new != int(r.get("target_tss") or 0):
             changes.setdefault(r["athlete_id"], []).append((r, new))
 

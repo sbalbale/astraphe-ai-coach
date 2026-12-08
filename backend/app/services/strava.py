@@ -112,6 +112,18 @@ def _avg_pace_sec_km_from_strava(activity: dict[str, Any]) -> int | None:
     return int(round(1000.0 / float(speed)))
 
 
+def _strava_rpe(activity: dict[str, Any]) -> float | None:
+    """Strava's perceived_exertion (1-10, set by the athlete in Strava); None if absent/invalid."""
+    raw = activity.get("perceived_exertion")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return round(v, 1) if 1.0 <= v <= 10.0 else None
+
+
 def _workout_payload_from_strava(
     activity: dict[str, Any],
     activity_id: int,
@@ -122,6 +134,7 @@ def _workout_payload_from_strava(
     zone_dist: dict[str, Any],
 ) -> WorkoutPayload:
     zone_cols = _hr_stream_zone_dist_to_workout_columns(zone_dist)
+    rpe = _strava_rpe(activity)
     return WorkoutPayload(
         source="strava",
         external_id=str(activity_id),
@@ -136,6 +149,8 @@ def _workout_payload_from_strava(
         max_hr=_optional_smallint(activity.get("max_heartrate")),
         avg_pace_sec_km=_avg_pace_sec_km_from_strava(activity),
         title=activity.get("name"),
+        rpe=rpe,
+        rpe_source="vendor" if rpe is not None else None,
         hr_zone_0_pct=zone_cols.get("hr_zone_0_pct"),
         hr_zone_1_pct=zone_cols.get("hr_zone_1_pct"),
         hr_zone_2_pct=zone_cols.get("hr_zone_2_pct"),

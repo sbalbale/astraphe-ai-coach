@@ -1,15 +1,18 @@
 """
-Day strain: the day's cardiovascular load, workouts plus everything else.
+Day strain: the day's cardiovascular load (workouts plus everything else) plus the
+workouts' neuromuscular load.
 
 Strain used to come only from workouts' heart-rate zones, so a day of walking, stairs
 or a physical job scored 0 for anyone without a wearable that reports its own day
 strain. With the all-day heart rate series (heart_rate_series), the minutes outside
 workouts count too:
 
-    zone_minutes = workouts' zone minutes (as before; strength x NEUROMUSCULAR_MULTIPLIER)
+    zone_minutes = workouts' zone minutes
                  + all-day minutes at or above REST_FLOOR_FRACTION of max HR, outside
                    every workout window, by the athlete's zones
-    strain = compute_strain_score(zone_minutes)          # same 0-100 saturating scale
+    cv = cardiovascular_load(zone_minutes)
+    nm = sum of the workouts' neuromuscular_load (sport x minutes x session RPE)
+    strain = strain_from_loads(cv, nm)                   # same 0-100 saturating scale
 
 The floor matters: every zone model starts Z1 at 0 bpm with a 0.5 coefficient, so a
 day of resting heart rate (~1,400 Z1 minutes) would otherwise score near 100. Half of
@@ -23,7 +26,12 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from app.services.algorithms import NEUROMUSCULAR_MULTIPLIER, compute_strain_score
+from app.services.algorithms import (
+    cardiovascular_load,
+    neuromuscular_load,
+    strain_from_loads,
+    workout_strain_fields,
+)
 
 REST_FLOOR_FRACTION = 0.5
 
@@ -46,16 +54,42 @@ def _workout_seconds(row: dict[str, Any]) -> float:
 
 
 def workout_zone_minutes(rows: list[dict[str, Any]]) -> dict[int, float]:
-    """Zone minutes from workouts' stored zone percentages (strength weighted up)."""
+    """Zone minutes from workouts' stored zone percentages."""
     out = {z: 0.0 for z in range(1, 6)}
     for w in rows:
         dur_min = _workout_seconds(w) / 60.0
         if not dur_min:
             continue
-        scale = NEUROMUSCULAR_MULTIPLIER if w.get("sport") == "strength" else 1.0
         for z in range(1, 6):
-            out[z] += (float(w.get(f"hr_zone_{z}_pct") or 0) / 100.0) * dur_min * scale
+            out[z] += (float(w.get(f"hr_zone_{z}_pct") or 0) / 100.0) * dur_min
     return out
+
+
+def _row_zone_pcts(row: dict[str, Any]) -> dict[int, Any] | None:
+    zones = {z: row.get(f"hr_zone_{z}_pct") for z in range(1, 6)}
+    return {z: v for z, v in zones.items() if v is not None} or None
+
+
+def workout_nm_load(row: dict[str, Any]) -> float:
+    """One workout's neuromuscular load, recomputed from its sport, duration, RPE and zones
+    (so it can't go stale after an edit; equals the stored strain_load_nm)."""
+    return neuromuscular_load(row.get("sport"), _workout_seconds(row) / 60.0, row.get("rpe"), _row_zone_pcts(row))
+
+
+def workout_row_strain_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """strain_load_cv / strain_load_nm / strain_score recomputed from a stored workout row."""
+    return workout_strain_fields(row.get("sport"), _workout_seconds(row), _row_zone_pcts(row), row.get("rpe"))
+
+
+def workouts_nm_load(rows: list[dict[str, Any]]) -> float:
+    return float(sum(workout_nm_load(w) for w in rows))
+
+
+def workouts_strain_parts(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Strain from workouts alone (no all-day heart rate), with its two loads."""
+    cv = cardiovascular_load(workout_zone_minutes(rows))
+    nm = workouts_nm_load(rows)
+    return {"strain": strain_from_loads(cv, nm), "cv": round(cv, 2), "nm": round(nm, 2)}
 
 
 def _workout_spans(rows: list[dict[str, Any]]) -> list[tuple[datetime, datetime]]:
@@ -106,29 +140,44 @@ def day_strain(
     zones: list[Any],
     max_hr: int | None,
 ) -> dict[str, Any]:
-    """Pure: the day's strain plus its parts (for the API / UI)."""
+    """Pure: the day's strain plus its parts (for the API / UI).
+
+    ``cv`` is the heart-rate load (workout zones + all-day minutes), ``nm`` the workouts'
+    neuromuscular load; ``strain`` = strain_from_loads(cv, nm).
+    """
     wz = workout_zone_minutes(workout_rows)
     az = all_day_zone_minutes(samples, workout_rows, zones, max_hr)
     total = {z: wz[z] + az[z] for z in range(1, 6)}
+    cv = cardiovascular_load(total)
+    nm = workouts_nm_load(workout_rows)
     return {
-        "strain": compute_strain_score(total),
-        "workouts_strain": compute_strain_score(wz),
+        "strain": strain_from_loads(cv, nm),
+        "workouts_strain": strain_from_loads(cardiovascular_load(wz), nm),
         "all_day_minutes": round(sum(az.values()), 1),
+        "cv": round(cv, 2),
+        "nm": round(nm, 2),
     }
 
 
 def compute_day_strain(db: Any, athlete_id: str, day: date, workout_rows: list[dict[str, Any]]) -> int:
     """The athlete's strain for their local ``day`` (workout rows already fetched)."""
+    return compute_day_strain_parts(db, athlete_id, day, workout_rows)["strain"]
+
+
+def compute_day_strain_parts(
+    db: Any, athlete_id: str, day: date, workout_rows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """{strain, cv, nm} for the athlete's local ``day``: what biometrics stores."""
     from app.services.heart_rate_series import drop_flatlines, load_series
     from app.services.hr_anchors import estimated_max_hr
     from app.services.hr_zones import get_athlete_zones
 
     series = load_series(db, athlete_id, day)
     if series is None or not series.samples:
-        return compute_strain_score(workout_zone_minutes(workout_rows))
+        return workouts_strain_parts(workout_rows)
     res = db.table("athletes").select("*").eq("id", athlete_id).maybe_single().execute()
     athlete = (res.data if res else None) or {}
     max_hr = athlete.get("max_hr") or estimated_max_hr(athlete.get("date_of_birth"), None, day)
     # Garmin's carried-forward values (no sensor signal) aren't activity.
     samples = drop_flatlines(series.samples)
-    return day_strain(workout_rows, samples, get_athlete_zones(athlete), max_hr)["strain"]
+    return day_strain(workout_rows, samples, get_athlete_zones(athlete), max_hr)

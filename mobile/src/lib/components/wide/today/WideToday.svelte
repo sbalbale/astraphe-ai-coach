@@ -17,6 +17,7 @@
   import TodayCoachCard from './TodayCoachCard.svelte';
   import { daySessions, moveChanges } from './todayWide';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
+  import RpePromptCard from '$lib/components/workout/RpePromptCard.svelte';
 
   let {
     todayIso,
@@ -213,6 +214,7 @@
       {@render card(w)}
     {/each}
   {/if}
+  <RpePromptCard {todayIso} />
 {/snippet}
 
 {#snippet weekStrip()}

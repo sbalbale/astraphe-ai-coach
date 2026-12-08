@@ -4,6 +4,7 @@
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import DashedNote from '$lib/components/ui/DashedNote.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
+  import WorkoutEffort from './WorkoutEffort.svelte';
   import { workoutNotes } from '$lib/utils/manualWorkout';
   import { manualWorkoutTiles } from '$lib/utils/trainingFormat';
   import type { Units } from '$lib/utils/units';
@@ -21,6 +22,7 @@
     onBack,
     onEdit,
     onDelete,
+    onRpeSave,
     children,
   }: {
     workout: Record<string, any>;
@@ -32,13 +34,15 @@
     onBack?: () => void;
     onEdit?: () => void;
     onDelete?: () => void;
+    /** Saves the session RPE (null clears it); shows the Effort row in place of the Effort tile. */
+    onRpeSave?: (rpe: number | null) => Promise<unknown>;
     /** Extra panels under the figures (the planned-session panel). */
     children?: Snippet;
   } = $props();
 
   const started = $derived(workout?.started_at ? new Date(workout.started_at) : null);
   const dayLabel = $derived(started && !Number.isNaN(started.getTime()) ? format(started, 'EEE d MMM') : null);
-  const tiles = $derived(manualWorkoutTiles(workout, units));
+  const tiles = $derived(manualWorkoutTiles(workout, units).filter((t) => !onRpeSave || t.k !== 'Effort'));
   const hasHr = $derived(Number(workout?.avg_hr) > 0 || Number(workout?.max_hr) > 0);
   const notes = $derived(workoutNotes(workout));
 </script>
@@ -79,6 +83,10 @@
     {/each}
   </dl>
 
+  {#if onRpeSave}
+    <WorkoutEffort {workout} onSave={onRpeSave} />
+  {/if}
+
   {@render children?.()}
 
   <EmptyStateCard
@@ -88,8 +96,8 @@
     eyebrow="Logged by hand"
     title={hasHr ? 'No charts or map' : 'No heart rate or GPS'}
     message={hasHr
-      ? 'This was logged by hand, so there are no charts, laps or map. Load is estimated from the duration and the heart rate or power you entered. Record with your watch next time to get the full breakdown.'
-      : 'This was logged by hand, so there are no charts, laps or map. Load is estimated from the duration and any power you entered. Record with your watch next time to get the full breakdown.'}
+      ? 'This was logged by hand, so there are no charts, laps or map. Load is estimated from the duration and the heart rate or power you entered, and strain also counts the effort you rated. Record with your watch next time to get the full breakdown.'
+      : 'This was logged by hand, so there are no charts, laps or map. Load is estimated from the duration and any power you entered, and strain from the effort you rated. Record with your watch next time to get the full breakdown.'}
   />
 
   {#if notes}

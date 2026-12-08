@@ -5,6 +5,7 @@ import { clearAllWorkoutDetailCache } from '$lib/stores/workoutDetailCache';
 import { clearDashboardSummaryCache } from '$lib/stores/dashboardSummaryCache';
 import { resetBodyDate } from '$lib/stores/bodyDate.svelte';
 import { getStoredCacheOwner, setCacheOwner } from '$lib/stores/cacheOwner';
+import { clearAllRpeDismissals } from '$lib/utils/rpePrompt';
 
 /**
  * Forget everything that belongs to the signed-in user: stores, in-memory and
@@ -17,6 +18,7 @@ export function clearUserScopedState(): void {
   api.clearUserCaches();
   clearAllWorkoutDetailCache();
   clearDashboardSummaryCache();
+  clearAllRpeDismissals();
   resetBodyDate();
 }
 

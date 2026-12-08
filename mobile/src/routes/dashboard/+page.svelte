@@ -22,6 +22,7 @@
   import WideToday from '$lib/components/wide/today/WideToday.svelte';
   import { daySessions } from '$lib/components/wide/today/todayWide';
   import PhoneSessionCard from '$lib/components/dashboard/PhoneSessionCard.svelte';
+  import RpePromptCard from '$lib/components/workout/RpePromptCard.svelte';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
   import { isProfileComplete } from '$lib/utils/profile';
@@ -582,6 +583,9 @@
         <p class="m-0 text-sm leading-[1.45] text-text1">Nothing on the plan. Ask your coach if you want to add something.</p>
       </section>
     {/if}
+
+    <!-- Rate today's workouts (session RPE), one at a time; hidden when none are left. -->
+    <RpePromptCard {todayIso} />
 
     <!-- Readiness Card -->
     {#if !waitingForSleep}

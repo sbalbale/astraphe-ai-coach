@@ -393,7 +393,7 @@ def test_update_workout_hr_zones_writes_zone_pcts_and_tss_when_missing():
     ]
     streams = {"heartrate": [150] * 600}  # 10 min of Z3-ish HR
     with patch.object(garmin_service, "compute_zone_distribution", return_value={"Z3": 100.0}), patch.object(
-        garmin_service, "compute_strain_score", return_value=42.0
+        garmin_service, "workout_strain_fields", return_value={"strain_score": 42.0}
     ), patch.object(garmin_service, "compute_hrss_from_zones", return_value=55.0):
         garmin_service._update_workout_hr_zones_from_streams(
             db, "w1", "ath-1", streams, duration_seconds=600, sport="run"
@@ -412,7 +412,7 @@ def test_update_workout_hr_zones_skips_tss_when_already_set():
     ]
     streams = {"heartrate": [150] * 600}
     with patch.object(garmin_service, "compute_zone_distribution", return_value={"Z3": 100.0}), patch.object(
-        garmin_service, "compute_strain_score", return_value=42.0
+        garmin_service, "workout_strain_fields", return_value={"strain_score": 42.0}
     ), patch.object(garmin_service, "compute_hrss_from_zones") as mock_hrss:
         garmin_service._update_workout_hr_zones_from_streams(db, "w1", "ath-1", streams, sport="run")
     mock_hrss.assert_not_called()

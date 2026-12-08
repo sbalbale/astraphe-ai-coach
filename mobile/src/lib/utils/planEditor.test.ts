@@ -52,7 +52,20 @@ describe('planEditor', () => {
     const saved = fromDraft(d, speed);
     expect(saved.structure).toEqual([{ name: 'Strength', duration_minutes: 60, target_hr_zone: 1 }]);
     expect(saved.primary_zone).toBe('Recovery');
-    expect(saved.projected_tss).toBe(18); // 1 h × 0.42² × 100 (below zone 1)
+    expect(saved.projected_tss).toBe(14); // 1 h × 14 TSS/h, the default without history
+  });
+
+  it("strength and mobility use the athlete's own TSS per hour when known", () => {
+    const d = toDraft({ ...speed, sport: 'strength', structure: [], primary_zone: 'Recovery', duration_minutes: 90 });
+    expect(estimateTss(d)).toBe(21); // 1.5 h × 14
+    expect(estimateTss(d, { strength: 22.4, mobility: 9 })).toBe(34); // 1.5 h × 22.4
+    expect(fromDraft(d, speed, { strength: 22.4 }).projected_tss).toBe(34);
+    expect(estimateTss(d, { mobility: 9 })).toBe(21); // no strength rate: the default
+    expect(estimateTss({ ...d, sport: 'mobility' }, { strength: 22.4, mobility: 9 })).toBe(14); // 1.5 h × 9 = 13.5
+    // Sessions with blocks ignore the gym rates
+    const ride = toDraft(speed);
+    ride.blocks = [newBlock('Steady', 60, 2)];
+    expect(estimateTss(ride, { strength: 50 })).toBe(49);
   });
 
   it('reorders blocks and reports problems', () => {

@@ -19,6 +19,7 @@ from app.services.athlete_profile import (
     record_manual_weight_sync,
 )
 from app.services.processing import fetch_rows_newest_first
+from app.services.planned_tss_rates import gym_rates
 from app.dependencies import (
     get_current_athlete,
     get_current_user_email,
@@ -351,6 +352,7 @@ async def get_athlete_profile(
             cached["latest_weight_kg"] = latest_weight_kg
         else:
             cached.pop("latest_weight_kg", None)
+        cached["gym_tss_per_hour"] = await asyncio.to_thread(gym_rates, db, athlete_id)
         return cached
 
     try:
@@ -367,6 +369,9 @@ async def get_athlete_profile(
     if latest_weight_kg is not None:
         result["latest_weight_kg"] = latest_weight_kg
     await _cache_set(f"profile:{athlete_id}", result)
+    # Planned TSS per hour for strength / mobility (the plan editor's live estimate); not in
+    # the profile cache, it has its own (planned_tss_rates).
+    result["gym_tss_per_hour"] = await asyncio.to_thread(gym_rates, db, athlete_id)
     return result
 
 

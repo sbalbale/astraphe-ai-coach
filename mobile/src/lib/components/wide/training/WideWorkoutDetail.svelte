@@ -16,6 +16,7 @@
   import WideSplitsCard from './WideSplitsCard.svelte';
   import WideRecordingCard from './WideRecordingCard.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
+  import WorkoutEffort from '$lib/components/workout/WorkoutEffort.svelte';
   import type { ActivityLap, ActivityStreams, ZoneDef } from '$lib/services/activityService';
   import type { ActivitySplit } from '$lib/utils/lapSplits';
   import { formatElevationMeters, type Units } from '$lib/utils/units';
@@ -43,6 +44,7 @@
     repulling = false,
     onEdit,
     onDelete,
+    onRpeSave,
     onRepull
   }: {
     workout: Record<string, any>;
@@ -70,6 +72,8 @@
     repulling?: boolean;
     onEdit: () => void;
     onDelete: () => void;
+    /** Saves the session RPE (null clears it). */
+    onRpeSave: (rpe: number | null) => Promise<unknown>;
     onRepull: () => void;
   } = $props();
 
@@ -202,6 +206,8 @@
         </div>
       {/each}
     </dl>
+
+    <WorkoutEffort {workout} onSave={onRpeSave} />
 
     <div role="tablist" aria-label="Workout sections" class="grid grid-cols-4 gap-0.5 p-1 rounded-[14px] bg-bg2 border border-border">
       {#each TABS as [id, label] (id)}
