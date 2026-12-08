@@ -8,7 +8,14 @@ import logging
 
 from supabase import Client
 
-from app.dependencies import get_user_db, get_admin_db, VALID_TIERS, TIER_DEFAULTS, reject_third_party_oauth_token
+from app.dependencies import (
+    TIER_DEFAULTS,
+    VALID_TIERS,
+    _auth_get_user,
+    get_admin_db,
+    get_user_db,
+    reject_third_party_oauth_token,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +78,8 @@ async def get_admin_user(
     """Verifies the caller has app_metadata.is_admin = true."""
     token = credentials.credentials
     try:
-        user_res = db.auth.get_user(token)
+        # Off the event loop with a timeout (garbage tokens used to stall the worker).
+        user_res = await _auth_get_user(db, token)
         # Third-party (MCP) OAuth tokens never get admin access, even for an admin user.
         reject_third_party_oauth_token(token)
         u = user_res.user
@@ -81,8 +89,8 @@ async def get_admin_user(
         return {"user_id": u.id}
     except HTTPException:
         raise
-    except Exception:
-        logger.exception("admin auth failed")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("admin auth failed: %s", type(e).__name__)
         raise HTTPException(status_code=401, detail="Authentication failed")
 
 

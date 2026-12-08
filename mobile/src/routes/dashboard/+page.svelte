@@ -1,57 +1,16 @@
 <script module lang="ts">
-  import { SvelteMap } from 'svelte/reactivity';
-  import { stripLeadingTimeOfDayGreeting } from '$lib/utils/greeting';
   import { readinessLabel } from '$lib/readiness';
-
-  const AI_SUMMARY_CACHE_KEY = 'astraphe:dashboard-ai-summary:v3';
-
-  function _sanitizeAiSummary(content: string) {
-    return stripLeadingTimeOfDayGreeting(content);
-  }
-
-  function _loadAiSummaryCache(): Record<string, string> {
-    if (typeof localStorage === 'undefined') return {};
-    try {
-      const raw = localStorage.getItem(AI_SUMMARY_CACHE_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return {};
-      const out: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'string') {
-          const summary = _sanitizeAiSummary(v);
-          if (summary) out[k] = summary;
-        }
-      }
-      return out;
-    } catch {
-      return {};
-    }
-  }
-
-  function _persistAiSummary(day: string, content: string) {
-    if (typeof localStorage === 'undefined') return;
-    try {
-      const current = _loadAiSummaryCache();
-      const summary = _sanitizeAiSummary(content);
-      if (!summary) return;
-      current[day] = summary;
-      // Keep only the last 14 days to bound size.
-      const keys = Object.keys(current).sort();
-      while (keys.length > 14) delete current[keys.shift()!];
-      localStorage.setItem(AI_SUMMARY_CACHE_KEY, JSON.stringify(current));
-    } catch {
-      // ignore quota errors
-    }
-  }
-
-  const dashboardAiSummaryMemo = new SvelteMap<string, string | null>(
-    Object.entries(_loadAiSummaryCache())
-  );
 </script>
 
 <script lang="ts">
   import Card from '$lib/components/Card.svelte';
+  import {
+    deleteCachedSummary,
+    getCachedSummary,
+    sanitizeAiSummary,
+    setCachedSummary
+  } from '$lib/stores/dashboardSummaryCache';
+  import { getCacheOwner } from '$lib/stores/cacheOwner';
   import Tag from '$lib/components/Tag.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import DashedNote from '$lib/components/ui/DashedNote.svelte';
@@ -337,20 +296,15 @@
 
     // Read without subscribing: the request below writes this memo, and a subscribed read
     // re-ran the effect and sent the summary request a second time.
-    const cached = untrack(() => dashboardAiSummaryMemo.get(endDay));
-    if (cached !== undefined && cached !== null) {
-      const summary = _sanitizeAiSummary(cached);
+    const cached = untrack(() => getCachedSummary(endDay));
+    if (cached !== undefined) {
+      const summary = sanitizeAiSummary(cached);
       if (summary) {
-        if (summary !== cached) {
-          dashboardAiSummaryMemo.set(endDay, summary);
-          _persistAiSummary(endDay, summary);
-        }
+        if (summary !== cached) setCachedSummary(endDay, summary);
         analysisText = summary;
       } else {
-        dashboardAiSummaryMemo.delete(endDay);
+        deleteCachedSummary(endDay);
       }
-    } else if (cached === null) {
-      dashboardAiSummaryMemo.delete(endDay);
     }
 
     // Fetch once the store has settled: this effect re-runs as `loading` flips, and
@@ -360,21 +314,21 @@
 
     const requestKey = `dashboard-ai-summary:${endDay}`;
     activeAnalysisKey = requestKey;
+    // A summary that arrives after the account changed belongs to the previous user.
+    const owner = getCacheOwner();
 
     (async () => {
       try {
         const res = await api.getDashboardSummary(endDay);
         const content = typeof res?.analysis?.content === 'string'
-          ? _sanitizeAiSummary(res.analysis.content)
+          ? sanitizeAiSummary(res.analysis.content)
           : '';
         const next = content ? content : null;
         const analysis = res?.analysis;
         const isProvisional =
           analysis?.fallback === true || analysis?.stale === true;
-        if (next && !isProvisional) {
-          dashboardAiSummaryMemo.set(endDay, next);
-          _persistAiSummary(endDay, next);
-        }
+        if (getCacheOwner() !== owner) return;
+        if (next && !isProvisional) setCachedSummary(endDay, next);
 
         if (activeAnalysisKey !== requestKey) return;
         if (next) analysisText = next;

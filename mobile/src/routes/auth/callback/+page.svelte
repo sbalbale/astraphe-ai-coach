@@ -11,18 +11,28 @@
    * is opened, then redirects here with ?code=, which only the browser that asked for the
    * email can turn into a session. Opened anywhere else, the confirmation still happened, so
    * that case says so and offers sign-in instead of "Link expired".
-   * Links in the token_hash form (?token_hash=…&type=…) are verified here directly and work
-   * on any device; the templates don't use them yet (see supabase/templates).
+   * Links in the token_hash form (?token_hash=…&type=…) and resent sign-up links (session in
+   * the fragment) work on any device, so anyone could send one: they go through
+   * lib/authLinkGuard, which asks before signing in to an account the reader may not own.
    */
   import { onMount } from 'svelte';
   import type { EmailOtpType, Session } from '@supabase/supabase-js';
-  import { goto } from '$app/navigation';
+  import { goto, replaceState } from '$app/navigation';
   import { supabase } from '$lib/supabase';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { completeAuthSession } from '$lib/utils/completeAuthSession';
   import AuthShell from '$lib/components/ui/AuthShell.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
+  import AuthLinkConfirm from '$lib/components/ui/AuthLinkConfirm.svelte';
+  import {
+    applyLinkSession,
+    clearAuthEmailRequested,
+    decideLinkSession,
+    discardLinkSession,
+    verifyFragmentTokens,
+    verifyTokenHashLink
+  } from '$lib/authLinkGuard';
 
   type EmailChangeState = 'waiting' | 'partial' | 'done' | 'invalid';
   const OTP_TYPES: readonly EmailOtpType[] = ['signup', 'invite', 'magiclink', 'recovery', 'email_change', 'email'];
@@ -32,6 +42,44 @@
   let confirmedElsewhere = $state(false);
   let emailFlow = $state(false);
   let emailState = $state<EmailChangeState>('waiting');
+  /** A link session waiting for the reader to say which account they want. */
+  let pendingLink = $state<{ session: Session; mode: 'switch' | 'confirm'; currentEmail: string | null } | null>(null);
+  let linkBusy = $state(false);
+  /** The link carries its own credentials: handled here, never applied without a check. */
+  let ownLink = false;
+
+  function linkFailed() {
+    sessionOk = false;
+    if (emailFlow) emailState = 'invalid';
+  }
+
+  /** Apply the link's session now, or ask first (another account, or not expected here). */
+  async function routeLinkSession(session: Session) {
+    const { data } = await supabase.auth.getSession();
+    const current = data.session?.user ?? null;
+    const decision = decideLinkSession(session.user, current?.id);
+    if (decision === 'apply') await acceptLinkSession(session);
+    else pendingLink = { session, mode: decision, currentEmail: current?.email ?? null };
+  }
+
+  async function acceptLinkSession(session: Session) {
+    linkBusy = true;
+    const ok = await applyLinkSession(session);
+    linkBusy = false;
+    pendingLink = null;
+    if (!ok) return linkFailed();
+    clearAuthEmailRequested(session.user.email ?? '');
+    await handleConfirmedSession(session);
+  }
+
+  async function declineLinkSession() {
+    linkBusy = true;
+    const stay = pendingLink?.mode === 'switch';
+    await discardLinkSession();
+    pendingLink = null;
+    linkBusy = false;
+    await goto(stay ? '/dashboard' : '/auth/signin', { replaceState: true });
+  }
 
   async function handleConfirmedSession(session: Session) {
     // A session that arrives after the timeout still wins (slow token exchange).
@@ -47,16 +95,12 @@
     await completeAuthSession(session);
   }
 
-  /** ?token_hash=…&type=…: verify here (works on any device). */
+  /** ?token_hash=…&type=…: verify here (works on any device), then check whose it is. */
   async function verifyTokenHash(tokenHash: string, type: EmailOtpType) {
-    const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
-    if (error) {
-      sessionOk = false;
-      if (emailFlow) emailState = 'invalid';
-      return;
-    }
-    if (data.session) {
-      await handleConfirmedSession(data.session);
+    const result = await verifyTokenHashLink(tokenHash, type);
+    if (!result.ok) return linkFailed();
+    if (result.session) {
+      await routeLinkSession(result.session);
     } else if (emailFlow) {
       // First of the two email-change links: accepted, no session yet.
       emailState = 'partial';
@@ -74,6 +118,9 @@
     emailFlow = query.get('flow') === 'email_change' || type === 'email_change';
     const code = query.get('code');
     const tokenHash = query.get('token_hash');
+    const fragmentAccess = hash.get('access_token');
+    const fragmentRefresh = hash.get('refresh_token');
+    ownLink = !code && (!!tokenHash || !!(fragmentAccess && fragmentRefresh));
 
     // A recovery link that landed here belongs to the reset screen.
     if (type === 'recovery' && (tokenHash || code)) {
@@ -92,6 +139,9 @@
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
+      // A link with its own credentials is applied by acceptLinkSession, which finishes the
+      // flow itself; any other session here (the account already signed in) isn't the link's.
+      if (ownLink) return;
       if ((event === 'SIGNED_IN' || (emailFlow && event === 'USER_UPDATED')) && session && sessionOk !== true) {
         if (emailFlow && emailState === 'partial') return;
         void handleConfirmedSession(session);
@@ -104,23 +154,21 @@
         await verifyTokenHash(tokenHash, type as EmailOtpType);
         return;
       }
+      // Resent sign-up emails aren't PKCE: GoTrue puts the session in the fragment, which
+      // supabase-js ignores in PKCE mode. Those tokens work on any device, so check whose
+      // they are before using them.
+      if (ownLink && fragmentAccess && fragmentRefresh) {
+        // Keep the tokens out of the address bar and history.
+        replaceState(location.pathname + location.search, {});
+        const result = await verifyFragmentTokens(fragmentAccess, fragmentRefresh);
+        if (result.ok && result.session) await routeLinkSession(result.session);
+        else if (sessionOk === null) linkFailed();
+        return;
+      }
       // getSession waits for supabase-js to finish with the URL (the PKCE exchange).
       const { data } = await supabase.auth.getSession();
       if (data.session) {
         if (sessionOk !== true) await handleConfirmedSession(data.session);
-        return;
-      }
-      // Resent sign-up emails aren't PKCE: GoTrue puts the session in the fragment, which
-      // supabase-js ignores in PKCE mode. Those tokens work on any device.
-      const access_token = hash.get('access_token');
-      const refresh_token = hash.get('refresh_token');
-      if (access_token && refresh_token) {
-        const { data: set, error } = await supabase.auth.setSession({ access_token, refresh_token });
-        if (!error && set.session) await handleConfirmedSession(set.session);
-        else if (sessionOk === null) {
-          sessionOk = false;
-          if (emailFlow) emailState = 'invalid';
-        }
         return;
       }
       if (code && sessionOk === null) {
@@ -133,7 +181,7 @@
     })();
 
     const errorTimer = setTimeout(() => {
-      if (sessionOk === null && emailState !== 'partial') {
+      if (sessionOk === null && emailState !== 'partial' && !pendingLink && !linkBusy) {
         sessionOk = false;
         if (emailFlow) emailState = 'invalid';
       }
@@ -154,6 +202,17 @@
 
 <svelte:head><title>{emailFlow ? 'Email change' : 'Confirm account'} · Astraphe</title></svelte:head>
 
+{#if pendingLink}
+  {@const link = pendingLink}
+  <AuthLinkConfirm
+    mode={link.mode}
+    email={link.session.user.email ?? ''}
+    currentEmail={link.currentEmail}
+    busy={linkBusy}
+    onContinue={() => void acceptLinkSession(link.session)}
+    onCancel={() => void declineLinkSession()}
+  />
+{:else}
 <AuthShell centered>
   {#if emailFlow && emailState === 'done'}
     <div class="w-14 h-14 rounded-2xl bg-green-dim border border-green/20 text-green flex items-center justify-center mb-6">
@@ -219,3 +278,4 @@
     <h1 class="font-display text-[36px] leading-[1.1] text-text0 mt-8 mb-2">{emailFlow ? 'Confirming your email…' : 'Confirming your account…'}</h1>
   {/if}
 </AuthShell>
+{/if}

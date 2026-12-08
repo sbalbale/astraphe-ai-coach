@@ -9,6 +9,14 @@ provider account to the attacker's athlete (login CSRF). The state is now:
 
 signed with a server secret. The callback verifies signature, provider and expiry,
 then burns the nonce in Redis (when Redis is available) so a state can't be reused.
+
+The state alone doesn't prove that the person approving at the provider is the athlete
+who started the flow: an attacker could start a connect, send the consent link to a
+victim, and get the victim's provider account attached to the attacker's athlete. So
+the callback no longer links anything. It exchanges the code, parks the tokens under
+a one-time result code (``stash_pending_link``), and sends the browser back to the app
+with that code. The app, signed in, calls ``POST /v1/sync/oauth/<provider>/complete``,
+which links only when the caller is the athlete in the state (``take_pending_link``).
 """
 
 from __future__ import annotations
@@ -110,3 +118,82 @@ async def consume_nonce(nonce: str) -> bool:
     except Exception as exc:  # Redis down: don't block connecting, expiry still applies
         logger.warning("oauth state nonce check skipped (redis error): %s", exc)
         return True
+
+
+# ---------------------------------------------------------------------------
+# Pending provider links (callback -> authenticated /complete)
+# ---------------------------------------------------------------------------
+
+PENDING_LINK_TTL_SEC = 600
+_pending_local: dict[str, tuple[float, str]] = {}
+
+
+@dataclass(frozen=True)
+class PendingLink:
+    athlete_id: str
+    provider: str
+    data: dict
+
+
+def _pending_key(code: str) -> str:
+    return f"oauth_pending_link:{code}"
+
+
+def _prune_pending_local(now: float) -> None:
+    for code in [c for c, (exp, _) in _pending_local.items() if exp < now]:
+        _pending_local.pop(code, None)
+
+
+async def stash_pending_link(athlete_id: str, provider: str, data: dict) -> str:
+    """
+    Park freshly exchanged provider tokens until the athlete who started the flow
+    confirms from the app. Returns the one-time result code for the redirect. Stored
+    in Redis (shared by replicas) Fernet-encrypted like oauth_tokens, else in-process.
+    """
+    from app.services.token_crypto import encrypt_token
+
+    code = secrets.token_urlsafe(32)
+    blob = encrypt_token(json.dumps({"a": athlete_id, "p": provider, "d": data}, separators=(",", ":")))
+    redis = get_redis()
+    if redis is not None:
+        try:
+            await redis.set(_pending_key(code), blob, ex=PENDING_LINK_TTL_SEC)
+            return code
+        except Exception as exc:
+            logger.warning("oauth pending link kept in-process (redis error): %s", exc)
+    now = time.time()
+    _prune_pending_local(now)
+    _pending_local[code] = (now + PENDING_LINK_TTL_SEC, blob)
+    return code
+
+
+async def take_pending_link(code: str | None, provider: str) -> PendingLink:
+    """Pop (one use) a pending link. Raises OAuthStateError if unknown, expired or for another provider."""
+    from app.services.token_crypto import decrypt_token
+
+    if not code or len(code) > 128:
+        raise OAuthStateError("missing or malformed result code")
+    blob = None
+    redis = get_redis()
+    if redis is not None:
+        try:
+            blob = await redis.getdel(_pending_key(code))
+        except Exception as exc:
+            logger.warning("oauth pending link lookup failed (redis error): %s", exc)
+    now = time.time()
+    local = _pending_local.pop(code, None)
+    if blob is None and local is not None and local[0] >= now:
+        blob = local[1]
+    if not blob:
+        raise OAuthStateError("unknown or expired result code")
+    try:
+        parsed = json.loads(decrypt_token(blob))
+    except Exception as exc:
+        raise OAuthStateError("unreadable pending link") from exc
+    if parsed.get("p") != provider:
+        raise OAuthStateError("result code was issued for another provider")
+    athlete_id = parsed.get("a")
+    data = parsed.get("d")
+    if not isinstance(athlete_id, str) or not athlete_id or not isinstance(data, dict):
+        raise OAuthStateError("malformed pending link")
+    return PendingLink(athlete_id=athlete_id, provider=provider, data=data)

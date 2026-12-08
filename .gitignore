@@ -130,7 +130,12 @@ database-dumps/
 dump.sql
 scratch/
 gcloud
-.claude/settings.local.json
+# Claude Code local settings, at any depth (mobile/ has its own .claude/)
+**/.claude/settings.local.json
+# Raw health/fitness exports (WHOOP, Garmin, Strava) are personal data: never commit them
+docs/**/*.csv
+docs/whoop files/
+**/*whoop*export*/
 
 # ------------------------------------------
 # 7. OS & Editor Files

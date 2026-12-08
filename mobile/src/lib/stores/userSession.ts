@@ -2,10 +2,9 @@ import { api } from '$lib/api';
 import { athleteStore } from '$lib/stores/athleteStore.svelte';
 import { trainingStore } from '$lib/stores/trainingStore.svelte';
 import { clearAllWorkoutDetailCache } from '$lib/stores/workoutDetailCache';
+import { clearDashboardSummaryCache } from '$lib/stores/dashboardSummaryCache';
 import { resetBodyDate } from '$lib/stores/bodyDate.svelte';
-
-/** localStorage keys holding one user's data outside the stores above. */
-const USER_SCOPED_STORAGE_KEYS = ['astraphe:dashboard-ai-summary:v3'];
+import { getStoredCacheOwner, setCacheOwner } from '$lib/stores/cacheOwner';
 
 /**
  * Forget everything that belongs to the signed-in user: stores, in-memory and
@@ -17,14 +16,23 @@ export function clearUserScopedState(): void {
   trainingStore.reset();
   api.clearUserCaches();
   clearAllWorkoutDetailCache();
+  clearDashboardSummaryCache();
   resetBodyDate();
-  if (typeof localStorage !== 'undefined') {
-    for (const key of USER_SCOPED_STORAGE_KEYS) {
-      try {
-        localStorage.removeItem(key);
-      } catch {
-        // ignore
-      }
-    }
+}
+
+/**
+ * Record who the per-user caches now belong to. When that isn't the user whose data is
+ * stored on this device (a session that ended outside the app, then another account
+ * signed in, or signed out), everything from the previous user is cleared first.
+ * Returns true when it cleared.
+ */
+export function syncUserScope(uid: string | null): boolean {
+  const stored = getStoredCacheOwner();
+  if (stored === uid) {
+    setCacheOwner(uid);
+    return false;
   }
+  clearUserScopedState();
+  setCacheOwner(uid);
+  return true;
 }

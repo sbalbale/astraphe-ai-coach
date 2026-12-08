@@ -8,6 +8,13 @@ describe('safeRedirectPath', () => {
     expect(safeRedirectPath('/plan?view=week', O)).toBe('/plan?view=week');
     expect(safeRedirectPath('/oauth/consent?authorization_id=abc#x', O)).toBe('/oauth/consent?authorization_id=abc#x');
   });
+  it('refuses dot-segment paths that normalize into //host', () => {
+    for (const bad of ['/.//evil.com', '/%2e//evil.com', '/a/..//evil.com', '/./\\evil.com', '/a/../\\/evil.com']) {
+      const out = safeRedirectPath(bad, O);
+      expect(out).toBe('/dashboard');
+      expect(out.startsWith('//') || out.startsWith('/\\')).toBe(false);
+    }
+  });
   it('refuses anything that could leave the app', () => {
     for (const bad of ['https://evil.com', '//evil.com', '/\\evil.com', 'evil.com', 'javascript:alert(1)', '', null, undefined]) {
       expect(safeRedirectPath(bad as string, O)).toBe('/dashboard');

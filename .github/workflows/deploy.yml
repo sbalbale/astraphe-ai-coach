@@ -32,6 +32,14 @@ on:
 permissions:
   contents: read
 
+# One production rollout at a time, in push order: two quick pushes to main must not run
+# `migrate` concurrently or finish `deploy` out of order (an older image landing last).
+# A queued push run is superseded by a newer one, which carries its commits too. PR runs
+# get their own group per branch and cancel stale runs.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'deploy-production' || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # backend, mobile, and build are independent of each other (build doesn't
   # need test results to know whether the image compiles, and vice versa)
@@ -55,10 +63,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements.lock
 
       - name: Install dependencies
-        run: pip install -r backend/requirements.txt
+        # The exact pins the production image installs (backend/Dockerfile), so tests run
+        # against the same versions that ship.
+        run: pip install -r backend/requirements.lock
 
       - name: Run backend tests with coverage gate (80%)
         # app/config.py's Settings already default SUPABASE_URL/SUPABASE_KEY/
@@ -199,12 +209,17 @@ jobs:
     # skipped. Consequence: migrations must stay backward-compatible with the
     # previous release (additive: ADD COLUMN IF NOT EXISTS, not DROP/RENAME in
     # the same change as the code that stops using them).
-    needs: [build, backend, mobile, migrate]
-    # Never on pull_request — this ships to production. Only a real push to
+    #
+    # Never on pull_request: this ships to production. Only a real push to
     # main (post-merge), with backend+mobile+build all having succeeded,
     # deploys.
+    needs: [build, backend, mobile, migrate]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    # Production secrets live in the `production` environment, which only main can use.
+    environment: production
+    env:
+      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'root' }}
 
     steps:
       - name: Checkout
@@ -222,88 +237,86 @@ jobs:
           sudo mv cloudflared /usr/local/bin/
           cloudflared --version
 
-      - name: Verify CF credentials are set
-        env:
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-        run: |
-          if [ -z "$CF_ACCESS_CLIENT_ID" ]; then
-            echo "::error::CF_ACCESS_CLIENT_ID secret is not set or is empty"
-            exit 1
-          fi
-          if [ -z "$CF_ACCESS_CLIENT_SECRET" ]; then
-            echo "::error::CF_ACCESS_CLIENT_SECRET secret is not set or is empty"
-            exit 1
-          fi
-          echo "CF credentials present (ID length: ${#CF_ACCESS_CLIENT_ID})"
-
       - name: Setup SSH via Cloudflare Tunnel
+        # ssh.astrapheai.com's Cloudflare Tunnel routes to the k3s cluster's keepalived
+        # VIP (10.1.1.60:22), so it lands on whichever of the 3 k3s nodes holds the VIP;
+        # the deploy key must be authorized on all 3. /tmp/ci-remote runs
+        # infrastructure/deploy/ci-dispatch.sh there (see that file and
+        # docs/DEPLOYMENT.md "Deploy key hardening").
         env:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          DEPLOY_SSH_KEY: ${{ secrets.PROXMOX_SSH_KEY }}
         run: |
+          if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::error::CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET and PROXMOX_SSH_KEY must be set in the production environment"
+            exit 1
+          fi
+          if ! [[ "$DEPLOY_SSH_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+            echo "::error::DEPLOY_SSH_USER is not a valid user name"
+            exit 1
+          fi
+          echo "Deploying as ${DEPLOY_SSH_USER} (CF token ID length: ${#CF_ACCESS_CLIENT_ID})"
+
           mkdir -p ~/.ssh
-          # Pinned host keys (see .github/ssh_known_hosts); never trust-on-first-use as root.
+          # Pinned host keys (see .github/ssh_known_hosts); never trust-on-first-use.
           install -m 644 .github/ssh_known_hosts ~/.ssh/known_hosts_astraphe
-          echo "${{ secrets.PROXMOX_SSH_KEY }}" > ~/.ssh/id_ed25519_deploy
-          chmod 600 ~/.ssh/id_ed25519_deploy
+          (umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519_deploy)
 
-          # Pass credentials directly as flags instead of relying on environment variables
-          printf '#!/bin/bash\nexec cloudflared access ssh --hostname "$1" --service-token-id "%s" --service-token-secret "%s"\n' \
-            "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" > /tmp/cf-proxy.sh
-          chmod +x /tmp/cf-proxy.sh
+          # shellcheck disable=SC2016 # $1 belongs to the generated proxy script
+          (umask 077 && printf '#!/bin/bash\nexec cloudflared access ssh --hostname "$1" --service-token-id "%s" --service-token-secret "%s"\n' \
+            "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" > /tmp/cf-proxy.sh)
+          chmod 700 /tmp/cf-proxy.sh
 
-          # ssh.astrapheai.com's Cloudflare Tunnel routes to the k3s cluster's
-          # keepalived VIP (10.1.1.60:22), not a fixed host — it lands on
-          # whichever of the 3 k3s nodes currently holds the VIP, so the
-          # deploy key must be authorized as root on all 3.
-          cat >> ~/.ssh/config << 'EOF'
+          cat >> ~/.ssh/config << EOF
           Host ssh.astrapheai.com
             HostName ssh.astrapheai.com
-            User root
+            User ${DEPLOY_SSH_USER}
             IdentityFile ~/.ssh/id_ed25519_deploy
+            IdentitiesOnly yes
             ProxyCommand /tmp/cf-proxy.sh %h
             StrictHostKeyChecking yes
             HostKeyAlgorithms ssh-ed25519
             UserKnownHostsFile ~/.ssh/known_hosts_astraphe
             BatchMode yes
+            ServerAliveInterval 15
           EOF
 
-      # Auth email templates ship with the Firebase deploy (firebase-hosting-merge.yml,
-      # served under /auth-email/), and GoTrue loads them by URL; see
-      # docs/DEPLOYMENT.md "Auth Email Templates".
+          # /tmp/ci-remote <command> [args]: run one ci-dispatch command on the node.
+          # As `deploy`, the key's forced command runs the installed dispatcher, so we
+          # only send the request. As root (until the node-side setup is done), there's
+          # no forced command, so we send this commit's dispatcher along with it.
+          cat > /tmp/ci-remote << 'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          if [ "$DEPLOY_SSH_USER" = root ]; then
+            script_b64="$(base64 -w0 < "$GITHUB_WORKSPACE/infrastructure/deploy/ci-dispatch.sh")"
+            exec ssh ssh.astrapheai.com "bash -c \"\$(echo '${script_b64}' | base64 -d)\" ci-dispatch $*"
+          fi
+          exec ssh ssh.astrapheai.com "$*"
+          EOF
+          chmod 755 /tmp/ci-remote
 
       - name: Deploy to k3s
-        # astraphe-api runs in the k3s cluster (namespace `astraphe`).
-        # ssh.astrapheai.com lands on whichever k3s node currently holds the
-        # VIP; kubectl there runs against a kubeconfig for a narrowly-scoped
-        # ServiceAccount (`ci-deployer`, namespace `astraphe`) provisioned
-        # ahead of time at /root/.kube/ci-deployer-config on all 3 nodes —
-        # it can only patch the astraphe-api/astraphe-mcp Deployments' images
-        # and read rollout status, nothing else (see deploy-mcp below for the
-        # latter).
-        run: |
-          ssh root@ssh.astrapheai.com env IMAGE_TAG="${{ needs.build.outputs.image_tag }}" bash -s <<'ENDSSH'
-            set -euo pipefail
-            export KUBECONFIG=/root/.kube/ci-deployer-config
-            kubectl set image deployment/astraphe-api -n astraphe \
-              astraphe-api="ghcr.io/sbalbale/astraphe-api:${IMAGE_TAG}"
-            kubectl rollout status deployment/astraphe-api -n astraphe --timeout=180s
-            kubectl get pods -n astraphe -l app=astraphe-api
-          ENDSSH
+        # ci-dispatch runs `kubectl set image` + `rollout status` with the ci-deployer
+        # kubeconfig, and accepts only known Deployments and a 40-hex commit sha.
+        env:
+          IMAGE_TAG: ${{ needs['build'].outputs.image_tag }}
+        run: /tmp/ci-remote deploy astraphe-api "$IMAGE_TAG"
 
   deploy-mcp:
-    needs: [build-mcp, mcp-server]
     # Separate job from `deploy` (astraphe-api) rather than an extra step in it: distinct
     # Deployment, distinct image, distinct set of required upstream jobs (astraphe-mcp
-    # doesn't depend on `backend`'s or `mobile`'s tests passing, only its own). Previously
-    # build-mcp published an image but nothing ever rolled it out — every deploy needed a
-    # manual `kubectl rollout restart` after the fact (see docs/MCP_SERVER.md). Tagging by
-    # commit SHA here (not just floating `:latest`) is what actually fixes that: a
-    # `kubectl set image` to a new, distinct tag always triggers a real rollout, unlike
-    # repointing at the same `:latest` tag which k8s sees as no spec change at all.
+    # doesn't depend on `backend`'s or `mobile`'s tests passing, only its own). Tagging by
+    # commit SHA (not just floating `:latest`) means `kubectl set image` always triggers a
+    # real rollout.
+    needs: [build-mcp, mcp-server]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    # Production secrets live in the `production` environment, which only main can use.
+    environment: production
+    env:
+      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'root' }}
 
     steps:
       - name: Checkout
@@ -322,42 +335,71 @@ jobs:
           cloudflared --version
 
       - name: Setup SSH via Cloudflare Tunnel
+        # ssh.astrapheai.com's Cloudflare Tunnel routes to the k3s cluster's keepalived
+        # VIP (10.1.1.60:22), so it lands on whichever of the 3 k3s nodes holds the VIP;
+        # the deploy key must be authorized on all 3. /tmp/ci-remote runs
+        # infrastructure/deploy/ci-dispatch.sh there (see that file and
+        # docs/DEPLOYMENT.md "Deploy key hardening").
         env:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          DEPLOY_SSH_KEY: ${{ secrets.PROXMOX_SSH_KEY }}
         run: |
+          if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::error::CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET and PROXMOX_SSH_KEY must be set in the production environment"
+            exit 1
+          fi
+          if ! [[ "$DEPLOY_SSH_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+            echo "::error::DEPLOY_SSH_USER is not a valid user name"
+            exit 1
+          fi
+          echo "Deploying as ${DEPLOY_SSH_USER} (CF token ID length: ${#CF_ACCESS_CLIENT_ID})"
+
           mkdir -p ~/.ssh
-          # Pinned host keys (see .github/ssh_known_hosts); never trust-on-first-use as root.
+          # Pinned host keys (see .github/ssh_known_hosts); never trust-on-first-use.
           install -m 644 .github/ssh_known_hosts ~/.ssh/known_hosts_astraphe
-          echo "${{ secrets.PROXMOX_SSH_KEY }}" > ~/.ssh/id_ed25519_deploy
-          chmod 600 ~/.ssh/id_ed25519_deploy
+          (umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519_deploy)
 
-          printf '#!/bin/bash\nexec cloudflared access ssh --hostname "$1" --service-token-id "%s" --service-token-secret "%s"\n' \
-            "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" > /tmp/cf-proxy.sh
-          chmod +x /tmp/cf-proxy.sh
+          # shellcheck disable=SC2016 # $1 belongs to the generated proxy script
+          (umask 077 && printf '#!/bin/bash\nexec cloudflared access ssh --hostname "$1" --service-token-id "%s" --service-token-secret "%s"\n' \
+            "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" > /tmp/cf-proxy.sh)
+          chmod 700 /tmp/cf-proxy.sh
 
-          cat >> ~/.ssh/config << 'EOF'
+          cat >> ~/.ssh/config << EOF
           Host ssh.astrapheai.com
             HostName ssh.astrapheai.com
-            User root
+            User ${DEPLOY_SSH_USER}
             IdentityFile ~/.ssh/id_ed25519_deploy
+            IdentitiesOnly yes
             ProxyCommand /tmp/cf-proxy.sh %h
             StrictHostKeyChecking yes
             HostKeyAlgorithms ssh-ed25519
             UserKnownHostsFile ~/.ssh/known_hosts_astraphe
             BatchMode yes
+            ServerAliveInterval 15
           EOF
 
+          # /tmp/ci-remote <command> [args]: run one ci-dispatch command on the node.
+          # As `deploy`, the key's forced command runs the installed dispatcher, so we
+          # only send the request. As root (until the node-side setup is done), there's
+          # no forced command, so we send this commit's dispatcher along with it.
+          cat > /tmp/ci-remote << 'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          if [ "$DEPLOY_SSH_USER" = root ]; then
+            script_b64="$(base64 -w0 < "$GITHUB_WORKSPACE/infrastructure/deploy/ci-dispatch.sh")"
+            exec ssh ssh.astrapheai.com "bash -c \"\$(echo '${script_b64}' | base64 -d)\" ci-dispatch $*"
+          fi
+          exec ssh ssh.astrapheai.com "$*"
+          EOF
+          chmod 755 /tmp/ci-remote
+
       - name: Deploy to k3s
-        run: |
-          ssh root@ssh.astrapheai.com env IMAGE_TAG="${{ needs['build-mcp'].outputs.image_tag }}" bash -s <<'ENDSSH'
-            set -euo pipefail
-            export KUBECONFIG=/root/.kube/ci-deployer-config
-            kubectl set image deployment/astraphe-mcp -n astraphe \
-              astraphe-mcp="ghcr.io/sbalbale/astraphe-mcp:${IMAGE_TAG}"
-            kubectl rollout status deployment/astraphe-mcp -n astraphe --timeout=180s
-            kubectl get pods -n astraphe -l app=astraphe-mcp
-          ENDSSH
+        # ci-dispatch runs `kubectl set image` + `rollout status` with the ci-deployer
+        # kubeconfig, and accepts only known Deployments and a 40-hex commit sha.
+        env:
+          IMAGE_TAG: ${{ needs['build-mcp'].outputs.image_tag }}
+        run: /tmp/ci-remote deploy astraphe-mcp "$IMAGE_TAG"
 
   photon-bridge:
     # Node service that holds the Photon (iMessage) gRPC stream — see docs/PHOTON_MESSAGING.md.
@@ -369,7 +411,8 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          # Matches photon-bridge/Dockerfile's base image (Node 20 is end of life).
+          node-version: "24"
           cache: npm
           cache-dependency-path: photon-bridge/package-lock.json
 
@@ -410,11 +453,15 @@ jobs:
 
   deploy-photon-bridge:
     # PREREQUISITE (one-time, outside this repo): the `photon-bridge` Deployment must exist in
-    # namespace `astraphe` and the ci-deployer role must be allowed to patch it — see
+    # namespace `astraphe` and the ci-deployer role must be allowed to patch it. See
     # docs/PHOTON_MESSAGING.md ("Cluster bootstrap"). Until then this job fails at `kubectl set image`.
     needs: [build-photon-bridge, photon-bridge]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    # Production secrets live in the `production` environment, which only main can use.
+    environment: production
+    env:
+      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'root' }}
 
     steps:
       - name: Checkout
@@ -430,52 +477,84 @@ jobs:
           echo "${CLOUDFLARED_SHA256}  cloudflared" | sha256sum -c -
           chmod +x cloudflared
           sudo mv cloudflared /usr/local/bin/
+          cloudflared --version
 
       - name: Setup SSH via Cloudflare Tunnel
+        # ssh.astrapheai.com's Cloudflare Tunnel routes to the k3s cluster's keepalived
+        # VIP (10.1.1.60:22), so it lands on whichever of the 3 k3s nodes holds the VIP;
+        # the deploy key must be authorized on all 3. /tmp/ci-remote runs
+        # infrastructure/deploy/ci-dispatch.sh there (see that file and
+        # docs/DEPLOYMENT.md "Deploy key hardening").
         env:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          DEPLOY_SSH_KEY: ${{ secrets.PROXMOX_SSH_KEY }}
         run: |
+          if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::error::CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET and PROXMOX_SSH_KEY must be set in the production environment"
+            exit 1
+          fi
+          if ! [[ "$DEPLOY_SSH_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+            echo "::error::DEPLOY_SSH_USER is not a valid user name"
+            exit 1
+          fi
+          echo "Deploying as ${DEPLOY_SSH_USER} (CF token ID length: ${#CF_ACCESS_CLIENT_ID})"
+
           mkdir -p ~/.ssh
-          # Pinned host keys (see .github/ssh_known_hosts); never trust-on-first-use as root.
+          # Pinned host keys (see .github/ssh_known_hosts); never trust-on-first-use.
           install -m 644 .github/ssh_known_hosts ~/.ssh/known_hosts_astraphe
-          echo "${{ secrets.PROXMOX_SSH_KEY }}" > ~/.ssh/id_ed25519_deploy
-          chmod 600 ~/.ssh/id_ed25519_deploy
+          (umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519_deploy)
 
-          printf '#!/bin/bash\nexec cloudflared access ssh --hostname "$1" --service-token-id "%s" --service-token-secret "%s"\n' \
-            "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" > /tmp/cf-proxy.sh
-          chmod +x /tmp/cf-proxy.sh
+          # shellcheck disable=SC2016 # $1 belongs to the generated proxy script
+          (umask 077 && printf '#!/bin/bash\nexec cloudflared access ssh --hostname "$1" --service-token-id "%s" --service-token-secret "%s"\n' \
+            "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" > /tmp/cf-proxy.sh)
+          chmod 700 /tmp/cf-proxy.sh
 
-          cat >> ~/.ssh/config << 'EOF'
+          cat >> ~/.ssh/config << EOF
           Host ssh.astrapheai.com
             HostName ssh.astrapheai.com
-            User root
+            User ${DEPLOY_SSH_USER}
             IdentityFile ~/.ssh/id_ed25519_deploy
+            IdentitiesOnly yes
             ProxyCommand /tmp/cf-proxy.sh %h
             StrictHostKeyChecking yes
             HostKeyAlgorithms ssh-ed25519
             UserKnownHostsFile ~/.ssh/known_hosts_astraphe
             BatchMode yes
+            ServerAliveInterval 15
           EOF
 
+          # /tmp/ci-remote <command> [args]: run one ci-dispatch command on the node.
+          # As `deploy`, the key's forced command runs the installed dispatcher, so we
+          # only send the request. As root (until the node-side setup is done), there's
+          # no forced command, so we send this commit's dispatcher along with it.
+          cat > /tmp/ci-remote << 'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          if [ "$DEPLOY_SSH_USER" = root ]; then
+            script_b64="$(base64 -w0 < "$GITHUB_WORKSPACE/infrastructure/deploy/ci-dispatch.sh")"
+            exec ssh ssh.astrapheai.com "bash -c \"\$(echo '${script_b64}' | base64 -d)\" ci-dispatch $*"
+          fi
+          exec ssh ssh.astrapheai.com "$*"
+          EOF
+          chmod 755 /tmp/ci-remote
+
       - name: Deploy to k3s
-        run: |
-          ssh root@ssh.astrapheai.com env IMAGE_TAG="${{ needs['build-photon-bridge'].outputs.image_tag }}" bash -s <<'ENDSSH'
-            set -euo pipefail
-            export KUBECONFIG=/root/.kube/ci-deployer-config
-            kubectl set image deployment/photon-bridge -n astraphe \
-              photon-bridge="ghcr.io/sbalbale/astraphe-photon-bridge:${IMAGE_TAG}"
-            kubectl rollout status deployment/photon-bridge -n astraphe --timeout=180s
-            kubectl get pods -n astraphe -l app=photon-bridge
-          ENDSSH
+        # ci-dispatch runs `kubectl set image` + `rollout status` with the ci-deployer
+        # kubeconfig, and accepts only known Deployments and a 40-hex commit sha.
+        env:
+          IMAGE_TAG: ${{ needs['build-photon-bridge'].outputs.image_tag }}
+        run: /tmp/ci-remote deploy photon-bridge "$IMAGE_TAG"
 
   migrate:
     # Same upstream gates as `deploy`, but runs before it (see the note there).
+    # Never on pull_request: this applies migrations to production.
     needs: [build, backend, mobile]
-    # Never on pull_request — this applies migrations to production. Only a
-    # real push to main (post-merge) migrates.
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    environment: production
+    env:
+      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'root' }}
 
     steps:
       - name: Checkout
@@ -491,56 +570,81 @@ jobs:
           echo "${CLOUDFLARED_SHA256}  cloudflared" | sha256sum -c -
           chmod +x cloudflared
           sudo mv cloudflared /usr/local/bin/
+          cloudflared --version
 
       - name: Setup SSH via Cloudflare Tunnel
+        # ssh.astrapheai.com's Cloudflare Tunnel routes to the k3s cluster's keepalived
+        # VIP (10.1.1.60:22), so it lands on whichever of the 3 k3s nodes holds the VIP;
+        # the deploy key must be authorized on all 3. /tmp/ci-remote runs
+        # infrastructure/deploy/ci-dispatch.sh there (see that file and
+        # docs/DEPLOYMENT.md "Deploy key hardening").
         env:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          DEPLOY_SSH_KEY: ${{ secrets.PROXMOX_SSH_KEY }}
         run: |
+          if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::error::CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET and PROXMOX_SSH_KEY must be set in the production environment"
+            exit 1
+          fi
+          if ! [[ "$DEPLOY_SSH_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+            echo "::error::DEPLOY_SSH_USER is not a valid user name"
+            exit 1
+          fi
+          echo "Deploying as ${DEPLOY_SSH_USER} (CF token ID length: ${#CF_ACCESS_CLIENT_ID})"
+
           mkdir -p ~/.ssh
-          # Pinned host keys (see .github/ssh_known_hosts); never trust-on-first-use as root.
+          # Pinned host keys (see .github/ssh_known_hosts); never trust-on-first-use.
           install -m 644 .github/ssh_known_hosts ~/.ssh/known_hosts_astraphe
-          echo "${{ secrets.PROXMOX_SSH_KEY }}" > ~/.ssh/id_ed25519_deploy
-          chmod 600 ~/.ssh/id_ed25519_deploy
+          (umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519_deploy)
 
-          # Apply the same flag correction here
-          printf '#!/bin/bash\nexec cloudflared access ssh --hostname "$1" --service-token-id "%s" --service-token-secret "%s"\n' \
-            "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" > /tmp/cf-proxy.sh
-          chmod +x /tmp/cf-proxy.sh
+          # shellcheck disable=SC2016 # $1 belongs to the generated proxy script
+          (umask 077 && printf '#!/bin/bash\nexec cloudflared access ssh --hostname "$1" --service-token-id "%s" --service-token-secret "%s"\n' \
+            "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" > /tmp/cf-proxy.sh)
+          chmod 700 /tmp/cf-proxy.sh
 
-          # ssh.astrapheai.com's Cloudflare Tunnel routes to the k3s cluster's
-          # keepalived VIP (10.1.1.60:22), not a fixed host — it lands on
-          # whichever of the 3 k3s nodes currently holds the VIP, so the
-          # deploy key must be authorized as root on all 3.
-          cat >> ~/.ssh/config << 'EOF'
+          cat >> ~/.ssh/config << EOF
           Host ssh.astrapheai.com
             HostName ssh.astrapheai.com
-            User root
+            User ${DEPLOY_SSH_USER}
             IdentityFile ~/.ssh/id_ed25519_deploy
+            IdentitiesOnly yes
             ProxyCommand /tmp/cf-proxy.sh %h
             StrictHostKeyChecking yes
             HostKeyAlgorithms ssh-ed25519
             UserKnownHostsFile ~/.ssh/known_hosts_astraphe
             BatchMode yes
+            ServerAliveInterval 15
           EOF
 
+          # /tmp/ci-remote <command> [args]: run one ci-dispatch command on the node.
+          # As `deploy`, the key's forced command runs the installed dispatcher, so we
+          # only send the request. As root (until the node-side setup is done), there's
+          # no forced command, so we send this commit's dispatcher along with it.
+          cat > /tmp/ci-remote << 'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          if [ "$DEPLOY_SSH_USER" = root ]; then
+            script_b64="$(base64 -w0 < "$GITHUB_WORKSPACE/infrastructure/deploy/ci-dispatch.sh")"
+            exec ssh ssh.astrapheai.com "bash -c \"\$(echo '${script_b64}' | base64 -d)\" ci-dispatch $*"
+          fi
+          exec ssh ssh.astrapheai.com "$*"
+          EOF
+          chmod 755 /tmp/ci-remote
+
       - name: Sync migrations to a k3s node
-        # The k3s nodes are fresh VMs with no persistent deploy checkout or
-        # tooling (unlike the old ct100 host) — copy just what's needed for
-        # this run instead of relying on a stateful git clone there. The CLI
-        # expects to run from a project root containing a `supabase/`
-        # subdirectory (supabase/config.toml, supabase/migrations/), not
-        # those files directly in cwd, so preserve that layout. `supabase db
-        # push` validates the whole config.toml before doing anything,
-        # including auth.email.template.*.content_path — so the referenced
-        # supabase/templates/*.html must be synced too, or config validation
-        # fails before it ever gets to the migrations.
+        # The k3s nodes have no persistent deploy checkout, so copy just what's needed
+        # for this run. The supabase CLI expects a project root containing `supabase/`
+        # (config.toml, migrations/), and `supabase db push` validates the whole
+        # config.toml first, including auth.email.template.*.content_path, so
+        # supabase/templates/*.html must be synced too.
         #
-        # One tar stream over a single ssh connection, retried: per-file scp through the tunnel
-        # dropped mid-copy ("Broken pipe" / "Connection closed") and failed the deploy twice.
+        # One tar stream over a single ssh connection, retried: per-file scp through the
+        # tunnel dropped mid-copy ("Broken pipe") and failed the deploy twice.
         run: |
           for attempt in 1 2 3; do
-            if tar czf - supabase/migrations supabase/templates supabase/config.toml                 | ssh -o ServerAliveInterval=15 root@ssh.astrapheai.com                     'rm -rf /root/ci-migrate && mkdir -p /root/ci-migrate && tar xzf - -C /root/ci-migrate'; then
+            if tar czf - supabase/migrations supabase/templates supabase/config.toml \
+                | /tmp/ci-remote sync-migrations; then
               exit 0
             fi
             echo "::warning::migration sync attempt ${attempt} failed; retrying"
@@ -550,57 +654,15 @@ jobs:
           exit 1
 
       - name: Run new migrations
-        # Postgres runs as supabase-db-0 in the k3s cluster (namespace
-        # `supabase`) — reached via a kubectl port-forward through the same
-        # ci-deployer kubeconfig as the deploy step (scoped to only
-        # portforward into that one pod), then `supabase db push` against
-        # the forwarded local port.
+        # ci-dispatch port-forwards to supabase/supabase-db-0 with the ci-deployer
+        # kubeconfig and runs `supabase db push` against the forwarded port. The DB
+        # password goes over stdin and reaches the CLI as PGPASSWORD, so it's never in a
+        # process's argv on the runner or the node.
         env:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
-          # Password is expanded here; the remote script is single-quoted via ssh bash -s.
-          ssh root@ssh.astrapheai.com env SUPABASE_DB_PASSWORD="${SUPABASE_DB_PASSWORD}" bash -s <<'REMOTE'
-            set -euo pipefail
-            export KUBECONFIG=/root/.kube/ci-deployer-config
-
-            # The supabase CLI ships as a `supabase` shim binary that forwards
-            # to a co-located `supabase-go` binary — both must land in the
-            # same directory, not just `supabase` copied out on its own.
-            #
-            # Pinned version + checksum, not releases/latest: v3.0.0 (2026-11-02)
-            # rejects our config.toml's [inbucket] section and broke every deploy.
-            # Installed into a per-version directory so a bump re-downloads.
-            SUPABASE_CLI_VERSION=2.122.1
-            SUPABASE_CLI_SHA256=3e54b98e5ead7be0a3b0753526833d4cc9a55304e4d57da0d72f1efc342738ea
-            SUPABASE_CLI_DIR="${HOME}/.local/share/supabase-${SUPABASE_CLI_VERSION}"
-            if [ ! -x "${SUPABASE_CLI_DIR}/supabase" ]; then
-              echo "Installing supabase CLI ${SUPABASE_CLI_VERSION}"
-              mkdir -p "${SUPABASE_CLI_DIR}"
-              curl -fsSL -o /tmp/supabase-cli.tar.gz \
-                "https://github.com/supabase/cli/releases/download/v${SUPABASE_CLI_VERSION}/supabase_${SUPABASE_CLI_VERSION}_linux_amd64.tar.gz"
-              echo "${SUPABASE_CLI_SHA256}  /tmp/supabase-cli.tar.gz" | sha256sum -c -
-              tar -xzf /tmp/supabase-cli.tar.gz -C "${SUPABASE_CLI_DIR}"
-              rm -f /tmp/supabase-cli.tar.gz
-            fi
-            export PATH="${SUPABASE_CLI_DIR}:${PATH}"
-            supabase --version
-
-            cd /root/ci-migrate
-
-            kubectl port-forward -n supabase pod/supabase-db-0 15432:5432 >/tmp/pf.log 2>&1 &
-            PF_PID=$!
-            trap 'kill "${PF_PID}" 2>/dev/null || true' EXIT
-
-            for _ in $(seq 1 15); do
-              if (exec 3<>/dev/tcp/127.0.0.1/15432) 2>/dev/null; then
-                exec 3<&- 3>&-
-                break
-              fi
-              sleep 1
-            done
-
-            echo "Running supabase db push against k3s supabase-db-0 (via port-forward)"
-            PGSSLMODE=disable supabase db push \
-              --db-url "postgresql://postgres:${SUPABASE_DB_PASSWORD}@127.0.0.1:15432/postgres" \
-              --yes
-          REMOTE
+          if [ -z "$SUPABASE_DB_PASSWORD" ]; then
+            echo "::error::SUPABASE_DB_PASSWORD must be set in the production environment"
+            exit 1
+          fi
+          printf '%s\n' "$SUPABASE_DB_PASSWORD" | /tmp/ci-remote migrate

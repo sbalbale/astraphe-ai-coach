@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     # replica, resets on restart).
     MCP_RATE_LIMIT_RPM: int = 30
 
+    # Requests carrying a bearer token, per client IP per minute, checked before the
+    # token is verified (astraphe_mcp/asgi.py), so a flood of junk bearers never reaches
+    # Supabase Auth. Generous on purpose: claude.ai connectors call from a few shared
+    # Anthropic IPs, so every Astraphe user connected through Claude shares one bucket.
+    MCP_IP_RATE_LIMIT_RPM: int = 600
+
     model_config = SettingsConfigDict(
         env_file=MCP_DIR / ".env",
         env_file_encoding="utf-8",

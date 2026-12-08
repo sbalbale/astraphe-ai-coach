@@ -117,6 +117,11 @@ async def validate_production_config():
                 "OAUTH_TOKEN_ENCRYPTION_KEY is missing or invalid; refusing to start in production "
                 "(provider tokens would be stored unencrypted)."
             )
+    if not int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0):
+        logger.warning(
+            "[startup] WARNING: STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset; every Strava webhook event will be rejected."
+        )
+
     # WHOOP uses the OAuth client secret as the HMAC key for webhook signatures.
     # WHOOP_WEBHOOK_SECRET must equal WHOOP_CLIENT_SECRET — this is correct by design.
     if settings.APP_ENV == "production" and not settings.WHOOP_WEBHOOK_SECRET:

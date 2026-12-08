@@ -8,6 +8,7 @@
   import { onMount } from 'svelte';
   import { MIN_PASSWORD_LENGTH } from '$lib/utils/passwordStrength';
   import { supabase } from '$lib/supabase';
+  import { markAuthEmailRequested } from '$lib/authLinkGuard';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { authRedirectUrl } from '$lib/utils/redirectUrl';
   import { completeAuthSession } from '$lib/utils/completeAuthSession';
@@ -95,6 +96,7 @@
     loading = true;
 
     const address = email.trim();
+    markAuthEmailRequested(address);
     const { data, error } = await supabase.auth.signUp({
       email: address,
       password,
@@ -169,6 +171,7 @@
     resendMsg = '';
     verifyError = '';
 
+    markAuthEmailRequested(pendingEmail);
     const { error } = await supabase.auth.resend({
       type: 'signup',
       email: pendingEmail,

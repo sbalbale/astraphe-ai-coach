@@ -58,13 +58,14 @@ Note: `supabase/config.toml` currently points seed loading at `./seed.sql`. The 
 Optional for single-process local dev, but useful for matching production rate-limit/cache behavior:
 
 ```bash
+echo "REDIS_PASSWORD=$(openssl rand -hex 24)" >> .env   # once, in the repo root
 docker compose up -d redis
 ```
 
 Use:
 
 ```env
-REDIS_URL=redis://127.0.0.1:6379
+REDIS_URL=redis://:<REDIS_PASSWORD>@127.0.0.1:6379
 ```
 
 ## Local Email

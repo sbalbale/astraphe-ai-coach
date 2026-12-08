@@ -856,6 +856,15 @@ def _strava_activity_is_linked(workout: dict, activity_id: int) -> bool:
     return False
 
 
+def _activity_belongs_to(activity: dict, owner_strava_id) -> bool:
+    """True when the fetched activity's ``athlete.id`` is ``owner_strava_id`` (fails closed)."""
+    owner = (activity.get("athlete") or {}) if isinstance(activity, dict) else {}
+    try:
+        return int(owner.get("id")) == int(owner_strava_id)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
 async def ingest_strava_activity(
     owner_strava_id: int,
     activity_id: int,
@@ -906,6 +915,14 @@ async def ingest_strava_activity(
 
     activity = await get_activity(activity_id, access_token, delay=delay)
     if not activity or "id" not in activity:
+        return None
+    # Store only the owner's own activities. Webhook events are unsigned, and a
+    # token can often read other athletes' visible activities, so a forged or
+    # mismatched activity id must not land on this athlete.
+    if not _activity_belongs_to(activity, owner_strava_id):
+        print(
+            f"[strava.ingest] activity_id={activity_id} is not owned by strava_id={owner_strava_id}; skipping"
+        )
         return None
 
     sport_type = normalize_sport(activity.get("sport_type") or activity.get("type") or "")

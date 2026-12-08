@@ -19,7 +19,14 @@ from app.services.athlete_profile import (
     record_manual_weight_sync,
 )
 from app.services.processing import fetch_rows_newest_first
-from app.dependencies import get_current_athlete, get_current_user_email, get_user_db, get_admin_db, run_supabase_call
+from app.dependencies import (
+    get_current_athlete,
+    get_current_user_email,
+    get_recently_authenticated_user,
+    get_user_db,
+    get_admin_db,
+    run_supabase_call,
+)
 from app.core.redis import get_redis
 from app.services.time_utils import athlete_local_date
 
@@ -580,14 +587,21 @@ async def update_athlete_profile(
         "updated_fields": update_data,
         "profile": athlete_dict_with_hr_zones(fresh.data),
     }
+
+
 @router.delete("")
 async def delete_athlete_account(
     athlete_id: str = Depends(get_current_athlete),
+    auth_user = Depends(get_recently_authenticated_user),
     db = Depends(get_user_db),
     admin_db = Depends(get_admin_db)
 ):
     """
     Permanently delete the account and all its data.
+
+    The token must belong to a session GoTrue still knows (not signed out or revoked)
+    that was signed in within the last 10 minutes; otherwise 401 with
+    REAUTH_REQUIRED_DETAIL and the app asks for the password or an emailed code first.
 
     Order matters: deleting the auth user cascades to the athlete row and everything
     keyed on it (every public table, premium_requests and push_tokens included), so it's
@@ -605,6 +619,9 @@ async def delete_athlete_account(
     if not res or not res.data:
         raise HTTPException(status_code=404, detail="Athlete not found")
     user_id = res.data["user_id"]
+    if user_id != auth_user.id:
+        # get_current_athlete and GoTrue disagree about who this is: refuse.
+        raise HTTPException(status_code=403, detail="Couldn't confirm this account. Sign in again.")
     from app.dependencies import _athlete_ids
 
     _athlete_ids.pop(user_id, None)  # this process's user -> athlete cache

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.services import ai_coach, coach_tools
 
 
@@ -15,36 +17,117 @@ def test_coach_upload_path_only_accepts_our_bucket():
     assert ai_coach._coach_upload_path(SIGNED) == "coach/u1/c1/123-ab.jpg"
     assert ai_coach._coach_upload_path("https://evil.example.com/a.jpg") is None
     assert ai_coach._coach_upload_path(
-        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/../u2/a.jpg"
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/../u2/a.jpg?token=t"
     ) is None
-    assert ai_coach._coach_upload_path("https://x/storage/v1/object/sign/other-bucket/coach/u1/a.jpg") is None
+    assert ai_coach._coach_upload_path("https://x/storage/v1/object/sign/other-bucket/coach/u1/a.jpg?token=t") is None
+
+
+TRAVERSAL = (
+    "https://api.example.com/storage/v1/object/public/coach-uploads/coach/u1/c1/x.jpg"
+    "#/storage/v1/object/sign/coach-uploads/../../../../../rest/v1/secret?token=a"
+)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        TRAVERSAL,  # the second, unchecked match in the fragment used to be downloaded
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/%2e%2e/u2/a.jpg?token=t",
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/%2E%2E%2Fu2/a.jpg?token=t",
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/c1/..%2fa.jpg?token=t",
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/./a.jpg?token=t",
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1\\..\\u2/a.jpg?token=t",
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/c1/a.jpg",  # signed without token
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/c1/a.jpg?token=a&token=b",
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/c1/a.jpg?token=a/../b",
+        "https://user@x/storage/v1/object/sign/coach-uploads/coach/u1/c1/a.jpg?token=t",
+        "http://x/storage/v1/object/sign/coach-uploads/coach/u1/c1/a.jpg?token=t",  # not https
+        "javascript:alert(1)//storage/v1/object/sign/coach-uploads/coach/u1/c1/a.jpg?token=t",
+        "data:image/png;base64,AAAA",
+        "https://x/prefix/storage/v1/object/sign/coach-uploads/coach/u1/c1/a.jpg?token=t",
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/c1/a.jpg?token=t\n",
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1/c1/" + "a" * 2100 + ".jpg?token=t",
+        "https://x/storage/v1/object/sign/coach-uploads/coach/u1?token=t",  # no object
+        None,
+        123,
+    ],
+)
+def test_parse_coach_upload_url_rejects(url):
+    with patch.object(ai_coach.settings, "APP_ENV", "production"):
+        assert ai_coach.parse_coach_upload_url(url) is None
+
+
+def test_parse_coach_upload_url_owner_and_host():
+    up = ai_coach.parse_coach_upload_url(SIGNED, owner_uid="u1")
+    assert up == ai_coach.CoachUpload(path="coach/u1/c1/123-ab.jpg", token="xyz")
+    assert ai_coach.parse_coach_upload_url(SIGNED, owner_uid="u2") is None
+    with patch.object(ai_coach.settings, "SUPABASE_URL", "http://kong.internal:8000"), patch.object(
+        ai_coach.settings, "SUPABASE_PUBLIC_URL", "https://api.example.com"
+    ):
+        assert ai_coach.parse_coach_upload_url(SIGNED, owner_uid="u1") is not None
+        assert ai_coach.parse_coach_upload_url(SIGNED.replace("api.example.com", "evil.example.com")) is None
+        assert ai_coach.parse_coach_upload_url(SIGNED.replace("api.example.com", "API.example.com")) is not None
+    # Local development serves storage over plain http.
+    local = SIGNED.replace("https://api.example.com", "http://127.0.0.1:55321")
+    with patch.object(ai_coach.settings, "APP_ENV", "development"):
+        assert ai_coach.parse_coach_upload_url(local) is not None
+    with patch.object(ai_coach.settings, "APP_ENV", "production"):
+        assert ai_coach.parse_coach_upload_url(local) is None
 
 
 def test_load_image_parts_fetches_signed_urls_from_our_own_supabase():
-    resp = MagicMock(content=b"\xff\xd8jpeg")
+    resp = MagicMock(content=bytes([0xFF, 0xD8]) + b"jpeg")
     with patch.object(ai_coach.httpx, "get", return_value=resp) as get, patch.object(
         ai_coach.settings, "SUPABASE_URL", "http://internal-supabase:8000"
     ):
-        parts = ai_coach._load_image_parts(MagicMock(), [SIGNED, "https://elsewhere/x.png"])
-    # Host comes from settings, not from the stored URL; only the sign path + token is reused.
+        parts = ai_coach._load_image_parts(MagicMock(), [SIGNED, "https://elsewhere/x.png"], owner_uid="u1")
+    # Host comes from settings, not from the stored URL; only the validated path + token is reused.
     get.assert_called_once()
     assert get.call_args[0][0] == "http://internal-supabase:8000/storage/v1/object/sign/coach-uploads/coach/u1/c1/123-ab.jpg?token=xyz"
+    assert get.call_args.kwargs["follow_redirects"] is False
     assert len(parts) == 1
     assert parts[0].inline_data.mime_type == "image/jpeg"
+
+
+def test_load_image_parts_never_downloads_a_traversal_or_someone_elses_photo():
+    with patch.object(ai_coach.httpx, "get") as get:
+        parts = ai_coach._load_image_parts(MagicMock(), [TRAVERSAL, SIGNED], owner_uid="someone-else")
+    assert parts == []
+    get.assert_not_called()
+
+
+def test_image_loader_scopes_to_the_athletes_own_folder():
+    db = MagicMock()
+    db.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [
+        {"user_id": "u1"}
+    ]
+    other = SIGNED.replace("/coach/u1/", "/coach/u2/")
+    with patch.object(ai_coach.httpx, "get", return_value=MagicMock(content=b"jpg")) as get:
+        load = ai_coach._image_loader(db, "ath-1")
+        assert len(load([SIGNED, other])) == 1
+        assert len(load([SIGNED])) == 1
+    assert get.call_count == 2
+    assert db.table.call_count == 1  # owner looked up once
+    # Owner unknown: nothing is downloaded.
+    db2 = MagicMock()
+    db2.table.side_effect = RuntimeError("down")
+    with patch.object(ai_coach.httpx, "get") as get:
+        assert ai_coach._image_loader(db2, "ath-1")([SIGNED]) == []
+    get.assert_not_called()
 
 
 def test_load_image_parts_without_a_token_uses_the_users_client():
     db = MagicMock()
     db.storage.from_.return_value.download.return_value = b"png"
     url = "https://x/storage/v1/object/authenticated/coach-uploads/coach/u1/c1/a.png"
-    assert len(ai_coach._load_image_parts(db, [url])) == 1
+    assert len(ai_coach._load_image_parts(db, [url], owner_uid="u1")) == 1
     db.storage.from_.return_value.download.assert_called_once_with("coach/u1/c1/a.png")
 
 
 def test_load_image_parts_skips_failures_and_huge_files():
     big = MagicMock(content=b"x" * (ai_coach._MAX_IMAGE_BYTES + 1))
     with patch.object(ai_coach.httpx, "get", side_effect=[RuntimeError("404"), big]):
-        assert ai_coach._load_image_parts(MagicMock(), [SIGNED, SIGNED]) == []
+        assert ai_coach._load_image_parts(MagicMock(), [SIGNED, SIGNED], owner_uid="u1") == []
 
 
 def test_history_sends_photos_for_the_newest_user_messages_only():

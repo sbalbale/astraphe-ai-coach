@@ -232,3 +232,70 @@ def test_run_coach_response_and_notify_text_sink_also_goes_first():
             coach_router._run_coach_response_and_notify("ath-1", "hi", 0.0, db, "conv-1", "m", "m2", 0, reply_sink=_sink)
         )
     assert order == ["sink:Nice.", "memory"]
+
+
+# ---------------------------------------------------------------------------
+# Photo URLs: only the caller's own coach-uploads objects, at most a few per message
+# ---------------------------------------------------------------------------
+
+_OWN_PHOTO = (
+    "https://api.example.com/storage/v1/object/sign/coach-uploads/coach/fake-user-id/conv-1/"
+    "1700000000000-ab12.jpg?token=eyJhbGciOiJIUzI1NiJ9.e30.sig"
+)
+
+
+def test_submit_coach_message_accepts_own_photo(coach_client, fake_db):
+    with patch.object(coach_router, "_run_coach_response_and_notify", AsyncMock()):
+        res = coach_client.post("/v1/coach/message/async", json={"message": "Look", "image_urls": [_OWN_PHOTO]})
+    assert res.status_code == 200, res.text
+
+
+def test_submit_coach_message_rejects_someone_elses_photo(coach_client, fake_db):
+    other = _OWN_PHOTO.replace("/coach/fake-user-id/", "/coach/other-user/")
+    with patch.object(coach_router, "_run_coach_response_and_notify", AsyncMock()) as run:
+        res = coach_client.post("/v1/coach/message/async", json={"message": "Look", "image_urls": [other]})
+    assert res.status_code == 422
+    run.assert_not_called()
+
+
+def test_submit_coach_message_rejects_bad_photo_urls(coach_client, fake_db):
+    bad = [
+        "javascript:alert(1)",
+        "data:image/png;base64,AAAA",
+        "https://evil.example.com/pixel.gif",
+        _OWN_PHOTO.replace("https://", "http://"),
+        _OWN_PHOTO + "#/storage/v1/object/sign/coach-uploads/../../../x?token=a",
+        _OWN_PHOTO.replace("/conv-1/", "/%2e%2e/"),
+        _OWN_PHOTO.replace("token=", "token=" + "a" * 2100),
+    ]
+    from app.services import ai_coach
+
+    with patch.object(coach_router, "_run_coach_response_and_notify", AsyncMock()) as run, patch.object(
+        ai_coach.settings, "APP_ENV", "production"
+    ):
+        for url in bad:
+            res = coach_client.post("/v1/coach/message/async", json={"message": "Look", "image_urls": [url]})
+            assert res.status_code == 422, url
+    run.assert_not_called()
+
+
+def test_submit_coach_message_caps_photo_count(coach_client, fake_db):
+    too_many = [_OWN_PHOTO] * (coach_router.MAX_IMAGES_PER_MESSAGE + 1)
+    with patch.object(coach_router, "_run_coach_response_and_notify", AsyncMock()) as run:
+        res = coach_client.post("/v1/coach/message/async", json={"message": "Look", "image_urls": too_many})
+    assert res.status_code == 422
+    run.assert_not_called()
+
+
+def test_stream_and_sync_routes_reject_someone_elses_photo(coach_client, fake_db):
+    other = _OWN_PHOTO.replace("/coach/fake-user-id/", "/coach/other-user/")
+    for path in ("/v1/coach/message", "/v1/coach/stream"):
+        res = coach_client.post(path, json={"message": "Look", "image_urls": [other]})
+        assert res.status_code == 422, path
+
+
+def test_get_conversation_messages_404_for_someone_elses_conversation(coach_client, fake_db):
+    fake_db._table_seeds["coach_conversations"] = []  # ownership query finds nothing
+    fake_db._table_seeds["coach_messages"] = [{"id": "m1", "role": "user", "content": "x", "created_at": "2026-01-01"}]
+    res = coach_client.get("/v1/coach/conversations/not-mine/messages")
+    assert res.status_code == 404

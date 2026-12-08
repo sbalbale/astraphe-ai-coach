@@ -9,7 +9,7 @@ This guide explains the local development stack. For the compact checklist, see 
 | Supabase API/Auth/Storage | Supabase CLI + Docker | `http://127.0.0.1:54321` |
 | Supabase Studio | Supabase CLI + Docker | `http://127.0.0.1:54323` |
 | Postgres | Supabase CLI + Docker | `127.0.0.1:54322` |
-| Redis | Docker Compose | `redis://127.0.0.1:6379` |
+| Redis | Docker Compose | `redis://:<REDIS_PASSWORD>@127.0.0.1:6379` |
 | Backend API | FastAPI/Uvicorn | `http://127.0.0.1:8000` |
 | Frontend | SvelteKit/Vite | `http://127.0.0.1:5173` |
 
@@ -78,10 +78,11 @@ The repo also contains `supabase/seed_athlete.sql`. Align the configured path wi
 Redis is optional but recommended:
 
 ```bash
+echo "REDIS_PASSWORD=$(openssl rand -hex 24)" >> .env   # once, in the repo root
 docker compose up -d redis
 ```
 
-Use `REDIS_URL=redis://127.0.0.1:6379` in `backend/.env`.
+Use `REDIS_URL=redis://:<REDIS_PASSWORD>@127.0.0.1:6379` in `backend/.env`.
 
 ## 5. Backend Environment
 
@@ -106,7 +107,7 @@ SUPABASE_URL=http://127.0.0.1:54321
 SUPABASE_KEY=<anon key>
 SUPABASE_SERVICE_ROLE_KEY=<service_role key>
 SUPABASE_DB_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres
-REDIS_URL=redis://127.0.0.1:6379
+REDIS_URL=redis://:<REDIS_PASSWORD>@127.0.0.1:6379
 GEMINI_API_KEY=<optional for non-AI smoke tests>
 ```
 

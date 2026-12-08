@@ -1,5 +1,6 @@
-# Use the official Python 3.12 slim image for a small footprint
-FROM python:3.12-slim
+# Official Python 3.12 slim image, pinned by digest so a rebuild never silently picks up a
+# different base. Bump the digest deliberately (docs/DEPLOYMENT.md "Dependency pinning").
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # Set the working directory
 WORKDIR /app
@@ -10,10 +11,11 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy only requirements first to leverage Docker cache
-COPY requirements.txt .
+COPY requirements.txt requirements.lock ./
 
-# Install dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+# Install the exact pins (the full dependency closure of requirements.txt), not whatever
+# PyPI has newest at build time.
+RUN pip install --no-cache-dir -r requirements.lock
 
 # Copy the rest of the application code
 COPY . .

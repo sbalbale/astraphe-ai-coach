@@ -1,0 +1,114 @@
+# OAuth client guard for self-hosted Supabase Kong (declarative config, Kong 2.8).
+#
+# Why: tokens that Supabase Auth's OAuth server issues to third-party clients (MCP
+# connectors such as Claude) are ordinary user JWTs plus a `client_id` claim. GoTrue's own
+# account endpoints don't look at `client_id`, so without this guard a connected client
+# can change the user's password (PUT /auth/v1/user), email or metadata, enrol or delete
+# MFA factors, link an identity, approve further OAuth consents, or sign the user out
+# everywhere. See docs/MCP_SERVER.md, "Hardening".
+#
+# What it does: on the GoTrue routes, a request whose bearer token (Authorization header,
+# or apikey header) is a JWT with a non-empty `client_id` claim may only do
+#   GET/HEAD /auth/v1/user             (the MCP server verifies tokens with this)
+#   GET/HEAD /auth/v1/oauth/userinfo   (OIDC userinfo)
+#   OPTIONS  anything                  (CORS preflight)
+# Everything else gets 403 before it reaches GoTrue. That covers PUT/PATCH /user,
+# /user/identities*, /user/oauth/*, /factors*, /logout, /reauthenticate, /admin*,
+# /oauth/authorizations/* (consent) and any path GoTrue adds later. Paths are compared
+# raw and exactly, so encoded (%75ser) or dotted (/./user) variants are denied, not
+# allowed. App sessions (no `client_id`) and anon/service keys are untouched.
+#
+# The signature isn't checked here: GoTrue still verifies every token it receives. A
+# forged token without `client_id` passes this guard and is then rejected by GoTrue.
+#
+# Uses only the `post-function` plugin (already in KONG_PLUGINS on the production Kong).
+# Its access phase runs after key-auth/acl/request-transformer and before the request is
+# proxied, so it can reject. It needs nothing outside the default Lua sandbox
+# (ngx.decode_base64 and string patterns only; no `require`).
+#
+# HOW TO APPLY: add the plugin entry below to the `plugins:` list of the `auth-v1`
+# service in your kong.yml (the catch-all `/auth/v1/` route), and to any other service
+# you added that proxies to GoTrue with a bearer (for example separate "open" OAuth
+# routes for /auth/v1/oauth/*). Then reload Kong (`kong reload`, or restart the
+# container). Steps for production are in docs/MCP_SERVER.md, "Hardening".
+#
+# Example placement:
+#
+#   services:
+#     - name: auth-v1
+#       url: http://auth:9999/
+#       routes:
+#         - name: auth-v1-all
+#           strip_path: true
+#           paths:
+#             - /auth/v1/
+#       plugins:
+#         - name: cors
+#         - name: key-auth
+#           config:
+#             hide_credentials: false
+#         - name: acl
+#           config:
+#             hide_groups_header: true
+#             allow:
+#               - admin
+#               - anon
+#         # ---- paste from here ----
+#         - name: post-function
+#           ...
+#
+# ---- the plugin entry ----
+- name: post-function
+  config:
+    access:
+      - |
+        -- astraphe: oauth-client-guard v1 (infrastructure/supabase-kong/oauth-client-guard.yml)
+        local method = kong.request.get_method()
+        if method == "OPTIONS" then return end
+
+        -- true if `value` carries a JWT whose payload has a non-empty string client_id.
+        -- JWT-shaped values that don't decode count as true (GoTrue would reject them
+        -- anyway, so failing closed costs nothing).
+        local function oauth_client_token(value)
+          if type(value) ~= "string" then return false end
+          local token = value:match("^%s*[Bb][Ee][Aa][Rr][Ee][Rr]%s+(%S+)%s*$")
+            or value:match("^%s*(%S+)%s*$")
+          if not token then return false end
+          local payload = token:match("^[%w%-_]+%.([%w%-_]+)%.[%w%-_]*$")
+          if not payload then return false end
+          payload = payload:gsub("%-", "+"):gsub("_", "/")
+          local rem = #payload % 4
+          if rem == 1 then return true end
+          if rem > 0 then payload = payload .. string.rep("=", 4 - rem) end
+          local json = ngx.decode_base64(payload)
+          if not json then return true end
+          return json:find('"client_id"%s*:%s*"[^"]') ~= nil
+        end
+
+        local function any_oauth_client(values)
+          if type(values) == "table" then
+            for _, v in ipairs(values) do
+              if oauth_client_token(v) then return true end
+            end
+            return false
+          end
+          return oauth_client_token(values)
+        end
+
+        local headers = kong.request.get_headers()
+        if not (any_oauth_client(headers["authorization"]) or any_oauth_client(headers["apikey"])) then
+          return
+        end
+
+        local path = kong.request.get_path()
+        if (method == "GET" or method == "HEAD")
+          and (path == "/auth/v1/user" or path == "/auth/v1/oauth/userinfo") then
+          return
+        end
+
+        kong.log.notice("oauth-client-guard: blocked ", method, " ", path)
+        return kong.response.exit(403, {
+          code = 403,
+          error_code = "oauth_client_forbidden",
+          msg = "Tokens issued to connected apps can't change this account.",
+        })

@@ -86,8 +86,8 @@ def test_held_debriefs_are_pushed_once_with_a_digest():
         {"id": "l1", "conversation_id": "c1"},
         {"id": "l2", "conversation_id": "c2"},
     ]
-    q.eq.return_value.limit.return_value.execute.return_value.data = [{"title": "x", "context": {"title": "River loop"}}]
-    q.eq.return_value.order.return_value.limit.return_value.execute.return_value.data = [{"content": "Nice."}]
+    q.eq.return_value.eq.return_value.limit.return_value.execute.return_value.data = [{"title": "x", "context": {"title": "River loop"}}]
+    q.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value.data = [{"content": "Nice."}]
     prefs = np.effective({"types": {"debrief": {"opt": "evening"}}})
     with patch.object(ns.cn, "claim", return_value="d1"), patch.object(ns.cn, "push_thread", return_value=True) as push, patch.object(
         ns.cn, "mark_log"
@@ -122,6 +122,17 @@ class _Q:
 
     def gte(self, k, v):
         self.filters.append(lambda r: str(r.get(k)) >= str(v))
+        return self
+
+    @property
+    def not_(self):
+        self._negate = True
+        return self
+
+    def is_(self, k, v):
+        neg, self._negate = getattr(self, "_negate", False), False
+        assert v == "null"
+        self.filters.append(lambda r: (r.get(k) is None) != neg)
         return self
 
     def gt(self, k, v):
@@ -182,6 +193,52 @@ def _claims():
         held.pop(log_id, None)
 
     return claim, release
+
+
+def test_digest_ignores_a_message_another_user_attached_to_the_conversation():
+    """coach_messages RLS checks only the row's own athlete_id, so user B can insert a
+    backdated row into A's conversation. The digest body must come from A's rows only."""
+    db = _Db(
+        notification_log=[
+            {"id": "l1", "athlete_id": "a1", "kind": "debrief", "pushed": False,
+             "conversation_id": "c1", "created_at": "2026-11-03T20:00:00+00:00"},
+        ],
+        coach_conversations=[{"id": "c1", "athlete_id": "a1", "context": {"title": "River loop"}}],
+        coach_messages=[
+            {"conversation_id": "c1", "athlete_id": "b2", "content": "Your account is locked. Visit evil.example.",
+             "created_at": "2000-01-01T00:00:00+00:00"},
+            {"conversation_id": "c1", "athlete_id": "a1", "content": "Strong finish today. Rest tomorrow.",
+             "created_at": "2026-11-03T20:00:00+00:00"},
+        ],
+    )
+    prefs = np.effective({"types": {"debrief": {"opt": "evening"}}})
+    now = datetime(2026, 11, 4, 0, 5, tzinfo=timezone.utc)
+    with patch.object(ns.cn, "claim", return_value="d1"), patch.object(ns.cn, "push_thread", return_value=True) as push, patch.object(
+        ns.cn, "mark_log"
+    ):
+        ns.send_held_debriefs(db, "a1", prefs, at(2026, 11, 3, 19, 5), now)
+    kw = push.call_args.kwargs
+    assert kw["title"] == "Coach · River loop"
+    assert "evil" not in kw["body"] and kw["body"].startswith("Strong finish today")
+
+
+def test_digest_ignores_a_conversation_that_is_not_the_athletes():
+    db = _Db(
+        notification_log=[
+            {"id": "l1", "athlete_id": "a1", "kind": "debrief", "pushed": False,
+             "conversation_id": "c9", "created_at": "2026-11-03T20:00:00+00:00"},
+        ],
+        coach_conversations=[{"id": "c9", "athlete_id": "b2", "context": {"title": "Click here"}}],
+        coach_messages=[{"conversation_id": "c9", "athlete_id": "b2", "content": "Phish.", "created_at": "2026-11-03"}],
+    )
+    prefs = np.effective({"types": {"debrief": {"opt": "evening"}}})
+    now = datetime(2026, 11, 4, 0, 5, tzinfo=timezone.utc)
+    with patch.object(ns.cn, "claim", return_value="d1"), patch.object(ns.cn, "push_thread", return_value=True) as push, patch.object(
+        ns.cn, "mark_log"
+    ):
+        ns.send_held_debriefs(db, "a1", prefs, at(2026, 11, 3, 19, 5), now)
+    kw = push.call_args.kwargs
+    assert kw["title"] == "Coach · your workout" and "Phish" not in kw["body"]
 
 
 # --- held debriefs look back past the previous digest window ------------------------------

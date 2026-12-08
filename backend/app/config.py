@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     SUPABASE_URL: str = "http://localhost:54321"
     SUPABASE_KEY: str = "test-anon-key"
     SUPABASE_SERVICE_ROLE_KEY: Optional[str] = None
+    # The Supabase URL the apps use (VITE_SUPABASE_URL), when the backend reaches Supabase
+    # at a different, internal address. Chat photo URLs must be on this host or
+    # SUPABASE_URL's (services/ai_coach.py, routers/coach.py). Unset: host not checked.
+    SUPABASE_PUBLIC_URL: Optional[str] = None
 
     # --- LLM Provider ---
     # "gemini" (Google AI Studio) or "openai" (any OpenAI-compatible chat

@@ -1,10 +1,11 @@
 <script lang="ts">
   import { api, errorMessage } from '$lib/api';
-  import { isPremiumRequired } from '$lib/apiError';
+  import { ApiError, isPremiumRequired } from '$lib/apiError';
   import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
   import { notice } from '$lib/notice.svelte';
   import { historyOverlay } from '$lib/actions/historyOverlay.svelte';
   import { renderCoachMarkdownToSafeHtml, normalizeTypographyForWrap } from '$lib/coachMarkdown';
+  import { appStorageImageUrls, MAX_CHAT_IMAGES, TOO_MANY_IMAGES } from '$lib/utils/safeImageUrl';
   import { buildMergedCoachPromptSuggestions } from '$lib/coachPromptSuggestions';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
@@ -207,7 +208,7 @@
         id: String(m.id),
         role: m.role === 'user' ? 'user' : 'ai',
         text: String(m.content ?? ''),
-        image_urls: Array.isArray(m.image_urls) ? m.image_urls : [],
+        image_urls: appStorageImageUrls(m.image_urls),
         attachments: Array.isArray(m.attachments) ? m.attachments : [],
         quick_replies: Array.isArray(m.quick_replies) ? m.quick_replies : [],
         created_at: m.created_at
@@ -282,7 +283,7 @@
                 id: String(last.id),
                 role: 'ai',
                 text: String(last.content ?? ''),
-                image_urls: Array.isArray(last.image_urls) ? last.image_urls : [],
+                image_urls: appStorageImageUrls(last.image_urls),
                 quick_replies: Array.isArray(last.quick_replies) ? last.quick_replies : [],
                 created_at: last.created_at,
                 streaming: false,
@@ -546,9 +547,13 @@
     if (files.length === 0) return;
     attachError = null;
 
-    const images = files.filter((f) => isImageFile(f) && !isDocumentFile(f));
-    const docs = files.filter((f) => !images.includes(f));
+    const picked = files.filter((f) => isImageFile(f) && !isDocumentFile(f));
+    const docs = files.filter((f) => !picked.includes(f));
     for (const f of docs) void addDocument(f);
+    // The server takes at most MAX_CHAT_IMAGES photos per message.
+    const room = Math.max(0, MAX_CHAT_IMAGES - pendingImageUrls.length);
+    const images = picked.slice(0, room);
+    if (picked.length > images.length) attachError = TOO_MANY_IMAGES;
     if (images.length === 0) return;
 
     try {
@@ -557,6 +562,7 @@
       const cid = await ensureConversation();
       if (!cid) return;
       for (const f of images) {
+        if (pendingImageUrls.length >= MAX_CHAT_IMAGES) break;
         const url = await api.uploadCoachImage(f, cid);
         pendingImageUrls = [...pendingImageUrls, url];
       }
@@ -797,7 +803,14 @@
       pollForCoachReply(data.conversation_id, aiMsgId, baselineCount);
     } catch (e) {
       console.warn('[Chat] Failed to send coach message:', e);
-      const message = errorMessage(e, "Couldn't send your message. Try again.");
+      // 422: the server refused the request shape (too many photos, or a photo it doesn't
+      // recognise): a plain sentence, never the validation detail.
+      const message =
+        e instanceof ApiError && e.status === 422
+          ? stagedImages.length > 0
+            ? `Couldn't send those photos. Attach up to ${MAX_CHAT_IMAGES} and try again.`
+            : "Couldn't send your message. Try again."
+          : errorMessage(e, "Couldn't send your message. Try again.");
       if (sendToken !== activePollToken) {
         // Another chat is on screen now: don't touch its composer, just say it didn't go.
         notice.error(message);
@@ -1089,7 +1102,7 @@
         <div data-msg-start={msg.steps?.length ? undefined : msg.id} class="flex flex-col gap-2.5 bg-bg2 border border-border text-text0 break-words min-w-0 {wide ? 'p-5 rounded-[24px] text-[15px] leading-[1.6]' : 'p-4 rounded-[20px] text-sm leading-[1.55]'}">
           {#if msg.image_urls && msg.image_urls.length > 0}
             <div class="flex gap-2 flex-wrap">
-              {#each msg.image_urls as u (u)}
+              {#each appStorageImageUrls(msg.image_urls) as u (u)}
                 <a href={u} target={isStandaloneDisplayMode() ? undefined : '_blank'} rel="noopener noreferrer" class="block">
                   <img src={u} alt="upload" class="w-24 h-24 object-cover rounded-xl border border-border" />
                 </a>
@@ -1125,7 +1138,7 @@
           {/if}
           {#if msg.image_urls && msg.image_urls.length > 0}
             <div class="flex gap-2 flex-wrap mb-2 justify-end">
-              {#each msg.image_urls as u (u)}
+              {#each appStorageImageUrls(msg.image_urls) as u (u)}
                 <a href={u} target={isStandaloneDisplayMode() ? undefined : '_blank'} rel="noopener noreferrer" class="block">
                   <img src={u} alt="upload" class="w-24 h-24 object-cover rounded-xl border border-border" />
                 </a>
@@ -1165,7 +1178,7 @@
     {/if}
     {#if pendingImageUrls.length > 0}
       <div class="flex gap-2 flex-wrap pb-2">
-        {#each pendingImageUrls as u (u)}
+        {#each appStorageImageUrls(pendingImageUrls) as u (u)}
           <div class="relative">
             <img src={u} alt="pending upload" class="w-16 h-16 object-cover rounded-xl border border-border" />
             <button

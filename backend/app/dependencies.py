@@ -399,6 +399,80 @@ async def get_current_athlete(
 
 
 # ---------------------------------------------------------------------------
+# Destructive account actions: live session + recent sign-in
+# ---------------------------------------------------------------------------
+
+# How long after signing in (password, emailed code, magic link) a session may still
+# delete the account. The delete screen signs in again right before deleting.
+REAUTH_MAX_AGE_SECONDS = 600
+# The app matches this exact detail (with status 401) to ask the user to confirm again.
+REAUTH_REQUIRED_DETAIL = "Confirm it's you again to continue."
+# Leeway for a sign-in timestamp slightly ahead of this server's clock.
+_REAUTH_CLOCK_SKEW_SECONDS = 60
+
+
+def last_sign_in_timestamp(claims: dict) -> int | None:
+    """
+    When the session behind this token was last authenticated, from the JWT's `amr`
+    entries (GoTrue keeps their timestamps across refreshes, unlike `iat`, which moves
+    with every refresh). None when the token carries no usable entry.
+    """
+    stamps: list[int] = []
+    amr = claims.get("amr")
+    if isinstance(amr, list):
+        for entry in amr:
+            if isinstance(entry, dict):
+                ts = entry.get("timestamp")
+                if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                    stamps.append(int(ts))
+    return max(stamps) if stamps else None
+
+
+async def get_recently_authenticated_user(
+    credentials: HTTPAuthorizationCredentials = Security(security),
+    db: Client = Depends(get_user_db),
+) -> Any:
+    """
+    For destructive account routes (account deletion). Unlike get_current_athlete, the
+    token is checked with GoTrue, so a signed-out or revoked session is refused at once
+    instead of staying usable until it expires. The session must also have been signed
+    in within REAUTH_MAX_AGE_SECONDS; otherwise 401 with REAUTH_REQUIRED_DETAIL, and the
+    app asks for the password (or an emailed code) and retries with the fresh session.
+    Returns the GoTrue user.
+    """
+    import time
+
+    token = credentials.credentials
+    try:
+        res = await _auth_get_user(db, token)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        err = str(e).lower()
+        if any(k in err for k in ("invalid", "expired", "unauthorized", "jwt", "token", "session", "not found", "forbidden")):
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
+        logger.warning("recent-auth: auth lookup failed: %s", e)
+        raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.")
+    user = getattr(res, "user", None)
+    if not user or not getattr(user, "id", None):
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    reject_third_party_oauth_token(token)
+    # GoTrue has verified this token, so reading its claims unverified is safe.
+    claims = unverified_jwt_claims(token)
+    if claims.get("sub") != user.id:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    signed_in_at = last_sign_in_timestamp(claims)
+    now = time.time()
+    if (
+        signed_in_at is None
+        or now - signed_in_at > REAUTH_MAX_AGE_SECONDS
+        or signed_in_at - now > _REAUTH_CLOCK_SKEW_SECONDS
+    ):
+        raise HTTPException(status_code=401, detail=REAUTH_REQUIRED_DETAIL)
+    return user
+
+
+# ---------------------------------------------------------------------------
 # User config — all admin-controlled fields in a single auth.get_user() call
 # ---------------------------------------------------------------------------
 

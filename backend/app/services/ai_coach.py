@@ -24,6 +24,7 @@ import asyncio
 import json
 import re
 import time
+from dataclasses import dataclass
 from typing import Any, Callable
 
 import httpx
@@ -740,7 +741,6 @@ def build_initialization_message(
 _IMAGE_MESSAGES_SENT = 2
 _IMAGES_PER_TURN = 6
 _MAX_IMAGE_BYTES = 8 * 1024 * 1024
-_COACH_UPLOAD_PATH_RE = re.compile(r"/storage/v1/object/(?:sign|public|authenticated)/coach-uploads/([^?#]+)")
 _IMAGE_MIME = {
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
@@ -749,56 +749,157 @@ _IMAGE_MIME = {
     "heic": "image/heic",
     "heif": "image/heif",
 }
+# Photos one chat message may carry, and the longest URL accepted for one (a signed
+# storage URL is ~400-700 characters).
+MAX_IMAGES_PER_MESSAGE = _IMAGES_PER_TURN
+MAX_IMAGE_URL_LENGTH = 2048
+_UPLOAD_URL_PATH_RE = re.compile(r"/storage/v1/object/(sign|public|authenticated)/coach-uploads/(.+)")
+# Object path segments and signed-URL tokens: plain characters only. No '%' (so no
+# encoded traversal), no backslashes, nothing a URL parser could reinterpret.
+_UPLOAD_SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
+_UPLOAD_TOKEN_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
-def _coach_upload_path(url: str) -> str | None:
-    """Object path inside the coach-uploads bucket for a (signed) storage URL, else None.
+@dataclass(frozen=True)
+class CoachUpload:
+    """A validated chat photo: its object path in coach-uploads and, for a signed URL, its token."""
+    path: str
+    token: str | None
 
-    Only our own bucket's paths are accepted (never an arbitrary URL), and downloads go
-    through the athlete's own client, so storage RLS limits them to their own folder.
+
+def _url_host(url: str | None) -> str:
+    from urllib.parse import urlsplit
+
+    try:
+        return (urlsplit(url or "").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _allowed_upload_hosts() -> set[str] | None:
+    """Hosts a chat photo URL may name: our Supabase (and its public address, when the
+    backend reaches it internally). None when no public URL is configured: the stored
+    URL's host then isn't checked (downloads always go to settings.SUPABASE_URL anyway)."""
+    if not settings.SUPABASE_PUBLIC_URL:
+        return None
+    return {h for h in (_url_host(settings.SUPABASE_URL), _url_host(settings.SUPABASE_PUBLIC_URL)) if h}
+
+
+def parse_coach_upload_url(url: Any, owner_uid: str | None = None) -> CoachUpload | None:
     """
-    from urllib.parse import unquote
+    Validate a chat photo URL once, completely, and return what to download, else None.
 
-    m = _COACH_UPLOAD_PATH_RE.search(url or "")
+    Accepted: https (plain http only in development), no userinfo or fragment, the
+    configured Supabase host (see _allowed_upload_hosts), path exactly
+    /storage/v1/object/{sign|public|authenticated}/coach-uploads/coach/<uid>/..., every
+    segment plain characters (no '.', '..' or percent-encoding), and for a signed URL
+    exactly one plain `token`. With `owner_uid`, <uid> must be that user (their own folder).
+    """
+    from urllib.parse import parse_qs, urlsplit
+
+    if not isinstance(url, str) or not url or len(url) > MAX_IMAGE_URL_LENGTH:
+        return None
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F or c == "\\" for c in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        has_userinfo = parts.username is not None or parts.password is not None
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme != "https" and not (scheme == "http" and settings.APP_ENV == "development"):
+        return None
+    if not host or has_userinfo or parts.fragment:
+        return None
+    allowed = _allowed_upload_hosts()
+    if allowed is not None and host not in allowed:
+        return None
+    m = _UPLOAD_URL_PATH_RE.fullmatch(parts.path)
     if not m:
         return None
-    path = unquote(m.group(1))
-    if not path.startswith("coach/") or ".." in path.split("/"):
+    kind, path = m.groups()
+    segs = path.split("/")
+    if len(segs) < 3 or segs[0] != "coach":
         return None
-    return path
+    if any(seg in (".", "..") or not _UPLOAD_SEGMENT_RE.fullmatch(seg) for seg in segs):
+        return None
+    if owner_uid is not None and segs[1] != owner_uid:
+        return None
+    token: str | None = None
+    if kind == "sign":
+        tokens = parse_qs(parts.query, keep_blank_values=True).get("token") or []
+        if len(tokens) != 1 or not _UPLOAD_TOKEN_RE.fullmatch(tokens[0]):
+            return None
+        token = tokens[0]
+    return CoachUpload(path=path, token=token)
 
 
-_SIGNED_UPLOAD_RE = re.compile(r"(/storage/v1/object/sign/coach-uploads/[^?#]+\?token=[A-Za-z0-9._-]+)")
+def _coach_upload_path(url: str, owner_uid: str | None = None) -> str | None:
+    """Object path inside the coach-uploads bucket for a valid chat photo URL, else None."""
+    upload = parse_coach_upload_url(url, owner_uid)
+    return upload.path if upload else None
 
 
-def _download_upload(db: Any, url: str, path: str) -> bytes | None:
-    """Fetch a chat photo. The app stores signed URLs (the bucket is private); their token
-    grants read access to that one object. The request always goes to our own Supabase
-    (settings.SUPABASE_URL), never to the host in the stored URL. Without a token, fall
-    back to the athlete's client."""
-    m = _SIGNED_UPLOAD_RE.search(url or "")
-    if m:
-        r = httpx.get(settings.SUPABASE_URL.rstrip("/") + m.group(1), timeout=15.0)
+def _download_upload(db: Any, upload: CoachUpload) -> bytes | None:
+    """Fetch a validated chat photo. The app stores signed URLs (the bucket is private);
+    their token grants read access to that one object. The request is rebuilt from the
+    validated path and token and always goes to our own Supabase (settings.SUPABASE_URL),
+    never to the host in the stored URL. Without a token, the athlete's client is used."""
+    if upload.token:
+        r = httpx.get(
+            f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/sign/coach-uploads/{upload.path}?token={upload.token}",
+            timeout=15.0,
+            follow_redirects=False,
+        )
         r.raise_for_status()
         return r.content
-    return db.storage.from_("coach-uploads").download(path)
+    return db.storage.from_("coach-uploads").download(upload.path)
 
 
-def _load_image_parts(db: Any, urls: list[str], limit: int = _IMAGES_PER_TURN) -> list[types.Part]:
+def _athlete_user_id(db: Any, athlete_id: str) -> str | None:
+    """The auth user id (the coach-uploads/coach/<uid>/ folder) for an athlete, or None."""
+    try:
+        res = db.table("athletes").select("user_id").eq("id", athlete_id).limit(1).execute()
+        rows = getattr(res, "data", None) or []
+        uid = rows[0].get("user_id") if rows else None
+        return str(uid) if uid else None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[coach] owner lookup for images failed athlete_id=%s: %r", athlete_id, e)
+        return None
+
+
+def _image_loader(db: Any, athlete_id: str) -> Callable[[list[str]], list[types.Part]]:
+    """_load_image_parts bound to this athlete's own upload folder (looked up once, lazily)."""
+    owner: dict[str, str | None] = {}
+
+    def load(urls: list[str]) -> list[types.Part]:
+        if "uid" not in owner:
+            owner["uid"] = _athlete_user_id(db, athlete_id)
+        if not owner["uid"]:
+            return []
+        return _load_image_parts(db, urls, owner_uid=owner["uid"])
+
+    return load
+
+
+def _load_image_parts(
+    db: Any, urls: list[str], limit: int = _IMAGES_PER_TURN, *, owner_uid: str | None
+) -> list[types.Part]:
     parts: list[types.Part] = []
     for url in urls:
         if len(parts) >= limit:
             break
-        path = _coach_upload_path(url)
-        if not path:
+        upload = parse_coach_upload_url(url, owner_uid)
+        if not upload:
             continue
-        mime = _IMAGE_MIME.get(path.rsplit(".", 1)[-1].lower())
+        mime = _IMAGE_MIME.get(upload.path.rsplit(".", 1)[-1].lower())
         if not mime:
             continue
         try:
-            data = _download_upload(db, url, path)
+            data = _download_upload(db, upload)
         except Exception as e:
-            logger.warning("[coach] image download failed path=%s: %r", path, e)
+            logger.warning("[coach] image download failed path=%s: %r", upload.path, e)
             continue
         if not data or len(data) > _MAX_IMAGE_BYTES:
             continue
@@ -1982,7 +2083,7 @@ def _get_coach_response_agentic(
         else []
     )
     calendar = _athlete_local_calendar(db, athlete_id, timezone_offset_min=timezone_offset_min)
-    contents = _history_to_gemini_contents(history, image_parts=lambda urls: _load_image_parts(db, urls))
+    contents = _history_to_gemini_contents(history, image_parts=_image_loader(db, athlete_id))
     last_user = next((r for r in reversed(history) if r.get("role") == "user"), None)
     history_has_images = bool(last_user and last_user.get("image_urls"))
     # Always append the current user message (history alone is not sufficient).
@@ -2239,7 +2340,7 @@ def _get_coach_response_agentic(
                             db=db,
                             history=history,
                             current_message=message,
-                            load_images=lambda urls: _load_image_parts(db, urls),
+                            load_images=_image_loader(db, athlete_id),
                         )
                     else:
                         if name in ("schedule_workout", "schedule_workouts") and pending_clears:

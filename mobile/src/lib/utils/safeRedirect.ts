@@ -10,6 +10,8 @@ export function safeRedirectPath(raw: string | null | undefined, origin: string,
   try {
     const u = new URL(raw, origin);
     if (u.origin !== origin) return fallback;
+    // Dot segments can normalize into `//host` (`/.//evil.com`, `/a/..//evil.com`).
+    if (u.pathname.startsWith('//') || u.pathname.startsWith('/\\')) return fallback;
     if (u.pathname === '/auth' || u.pathname.startsWith('/auth/')) return fallback;
     return u.pathname + u.search + u.hash;
   } catch {

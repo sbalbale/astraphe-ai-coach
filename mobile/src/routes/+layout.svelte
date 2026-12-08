@@ -25,8 +25,8 @@
   import { analysisNavEpoch } from '$lib/analysisNavEpoch.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { clearUserScopedState } from '$lib/stores/userSession';
-  import { authLinkTarget, sessionFromAuthLink } from '$lib/authDeepLink';
+  import { clearUserScopedState, syncUserScope } from '$lib/stores/userSession';
+  import { authLinkForwardPath, authLinkTarget, sessionFromAuthLink } from '$lib/authDeepLink';
   import { NOTIFICATION_OPEN_MESSAGE } from '$lib/utils/coachThreads';
   import { safeNotificationPath } from '$lib/services/pushNotifications';
 
@@ -164,11 +164,20 @@
             const parsed = new URL(url);
             const target = authLinkTarget(parsed);
             if (!target) return;
-            // Create the session from the link here: supabase-js only reads the URL
-            // when it starts, so a link that opens the running app never signed in
-            // (the callback said "Link expired", reset sat on "Verifying link…").
-            await sessionFromAuthLink(parsed).catch(() => false);
-            await goto(target, { replaceState: true });
+            if (parsed.searchParams.get('code')) {
+              // PKCE: exchange the code here: supabase-js only reads the URL when it
+              // starts, so a link that opens the running app never signed in (the callback
+              // said "Link expired", reset sat on "Verifying link…").
+              await sessionFromAuthLink(parsed).catch(() => false);
+              await goto(target, { replaceState: true });
+              return;
+            }
+            // token_hash / fragment-token links: never applied here. The auth screen shows
+            // whose account the link is for before it signs this device in.
+            const dest = authLinkForwardPath(parsed, target);
+            // Already on that screen: reload it so it reads the new link.
+            if (location.pathname === target) location.replace(dest);
+            else await goto(dest, { replaceState: true });
           } catch {
             // Malformed URL — ignore
           }
@@ -203,7 +212,9 @@
     if (uid !== lastUserId) {
       // Sign-out or a different account on this device: forget the previous user's
       // data and register push for the new one.
-      if (lastUserId !== null) clearUserScopedState();
+      // syncUserScope also catches a previous user whose session ended outside the app
+      // (revoked, expired, signed out in another tab): their cached data is still stored.
+      if (!syncUserScope(uid) && lastUserId !== null) clearUserScopedState();
       lastUserId = uid;
       pushInitialized = false;
     }

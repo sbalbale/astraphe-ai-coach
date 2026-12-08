@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -33,15 +34,29 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
+# Control characters (C0 incl. ESC, DEL, C1) and bidi overrides/isolates. A user's note
+# (or email) holding an ANSI escape could otherwise recolour, hide or fake rows in the
+# admin's terminal.
+_UNSAFE_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_LINE_BREAKS = re.compile(r"\r\n|[\r\n\u2028\u2029]")
+
+
+def _clean(value: object) -> str:
+    """User-supplied text made safe to print: line breaks become ' / ', other control and
+    escape characters are dropped."""
+    text = _LINE_BREAKS.sub(" / ", "" if value is None else str(value))
+    return _UNSAFE_CHARS.sub("", text)
+
 
 def _print_rows(rows: list[dict]) -> None:
     if not rows:
         print("No requests.")
         return
     for r in rows:
-        print(f"{r.get('id')}  {r.get('status'):<8}  {str(r.get('created_at'))[:19]}  {r.get('email') or '-'}")
+        status = _clean(r.get("status"))
+        print(f"{_clean(r.get('id'))}  {status:<8}  {_clean(r.get('created_at'))[:19]}  {_clean(r.get('email')) or '-'}")
         if r.get("note"):
-            print(f"    note: {r['note']}")
+            print(f"    note: {_clean(r['note'])}")
 
 
 # --- over the API ----------------------------------------------------------------------------
@@ -61,7 +76,7 @@ def _api(base: str, method: str, path: str) -> dict:
             detail = json.loads(e.read().decode()).get("detail")
         except Exception:  # noqa: BLE001
             detail = e.reason
-        sys.exit(f"{e.code}: {detail}")
+        sys.exit(f"{e.code}: {_clean(detail)}")
 
 
 def run_api(base: str, args: argparse.Namespace) -> None:

@@ -7,7 +7,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 
-from app.dependencies import get_admin_db, get_current_athlete, get_current_user_email, get_user_db
+from app.dependencies import (
+    get_admin_db,
+    get_current_athlete,
+    get_current_user_email,
+    get_recently_authenticated_user,
+    get_user_db,
+)
 from app.main import app
 from app.routers import athlete as athlete_router
 
@@ -20,6 +26,8 @@ def _override(db, admin_db=None, email=None):
     app.dependency_overrides[get_current_athlete] = lambda: "athlete-1"
     app.dependency_overrides[get_user_db] = lambda: db
     app.dependency_overrides[get_current_user_email] = lambda: email
+    # Account deletion: a live session that signed in moments ago (tests/test_recent_auth.py).
+    app.dependency_overrides[get_recently_authenticated_user] = lambda: SimpleNamespace(id="user-1")
     if admin_db is not None:
         app.dependency_overrides[get_admin_db] = lambda: admin_db
 

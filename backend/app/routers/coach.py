@@ -9,7 +9,10 @@ import traceback
 from datetime import datetime, timezone
 
 from app.services.ai_coach import (
+    MAX_IMAGE_URL_LENGTH,
+    MAX_IMAGES_PER_MESSAGE,
     build_initialization_message,
+    parse_coach_upload_url,
     generate_coach_conversation_title,
     get_coach_response,
     _load_conversation_history,
@@ -93,6 +96,20 @@ class ChatMessage(BaseModel):
     def validate_message_length(cls, v: str) -> str:
         if len(v) > 8000:
             raise ValueError("Message too long (max 8000 characters)")
+        return v
+
+    @field_validator("image_urls")
+    @classmethod
+    def validate_image_urls(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        """Photos must be our own coach-uploads storage URLs (https, our host, a plain
+        coach/<uid>/... path): they're stored, shown in the chat and sent to the model."""
+        if v is None:
+            return v
+        if len(v) > MAX_IMAGES_PER_MESSAGE:
+            raise ValueError(f"Attach up to {MAX_IMAGES_PER_MESSAGE} photos per message")
+        for url in v:
+            if not isinstance(url, str) or len(url) > MAX_IMAGE_URL_LENGTH or parse_coach_upload_url(url) is None:
+                raise ValueError("Photo link isn't valid. Attach the photo again.")
         return v
 
     @field_validator("document_contents")
@@ -186,6 +203,13 @@ def _require_own_conversation(db, athlete_id: str, conversation_id: Optional[str
     )
     if not (getattr(res, "data", None) or []):
         raise HTTPException(status_code=404, detail="Conversation not found")
+
+
+def _require_own_images(image_urls: Optional[List[str]], user_id: str) -> None:
+    """422 unless every photo is in the caller's own coach-uploads/coach/<uid>/ folder."""
+    for url in image_urls or []:
+        if parse_coach_upload_url(url, owner_uid=user_id) is None:
+            raise HTTPException(status_code=422, detail="Photo link isn't valid. Attach the photo again.")
 
 
 def _create_conversation(db, athlete_id: str, title: Optional[str]) -> str:
@@ -411,14 +435,7 @@ def get_conversation_messages(
     db = Depends(get_user_db),
 ):
     _require_premium(config)
-    _ = (
-        db.table("coach_conversations")
-        .select("id")
-        .eq("id", conversation_id)
-        .eq("athlete_id", athlete_id)
-        .maybe_single()
-        .execute()
-    )
+    _require_own_conversation(db, athlete_id, conversation_id)
     res = (
         db.table("coach_messages")
         .select("id,role,content,image_urls,attachments,quick_replies,created_at")
@@ -721,6 +738,7 @@ async def submit_coach_message(
     wait for the push) rather than block on this request.
     """
     _require_premium(config)
+    _require_own_images(payload.image_urls, config.user_id)
     _require_own_conversation(db, athlete_id, payload.conversation_id)
     conversation_id = payload.conversation_id or _create_conversation(db, athlete_id, title=None)
     docs = _message_documents(payload)
@@ -759,6 +777,7 @@ async def chat_with_coach(
     db = Depends(get_user_db),
 ):
     _require_premium(config)
+    _require_own_images(payload.image_urls, config.user_id)
     _require_own_conversation(db, athlete_id, payload.conversation_id)
     try:
         conversation_id = payload.conversation_id or _create_conversation(db, athlete_id, title=None)
@@ -908,6 +927,7 @@ async def stream_chat_with_coach(
     db = Depends(get_user_db),
 ):
     _require_premium(config)
+    _require_own_images(payload.image_urls, config.user_id)
     await asyncio.to_thread(_require_own_conversation, db, athlete_id, payload.conversation_id)
 
     async def event_generator():

@@ -17,8 +17,9 @@ import {
   preloadWorkoutDetail,
   saveWorkoutDetailToCache
 } from './workoutDetailCache';
+import { setCacheOwner } from './cacheOwner';
 
-const CACHE_KEY = 'astraphe:workout-detail:v2';
+const CACHE_KEY = 'astraphe:workout-detail:v3:user-a';
 
 function sampleData() {
   return { streams: null, laps: [], intervals: null, zones: null };
@@ -26,7 +27,48 @@ function sampleData() {
 
 beforeEach(() => {
   localStorage.clear();
+  setCacheOwner('user-a');
   getActivityDetailMock.mockReset();
+});
+
+describe('per-user keying', () => {
+  it('keeps each user in their own cache', () => {
+    saveWorkoutDetailToCache('w1', sampleData());
+    setCacheOwner('user-b');
+    expect(loadWorkoutDetailCache()).toEqual({});
+    saveWorkoutDetailToCache('w2', sampleData());
+    expect(Object.keys(loadWorkoutDetailCache())).toEqual(['w2']);
+    setCacheOwner('user-a');
+    expect(Object.keys(loadWorkoutDetailCache())).toEqual(['w1']);
+  });
+
+  it('caches nothing while the user is unknown', () => {
+    setCacheOwner(null);
+    saveWorkoutDetailToCache('w1', sampleData());
+    expect(loadWorkoutDetailCache()).toEqual({});
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('astraphe:workout-detail:'))).toEqual([]);
+  });
+
+  it('clearAll removes every user and the old unkeyed cache', () => {
+    localStorage.setItem('astraphe:workout-detail:v2', '{}');
+    saveWorkoutDetailToCache('w1', sampleData());
+    setCacheOwner('user-b');
+    saveWorkoutDetailToCache('w2', sampleData());
+    clearAllWorkoutDetailCache();
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('astraphe:workout-detail:'))).toEqual([]);
+  });
+
+  it('drops a preload that finishes after the account changed', async () => {
+    let resolve!: (v: unknown) => void;
+    getActivityDetailMock.mockReturnValue(new Promise((r) => (resolve = r)));
+    const p = preloadWorkoutDetail('w9');
+    setCacheOwner('user-b');
+    resolve({ streams: null, laps: [], intervals: null, zones: null });
+    await p;
+    expect(loadWorkoutDetailCache()).toEqual({});
+    setCacheOwner('user-a');
+    expect(loadWorkoutDetailCache()).toEqual({});
+  });
 });
 
 afterEach(() => {

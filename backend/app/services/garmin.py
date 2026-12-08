@@ -174,13 +174,23 @@ def _pop_pending_mfa(state_token: str) -> tuple[Garmin, dict[str, Any]] | None:
 # Auth / session lifecycle
 # --------------------------------------------------------------------------
 
-def login(username: str, password: str) -> Garmin:
+def _mfa_slot(state_token: str, athlete_id: str | None) -> str:
+    """
+    Where a pending MFA login is kept. Bound to the athlete who started it, so a
+    different athlete presenting the same state token finds nothing (and can't
+    attach that Garmin session to their own account, or burn the real one).
+    """
+    return f"{athlete_id}:{state_token}" if athlete_id else state_token
+
+
+def login(username: str, password: str, *, athlete_id: str | None = None) -> Garmin:
     """
     Log in with a Garmin username/password.
 
     Returns a ready-to-use ``Garmin`` client on success. Raises
     ``GarminMfaRequired`` (carrying a ``state_token`` for ``resume_mfa``),
-    ``GarminAuthError``, or ``GarminRateLimitedError``.
+    ``GarminAuthError``, or ``GarminRateLimitedError``. With ``athlete_id``, a
+    pending MFA login can only be resumed by that athlete.
     """
     client = Garmin(username, password, return_on_mfa=True)
     try:
@@ -192,15 +202,18 @@ def login(username: str, password: str) -> Garmin:
 
     if mfa_status == "needs_mfa":
         state_token = secrets.token_urlsafe(24)
-        _store_pending_mfa(state_token, client, client_state)
+        _store_pending_mfa(_mfa_slot(state_token, athlete_id), client, client_state)
         raise GarminMfaRequired(state_token)
 
     return client
 
 
-def resume_mfa(state_token: str, mfa_code: str) -> Garmin:
-    """Complete a login that previously raised ``GarminMfaRequired``."""
-    pending = _pop_pending_mfa(state_token)
+def resume_mfa(state_token: str, mfa_code: str, *, athlete_id: str | None = None) -> Garmin:
+    """
+    Complete a login that previously raised ``GarminMfaRequired``. ``athlete_id``
+    must be the one ``login`` was called with.
+    """
+    pending = _pop_pending_mfa(_mfa_slot(state_token, athlete_id))
     if pending is None:
         raise GarminAuthError(
             "MFA session expired or unknown; reconnect Garmin from scratch"

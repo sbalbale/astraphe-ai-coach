@@ -11,6 +11,12 @@
   import { HealthIntegration } from '$lib/integrations/health';
   import { api } from '$lib/api';
   import { getAuthHeaders } from '$lib/apiAuth';
+  import {
+    completeProviderConnect,
+    parseConnectDeepLink,
+    parseConnectReturn,
+    type OAuthReturn
+  } from '$lib/utils/providerConnect';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import { onMount } from 'svelte';
 
@@ -45,21 +51,26 @@
   });
 
 
-  function isOAuthConnectedDeepLink(url: string): boolean {
-    try {
-      const u = new URL(url);
-      if (u.host !== 'connected') return false;
-      const p = u.searchParams.get('provider');
-      const s = u.searchParams.get('status');
-      return (p === 'strava' || p === 'whoop') && s === 'success';
-    } catch {
-      return false;
-    }
-  }
-
   async function refreshSyncAfterOAuth() {
     const syncData = await api.getSyncStatus();
     if (syncData) athleteStore.syncStatus = syncData;
+  }
+
+  // The OAuth callback only parks the provider tokens; this signed-in account finishes
+  // the link, and the backend refuses it if another account started the connect.
+  const completedResults = new Set<string>();
+  async function finishOAuthConnect(ret: OAuthReturn) {
+    if (completedResults.has(ret.result)) return;
+    completedResults.add(ret.result);
+    syncing = ret.provider;
+    connectError = '';
+    try {
+      const outcome = await completeProviderConnect(API_URL, ret, await getAuthHeaders());
+      if (!outcome.ok) connectError = outcome.message;
+      await refreshSyncAfterOAuth();
+    } finally {
+      syncing = '';
+    }
   }
 
   // Fresh status on open. Without any status (none cached and the request failed) the rows
@@ -82,8 +93,10 @@
   const statusKnown = $derived(athleteStore.syncStatus != null);
 
   async function onAppUrlOpen(event: { url: string }) {
-    if (!isOAuthConnectedDeepLink(event.url)) return;
-    await refreshSyncAfterOAuth();
+    const ret = parseConnectDeepLink(event.url);
+    if (!ret) return;
+    void Browser.close().catch(() => {});
+    await finishOAuthConnect(ret);
   }
 
   $effect(() => {
@@ -94,12 +107,11 @@
   });
 
   $effect(() => {
-    const provider = $page.url.searchParams.get('provider');
-    const status = $page.url.searchParams.get('status');
-    if (provider && status === 'success') {
-      void refreshSyncAfterOAuth();
-      void goto('/profile/connections', { replaceState: true });
-    }
+    const ret = parseConnectReturn($page.url.searchParams);
+    if (!ret) return;
+    // Drop the one-time code from the address bar and history right away.
+    void goto('/profile/connections', { replaceState: true });
+    void finishOAuthConnect(ret);
   });
 
   async function openOAuthAuthorize(providerPath: 'whoop' | 'strava') {

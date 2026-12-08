@@ -10,14 +10,13 @@
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
 
   /**
-   * What an approved client can read: the MCP server's read-only tools
-   * (mcp-server/astraphe_mcp/tools/read_tools.py). Keep in sync if tools change.
+   * What an approved client can do. The token it gets is a user token, so it can read
+   * everything this account can read through Supabase (not only the MCP tools): say so.
+   * Don't promise it can't change anything until GoTrue/backend block writes from OAuth
+   * tokens (security review services H1/L1).
    */
   const ACCESS_ROWS = [
-    { title: 'Read your training', detail: 'Workouts, streams, load, form and zones' },
-    { title: 'Read your recovery', detail: 'Recovery, sleep and HRV summaries' },
-    { title: 'Read your plan', detail: 'Upcoming planned sessions' },
-    { title: 'Read what your coach remembers', detail: 'Goals, preferences and notes your coach has saved' },
+    { title: 'Read all your Astraphe data', detail: 'It can read your workouts, routes, health data and coach chats.' },
   ];
 
   // GoTrue's OAuth Server redirects here (site_url + authorization_url_path from
@@ -209,7 +208,6 @@
           </div>
         </li>
       </ul>
-      <p class="text-[14px] text-text1 leading-relaxed mt-4">Read-only: it can't change anything in your account.</p>
     </section>
 
     <p class="text-[14px] text-text2 leading-relaxed mt-6">

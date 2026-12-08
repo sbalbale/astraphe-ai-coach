@@ -22,6 +22,16 @@ bridge holds the stream. Run **exactly one** bridge replica per Photon project.
 - Inbound: `routers/messaging.py` -> `services/messaging.handle_inbound_text`. Reuses
   `routers/coach._run_coach_response_and_notify` with a `reply_sink` that texts instead of pushing.
   Inbound ids are deduped in `messaging_events`.
+- Sender check: only 1:1 iMessage chats are accepted (`photon-bridge/lib.mjs` `senderNumber`).
+  The sender is the other party of the chat guid (`any;-;+1555...` or `iMessage;-;+1555...`),
+  never `space.phone`, which in spectrum-ts is the Photon line itself. Group chats (`;+;`
+  guids or `space.type` "group"), `SMS;-;`/`RCS;-;` chats, a `message.sender.service` other
+  than "iMessage", and a sender handle that differs from the chat's are all dropped, since
+  SMS caller ID can be spoofed and a group message isn't the owner speaking. The bridge
+  forwards `chat_id`, `chat_type` and `service`, and the backend router drops the message
+  again if they don't describe a 1:1 iMessage chat with the allow-listed number.
+  (`flattenGroups` only splits multi-part content such as text plus a photo; it doesn't
+  touch group chats.)
 - `/new` (or `/new chat`) by text starts a fresh conversation and opens it with the app's own chat-open message (`ai_coach.build_initialization_message`: proactive anomaly warning, else a context-aware greeting), stored as the first coach message so the app shows it too.
 - Post-workout: `services/processing.process_and_save_workout` -> `messaging.maybe_text_workout`.
   Garmin triggers it from `garmin._save_one_activity` after the FIT download has filled in zones, TSS and laps (its ingest always sets `skip_tss_recalc`). Skips workouts older than `PHOTON_WORKOUT_MAX_AGE_HOURS`, shorter

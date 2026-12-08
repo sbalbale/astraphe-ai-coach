@@ -172,9 +172,20 @@ def send_held_debriefs(db: Any, aid: str, prefs: dict, local_now: datetime, now_
     if not cn.claim(aid, "debrief_digest", key):
         return
     latest = held[-1]["conversation_id"]
-    conv = db.table("coach_conversations").select("title,context").eq("id", latest).limit(1).execute().data or [{}]
+    # Service-role reads: scope by athlete too, so a row another user attached to this
+    # conversation (RLS checks only the row's own athlete_id) never becomes the push text.
+    conv = (
+        db.table("coach_conversations").select("title,context")
+        .eq("id", latest).eq("athlete_id", aid).limit(1).execute().data
+        or [{}]
+    )
     title = (conv[0].get("context") or {}).get("title") or "your workout"
-    msg = db.table("coach_messages").select("content").eq("conversation_id", latest).order("created_at").limit(1).execute().data or [{}]
+    msg = (
+        db.table("coach_messages").select("content")
+        .eq("conversation_id", latest).eq("athlete_id", aid)
+        .order("created_at").limit(1).execute().data
+        or [{}]
+    )
     n = len(held)
     sent = cn.push_thread(
         db,

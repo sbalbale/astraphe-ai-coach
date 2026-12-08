@@ -33,9 +33,10 @@ The following are in scope for security reports:
 - All database tables with user data enforce PostgreSQL Row Level Security (RLS).
 - Authentication uses Supabase Auth with access token validation on every protected route.
 - API rate limiting is enforced per-IP and per-athlete via Redis (or process-local fallback).
-- Debug/admin endpoints are disabled in production.
-- Secrets are managed via environment variables or cloud secret managers.
-- Security headers (CSP, HSTS, X-Frame-Options, etc.) are applied to all responses.
+- The debug router is not registered when `APP_ENV=production`. The admin router is always registered, and every admin route requires an account with the admin flag (MCP/third-party tokens never qualify).
+- Production secrets live in Kubernetes Secrets on the k3s cluster (runtime config) and in GitHub Actions secrets (deploy credentials), which belong in a `production` environment limited to `main` (see `docs/DEPLOYMENT.md`). They are not in a cloud secret manager.
+- The API sets `X-Content-Type-Options`, `X-Frame-Options`, `Strict-Transport-Security` and `Referrer-Policy` on its responses. The web app's headers, including its Content-Security-Policy, come from `mobile/firebase.json`.
+- CI deploys with a narrowly scoped `ci-deployer` Kubernetes ServiceAccount (patch the app Deployments, port-forward to the database pod for migrations). `docs/DEPLOYMENT.md` ("Deploy key hardening") covers restricting the deploy key on the cluster nodes.
 
 ## What to Avoid
 

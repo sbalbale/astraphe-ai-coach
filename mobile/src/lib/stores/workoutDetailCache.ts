@@ -8,7 +8,16 @@ import {
   type ActivityZones,
 } from '../services/activityService';
 
-const CACHE_KEY = 'astraphe:workout-detail:v2';
+import { getCacheOwner, removeStorageKeysWithPrefix } from './cacheOwner';
+
+/** One cache per user (`<prefix><user id>`); nothing is cached while the user is unknown. */
+const CACHE_PREFIX = 'astraphe:workout-detail:';
+const CACHE_VERSION = 'v3';
+
+function cacheKey(): string | null {
+  const owner = getCacheOwner();
+  return owner ? `${CACHE_PREFIX}${CACHE_VERSION}:${owner}` : null;
+}
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_ENTRIES = 20;
 
@@ -24,8 +33,10 @@ export type WorkoutDetailCache = Record<string, WorkoutDetailEntry>;
 
 export function loadWorkoutDetailCache(): WorkoutDetailCache {
   if (!browser) return {};
+  const key = cacheKey();
+  if (!key) return {};
   try {
-    const raw = localStorage.getItem(CACHE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as WorkoutDetailCache;
     
@@ -42,7 +53,7 @@ export function loadWorkoutDetailCache(): WorkoutDetailCache {
     }
     
     if (hasChanges) {
-      saveRawCache(clean);
+      saveRawCache(clean, key);
     }
     
     return clean;
@@ -51,10 +62,10 @@ export function loadWorkoutDetailCache(): WorkoutDetailCache {
   }
 }
 
-function saveRawCache(cache: WorkoutDetailCache): void {
+function saveRawCache(cache: WorkoutDetailCache, key: string): void {
   if (!browser) return;
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+    localStorage.setItem(key, JSON.stringify(cache));
   } catch (e) {
     if (e instanceof Error && e.name === 'QuotaExceededError') {
       // Evict oldest half and retry once
@@ -62,7 +73,7 @@ function saveRawCache(cache: WorkoutDetailCache): void {
       const half = Math.floor(sorted.length / 2);
       const reduced = Object.fromEntries(sorted.slice(half));
       try {
-        localStorage.setItem(CACHE_KEY, JSON.stringify(reduced));
+        localStorage.setItem(key, JSON.stringify(reduced));
       } catch {
         // give up
       }
@@ -75,6 +86,8 @@ export function saveWorkoutDetailToCache(
   data: Pick<ActivityDetail, 'streams' | 'laps' | 'intervals' | 'zones'>
 ): void {
   if (!browser) return;
+  const key = cacheKey();
+  if (!key) return;
   const cache = loadWorkoutDetailCache();
   
   cache[workoutId] = {
@@ -87,24 +100,26 @@ export function saveWorkoutDetailToCache(
   if (entries.length > MAX_ENTRIES) {
     const sorted = entries.sort((a, b) => a[1].savedAt - b[1].savedAt);
     const reduced = Object.fromEntries(sorted.slice(entries.length - MAX_ENTRIES));
-    saveRawCache(reduced);
+    saveRawCache(reduced, key);
   } else {
-    saveRawCache(cache);
+    saveRawCache(cache, key);
   }
 }
 
 export function clearWorkoutDetailFromCache(workoutId: string): void {
   if (!browser) return;
+  const key = cacheKey();
   const cache = loadWorkoutDetailCache();
-  if (cache[workoutId]) {
+  if (key && cache[workoutId]) {
     delete cache[workoutId];
-    saveRawCache(cache);
+    saveRawCache(cache, key);
   }
 }
 
+/** Every user's cached workout detail, including the old unkeyed v2 cache. */
 export function clearAllWorkoutDetailCache(): void {
   if (!browser) return;
-  localStorage.removeItem(CACHE_KEY);
+  removeStorageKeysWithPrefix([CACHE_PREFIX]);
 }
 
 const activePreloads = new Set<string>();
@@ -116,9 +131,13 @@ export async function preloadWorkoutDetail(workoutId: string): Promise<void> {
   const cache = loadWorkoutDetailCache();
   if (cache[workoutId]) return; // Already cached
 
+  const key = cacheKey();
+  if (!key) return;
   activePreloads.add(workoutId);
   try {
     const detail = await getActivityDetail(workoutId);
+    // The account changed while this was loading: don't file it under the new user.
+    if (cacheKey() !== key) return;
     saveWorkoutDetailToCache(workoutId, {
       streams: detail.streams,
       laps: detail.laps ?? [],

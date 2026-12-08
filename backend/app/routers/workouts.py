@@ -277,7 +277,12 @@ def delete_workout(
     """
     Delete a workout by its UUID id.
     RLS policy will also enforce athlete scoping via the user's JWT.
+    Someone else's workout (or a malformed id) is 404, the same as a missing one.
     """
+    try:
+        UUID(workout_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Workout not found")
     try:
         existing = (
             db.table("workouts")
@@ -287,7 +292,9 @@ def delete_workout(
             .maybe_single()
             .execute()
         )
-        if not existing.data:
+        # maybe_single() returns None (not a response with data=None) when no row
+        # matches, which used to surface as a 500.
+        if not existing or not existing.data:
             raise HTTPException(status_code=404, detail="Workout not found")
 
         db.table("workouts").delete().eq("id", workout_id).eq("athlete_id", athlete_id).execute()

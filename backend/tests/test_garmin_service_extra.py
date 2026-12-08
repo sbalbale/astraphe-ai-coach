@@ -836,3 +836,17 @@ def test_poll_tick_no_athletes_returns_zero():
         count = _run_async(garmin_service.poll_tick(db))
     assert count == 0
     mock_poll.assert_not_called()
+
+
+def test_resume_mfa_by_another_athlete_finds_nothing():
+    fake_client = MagicMock()
+    fake_client.login.return_value = ("needs_mfa", None)
+    with patch.object(garmin_service, "Garmin", return_value=fake_client):
+        with pytest.raises(garmin_service.GarminMfaRequired) as exc_info:
+            garmin_service.login("user", "pass", athlete_id="ath-a")
+    token = exc_info.value.state_token
+    with pytest.raises(garmin_service.GarminAuthError):
+        garmin_service.resume_mfa(token, "123456", athlete_id="ath-b")
+    with pytest.raises(garmin_service.GarminAuthError):
+        garmin_service.resume_mfa(token, "123456")  # unbound lookup doesn't match either
+    assert garmin_service.resume_mfa(token, "123456", athlete_id="ath-a") is fake_client

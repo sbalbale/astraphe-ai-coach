@@ -41,6 +41,11 @@ def _teardown():
 client = TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _strava_subscription_id(monkeypatch):
+    monkeypatch.setattr(sync_router.settings, "STRAVA_WEBHOOK_SUBSCRIPTION_ID", 4242)
+
+
 # ---------------------------------------------------------------------------
 # Pure helpers
 # ---------------------------------------------------------------------------
@@ -106,20 +111,144 @@ def test_oauth_callback_rejects_raw_athlete_id_state():
         _teardown()
 
 
-def test_whoop_callback_upserts_on_athlete_and_provider():
+def _result_code(res) -> str:
+    """The one-time result code from a callback response (redirect or deep-link page)."""
+    import re
+
+    text = res.headers.get("location") or res.text
+    m = re.search(r"result=([A-Za-z0-9_\-]+)", text)
+    assert m, text[:300]
+    return m.group(1)
+
+
+def test_whoop_callback_then_complete_upserts_on_athlete_and_provider():
     admin_db = MagicMock()
-    app.dependency_overrides[get_admin_db] = lambda: admin_db
+    _override(athlete_id="ath-1", admin_db=admin_db)
     try:
         with patch.object(
             whoop_service, "exchange_oauth_code", AsyncMock(return_value={"access_token": "tok", "refresh_token": "r"})
         ), patch.object(whoop_service, "fetch_profile", AsyncMock(return_value={"user_id": "wu-1"})), patch.object(
             sync_router, "backfill_historical_data", AsyncMock()
-        ):
-            client.get("/v1/sync/oauth/whoop/callback", params={"code": "abc", "state": sign_state("ath-1", "whoop")})
+        ) as backfill:
+            res = client.get("/v1/sync/oauth/whoop/callback", params={"code": "abc", "state": sign_state("ath-1", "whoop")})
+            # The callback links nothing by itself.
+            admin_db.table.assert_not_called()
+            done = client.post("/v1/sync/oauth/whoop/complete", json={"result": _result_code(res)})
+        assert done.status_code == 200 and done.json() == {"status": "success", "provider": "whoop"}
         upsert = admin_db.table.return_value.upsert
         assert upsert.call_args.kwargs.get("on_conflict") == "athlete_id,provider"
+        row = upsert.call_args.args[0]
+        assert row["athlete_id"] == "ath-1" and row["external_user_id"] == "wu-1"
+        backfill.assert_awaited_once()
     finally:
         _teardown()
+
+
+def test_oauth_complete_rejects_a_different_athlete():
+    """Connect-CSRF: a consent link started by athlete A, approved and returned in
+    athlete B's signed-in app, must not link B's provider account to A (or to B)."""
+    admin_db = MagicMock()
+    _override(athlete_id="attacker", admin_db=admin_db)
+    try:
+        with patch.object(
+            strava_service,
+            "exchange_oauth_code",
+            AsyncMock(return_value={"access_token": "victim-tok", "refresh_token": "r", "athlete": {"id": 777}}),
+        ), patch.object(strava_service, "strava_oauth_expires_at_iso", return_value=None), patch.object(
+            sync_router, "strava_backfill", AsyncMock()
+        ) as backfill:
+            res = client.get(
+                "/v1/sync/oauth/strava/callback", params={"code": "abc", "state": sign_state("attacker", "strava")}
+            )
+            code = _result_code(res)
+            app.dependency_overrides[get_current_athlete] = lambda: "victim"
+            denied = client.post("/v1/sync/oauth/strava/complete", json={"result": code})
+            assert denied.status_code == 403
+            # Single use: after the mismatch, the starter can't redeem it either.
+            app.dependency_overrides[get_current_athlete] = lambda: "attacker"
+            again = client.post("/v1/sync/oauth/strava/complete", json={"result": code})
+            assert again.status_code == 400
+        admin_db.table.assert_not_called()
+        backfill.assert_not_awaited()
+    finally:
+        _teardown()
+
+
+def test_oauth_complete_rejects_unknown_code_and_wrong_provider():
+    admin_db = MagicMock()
+    _override(athlete_id="ath-1", admin_db=admin_db)
+    try:
+        assert client.post("/v1/sync/oauth/strava/complete", json={"result": "nope-nope-nope"}).status_code == 400
+        assert client.post("/v1/sync/oauth/garmin/complete", json={"result": "nope-nope-nope"}).status_code == 404
+        with patch.object(
+            whoop_service, "exchange_oauth_code", AsyncMock(return_value={"access_token": "tok"})
+        ), patch.object(whoop_service, "fetch_profile", AsyncMock(return_value={"user_id": "wu-1"})):
+            res = client.get("/v1/sync/oauth/whoop/callback", params={"code": "abc", "state": sign_state("ath-1", "whoop")})
+        # A WHOOP code can't complete a Strava link.
+        assert client.post("/v1/sync/oauth/strava/complete", json={"result": _result_code(res)}).status_code == 400
+        admin_db.table.assert_not_called()
+    finally:
+        _teardown()
+
+
+def test_oauth_complete_requires_auth():
+    res = client.post("/v1/sync/oauth/whoop/complete", json={"result": "abcdefghijkl"})
+    assert res.status_code in (401, 403)
+
+
+def test_oauth_complete_already_linked_elsewhere_is_409():
+    admin_db = MagicMock()
+    admin_db.table.return_value.upsert.return_value.execute.side_effect = RuntimeError(
+        'duplicate key value violates unique constraint "oauth_tokens_provider_external_user_id_key" (23505)'
+    )
+    _override(athlete_id="ath-1", admin_db=admin_db)
+    try:
+        with patch.object(
+            whoop_service, "exchange_oauth_code", AsyncMock(return_value={"access_token": "tok"})
+        ), patch.object(whoop_service, "fetch_profile", AsyncMock(return_value={"user_id": "wu-1"})):
+            res = client.get("/v1/sync/oauth/whoop/callback", params={"code": "abc", "state": sign_state("ath-1", "whoop")})
+            done = client.post("/v1/sync/oauth/whoop/complete", json={"result": _result_code(res)})
+        assert done.status_code == 409
+    finally:
+        _teardown()
+
+
+def test_pending_link_tokens_are_encrypted_at_rest(monkeypatch):
+    from cryptography.fernet import Fernet
+    from app.services import oauth_state, token_crypto
+
+    monkeypatch.setattr(token_crypto.settings, "OAUTH_TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    token_crypto._fernet.cache_clear()
+    try:
+        code = _run_async(oauth_state.stash_pending_link("ath-1", "whoop", {"access_token": "secret-tok"}))
+        _, blob = oauth_state._pending_local[code]
+        assert "secret-tok" not in blob
+        pending = _run_async(oauth_state.take_pending_link(code, "whoop"))
+        assert pending.athlete_id == "ath-1" and pending.data["access_token"] == "secret-tok"
+    finally:
+        token_crypto._fernet.cache_clear()
+
+
+def test_pending_link_uses_redis_getdel_when_available(monkeypatch):
+    from app.services import oauth_state
+
+    class _Redis:
+        def __init__(self):
+            self.data = {}
+
+        async def set(self, k, v, ex=None):
+            self.data[k] = v
+
+        async def getdel(self, k):
+            return self.data.pop(k, None)
+
+    r = _Redis()
+    monkeypatch.setattr(oauth_state, "get_redis", lambda: r)
+    code = _run_async(oauth_state.stash_pending_link("ath-1", "strava", {"access_token": "t"}))
+    assert code not in oauth_state._pending_local and r.data
+    assert _run_async(oauth_state.take_pending_link(code, "strava")).athlete_id == "ath-1"
+    with pytest.raises(oauth_state.OAuthStateError):
+        _run_async(oauth_state.take_pending_link(code, "strava"))
 
 
 def test_clean_intervals_athlete_id_strips():
@@ -158,17 +287,17 @@ def test_build_strava_oauth_authorize_url_contains_state():
 def test_oauth_connected_success_response_whoop():
     resp = sync_router._oauth_connected_success_response("astrapheai://x", "whoop")
     assert resp.status_code == 200
-    assert b"WHOOP connected" in resp.body
+    assert b"WHOOP approved" in resp.body
 
 
 def test_oauth_connected_success_response_strava():
     resp = sync_router._oauth_connected_success_response("astrapheai://x", "strava")
-    assert b"Strava connected" in resp.body
+    assert b"Strava approved" in resp.body
 
 
 def test_oauth_connected_success_response_unknown_provider_defaults_to_whoop():
     resp = sync_router._oauth_connected_success_response("astrapheai://x", "garmin")
-    assert b"WHOOP connected" in resp.body
+    assert b"WHOOP approved" in resp.body
 
 
 def test_webhook_int_none():
@@ -318,7 +447,7 @@ def test_strava_webhook_invalid_json_returns_200():
 
 
 def test_strava_webhook_missing_owner_id_returns_200():
-    res = client.post("/v1/sync/strava/webhook", json={"aspect_type": "create", "object_type": "activity"})
+    res = client.post("/v1/sync/strava/webhook", json={"subscription_id": 4242, "aspect_type": "create", "object_type": "activity"})
     assert res.status_code == 200
 
 
@@ -332,7 +461,7 @@ def test_strava_webhook_lookup_failure_returns_500():
         with patch.object(sync_router.asyncio, "sleep", AsyncMock()):
             res = client.post(
                 "/v1/sync/strava/webhook",
-                json={"aspect_type": "create", "object_type": "activity", "object_id": 1, "owner_id": 999},
+                json={"subscription_id": 4242, "aspect_type": "create", "object_type": "activity", "object_id": 1, "owner_id": 999},
             )
         assert res.status_code == 500
     finally:
@@ -348,7 +477,7 @@ def test_strava_webhook_unknown_owner_returns_200():
     try:
         res = client.post(
             "/v1/sync/strava/webhook",
-            json={"aspect_type": "create", "object_type": "activity", "object_id": 1, "owner_id": 999},
+            json={"subscription_id": 4242, "aspect_type": "create", "object_type": "activity", "object_id": 1, "owner_id": 999},
         )
         assert res.status_code == 200
     finally:
@@ -365,7 +494,7 @@ def test_strava_webhook_create_schedules_ingest():
         with patch.object(strava_service, "ingest_strava_activity", AsyncMock()):
             res = client.post(
                 "/v1/sync/strava/webhook",
-                json={"aspect_type": "create", "object_type": "activity", "object_id": 111, "owner_id": 999},
+                json={"subscription_id": 4242, "aspect_type": "create", "object_type": "activity", "object_id": 111, "owner_id": 999},
             )
         assert res.status_code == 200
     finally:
@@ -381,7 +510,7 @@ def test_strava_webhook_delete_clears_activity_id():
     try:
         res = client.post(
             "/v1/sync/strava/webhook",
-            json={"aspect_type": "delete", "object_type": "activity", "object_id": 111, "owner_id": 999},
+            json={"subscription_id": 4242, "aspect_type": "delete", "object_type": "activity", "object_id": 111, "owner_id": 999},
         )
         assert res.status_code == 200
         admin_db.table.return_value.update.assert_called_once_with({"strava_activity_id": None})
@@ -837,7 +966,9 @@ def test_whoop_oauth_callback_success_html_response():
                 "/v1/sync/oauth/whoop/callback", params={"code": "abc", "state": sign_state("ath-1", "whoop")}
             )
         assert res.status_code == 200
-        assert b"WHOOP connected" in res.content
+        assert b"WHOOP approved" in res.content
+        assert b"://connected?provider=whoop&amp;result=" in res.content
+        admin_db.table.assert_not_called()  # nothing linked until /complete
     finally:
         _teardown()
 
@@ -910,14 +1041,15 @@ def test_strava_oauth_callback_success():
                 "/v1/sync/oauth/strava/callback", params={"code": "abc", "state": sign_state("ath-1", "strava")}
             )
         assert res.status_code == 200
-        assert b"Strava connected" in res.content
+        assert b"Strava approved" in res.content
+        admin_db.table.assert_not_called()  # nothing linked until /complete
     finally:
         _teardown()
 
 
 def test_strava_oauth_callback_resolves_athlete_id_when_missing_from_token():
     admin_db = MagicMock()
-    app.dependency_overrides[get_admin_db] = lambda: admin_db
+    _override(athlete_id="ath-1", admin_db=admin_db)
     try:
         with patch.object(
             strava_service,
@@ -931,8 +1063,13 @@ def test_strava_oauth_callback_resolves_athlete_id_when_missing_from_token():
             res = client.get(
                 "/v1/sync/oauth/strava/callback", params={"code": "abc", "state": sign_state("ath-1", "strava")}
             )
-        assert res.status_code == 200
+            assert res.status_code == 200
+            mock_backfill.assert_not_awaited()  # nothing happens before /complete
+            done = client.post("/v1/sync/oauth/strava/complete", json={"result": _result_code(res)})
+        assert done.status_code == 200
         mock_backfill.assert_awaited_once()
+        assert mock_backfill.call_args.args[:2] == ("ath-1", 999)
+        admin_db.table.return_value.update.assert_called_once_with({"strava_athlete_id": 999})
     finally:
         _teardown()
 
@@ -954,7 +1091,7 @@ def test_strava_oauth_callback_no_access_token_raises_400():
 
 def test_strava_oauth_callback_unresolved_athlete_id_skips_backfill():
     admin_db = MagicMock()
-    app.dependency_overrides[get_admin_db] = lambda: admin_db
+    _override(athlete_id="ath-1", admin_db=admin_db)
     try:
         with patch.object(
             strava_service,
@@ -968,7 +1105,8 @@ def test_strava_oauth_callback_unresolved_athlete_id_skips_backfill():
             res = client.get(
                 "/v1/sync/oauth/strava/callback", params={"code": "abc", "state": sign_state("ath-1", "strava")}
             )
-        assert res.status_code == 200
+            done = client.post("/v1/sync/oauth/strava/complete", json={"result": _result_code(res)})
+        assert res.status_code == 200 and done.status_code == 200
         mock_backfill.assert_not_awaited()
     finally:
         _teardown()

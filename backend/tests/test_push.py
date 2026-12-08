@@ -90,12 +90,78 @@ def test_send_web_push_true_on_success(monkeypatch):
     monkeypatch.setattr(settings, "VAPID_PRIVATE_KEY", "priv")
     monkeypatch.setattr(settings, "VAPID_PUBLIC_KEY", "pub")
 
-    subscription = json.dumps({"endpoint": "https://push.example/sub"})
+    subscription = json.dumps(_sub("https://fcm.googleapis.com/fcm/send/abc"))
 
     with patch("pywebpush.webpush") as mock_webpush:
         assert push_module._send_web_push(subscription, "title", "body", {}) is True
 
     mock_webpush.assert_called_once()
+    kwargs = mock_webpush.call_args.kwargs
+    assert kwargs["timeout"] == push_module._WEB_PUSH_TIMEOUT_SEC
+    assert kwargs["requests_session"] is not None
+
+
+def _sub(endpoint):
+    return {"endpoint": endpoint, "keys": {"p256dh": "BPk", "auth": "au"}}
+
+
+def test_web_push_endpoint_allowlist():
+    ok = [
+        "https://fcm.googleapis.com/fcm/send/abc",
+        "https://updates.push.services.mozilla.com/wpush/v2/abc",
+        "https://web.push.apple.com/QGx",
+        "https://wns2-par02p.notify.windows.com/w/?token=abc",
+        "https://fcm.googleapis.com:443/fcm/send/abc",
+    ]
+    bad = [
+        "http://fcm.googleapis.com/fcm/send/abc",  # not https
+        "https://127.0.0.1/x",
+        "https://169.254.169.254/latest/meta-data",
+        "https://localhost/x",
+        "https://redis.default.svc.cluster.local/x",
+        "https://fcm.googleapis.com.evil.example/x",
+        "https://evilfcm.googleapis.com/x",
+        "https://notify.windows.com.evil.example/x",
+        "https://fcm.googleapis.com:8443/x",  # odd port
+        "https://user:pw@fcm.googleapis.com/x",
+        "https://fcm.googleapis.com\\@evil.example/x",
+        "ftp://fcm.googleapis.com/x",
+        "",
+        None,
+        123,
+    ]
+    for url in ok:
+        assert push_module.web_push_endpoint_allowed(url), url
+    for url in bad:
+        assert not push_module.web_push_endpoint_allowed(url), url
+
+
+def test_parse_web_subscription_requires_keys_and_allowed_endpoint():
+    assert push_module.parse_web_subscription(json.dumps(_sub("https://fcm.googleapis.com/x")))
+    assert push_module.parse_web_subscription(json.dumps(_sub("http://127.0.0.1:18999/ssrf"))) is None
+    assert push_module.parse_web_subscription(json.dumps({"endpoint": "https://fcm.googleapis.com/x"})) is None
+    assert push_module.parse_web_subscription("not-json") is None
+    assert push_module.parse_web_subscription("[1]") is None
+
+
+def test_send_web_push_refuses_internal_endpoint_at_send_time(monkeypatch):
+    """A row stored before the allowlist (or written directly) is checked again before sending."""
+    monkeypatch.setattr(settings, "VAPID_PRIVATE_KEY", "priv")
+    monkeypatch.setattr(settings, "VAPID_PUBLIC_KEY", "pub")
+    sub = json.dumps(_sub("http://127.0.0.1:18999/internal-only/ssrf"))
+    with patch("pywebpush.webpush") as mock_webpush:
+        assert push_module._send_web_push(sub, "t", "b", {}) is False
+    mock_webpush.assert_not_called()
+
+
+def test_web_push_session_never_follows_redirects():
+    import requests
+
+    session = push_module._no_redirect_session()
+    with patch.object(requests.Session, "request", return_value="resp") as mock_request:
+        session.post("https://fcm.googleapis.com/x", data=b"x")
+    assert mock_request.call_args.kwargs["allow_redirects"] is False
+    assert session.trust_env is False
 
 
 def test_send_web_push_false_on_exception(monkeypatch):
@@ -111,8 +177,13 @@ class _PushQuery:
         self._profile_row = profile_row
         self._tokens = tokens or []
         self._table = None
+        self.deleted = False
 
     def select(self, *_a, **_k):
+        return self
+
+    def delete(self):
+        self.deleted = True
         return self
 
     def eq(self, *_a, **_k):
@@ -171,7 +242,7 @@ def test_chat_reply_push_follows_its_setting_and_quiet_hours():
 def test_send_push_to_athlete_sends_via_fcm_and_web(monkeypatch):
     tokens = [
         {"token": "ios-token", "platform": "ios"},
-        {"token": "web-token", "platform": "web"},
+        {"token": json.dumps(_sub("https://fcm.googleapis.com/fcm/send/x")), "platform": "web"},
         {"token": "unknown-token", "platform": "carrier-pigeon"},
     ]
     db = _PushDb(tokens=tokens)
@@ -192,3 +263,12 @@ def test_send_push_to_athlete_returns_zero_on_unexpected_error():
             raise RuntimeError("db down")
 
     assert push_module.send_push_to_athlete("athlete-1", "T", "B", _BrokenDb()) == 0
+
+
+def test_send_push_to_athlete_drops_disallowed_web_token():
+    tokens = [{"token": json.dumps(_sub("http://10.0.0.5:6379/")), "platform": "web"}]
+    db = _PushDb(tokens=tokens)
+    with patch.object(push_module, "_send_web_push", return_value=True) as mock_web:
+        assert push_module.send_push_to_athlete("athlete-1", "T", "B", db) == 0
+    mock_web.assert_not_called()
+    assert db._q.deleted is True

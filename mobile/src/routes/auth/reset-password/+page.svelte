@@ -5,7 +5,19 @@
    * a ?token_hash=…&type=recovery link, or a native deep link). Being signed in isn't
    * enough: an expired or used link on a signed-in device used to let anyone at that
    * device set a new password without the current one.
+   * A token_hash or fragment link works in any browser, so it goes through lib/authLinkGuard:
+   * the reader sees which account it is for before it signs this device in.
    */
+  import type { Session } from '@supabase/supabase-js';
+  import AuthLinkConfirm from '$lib/components/ui/AuthLinkConfirm.svelte';
+  import {
+    applyLinkSession,
+    clearAuthEmailRequested,
+    decideLinkSession,
+    discardLinkSession,
+    verifyFragmentTokens,
+    verifyTokenHashLink
+  } from '$lib/authLinkGuard';
   import { MIN_PASSWORD_LENGTH } from '$lib/utils/passwordStrength';
   import { newPasswordProblem, passwordChangeErrorMessage } from '$lib/utils/accountAuth';
   import { onMount } from 'svelte';
@@ -30,6 +42,40 @@
   let otherDevice = $state(false);
   let done = $state(false);
   let errorMsg = $state('');
+  /** A recovery session waiting for the reader to confirm the account. */
+  let pendingLink = $state<{ session: Session; mode: 'switch' | 'confirm'; currentEmail: string | null } | null>(null);
+  let linkBusy = $state(false);
+
+  async function routeLinkSession(session: Session) {
+    const { data } = await supabase.auth.getSession();
+    const current = data.session?.user ?? null;
+    const decision = decideLinkSession(session.user, current?.id);
+    if (decision === 'apply') await acceptLinkSession(session);
+    else pendingLink = { session, mode: decision, currentEmail: current?.email ?? null };
+  }
+
+  async function acceptLinkSession(session: Session) {
+    linkBusy = true;
+    const ok = await applyLinkSession(session);
+    linkBusy = false;
+    pendingLink = null;
+    if (!ok) {
+      linkInvalid = true;
+      return;
+    }
+    clearAuthEmailRequested(session.user.email ?? '');
+    authStore.applySession(session);
+    authStore.passwordRecovery = true;
+  }
+
+  async function declineLinkSession() {
+    linkBusy = true;
+    const stay = pendingLink?.mode === 'switch';
+    await discardLinkSession();
+    pendingLink = null;
+    linkBusy = false;
+    await goto(stay ? '/dashboard' : '/auth/signin', { replaceState: true });
+  }
 
   let awaitingUserUpdated = $state(false);
   let finishFallbackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -87,25 +133,26 @@
     } else {
       void (async () => {
         if (tokenHash && (query.get('type') ?? 'recovery') === 'recovery') {
-          // Works on any device: verifyOtp signs in and reports PASSWORD_RECOVERY.
-          const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: 'recovery' });
-          if (error) linkInvalid = true;
+          // Works on any device: verified on a side client, applied once it's clear whose it is.
+          const result = await verifyTokenHashLink(tokenHash, 'recovery');
+          if (result.ok && result.session) await routeLinkSession(result.session);
+          else linkInvalid = true;
+          return;
+        }
+        const access_token = hash.get('access_token');
+        const refresh_token = hash.get('refresh_token');
+        if (!code && access_token && refresh_token && hash.get('type') === 'recovery') {
+          // A non-PKCE recovery link (session in the fragment), which supabase-js ignores in
+          // PKCE mode: check its tokens, then ask as above.
+          replaceState(location.pathname, {});
+          const result = await verifyFragmentTokens(access_token, refresh_token);
+          if (result.ok && result.session) await routeLinkSession(result.session);
+          else linkInvalid = true;
           return;
         }
         // getSession waits for supabase-js to finish with the URL (the PKCE exchange).
         await supabase.auth.getSession();
         if (authStore.passwordRecovery) return;
-        // A non-PKCE recovery link (session in the fragment), which supabase-js ignores in
-        // PKCE mode: use its tokens directly.
-        const access_token = hash.get('access_token');
-        const refresh_token = hash.get('refresh_token');
-        if (access_token && refresh_token && hash.get('type') === 'recovery') {
-          const { error } = await supabase.auth.setSession({ access_token, refresh_token });
-          replaceState(location.pathname, {});
-          if (error) linkInvalid = true;
-          else authStore.passwordRecovery = true;
-          return;
-        }
         if (code) {
           // GoTrue accepted the link and sent a code, but this browser has no verifier for
           // it: the reset was asked for on another device or browser.
@@ -116,7 +163,7 @@
       // A link with nothing to exchange can't sign in; one with a token gets a fair wait
       // (a native deep link exchanges it in the layout, after this screen opens).
       invalidTimer = setTimeout(() => {
-        if (!sessionReady) linkInvalid = true;
+        if (!sessionReady && !pendingLink && !linkBusy) linkInvalid = true;
       }, hasToken ? 10000 : 1500);
     }
 
@@ -184,7 +231,18 @@
 
 <svelte:head><title>Reset password · Astraphe</title></svelte:head>
 
-{#if done}
+{#if pendingLink}
+  {@const link = pendingLink}
+  <AuthLinkConfirm
+    mode={link.mode}
+    purpose="reset"
+    email={link.session.user.email ?? ''}
+    currentEmail={link.currentEmail}
+    busy={linkBusy}
+    onContinue={() => void acceptLinkSession(link.session)}
+    onCancel={() => void declineLinkSession()}
+  />
+{:else if done}
   <AuthShell centered>
     <div class="w-14 h-14 rounded-2xl bg-green-dim border border-green/20 text-green flex items-center justify-center mb-6">
       <UiIcon name="check" size={24} />

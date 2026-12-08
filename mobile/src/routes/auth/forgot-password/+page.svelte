@@ -1,5 +1,6 @@
 <script lang="ts">
   import { supabase } from '$lib/supabase';
+  import { markAuthEmailRequested } from '$lib/authLinkGuard';
   import { authRedirectUrl } from '$lib/utils/redirectUrl';
   import { authErrorMessage } from '$lib/utils/accountAuth';
   import AuthShell from '$lib/components/ui/AuthShell.svelte';
@@ -18,6 +19,7 @@
     loading = true;
     errorMsg = '';
 
+    markAuthEmailRequested(email.trim());
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
       redirectTo: authRedirectUrl('reset-password'),
     });

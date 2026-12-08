@@ -1,6 +1,7 @@
 <script lang="ts">
   import { postSignInPath } from '$lib/utils/safeRedirect';
   import { supabase } from '$lib/supabase';
+  import { markAuthEmailRequested } from '$lib/authLinkGuard';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authRedirectUrl } from '$lib/utils/redirectUrl';
@@ -85,6 +86,7 @@
     const address = email.trim();
     sendingCode = true;
     errorMsg = '';
+    markAuthEmailRequested(address);
     const { error } = await supabase.auth.resend({
       type: 'signup',
       email: address,
