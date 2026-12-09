@@ -377,7 +377,7 @@ def test_update_zones_success_invalidates_cache():
     _override(db)
     with patch.object(athlete_router, "_cache_del", AsyncMock()) as mock_del, patch.object(
         athlete_router, "_increment_zones_version", AsyncMock()
-    ) as mock_incr:
+    ) as mock_incr, patch.object(athlete_router, "invalidate_athlete_caches", AsyncMock()) as inval:
         try:
             with TestClient(app) as client:
                 res = client.put("/v1/athlete/zones", json={"max_hr": 190})
@@ -386,8 +386,10 @@ def test_update_zones_success_invalidates_cache():
 
     assert res.status_code == 200
     assert res.json()["status"] == "updated"
-    assert mock_del.await_count == 2
+    mock_del.assert_awaited_once_with("zones:athlete-1")
     mock_incr.assert_awaited_once()
+    # Profile cache, coach context and body_version go through the shared invalidation.
+    inval.assert_awaited_once_with("athlete-1", profile=True)
 
 
 def test_update_zones_403_when_rls_blocks():
@@ -513,6 +515,8 @@ def test_update_athlete_profile_success_normalizes_and_syncs_marketing():
     with patch.object(athlete_router, "_cache_del", AsyncMock()), patch.object(
         athlete_router, "_increment_zones_version", AsyncMock()
     ), patch.object(athlete_router, "sync_marketing_contact", AsyncMock()) as mock_sync, patch.object(
+        athlete_router, "invalidate_athlete_caches", AsyncMock()
+    ) as inval, patch.object(
         q, "execute", side_effect=[SimpleNamespace(data=[{"id": "athlete-1"}]), _execute_override()]
     ):
         try:
@@ -537,6 +541,9 @@ def test_update_athlete_profile_success_normalizes_and_syncs_marketing():
     assert body["updated_fields"]["gender"] == "female"
     assert body["updated_fields"]["hr_zone_method"] == "max_hr"
     mock_sync.assert_awaited_once_with("a@example.com", True)
+    # The weight screen / coach context were stale for 10 min: body_version and the coach
+    # context cache must be retired too, not only profile:/zones:.
+    inval.assert_awaited_once_with("athlete-1", profile=True)
 
 
 def test_update_athlete_profile_500_when_refetch_returns_empty():

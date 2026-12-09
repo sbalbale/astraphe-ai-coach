@@ -132,58 +132,35 @@
   }
 
   let swimDistanceUnit = $state<Extract<DistanceUnit, 'm' | 'km' | 'yd' | 'mi'>>(
-    mode === 'edit' && workout ? defaultSwimDistanceUnit(workout?.distance_m) : units === 'imperial' ? 'yd' : 'm'
+    untrack(() =>
+      mode === 'edit' && workout ? defaultSwimDistanceUnit(workout?.distance_m) : units === 'imperial' ? 'yd' : 'm'
+    )
   );
 
-  let lastSwimDistanceUnit = $state(swimDistanceUnit);
-  $effect(() => {
-    if (!isSwimSport(form.sport)) {
-      lastSwimDistanceUnit = swimDistanceUnit;
-      return;
-    }
-    if (swimDistanceUnit === lastSwimDistanceUnit) return;
-
-    const raw = String(form.distanceRaw ?? '').trim();
-    const v = Number(raw);
-    if (!raw || !Number.isFinite(v) || v <= 0) {
-      lastSwimDistanceUnit = swimDistanceUnit;
-      return;
-    }
-
-    const toMeters = (value: number, unit: DistanceUnit) => {
-      if (unit === 'm') return value;
-      if (unit === 'km') return value * 1000;
-      if (unit === 'yd') return value * METERS_PER_YARD;
-      return value * METERS_PER_MILE; // mi
-    };
-    const fromMeters = (meters: number, unit: DistanceUnit) => {
-      if (unit === 'm') return { value: String(Math.round(meters)), step: 'int' as const };
-      if (unit === 'yd') return { value: String(Math.round(meters / METERS_PER_YARD)), step: 'int' as const };
-      if (unit === 'km') return { value: Number((meters / 1000).toFixed(2)).toString(), step: 'dec' as const };
-      return { value: Number((meters / METERS_PER_MILE).toFixed(2)).toString(), step: 'dec' as const };
-    };
-
-    const meters = toMeters(v, lastSwimDistanceUnit);
-    form.distanceRaw = fromMeters(meters, swimDistanceUnit).value;
-    lastSwimDistanceUnit = swimDistanceUnit;
-  });
-
   function effectiveDistanceUnit(sport: unknown): DistanceUnit {
-    const base = distanceUnitForSport(sport);
-    if (base === 'm') return 'm';
+    // Swim first: its unit is whatever the Meters/Kilometers (Yards/Miles) select says.
     if (isSwimSport(sport)) return swimDistanceUnit;
-    return base as Exclude<DistanceUnit, 'm' | 'yd'>;
+    return distanceUnitForSport(sport);
+  }
+
+  function toMeters(value: number, unit: DistanceUnit) {
+    if (unit === 'm') return value;
+    if (unit === 'km') return value * 1000;
+    if (unit === 'yd') return value * METERS_PER_YARD;
+    return value * METERS_PER_MILE; // mi
+  }
+
+  function metersToInput(meters: number, unit: DistanceUnit) {
+    if (unit === 'm') return String(Math.round(meters));
+    if (unit === 'yd') return String(Math.round(meters / METERS_PER_YARD));
+    const value = unit === 'mi' ? meters / METERS_PER_MILE : meters / 1000;
+    return Number(value.toFixed(2)).toString();
   }
 
   function formatDistanceInput(distanceM: unknown, sport: unknown) {
     const meters = Number(distanceM);
     if (!Number.isFinite(meters) || meters <= 0) return '';
-
-    const unit = effectiveDistanceUnit(sport);
-    if (unit === 'm') return String(Math.round(meters));
-    if (unit === 'yd') return String(Math.round(meters / METERS_PER_YARD));
-    const value = unit === 'mi' ? meters / 1609.34 : meters / 1000;
-    return Number(value.toFixed(2)).toString();
+    return metersToInput(meters, effectiveDistanceUnit(sport));
   }
 
   function defaultFormValues(): ActivityFormValues {
@@ -243,6 +220,22 @@
   );
   const distanceUnit = $derived(effectiveDistanceUnit(form.sport));
   const distanceLabel = $derived(distanceUnit);
+
+  // When the unit changes (another sport, or the swim unit select), convert the typed distance
+  // so it still means the same length instead of being read in the new unit.
+  let lastDistanceUnit: DistanceUnit = untrack(() => distanceUnit);
+  $effect(() => {
+    const unit = distanceUnit;
+    const prev = lastDistanceUnit;
+    lastDistanceUnit = unit;
+    if (unit === prev) return;
+    untrack(() => {
+      const raw = String(form.distanceRaw ?? '').trim();
+      const v = Number(raw);
+      if (!raw || !Number.isFinite(v) || v <= 0) return;
+      form.distanceRaw = metersToInput(toMeters(v, prev), unit);
+    });
+  });
   const distanceStep = $derived(distanceUnit === 'm' || distanceUnit === 'yd' ? 1 : 0.01);
   const distancePlaceholder = $derived(distanceUnit === 'm' || distanceUnit === 'yd' ? '0' : '0.00');
   const distanceInputMode = $derived(distanceUnit === 'm' || distanceUnit === 'yd' ? 'numeric' : 'decimal');

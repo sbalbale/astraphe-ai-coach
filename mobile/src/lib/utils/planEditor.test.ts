@@ -115,9 +115,20 @@ describe('minutes:seconds fields', () => {
   });
   it('starts from the current length', () => {
     expect(minutesToTimeDigits(1.5)).toBe('130');
-    expect(minutesToTimeDigits(90)).toBe('9000');
+    expect(minutesToTimeDigits(90)).toBe('13000');
     expect(minutesToTimeDigits(150)).toBe('23000');
     expect(timeDigitsToMinutes(minutesToTimeDigits(135.5))).toBe(135.5);
+  });
+  it('round-trips an hour or more through the field digits', () => {
+    expect(minutesToTimeDigits(59.5)).toBe('5930');
+    expect(minutesToTimeDigits(60)).toBe('10000');
+    expect(minutesToTimeDigits(100)).toBe('14000');
+    expect(minutesToTimeDigits(105)).toBe('14500');
+    expect(minutesToTimeDigits(119.5)).toBe('15930');
+    for (const m of [59.5, 60, 100, 105, 119.5, 150]) {
+      expect(timeDigitsToMinutes(minutesToTimeDigits(m))).toBe(m);
+    }
+    expect(formatTimeDigits(minutesToTimeDigits(105))).toBe('1:45:00');
   });
   it('shows m:ss', () => {
     expect(formatMinSec(1.5)).toBe('1:30');

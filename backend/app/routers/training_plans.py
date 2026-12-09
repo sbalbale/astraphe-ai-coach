@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from datetime import date
+from datetime import date as _Date
 from uuid import UUID
 from typing import Any, Optional
 
@@ -67,7 +68,7 @@ class IntervalPayload(BaseModel):
 
 class WorkoutPayload(BaseModel):
     id: Optional[str] = None
-    date: str  # ISO YYYY-MM-DD
+    date: _Date  # YYYY-MM-DD (a bad day is a 422, not a 500 from the database)
     title: str
     sport: str
     primary_zone: str
@@ -199,7 +200,7 @@ def create_training_plan(
             .insert(
                 {
                     "athlete_id": athlete_id,
-                    "planned_date": payload.date,
+                    "planned_date": payload.date.isoformat(),
                     "sport": payload.sport,
                     "title": payload.title,
                     "description": payload.description,
@@ -222,7 +223,7 @@ def create_training_plan(
 
 @router.put("/{training_plan_id}")
 def update_training_plan(
-    training_plan_id: str,
+    training_plan_id: UUID,
     payload: WorkoutPayload,
     athlete_id: str = Depends(get_current_athlete),
     db=Depends(get_user_db),
@@ -231,6 +232,7 @@ def update_training_plan(
     Update a planned workout (training_plans row). Marking it not done also unlinks the
     recorded workout (and keeps auto-match from relinking that one).
     """
+    training_plan_id = str(training_plan_id)
     blocks = [i.model_dump() for i in payload.structure]
     duration, tss = consistent_plan_fields(
         blocks, payload.duration_minutes, payload.primary_zone, payload.sport,
@@ -238,7 +240,7 @@ def update_training_plan(
     )
     try:
         update: dict[str, Any] = {
-            "planned_date": payload.date,
+            "planned_date": payload.date.isoformat(),
             "sport": payload.sport,
             "title": payload.title,
             "description": payload.description,
@@ -282,13 +284,14 @@ def update_training_plan(
 
 @router.delete("/{training_plan_id}")
 def delete_training_plan(
-    training_plan_id: str,
+    training_plan_id: UUID,
     athlete_id: str = Depends(get_current_athlete),
     db=Depends(get_user_db),
 ):
     """
     Delete one planned workout (training_plans row) belonging to this athlete.
     """
+    training_plan_id = str(training_plan_id)
     try:
         res = (
             db.table("training_plans")

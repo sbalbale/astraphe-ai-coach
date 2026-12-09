@@ -3,7 +3,12 @@ from app.config import settings
 from app.services import coach_tools
 from app.services import gemini_quota
 from app.services import plan_import
-from app.services.coach_workout_data import pace_with_unit, recent_workouts_teaser
+from app.services.coach_workout_data import (
+    normalize_coach_sport,
+    pace_with_unit,
+    plan_row_length_and_tss,
+    recent_workouts_teaser,
+)
 from app.services.algorithms import compute_z_score
 from app.services.llm_provider import chat_uses_openai, client_for_chat_model, get_llm_client, is_chat_openai_model
 from app.services.memory import (
@@ -200,7 +205,7 @@ def _summarize_athlete_profile(db: Client, athlete_id: str) -> dict:
             .maybe_single()
             .execute()
         )
-        row = res.data or {}
+        row = (res.data if res else None) or {}
     except Exception as e:
         return {"error": f"athlete_profile_query_failed: {str(e)}"}
 
@@ -394,17 +399,52 @@ def _normalize_relative_tool_dates(
     if _message_has_explicit_iso_date(message):
         return args
 
+    # Every day the message names, as dates ("tomorrow" and its weekday name are one day).
+    referenced: set[str] = set()
+    if _message_mentions(message, "tomorrow") and calendar.get("tomorrow_date"):
+        referenced.add(str(calendar["tomorrow_date"]))
+    if _message_mentions(message, "today") and calendar.get("current_local_date"):
+        referenced.add(str(calendar["current_local_date"]))
+    upcoming_weekdays = calendar.get("upcoming_weekdays") or {}
+    for weekday, iso_date in upcoming_weekdays.items():
+        if _message_mentions(message, weekday):
+            referenced.add(str(iso_date))
+    if not referenced:
+        return args
+
+    model_date: date | None
+    try:
+        model_date = date.fromisoformat(str(args.get("date") or "").strip()[:10])
+    except ValueError:
+        model_date = None
+    claimed_weekday = str(args.get("weekday") or "").strip().lower()
+    try:
+        today = date.fromisoformat(str(calendar.get("current_local_date"))[:10])
+    except ValueError:
+        today = None
+    model_date_usable = model_date is not None and (today is None or model_date >= today)
+    if model_date_usable and claimed_weekday and model_date.strftime("%A").lower().startswith(claimed_weekday[:3]):
+        # The model named the day itself and it agrees with its date: that's which session it means.
+        return args
+
+    target: str | None = None
+    if len(referenced) == 1:
+        # One day in the message: every session it schedules is about that day.
+        target = next(iter(referenced))
+    elif not model_date_usable and claimed_weekday:
+        # Several days named and the model's date is unusable: take the one its weekday names.
+        target = next(
+            (d for wd, d in upcoming_weekdays.items() if wd.lower().startswith(claimed_weekday[:3]) and str(d) in referenced),
+            None,
+        )
+    # Several days named and a usable model date: the model knows which session goes where
+    # ("legs are toast today, put an easy spin on Friday" keeps the spin on Friday).
+    if target is None:
+        return args
     normalized = dict(args)
-    if _message_mentions(message, "tomorrow"):
-        normalized["date"] = calendar["tomorrow_date"]
-    elif _message_mentions(message, "today"):
-        normalized["date"] = calendar["current_local_date"]
-    else:
-        upcoming_weekdays = calendar.get("upcoming_weekdays") or {}
-        for weekday, iso_date in upcoming_weekdays.items():
-            if _message_mentions(message, weekday):
-                normalized["date"] = iso_date
-                break
+    normalized["date"] = target
+    if claimed_weekday:
+        normalized["weekday"] = date.fromisoformat(target).strftime("%A")
     return normalized
 
 
@@ -1786,7 +1826,7 @@ def _calendar_now_note(db: Any, athlete_id: str, dates: list[str]) -> str | None
     try:
         rows = (
             db.table("training_plans")
-            .select("planned_date,title,sport,duration_min,status")
+            .select("planned_date,title,sport,duration_min,status,structure,primary_zone,target_tss")
             .eq("athlete_id", athlete_id)
             .gte("planned_date", start.isoformat())
             .lte("planned_date", end.isoformat())
@@ -1809,7 +1849,9 @@ def _calendar_now_note(db: Any, athlete_id: str, dates: list[str]) -> str | None
         by_weekday.setdefault(wd, {})
         by_weekday[wd][title] = by_weekday[wd].get(title, 0) + 1
         if len(lines) < _CALENDAR_NOW_MAX_LINES:
-            lines.append(f"{d:%a} {d.isoformat()}: {title} ({r.get('sport')}, {r.get('duration_min')} min)")
+            # The length the app shows (from the blocks), not the stored column.
+            minutes, _ = plan_row_length_and_tss(db, athlete_id, r)
+            lines.append(f"{d:%a} {d.isoformat()}: {title} ({r.get('sport')}, {minutes} min)")
     order = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
     pattern = [
         f"{wd}: " + "; ".join(f"{t} x{n}" for t, n in sorted(by_weekday[wd].items(), key=lambda x: -x[1]))
@@ -1869,17 +1911,17 @@ def _defer_clear(args: dict[str, Any], pending: list[tuple[str, str]]) -> dict[s
 
 
 def _plan_sport(raw: Any) -> str:
-    s = str(raw or "other").strip().lower()
-    return {
-        "cycling": "bike", "ride": "bike", "biking": "bike", "running": "run", "rowing": "row", "erg": "row",
-        "gym": "strength", "weights": "strength", "lifting": "strength", "yoga": "mobility", "swimming": "swim",
-    }.get(s, s)
+    # The same mapping schedule_workout saves with, so "cycle" replaces a saved "bike".
+    return normalize_coach_sport(str(raw or ""))
 
 
-def _apply_pending_clears(db: Any, athlete_id: str, args: dict[str, Any], name: str, pending: list[tuple[str, str]]) -> int:
+def _apply_pending_clears(
+    db: Any, athlete_id: str, args: dict[str, Any], name: str, pending: list[tuple[str, str]]
+) -> list[dict[str, Any]]:
     """Like-for-like replacement within a deferred clear range: on each day about to get a new
     session, delete only the not-done sessions of the same sport. Rescheduling Tuesday's
-    strength replaces the old strength session but leaves Tuesday's rowing alone."""
+    strength replaces the old strength session but leaves Tuesday's rowing alone. Returns the
+    deleted rows, so _restore_unreplaced can put back the ones whose replacement failed."""
     items = args.get("workouts") if name == "schedule_workouts" else [args]
     wanted: dict[str, set[str]] = {}
     for i in items or []:
@@ -1889,26 +1931,55 @@ def _apply_pending_clears(db: Any, athlete_id: str, args: dict[str, Any], name: 
         if d and any(s <= d <= e for s, e in pending):
             wanted.setdefault(d, set()).add(_plan_sport(i.get("sport")))
     if not wanted:
-        return 0
+        return []
     existing = (
         db.table("training_plans")
-        .select("id,planned_date,sport")
+        .select("*")
         .eq("athlete_id", athlete_id)
         .in_("status", ["planned", "modified"])
         .in_("planned_date", sorted(wanted))
         .execute()
     ).data or []
     if not isinstance(existing, list):
-        return 0
-    ids = [
-        r["id"]
+        return []
+    rows = [
+        r
         for r in existing
         if isinstance(r, dict) and _plan_sport(r.get("sport")) in wanted.get(str(r.get("planned_date"))[:10], set())
     ]
-    if not ids:
+    if not rows:
+        return []
+    db.table("training_plans").delete().eq("athlete_id", athlete_id).in_("id", [r["id"] for r in rows]).execute()
+    return rows
+
+
+def _scheduled_day_sports(args: dict[str, Any], name: str, result: Any) -> set[tuple[str, str]]:
+    """(date, sport) of the items the schedule call actually saved."""
+    if not isinstance(result, dict) or result.get("error"):
+        return set()
+    if name == "schedule_workout":
+        return {(str(args.get("date") or "")[:10], _plan_sport(args.get("sport")))}
+    items = args.get("workouts") if isinstance(args.get("workouts"), list) else []
+    failed = {f.get("index") for f in result.get("failed") or [] if isinstance(f, dict)}
+    return {
+        (str(it.get("date") or "")[:10], _plan_sport(it.get("sport")))
+        for i, it in enumerate(items[: coach_tools.SCHEDULE_MANY_MAX])
+        if isinstance(it, dict) and i not in failed
+    }
+
+
+def _restore_unreplaced(db: Any, removed: list[dict[str, Any]], saved: set[tuple[str, str]]) -> int:
+    """Put back the sessions _apply_pending_clears deleted for a day whose new session wasn't
+    saved (invalid date, too long, ...), so a failed reschedule never loses the old one."""
+    back = [r for r in removed if (str(r.get("planned_date"))[:10], _plan_sport(r.get("sport"))) not in saved]
+    if not back:
         return 0
-    res = db.table("training_plans").delete().eq("athlete_id", athlete_id).in_("id", ids).execute()
-    return len(res.data or [])
+    try:
+        db.table("training_plans").insert(back).execute()
+    except Exception:
+        logger.exception("[coach] could not restore %s cleared sessions", len(back))
+        return 0
+    return len(back)
 
 
 _PLAN_TALK_RE = re.compile(
@@ -2343,9 +2414,16 @@ def _get_coach_response_agentic(
                             load_images=_image_loader(db, athlete_id),
                         )
                     else:
-                        if name in ("schedule_workout", "schedule_workouts") and pending_clears:
-                            _apply_pending_clears(db, athlete_id, args, name, pending_clears)
-                        result = handler(args, athlete_id, db) if handler else {"error": f"unknown_tool:{name}"}
+                        if name in ("schedule_workout", "schedule_workouts") and pending_clears and handler:
+                            removed = _apply_pending_clears(db, athlete_id, args, name, pending_clears)
+                            try:
+                                result = handler(args, athlete_id, db)
+                            except Exception as e:
+                                result = {"error": str(e)}
+                            if removed:
+                                _restore_unreplaced(db, removed, _scheduled_day_sports(args, name, result))
+                        else:
+                            result = handler(args, athlete_id, db) if handler else {"error": f"unknown_tool:{name}"}
                 except Exception as e:
                     result = {"error": str(e)}
                 if name == "schedule_workout" and isinstance(result, dict):

@@ -217,7 +217,12 @@ def _map_wellness_to_daily_biometrics(entry: dict[str, Any]) -> DailyBiometrics:
         "time_in_bed_secs",
         "timeInBedSecs",
     )
-    sleep_in_bed_or_asleep_min = sleep_in_bed_min or sleep_duration_min
+    # Awake is a share of time in bed. Without an in-bed figure, in bed = asleep + awake
+    # (a share of time asleep alone can pass 100% on a broken night).
+    awake_min = _minutes(entry, "awakeSecs", "sleepAwakeSecs", "awake_sleep_secs", "awake_seconds")
+    sleep_in_bed_or_asleep_min = sleep_in_bed_min or (
+        (sleep_duration_min or 0) + (awake_min or 0) if sleep_duration_min else None
+    )
 
     return DailyBiometrics(
         date=bio_date,
@@ -263,10 +268,18 @@ def _map_wellness_to_daily_biometrics(entry: dict[str, Any]) -> DailyBiometrics:
     )
 
 
+def _is_strava_stub(activity: dict[str, Any]) -> bool:
+    """An activity Intervals.icu imported from Strava and may not share over its API: a
+    numeric id, only ``start_date_local`` and a ``_note``. Strava's own sync stores it."""
+    return str(activity.get("source") or "").upper() == "STRAVA" or "_note" in activity
+
+
 def _map_activity_to_workout_payload(activity: dict[str, Any]) -> WorkoutPayload | None:
-    start_time = _parse_datetime(
-        _first(activity, "start_date", "startDate", "start_time", "startTime", "start_date_local")
-    )
+    if _is_strava_stub(activity):
+        return None
+    # UTC start only. start_date_local is the athlete's wall-clock time with no offset;
+    # read as UTC it put 40 workouts hours off (and those were 0-second "other" stubs).
+    start_time = _parse_datetime(_first(activity, "start_date", "startDate", "start_time", "startTime"))
     if start_time is None:
         return None
 
@@ -494,21 +507,69 @@ def _update_athlete_hr_anchors_from_activity(
     athlete_id: str,
     activity: dict[str, Any],
 ) -> dict[str, int | str]:
-    update: dict[str, int | str] = {}
+    """
+    Fill the athlete's heart-rate anchors from one Intervals.icu activity (the backfill passes
+    its newest), but only anchors that are empty or only estimated: a value the athlete set,
+    or a measured resting HR, is never replaced. Values filled here are marked 'estimated'
+    (they're Intervals' settings, not the athlete's own entry here), so a later manual value
+    or a better estimate replaces them. (athlete_anchor_history has no heart-rate columns:
+    it dates FTP / threshold pace only, so nothing is recorded there.)
+    """
     max_hr = _int(activity, "athlete_max_hr", "icu_athlete_max_hr")
     resting_hr = _int(activity, "icu_resting_hr", "resting_hr", "restingHR")
     threshold_hr = _int(activity, "lthr", "threshold_hr", "thresholdHr")
-    if max_hr is not None and 80 <= max_hr <= 260:
+    max_hr = max_hr if max_hr is not None and 80 <= max_hr <= 260 else None
+    resting_hr = resting_hr if resting_hr is not None and 25 <= resting_hr <= 120 else None
+    threshold_hr = threshold_hr if threshold_hr is not None and 80 <= threshold_hr <= 230 else None
+    if max_hr is None and resting_hr is None and threshold_hr is None:
+        return {}
+
+    res = (
+        db.table("athletes")
+        .select("max_hr,max_hr_source,resting_hr,resting_hr_source,threshold_hr,threshold_hr_source")
+        .eq("id", athlete_id)
+        .maybe_single()
+        .execute()
+    )
+    current = (getattr(res, "data", None) if res else None) or {}
+    if not isinstance(current, dict):
+        current = {}
+
+    def _open(field: str, source_field: str) -> bool:
+        return not current.get(field) or current.get(source_field) == "estimated"
+
+    update: dict[str, int | str] = {}
+    if max_hr is not None and _open("max_hr", "max_hr_source") and current.get("max_hr") != max_hr:
         update["max_hr"] = max_hr
-        update["max_hr_source"] = "manual"  # from the athlete's Intervals.icu settings
-    if resting_hr is not None and 25 <= resting_hr <= 120:
+        update["max_hr_source"] = "estimated"
+    if resting_hr is not None and not current.get("resting_hr"):
         update["resting_hr"] = resting_hr
-    if threshold_hr is not None and 80 <= threshold_hr <= 230:
+    if (
+        threshold_hr is not None
+        and _open("threshold_hr", "threshold_hr_source")
+        and current.get("threshold_hr") != threshold_hr
+    ):
         update["threshold_hr"] = threshold_hr
         update["threshold_hr_source"] = "estimated"
     if update:
         db.table("athletes").update(update).eq("id", athlete_id).execute()
     return update
+
+
+def _newest_activity_with_anchors(activities: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The newest activity (by UTC start) that carries any heart-rate anchor."""
+    keys = ("athlete_max_hr", "icu_athlete_max_hr", "icu_resting_hr", "resting_hr", "restingHR",
+            "lthr", "threshold_hr", "thresholdHr")
+    best: tuple[datetime, dict[str, Any]] | None = None
+    for a in activities:
+        if _is_strava_stub(a) or _first(a, *keys) is None:
+            continue
+        start = _parse_datetime(_first(a, "start_date", "startDate", "start_time", "startTime"))
+        if start is None:
+            continue
+        if best is None or start > best[0]:
+            best = (start, a)
+    return best[1] if best else None
 
 
 def _hr_zone_columns_from_streams(db: Any, athlete_id: str, streams: dict[str, Any]) -> dict[str, Any]:
@@ -595,7 +656,6 @@ async def _save_activity_summary_and_streams(
     workout = _map_activity_to_workout_payload(activity)
     if workout is None:
         return False, False
-    _update_athlete_hr_anchors_from_activity(db, athlete_id, activity)
     workout_id = await process_and_save_workout(
         workout,
         athlete_id,
@@ -627,6 +687,11 @@ async def backfill_historical_data(
     start_date = end_date - timedelta(days=days - 1)
 
     activities = await fetch_activity_summaries(intervals_athlete_id, api_key, start_date, end_date)
+    # Heart-rate anchors once, from the newest activity, before the workouts are scored (each
+    # activity used to write its own: the last one processed won and per-sport LTHRs flip-flopped).
+    newest = _newest_activity_with_anchors(activities)
+    if newest is not None:
+        _update_athlete_hr_anchors_from_activity(db, athlete_id, newest)
     workout_count = 0
     stream_count = 0
     for activity in activities:

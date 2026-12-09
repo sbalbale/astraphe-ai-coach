@@ -26,7 +26,7 @@ async def _collect_stream_events(monkeypatch) -> list[dict]:
         effective_message="plan my week",
         recent_tss=0.0,
         db=None,
-        conversation_id="conv-1",
+        conversation_id="00000000-0000-4000-8000-000000000c01",
         model_name="test-model",
         timezone_offset_min=0,
     ):
@@ -56,7 +56,7 @@ def test_coach_stream_endpoint_started_status(coach_client, monkeypatch):
         json={
             "message": "How should I train?",
             "recent_tss": 50,
-            "conversation_id": "fake-conversation-id",
+            "conversation_id": "00000000-0000-4000-8000-0000000000fc",
         },
     ) as resp:
         assert resp.status_code == 200
@@ -74,6 +74,6 @@ def test_coach_stream_endpoint_started_status(coach_client, monkeypatch):
                             payloads.append(json.loads(raw))
 
     assert payloads[0]["status"] == "started"
-    assert payloads[0]["conversation_id"] == "fake-conversation-id"
+    assert payloads[0]["conversation_id"] == "00000000-0000-4000-8000-0000000000fc"
     assert any(p.get("status") == "context_ready" for p in payloads)
     assert any("text" in p for p in payloads)

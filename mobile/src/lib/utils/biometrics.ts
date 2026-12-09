@@ -129,6 +129,36 @@ export function currentRecoveryState(
   };
 }
 
+function shiftIsoDay(iso: string, days: number): string {
+  const d = new Date(iso + 'T12:00:00');
+  d.setDate(d.getDate() + days);
+  return format(d, 'yyyy-MM-dd');
+}
+
+/** The day before an ISO day (yyyy-MM-dd). */
+export function previousIsoDay(iso: string): string {
+  return shiftIsoDay(iso, -1);
+}
+
+/**
+ * How to name a recovery row's day next to today: "Today", "Yesterday" or "Mon 7 Dec".
+ * Today and the Readiness page both name a carried-over score this way.
+ */
+export function recoveryDayLabel(date: string | null | undefined, todayIso: string): string {
+  if (!date) return 'Yesterday';
+  if (date === todayIso) return 'Today';
+  if (date === shiftIsoDay(todayIso, -1)) return 'Yesterday';
+  return format(new Date(date + 'T12:00:00'), 'EEE d MMM');
+}
+
+/**
+ * Today's readiness isn't scored until last night's sleep syncs. When the current recovery
+ * row is an earlier day's, pages show a waiting state and name that day's score with its date.
+ */
+export function waitingForSleep(state: CurrentRecoveryState): boolean {
+  return !!state.row && !state.hasTodayRow;
+}
+
 export interface SleepData {
   durationMin: number;
   deepPct: number;
@@ -202,4 +232,56 @@ export function calculateRecoveryScore(data: RecoveryData): number {
   const sleepContrib = data.sleepScore;
 
   return Math.round((hrvScore * 0.45) + (rhrScore * 0.25) + (sleepContrib * 0.3));
+}
+
+type BiometricsPage = {
+  series?: BiometricsRow[];
+  hrvData?: unknown[];
+  sleepData?: unknown[];
+  sleepScores?: unknown[];
+  page?: Record<string, unknown> | null;
+  [key: string]: unknown;
+};
+
+/**
+ * A refresh of the newest biometrics page, laid over what's loaded: rows older than the fresh
+ * page (loaded by paging back) stay, along with the older page's cursor, so a refresh doesn't
+ * drop history the user already scrolled to.
+ */
+export function mergeBiometricsRefresh(existing: BiometricsPage | null | undefined, fresh: BiometricsPage): BiometricsPage {
+  const freshSeries = Array.isArray(fresh?.series) ? fresh.series : [];
+  const oldSeries = Array.isArray(existing?.series) ? existing.series : [];
+  const freshStart = fresh?.page?.start_date;
+  const boundary =
+    typeof freshStart === 'string' && freshStart
+      ? freshStart
+      : freshSeries.reduce<string | null>((m, r) => {
+          const d = String(r?.date ?? '');
+          return d && (!m || d < m) ? d : m;
+        }, null);
+  if (!boundary) return fresh;
+  const older = oldSeries.filter((r) => {
+    const d = String(r?.date ?? '');
+    return d && d < boundary;
+  });
+  if (!older.length) return fresh;
+
+  // The same per-day arrays the API builds from its rows.
+  const olderHrv = older.filter((r) => r?.hrv_rmssd).map((r) => r.hrv_rmssd);
+  const olderSleep = older.filter((r) => r?.sleep_duration_min).map((r) => Number(r.sleep_duration_min) / 60);
+  const olderScores = older.map((r) => r?.sleep_score || 0);
+  const oldPage = existing?.page ?? {};
+  return {
+    ...fresh,
+    series: [...older, ...freshSeries],
+    hrvData: [...olderHrv, ...(fresh.hrvData ?? [])],
+    sleepData: [...olderSleep, ...(fresh.sleepData ?? [])],
+    sleepScores: [...olderScores, ...(fresh.sleepScores ?? [])],
+    page: {
+      ...(fresh.page ?? {}),
+      start_date: oldPage.start_date ?? older[0]?.date ?? null,
+      has_more: oldPage.has_more ?? false,
+      next_before: oldPage.next_before ?? null
+    }
+  };
 }

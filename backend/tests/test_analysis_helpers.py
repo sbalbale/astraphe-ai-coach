@@ -494,7 +494,7 @@ def test_fallback_content_recovery_strong():
 
 def test_fallback_content_sleep_no_data():
     result = analysis._fallback_content("sleep", {})
-    assert "missing" in result
+    assert result == "Sleep insight is unavailable right now because the selected day's sleep hasn't synced. Try again later."
 
 
 def test_fallback_content_sleep_poor():
@@ -535,3 +535,42 @@ def test_fallback_content_strain_high():
 def test_fallback_content_unknown_type_generic_message():
     result = analysis._fallback_content("something_else", {})
     assert "hasn't synced" in result
+
+
+# ---------------------------------------------------------------------------
+# Past days: a day's own row is that day's data, and the sleep fallback names the day
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_current_recovery_state_past_day_own_row_not_stale():
+    """A night from weeks ago, viewed on its own day, isn't stale (it was shown as missing)."""
+    db = MagicMock()
+    row = {"recovery_score": 82, "date": "2026-05-07", "sleep_wakeup": "2026-05-07T07:00:00Z"}
+    result = analysis._resolve_current_recovery_state(db, "ath-1", date(2026, 5, 7), row, timezone_offset_min=0)
+    assert result["is_stale"] is False
+    assert result["age_hours"] == 17.0
+    payload = analysis._biometrics_payload_for_context(row, result)
+    assert payload["recovery_score"] == 82
+
+
+def test_fallback_sleep_uses_selected_day_row():
+    ctx = {
+        "day": "2026-12-07",
+        "biometrics": {"sleep_score": 97, "sleep_duration_min": 487},
+        "baselines_30d": {"sleep_score": 85},
+    }
+    text = analysis._fallback_content("sleep", ctx)
+    assert "sleep score 97 vs 85" in text
+    assert "8h 7m asleep" in text
+    assert "today" not in text.split(";")[0]
+
+
+def test_fallback_sleep_missing_names_the_day():
+    ctx = {"day": "2026-12-07", "biometrics": {"available": False, "context_day": "2026-12-07"}}
+    text = analysis._fallback_content("sleep", ctx)
+    assert text == "Sleep insight is unavailable right now because Mon 7 Dec's sleep hasn't synced. Try again later."
+
+
+def test_fallback_sleep_ignores_carried_forward_night():
+    ctx = {"day": "2026-12-09", "biometrics": {"sleep_score": 80, "sleep_duration_min": 420, "carried_forward": True}}
+    assert "Wed 9 Dec's sleep hasn't synced" in analysis._fallback_content("sleep", ctx)

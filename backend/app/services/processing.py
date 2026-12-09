@@ -48,13 +48,20 @@ SPORT_CANONICAL = {
     # Cycling
     "Ride": "bike",
     "VirtualRide": "bike",
+    "MountainBikeRide": "bike",
+    "GravelRide": "bike",
     "EBikeRide": "bike",
+    "EMountainBikeRide": "bike",
+    "Velomobile": "bike",
+    "Handcycle": "bike",
     "cycling": "bike",
     # Strength
     "WeightTraining": "strength",
-    "Workout": "strength",
     "Crossfit": "strength",
+    "HighIntensityIntervalTraining": "strength",
     "functional_fitness": "strength",
+    # Strava's generic "Workout" can be anything (a class, a sport session), not a lift.
+    "Workout": "other",
     # Mobility
     "Yoga": "mobility",
     "Stretching": "mobility",
@@ -70,9 +77,21 @@ SPORT_CANONICAL = {
     "SwimSet": "swim",
     "SwimLaps": "swim",
     "swimming": "swim",
-    # Collapse to other
+    # Collapse to other (no ski / paddle / skate sport in workouts.sport)
     "Walk": "other",
     "Hike": "other",
+    "NordicSki": "other",
+    "BackcountrySki": "other",
+    "AlpineSki": "other",
+    "RollerSki": "other",
+    "Snowshoe": "other",
+    "Elliptical": "other",
+    "StairStepper": "other",
+    "Kayaking": "other",
+    "Canoeing": "other",
+    "StandUpPaddling": "other",
+    "InlineSkate": "other",
+    "IceSkate": "other",
     # Pass-through for values already stored / sent as DB enum
     "run": "run",
     "bike": "bike",
@@ -146,6 +165,9 @@ def _strip_none_update_values(d: dict[str, Any]) -> dict[str, Any]:
 _QUALITY_FIELD_SOURCES: dict[str, tuple[str, ...]] = {
     field: tuple(SOURCE_PRIORITY)
     for field in (
+        # Sport too: a lower-ranked source re-syncing a merged workout (WHOOP's "Activity")
+        # no longer re-labels it on every sync.
+        "sport",
         "title",
         "started_at",
         "ended_at",
@@ -216,6 +238,19 @@ def _quality_filter_workout_update(
             filtered[field] = value
     return filtered
 
+
+def _drop_user_edited_fields(existing_row: dict[str, Any], update_data: dict[str, Any]) -> dict[str, Any]:
+    """
+    A provider re-sync never undoes the athlete's own edits: the columns listed in the row's
+    ``user_edited_fields`` (set by PATCH /v1/workouts/{id}) are left as the athlete saved them.
+    RPE has its own rule (rpe_source) and isn't listed there.
+    """
+    edited = existing_row.get("user_edited_fields") or []
+    if not edited:
+        return update_data
+    locked = set(edited)
+    return {k: v for k, v in update_data.items() if k not in locked}
+
 _BIOMETRIC_FIELD_SOURCES: dict[str, tuple[str, ...]] = {
     "hrv_rmssd": ("garmin", "whoop", "intervals_icu", "healthkit", "manual"),
     "resting_hr": ("garmin", "whoop", "intervals_icu", "healthkit", "manual"),
@@ -264,6 +299,28 @@ def _choose_biometric_metric(
     ):
         return incoming_value, incoming_source
     return existing_value, str(existing_source) if existing_source else None
+
+
+# Days of HRV / resting HR history before today's reading is scored against them (until
+# then recovery treats the day as average: z = 0).
+MIN_BASELINE_READINGS = 4
+# How many following nights a changed day's strain / sleep debt is carried into.
+SLEEP_FORWARD_MAX_DAYS = 14
+
+
+def _awake_share(value: Any) -> float:
+    """Awake as a percentage of time in bed, held to 0-100.
+
+    Garmin used to store awake as a share of time *asleep*, which passed 100% on a broken
+    night (121%) and made time asleep = in bed x (1 - awake%) negative.
+    """
+    try:
+        pct = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if pct != pct:  # NaN
+        return 0.0
+    return min(100.0, max(0.0, pct))
 
 
 def _periods_from_best_source(periods: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -405,7 +462,7 @@ def _compute_daily_strain_from_workout_rows(rows: list[dict]) -> int:
 # for the neuromuscular load).
 DAY_STRAIN_WORKOUT_COLUMNS = (
     "hr_zone_1_pct,hr_zone_2_pct,hr_zone_3_pct,hr_zone_4_pct,hr_zone_5_pct,"
-    "duration_seconds,started_at,ended_at,sport,rpe"
+    "duration_seconds,started_at,ended_at,sport,rpe,source,duplicate_of"
 )
 
 def _compute_sleep_score_without_architecture(actual_sleep_min: float, sleep_need_min: float, awake_min: float = 0.0) -> int:
@@ -450,13 +507,22 @@ def _refresh_daily_strain_for_instant_sync(db: Any, athlete_id: str, instant: da
 
 
 def _refresh_daily_strain_for_day_sync(
-    db: Any, athlete_id: str, day: date, *, offset_min: int | None = None
+    db: Any,
+    athlete_id: str,
+    day: date,
+    *,
+    offset_min: int | None = None,
+    propagate_forward: bool = True,
 ) -> int:
     """
     Recompute biometrics.strain_score for one of the athlete's *local* calendar days
     from stored workout zones. Returns strain 0-100. (It used the UTC day, so an
     evening workout west of UTC counted toward tomorrow, and biometrics rows are
     keyed by local date.)
+
+    A day without a biometrics row (Strava-only athlete, watch not worn) gets one holding
+    just the strain, which an update used to drop. When the strain changed, the following
+    nights' sleep need / debt / score are brought up to date (they read this day's strain).
     """
     if offset_min is None:
         from app.services.time_utils import fetch_athlete_timezone_offset_min
@@ -471,15 +537,26 @@ def _refresh_daily_strain_for_day_sync(
         .lt("started_at", day_end)
         .execute()
     )
-    rows = (res.data if res else None) or []
+    rows = counted_workouts((res.data if res else None) or [])  # pieces of another workout: no
     # Workouts plus all-day heart rate outside them (app.services.day_strain).
     from app.services.day_strain import compute_day_strain_parts
 
     parts = compute_day_strain_parts(db, athlete_id, day, rows)
     strain = parts["strain"]
-    db.table("biometrics").update(
-        {"strain_score": strain, "strain_load_cv": parts["cv"], "strain_load_nm": parts["nm"]}
-    ).eq("athlete_id", athlete_id).eq("date", day.isoformat()).execute()
+    fields = {"strain_score": strain, "strain_load_cv": parts["cv"], "strain_load_nm": parts["nm"]}
+    current_res = (
+        db.table("biometrics").select("strain_score")
+        .eq("athlete_id", athlete_id).eq("date", day.isoformat()).limit(1).execute()
+    )
+    current_rows = (current_res.data if current_res else None) or []
+    current = current_rows[0] if current_rows else None
+    if current is not None:
+        db.table("biometrics").update(fields).eq("athlete_id", athlete_id).eq("date", day.isoformat()).execute()
+    elif strain > 0:
+        # Upsert sets only these columns on conflict (a row created meanwhile keeps the rest).
+        _upsert_biometrics_sync(db, {"athlete_id": athlete_id, "date": day.isoformat(), **fields})
+    if propagate_forward and (current or {}).get("strain_score") != strain and (current is not None or strain > 0):
+        _propagate_sleep_forward_sync(db, athlete_id, day, offset_min)
     return strain
 
 
@@ -525,10 +602,14 @@ def fetch_rows_newest_first(build_query: Any, column: str, page_size: int = _PAG
     return rows
 
 
-def refresh_all_daily_strain_sync(db: Any, athlete_id: str) -> dict[str, int]:
+def refresh_all_daily_strain_sync(db: Any, athlete_id: str, *, propagate_forward: bool = True) -> dict[str, int]:
     """
     Fast path: refresh biometrics.strain_score for every day that has a workout or an
     all-day heart rate series (day strain counts the series too, so rest days change).
+
+    The days are refreshed without propagating one by one; afterwards one walk from the
+    first day refreshed re-runs only the nights whose sleep need went stale. (A full
+    reprocess passes propagate_forward=False: its biometrics pass already ran in order.)
     """
     rows = _fetch_all_rows(
         lambda: db.table("workouts").select("started_at").eq("athlete_id", athlete_id).order("started_at")
@@ -544,7 +625,9 @@ def refresh_all_daily_strain_sync(db: Any, athlete_id: str) -> dict[str, int]:
         | {date.fromisoformat(str(r["date"])[:10]) for r in series_days if r.get("date")}
     )
     for d in days:
-        _refresh_daily_strain_for_day_sync(db, athlete_id, d, offset_min=offset)
+        _refresh_daily_strain_for_day_sync(db, athlete_id, d, offset_min=offset, propagate_forward=False)
+    if propagate_forward and days:
+        _propagate_sleep_forward_sync(db, athlete_id, days[0], offset, through=days[-1])
     return {"days": len(days)}
 
 
@@ -559,6 +642,7 @@ def _find_or_create_canonical_workout_sync(
     strava_activity_id: int | None = None,
     strava_activity_payload: dict | None = None,
     garmin_activity_id: int | None = None,
+    distance_m: float | None = None,
 ) -> tuple[dict, bool]:
     """
     Find an existing canonical workout that matches this session, or create a new one.
@@ -568,9 +652,16 @@ def _find_or_create_canonical_workout_sync(
       1. Exact: strava_activity_id matches (Strava fast path)
       2. Exact: garmin_activity_id matches (Garmin fast path)
       3. Exact: this source's external_id (as the row's own id, or merged into source_ids)
-      4. Fuzzy: same athlete + sport + started_at within ±10min + duration within 20%
-      5. Fuzzy, any sport: started_at within ±3min + duration within 10% from another
+      4. Fuzzy: same sport + started_at within ±60 s + distance within 5%, whatever the
+         durations (one provider's elapsed time vs another's timer time on a paused ride)
+      5. Fuzzy: same athlete + sport + started_at within ±10min + duration within 20%
+      6. Fuzzy, any sport: started_at within ±3min + duration within 10% from another
          source (providers classify the same session differently, e.g. WHOOP "Activity")
+
+    No match: the new row is created. When it lies >= 80% inside another source's workout,
+    it's created with ``duplicate_of`` = that workout; when other sources' workouts lie
+    >= 80% inside it, they get ``duplicate_of`` = the new row. TSS / strain sums skip rows
+    with ``duplicate_of`` set (a WHOOP hour holding two Strava pieces counted all three).
 
     On merge: updates source_ids, elevates primary_source by SOURCE_PRIORITY order.
     Strava duplicates accumulate in ``source_ids["strava"]`` (list of ids). Primary
@@ -588,6 +679,8 @@ def _find_or_create_canonical_workout_sync(
     db_sport = _sport_for_db(sport_type)
     dur_i = max(0, int(elapsed_time_seconds or 0))
     ended_at = started_at + timedelta(seconds=dur_i)
+    if distance_m is None and isinstance(strava_activity_payload, dict):
+        distance_m = strava_activity_payload.get("distance")
 
     if source != HR_DETECTED_SOURCE and dur_i > 0:
         # A recorded workout replaces any heart-rate detection it overlaps, so the
@@ -704,7 +797,23 @@ def _find_or_create_canonical_workout_sync(
     rows = candidates.data or []
 
     matched = None
+    # Same start (±60 s) and same distance (±5%): the same session, even when one provider
+    # gives timer time and the other elapsed time (a paused ride was stored twice).
     for row in rows:
+        if _is_other_session_from_same_source(row):
+            continue
+        row_start = _parse_workout_dt(row.get("started_at"))
+        if row_start is None:
+            continue
+        if row_start.tzinfo is None:
+            row_start = row_start.replace(tzinfo=timezone.utc)
+        if abs((row_start - started_at).total_seconds()) <= SAME_START_SECONDS and _same_distance(
+            row.get("distance_m"), distance_m
+        ):
+            matched = row
+            break
+
+    for row in rows if matched is None else []:
         if _is_other_session_from_same_source(row):
             continue
         existing_duration = row.get("duration_seconds") or 0
@@ -811,9 +920,90 @@ def _find_or_create_canonical_workout_sync(
     if garmin_activity_id is not None:
         insert_row["garmin_activity_id"] = garmin_activity_id
 
+    container, contained = (None, [])
+    if source != HR_DETECTED_SOURCE and dur_i > 0:
+        container, contained = _containment_overlaps(db, athlete_id, source, started_at, dur_i)
+    if container is not None:
+        insert_row["duplicate_of"] = container["id"]
+
     created = db.table("workouts").insert(insert_row).execute()
     new_row = (created.data or [{}])[0]
+    if container is None and new_row.get("id"):
+        for row in contained:
+            db.table("workouts").update({"duplicate_of": new_row["id"]}).eq("id", row["id"]).execute()
     return (new_row, True)
+
+
+# A workout lying this much inside another source's workout is a piece of the same session.
+CONTAINED_SHARE = 0.80
+# Same session regardless of duration: start within this many seconds, distance within 5%.
+SAME_START_SECONDS = 60
+SAME_DISTANCE_TOLERANCE = 0.05
+
+
+def _same_distance(a: Any, b: Any) -> bool:
+    try:
+        x, y = float(a or 0), float(b or 0)
+    except (TypeError, ValueError):
+        return False
+    if x <= 0 or y <= 0:
+        return False
+    return abs(x - y) / max(x, y) <= SAME_DISTANCE_TOLERANCE
+
+
+def _row_span(row: dict[str, Any]) -> tuple[datetime, datetime] | None:
+    start = _parse_workout_dt(row.get("started_at"))
+    dur = row.get("duration_seconds") or 0
+    if start is None or dur <= 0:
+        return None
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    return start, start + timedelta(seconds=int(dur))
+
+
+def _containment_overlaps(
+    db: Any, athlete_id: str, source: str, started_at: datetime, dur_s: int
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """
+    Other sources' counted workouts overlapping a new one of ``dur_s`` seconds from
+    ``started_at``: (the longest one holding >= 80% of it, or None; the ones it holds >= 80% of).
+    Same-source rows are separate sessions and are never paired.
+    """
+    ended_at = started_at + timedelta(seconds=dur_s)
+    res = (
+        db.table("workouts")
+        .select("*")
+        .eq("athlete_id", athlete_id)
+        .neq("source", source)
+        .lt("started_at", ended_at.isoformat())
+        .gt("ended_at", started_at.isoformat())
+        .execute()
+    )
+    container: dict[str, Any] | None = None
+    container_dur = 0
+    contained: list[dict[str, Any]] = []
+    for row in (res.data if res else None) or []:
+        if row.get("source") in (source, HR_DETECTED_SOURCE) or row.get("duplicate_of"):
+            continue
+        span = _row_span(row)
+        if span is None:
+            continue
+        row_start, row_end = span
+        overlap = (min(row_end, ended_at) - max(row_start, started_at)).total_seconds()
+        if overlap <= 0:
+            continue
+        row_dur = (row_end - row_start).total_seconds()
+        if row_dur >= dur_s and overlap >= CONTAINED_SHARE * dur_s:
+            if row_dur > container_dur:
+                container, container_dur = row, row_dur
+        elif dur_s > row_dur and overlap >= CONTAINED_SHARE * row_dur:
+            contained.append(row)
+    return container, contained
+
+
+def counted_workouts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows that count toward TSS / strain sums: not a piece of another source's workout."""
+    return [r for r in rows if not r.get("duplicate_of")]
 
 
 async def find_or_create_canonical_workout(
@@ -827,6 +1017,7 @@ async def find_or_create_canonical_workout(
     strava_activity_id: int | None = None,
     strava_activity_payload: dict | None = None,
     garmin_activity_id: int | None = None,
+    distance_m: float | None = None,
 ) -> tuple[dict, bool]:
     row, created = await asyncio.to_thread(
         _find_or_create_canonical_workout_sync,
@@ -840,6 +1031,7 @@ async def find_or_create_canonical_workout(
         strava_activity_id,
         strava_activity_payload,
         garmin_activity_id,
+        distance_m,
     )
     # A new recording completes the matching planned session (same day, sport, similar
     # length). Best-effort: never fails the sync.
@@ -927,16 +1119,35 @@ def recalculate_tss_history(athlete_id: str, db):
     date (avoiding bogus CTL = 0 and collapsed readiness scores on rest days).
     """
     # Callers run this after changing workouts (re-scoring, provider updates, edits),
-    # so it's where the cached start-up lists / Body payloads are retired.
+    # so it's where the cached start-up lists / Body payloads are retired: *after* the
+    # PMC is written. Bumped first, a read in between re-cached the old PMC (the coach
+    # context kept it for 10 minutes).
     from app.core.body_cache import bump_body_cache_sync
 
-    bump_body_cache_sync(athlete_id)
+    try:
+        _recalculate_tss_history(athlete_id, db)
+    finally:
+        bump_body_cache_sync(athlete_id)
+
+
+def _recalculate_tss_history(athlete_id: str, db) -> None:
     # 1. Fetch all workouts with TSS
     workout_rows = _fetch_all_rows(
-        lambda: db.table("workouts").select("started_at, tss").eq("athlete_id", athlete_id).order("started_at")
+        lambda: db.table("workouts")
+        .select("started_at, tss, sport, source, duration_seconds, ended_at, duplicate_of")
+        .eq("athlete_id", athlete_id)
+        .order("started_at")
     )
+    # A piece of another source's workout (duplicate_of, set at ingest) is in that one's TSS.
+    workout_rows = counted_workouts(workout_rows)
     if not workout_rows:
+        # The last workout was deleted: the old CTL/ATL would otherwise stay forever.
+        db.table("tss_history").delete().eq("athlete_id", athlete_id).execute()
         return
+    # The same session recorded by two sources must not count twice.
+    from app.services.day_strain import drop_cross_source_duplicates
+
+    workout_rows = drop_cross_source_duplicates(workout_rows)
 
     # 1.5 Fetch athlete timezone for correct date mapping
     athlete_res = db.table("athletes").select("timezone_offset_min").eq("id", athlete_id).single().execute()
@@ -1057,6 +1268,7 @@ async def process_and_save_workout(
         strava_int,
         None,
         garmin_int,
+        distance_m=payload.distance_m,
     )
     workout_id = row["id"]
 
@@ -1209,6 +1421,8 @@ async def process_and_save_workout(
     }
 
     update_data = _quality_filter_workout_update(row, source, update_data, recompute=recompute)
+    if not created and source != "manual":
+        update_data = _drop_user_edited_fields(row, update_data)
     if "strain_score" not in update_data:
         # The loads travel with the score they make up: when the score is kept, so are they.
         update_data.pop("strain_load_cv", None)
@@ -1241,10 +1455,17 @@ def process_and_save_biometrics(
     db,
     *,
     skip_pmc_recalc: bool = False,
+    propagate_forward: bool = True,
 ):
-    """Save a day's biometrics, then retire the cached start-up lists / Body payloads."""
+    """Save a day's biometrics, then retire the cached start-up lists / Body payloads.
+
+    ``propagate_forward``: when the day's sleep debt or strain changed, bring the following
+    nights' sleep need / debt / score up to date (a full reprocess, which walks every day in
+    order anyway, turns it off)."""
     try:
-        return _process_and_save_biometrics(payload, athlete_id, db, skip_pmc_recalc=skip_pmc_recalc)
+        return _process_and_save_biometrics(
+            payload, athlete_id, db, skip_pmc_recalc=skip_pmc_recalc, propagate_forward=propagate_forward
+        )
     finally:
         # After the writes (a bump first could let a read re-cache the old day).
         from app.core.body_cache import bump_body_cache_sync
@@ -1258,7 +1479,8 @@ def _process_and_save_biometrics(
     db,
     *,
     skip_pmc_recalc: bool = False,
-):
+    propagate_forward: bool = True,
+) -> dict[str, Any]:
     # 1. Handle Sleep Periods (if sleep data is present)
     has_sleep_session = payload.sleep_bedtime is not None and payload.sleep_wakeup is not None
     
@@ -1274,7 +1496,7 @@ def _process_and_save_biometrics(
         
         # Derive actual sleep duration: Time in Bed * (1 - Awake%)
         # This ensures mathematical integrity: Asleep + Awake = In Bed
-        awake_pct = payload.sleep_awake_pct or 0.0
+        awake_pct = _awake_share(payload.sleep_awake_pct)
         actual_sleep_min = int(round(in_bed_min * (1.0 - (awake_pct / 100.0))))
         
         # If payload already has a duration, we might prefer it IF it's consistent, 
@@ -1321,7 +1543,7 @@ def _process_and_save_biometrics(
     for p in all_periods:
         if p.get("is_nap"):
             nap_in_bed = float(p.get("in_bed_min") or p.get("duration_min") or 0)
-            nap_sleep_min += max(0.0, nap_in_bed * (1.0 - float(p.get("awake_pct") or 0.0) / 100.0))
+            nap_sleep_min += max(0.0, nap_in_bed * (1.0 - _awake_share(p.get("awake_pct")) / 100.0))
     all_periods = [p for p in all_periods if not p.get("is_nap")]
 
     total_sleep_min = 0
@@ -1331,10 +1553,12 @@ def _process_and_save_biometrics(
     weighted_rem = 0.0
     weighted_light = 0.0
     weighted_awake = 0.0
-    # In-bed minutes of periods that came with stages. A period without stages (a nap, an
+    # Asleep minutes of periods that came with stages. A period without stages (a nap, an
     # unstaged night) used to count as 0% deep / 0% REM, which then scored the night with the
     # strict architecture formula and its 0.25 penalty for no restorative sleep.
-    staged_in_bed = 0.0
+    # Stage percentages (Garmin, WHOOP) are shares of time *asleep* (deep + REM + light =
+    # 100), so periods are weighted by their asleep minutes, not their time in bed.
+    staged_asleep = 0.0
     
     main_sleep = None
     max_in_bed = -1
@@ -1344,30 +1568,31 @@ def _process_and_save_biometrics(
         total_in_bed_min += in_bed
         
         # Calculate awake minutes for this period to ensure consistency
-        awake_pct = p.get("awake_pct") or 0.0
+        awake_pct = _awake_share(p.get("awake_pct"))
         awake_min = (awake_pct / 100.0) * in_bed
         total_awake_min += awake_min
         
-        # Weight percentages by in_bed_min (stages only over periods that have them)
+        # Weight stage percentages by asleep minutes (stages only over periods that have them)
         if p.get("deep_pct") is not None or p.get("rem_pct") is not None:
-            staged_in_bed += in_bed
-            weighted_deep += (p.get("deep_pct") or 0) * in_bed
-            weighted_rem += (p.get("rem_pct") or 0) * in_bed
-            weighted_light += (p.get("light_pct") or 0) * in_bed
+            asleep = max(0.0, in_bed - awake_min)
+            staged_asleep += asleep
+            weighted_deep += (p.get("deep_pct") or 0) * asleep
+            weighted_rem += (p.get("rem_pct") or 0) * asleep
+            weighted_light += (p.get("light_pct") or 0) * asleep
         weighted_awake += awake_pct * in_bed
         
         if in_bed > max_in_bed:
             max_in_bed = in_bed
             main_sleep = p
 
-    # Final aggregated architecture (weighted by in-bed duration)
-    agg_deep = round(weighted_deep / staged_in_bed, 1) if staged_in_bed > 0 else None
-    agg_rem = round(weighted_rem / staged_in_bed, 1) if staged_in_bed > 0 else None
-    agg_light = round(weighted_light / staged_in_bed, 1) if staged_in_bed > 0 else None
+    # Final aggregated architecture (stages weighted by asleep minutes, awake by in-bed)
+    agg_deep = round(weighted_deep / staged_asleep, 1) if staged_asleep > 0 else None
+    agg_rem = round(weighted_rem / staged_asleep, 1) if staged_asleep > 0 else None
+    agg_light = round(weighted_light / staged_asleep, 1) if staged_asleep > 0 else None
     agg_awake = round(weighted_awake / total_in_bed_min, 1) if total_in_bed_min > 0 else None
 
     # Time Asleep MUST equal Time in Bed minus Awake Time
-    total_sleep_min = int(round(total_in_bed_min - total_awake_min))
+    total_sleep_min = int(round(max(0.0, total_in_bed_min - total_awake_min)))
     # A nap payload's duration is the nap, never the night.
     payload_night_min = None if payload.is_nap else payload.sleep_duration_min
     if not all_periods and payload_night_min is None:
@@ -1379,11 +1604,14 @@ def _process_and_save_biometrics(
     if not all_periods and payload_night_min is not None:
         total_sleep_min = int(max(0, payload_night_min))
         total_in_bed_min = int(max(0, payload.sleep_in_bed_min or total_sleep_min))
-        awake_pct = float(payload.sleep_awake_pct or 0.0)
+        awake_pct = _awake_share(payload.sleep_awake_pct)
         total_awake_min = max(0.0, total_in_bed_min - total_sleep_min)
-        if total_awake_min == 0.0 and awake_pct > 0.0:
-            total_awake_min = (awake_pct / 100.0) * total_in_bed_min
-            total_sleep_min = int(round(max(0.0, total_in_bed_min - total_awake_min)))
+        if total_awake_min == 0.0 and 0.0 < awake_pct < 100.0:
+            # Duration-only night with an awake share of time in bed: the reported duration
+            # is time asleep, so time in bed is asleep / (1 - awake%). (Taking awake off the
+            # asleep minutes again turned a reported 420 into 392.)
+            total_in_bed_min = int(round(total_sleep_min / (1.0 - awake_pct / 100.0)))
+            total_awake_min = float(total_in_bed_min - total_sleep_min)
         agg_deep = payload.sleep_deep_pct
         agg_rem = payload.sleep_rem_pct
         agg_light = payload.sleep_light_pct
@@ -1427,37 +1655,54 @@ def _process_and_save_biometrics(
         # Priority: Astraphe Custom Strain Score
         prev_strain = prev_res.data.get("strain_score") or 0
     
-    baseline_rhr = 50.0
-    baseline_hrv = 65.0
-    hrv_avg_30d = baseline_hrv
-    hrv_std_30d = 1.0
-    rhr_avg_30d = baseline_rhr
-    rhr_std_30d = 1.0
     athlete_data = athlete_res.data if athlete_res else {}
-    
-    if history_res and history_res.data:
-        # Only days *before* this one: the query has no upper bound, so reprocessing an
-        # old date used to build its baseline from later days, and the stored copy of
-        # today was counted on top of the payload appended below (shrinking z-scores).
-        payload_iso = payload.date.isoformat()
-        prior_rows = [row for row in history_res.data if str(row.get("date") or "")[:10] < payload_iso]
-        rhrs = [row["resting_hr"] for row in prior_rows if row["resting_hr"] is not None]
-        hrvs = [float(row["hrv_rmssd"]) for row in prior_rows if row["hrv_rmssd"] is not None]
-        
-        # Include today's data in the baseline calculation
-        if payload.resting_hr is not None: rhrs.append(payload.resting_hr)
-        if payload.hrv_rmssd is not None: hrvs.append(payload.hrv_rmssd)
-        
-        if rhrs:
-            baseline_rhr = calculate_rhr_baseline(rhrs)
-            recent_rhrs = rhrs[-30:] if len(rhrs) >= 1 else []
-            if recent_rhrs:
-                rhr_avg_30d, rhr_std_30d = compute_ewma_stats(np.array(recent_rhrs, dtype=float), span=30)
-        if hrvs:
-            baseline_hrv = calculate_hrv_baseline(hrvs)
-            recent_hrvs = hrvs[-30:] if len(hrvs) >= 1 else []
-            if recent_hrvs:
-                hrv_avg_30d, hrv_std_30d = compute_ewma_stats(np.array(recent_hrvs, dtype=float), span=30)
+
+    # 7. Merge with the stored row first: today's HRV / resting HR for the baseline are the
+    # merged values. (The incoming payload's were used, so a sleep-only or weight-only
+    # webhook left today's HRV out of its own baseline and recovery depended on the order
+    # the webhooks arrived in.)
+    existing_res = db.table("biometrics").select("*").eq("athlete_id", athlete_id).eq("date", payload.date.isoformat()).maybe_single().execute()
+    existing = {}
+    if existing_res and existing_res.data:
+        existing = existing_res.data
+    metric_sources = dict(existing.get("metric_sources") or {})
+    incoming_source = payload.source or "manual"
+    final_hrv, hrv_source = _choose_biometric_metric(
+        existing, metric_sources, "hrv_rmssd", payload.hrv_rmssd, incoming_source
+    )
+    final_rhr, rhr_source = _choose_biometric_metric(
+        existing, metric_sources, "resting_hr", payload.resting_hr, incoming_source
+    )
+
+    from app.services.hr_anchors import MIN_RHR_READINGS, plausible_rhr_values, rhr_is_plausible
+
+    # Only days *before* this one: the query has no upper bound, so reprocessing an
+    # old date used to build its baseline from later days, and the stored copy of
+    # today was counted on top of today's value appended below (shrinking z-scores).
+    payload_iso = payload.date.isoformat()
+    history_rows = (history_res.data if history_res else None) or []
+    prior_rows = [row for row in history_rows if str(row.get("date") or "")[:10] < payload_iso]
+    # Implausible resting HR (a watch not worn overnight: 129, 94 against a ~70 baseline)
+    # stays out of the baseline and the profile.
+    prior_rhrs = plausible_rhr_values([row.get("resting_hr") for row in prior_rows])
+    prior_hrvs = [float(row["hrv_rmssd"]) for row in prior_rows if (row.get("hrv_rmssd") or 0) > 0]
+    today_rhr_ok = final_rhr is not None and rhr_is_plausible(final_rhr, prior_rhrs)
+    today_hrv_ok = final_hrv is not None and float(final_hrv) > 0
+    rhrs = prior_rhrs + ([float(final_rhr)] if today_rhr_ok else [])
+    hrvs = prior_hrvs + ([float(final_hrv)] if today_hrv_ok else [])
+    baseline_rhr = calculate_rhr_baseline(rhrs) if rhrs else 50.0
+    baseline_hrv = calculate_hrv_baseline(hrvs) if hrvs else 65.0
+    # Z-scores against the athlete's own history, once there is enough of it; until then
+    # (or for an implausible reading) z = 0, a neutral day. The 65 ms / 50 bpm defaults
+    # with SD 1 scored a first day's 40 ms HRV as z = -25: recovery 2.
+    if today_hrv_ok and len(prior_hrvs) >= MIN_BASELINE_READINGS:
+        hrv_avg_30d, hrv_std_30d = compute_ewma_stats(np.array(hrvs[-30:], dtype=float), span=30)
+    else:
+        hrv_avg_30d, hrv_std_30d = (float(final_hrv) if final_hrv is not None else baseline_hrv), 1.0
+    if today_rhr_ok and len(prior_rhrs) >= MIN_BASELINE_READINGS:
+        rhr_avg_30d, rhr_std_30d = compute_ewma_stats(np.array(rhrs[-30:], dtype=float), span=30)
+    else:
+        rhr_avg_30d, rhr_std_30d = (float(final_rhr) if final_rhr is not None else baseline_rhr), 1.0
 
     # Skin temp deviation: only Garmin reports this natively (avgSkinTempDeviationC,
     # set on the payload already). Sources that report an absolute skin_temp
@@ -1511,13 +1756,9 @@ def _process_and_save_biometrics(
     # 42-day baseline unless the athlete set it ('manual'). Only from real readings
     # (baseline_rhr defaults to 50 without any, which used to overwrite the profile)
     # and only for the newest day (re-processing an old day set the old baseline).
-    from app.services.hr_anchors import MIN_RHR_READINGS
-
-    rhr_rows = [r for r in ((history_res.data if history_res else None) or []) if r.get("resting_hr")]
+    rhr_rows = [r for r in history_rows if r.get("resting_hr")]
     newest_rhr_day = max((str(r.get("date"))[:10] for r in rhr_rows), default="")
-    rhr_readings = sum(1 for r in rhr_rows if str(r.get("date"))[:10] < payload.date.isoformat()) + (
-        1 if payload.resting_hr else 0
-    )
+    rhr_readings = len(rhrs)  # plausible readings before today, plus today's if plausible
     if (
         (athlete_res.data if athlete_res else {}).get("resting_hr_source") != "manual"
         and rhr_readings >= MIN_RHR_READINGS
@@ -1545,37 +1786,30 @@ def _process_and_save_biometrics(
     # Only days before this one: "prior day" ATL must not pick up later (or today's) rows when
     # an older day is re-processed.
     atl_res = (
-        db.table("tss_history").select("atl").eq("athlete_id", athlete_id)
+        db.table("tss_history").select("date, atl, ctl").eq("athlete_id", athlete_id)
         .gte("date", start_date_30d).lt("date", payload.date.isoformat())
         .order("date").execute()
     )
     
     prior_day_atl = 0.0
     prior_day_atl_max_30d = 1.0 
+    # Form (TSB) for readiness from the same day as the ATL: the day before. current_ctl
+    # already includes today's training while the ATL didn't.
+    prior_day_ctl = 0.0
     
     if atl_res and atl_res.data:
-        atls = [row["atl"] for row in atl_res.data if row["atl"] is not None]
-        if atls:
-            prior_day_atl_max_30d = max(atls) or 1.0
-            prior_day_atl = atls[-1]
+        atl_rows = [row for row in atl_res.data if row.get("atl") is not None]
+        if atl_rows:
+            prior_day_atl_max_30d = max(row["atl"] for row in atl_rows) or 1.0
+            prior_day_atl = atl_rows[-1]["atl"]
+            prior_day_ctl = float(atl_rows[-1].get("ctl") or 0.0)
             
     # 6. Process Sleep Architecture (Aggregated) — strict sleep score (minutes in / out of bed)
     # Sleep need uses baseline + strain/debt impact.
-    carried_debt = float(prev_debt or 0.0) * SLEEP_DEBT_DECAY_RATE
-    sleep_need = compute_sleep_need(
-        baseline_min=DEFAULT_BASELINE_SLEEP_MIN,
-        strain_score=int(prev_strain or 0),
-        current_debt_min=carried_debt,
-    )
+    sleep_need = _sleep_need_after({"sleep_debt_min": prev_debt, "strain_score": prev_strain})
     
     # (The sleep score and debt are computed below from the *merged* values, so the
     # stored score/debt always describe the night that is actually stored.)
-
-    # 7. Merge with existing Biometrics row (HRV/RHR/Strain)
-    existing_res = db.table("biometrics").select("*").eq("athlete_id", athlete_id).eq("date", payload.date.isoformat()).maybe_single().execute()
-    existing = {}
-    if existing_res and existing_res.data:
-        existing = existing_res.data
 
     # 7.5 Daily Astraphe strain: workouts + all-day heart rate (the athlete's local day)
     _day_start_utc, _day_end_utc = _local_day_window_utc(
@@ -1589,25 +1823,17 @@ def _process_and_save_biometrics(
         .lt("started_at", _day_end_utc)
         .execute()
     )
-    day_rows = (day_workouts_res.data if day_workouts_res else None) or []
+    day_rows = counted_workouts((day_workouts_res.data if day_workouts_res else None) or [])
     from app.services.day_strain import compute_day_strain_parts
 
     day_strain_parts = compute_day_strain_parts(db, athlete_id, payload.date, day_rows)
     astraphe_strain_score = day_strain_parts["strain"]
 
-    metric_sources = dict(existing.get("metric_sources") or {})
-    incoming_source = payload.source or "manual"
     # Sleep totals built from sleep_periods belong to those periods' source, which
     # _periods_from_best_source already picked. Labelling them with the payload's source
     # (e.g. a reprocess that passes the HRV source) let a stale stored night outrank them.
     sleep_source = str((main_sleep or {}).get("source") or incoming_source)
 
-    final_hrv, hrv_source = _choose_biometric_metric(
-        existing, metric_sources, "hrv_rmssd", payload.hrv_rmssd, incoming_source
-    )
-    final_rhr, rhr_source = _choose_biometric_metric(
-        existing, metric_sources, "resting_hr", payload.resting_hr, incoming_source
-    )
     final_temp, temp_source = _choose_biometric_metric(
         existing, metric_sources, "skin_temp", payload.skin_temp, incoming_source
     )
@@ -1651,19 +1877,22 @@ def _process_and_save_biometrics(
     )
 
     final_in_bed_for_score = int(final_sleep_in_bed or final_sleep_duration or 0)
-    final_sleep_for_score = int(final_sleep_duration or 0)
+    final_sleep_for_score = max(0, int(final_sleep_duration or 0))
     if final_awake is not None and final_in_bed_for_score > 0:
-        final_awake_min = (float(final_awake) / 100.0) * final_in_bed_for_score
+        final_awake_min = (_awake_share(final_awake) / 100.0) * final_in_bed_for_score
     else:
         final_awake_min = max(0.0, float(final_in_bed_for_score - final_sleep_for_score))
+    # Stage percentages are shares of time asleep (Garmin's sleepTimeSeconds, WHOOP's
+    # light + deep + REM). Taken of time in bed they inflated restorative sleep, so a broken
+    # night (23% restorative) skipped the under-30% penalty and scored 18 instead of 9.
     final_rem_min = (
-        (float(final_rem) / 100.0) * final_in_bed_for_score
-        if final_rem is not None and final_in_bed_for_score > 0
+        (float(final_rem) / 100.0) * final_sleep_for_score
+        if final_rem is not None and final_sleep_for_score > 0
         else 0.0
     )
     final_deep_min = (
-        (float(final_deep) / 100.0) * final_in_bed_for_score
-        if final_deep is not None and final_in_bed_for_score > 0
+        (float(final_deep) / 100.0) * final_sleep_for_score
+        if final_deep is not None and final_sleep_for_score > 0
         else 0.0
     )
     # Stage data only counts when it has some deep or REM: 0 / 0 (or none at all) means the
@@ -1742,7 +1971,7 @@ def _process_and_save_biometrics(
     
     # 9. Process Readiness (Capacity to Train)
     # 70% recovery + 30% form (TSB); form only when there is no recovery score yet.
-    readiness_score = compute_readiness_score(current_ctl - prior_day_atl, recovery_score)
+    readiness_score = compute_readiness_score(prior_day_ctl - prior_day_atl, recovery_score)
     
     # 10. Save aggregated record to biometrics
     bio_upsert_payload = {
@@ -1775,6 +2004,115 @@ def _process_and_save_biometrics(
         "skin_temp_deviation_c": final_skin_temp_dev,
         }
     _upsert_biometrics_sync(db, bio_upsert_payload)
+
+    # The next night's need reads this day's strain and debt: carry a change forward.
+    if propagate_forward and (
+        existing.get("sleep_debt_min") != bio_upsert_payload["sleep_debt_min"]
+        or existing.get("strain_score") != bio_upsert_payload["strain_score"]
+    ):
+        _propagate_sleep_forward_sync(
+            db, athlete_id, payload.date, int((athlete_data or {}).get("timezone_offset_min") or 0)
+        )
+    return bio_upsert_payload
+
+
+def _sleep_need_after(prev_row: dict[str, Any] | None) -> int:
+    """Tonight's sleep need from the previous day's stored strain and sleep debt."""
+    prev = prev_row or {}
+    return compute_sleep_need(
+        baseline_min=DEFAULT_BASELINE_SLEEP_MIN,
+        strain_score=int(prev.get("strain_score") or 0),
+        current_debt_min=float(prev.get("sleep_debt_min") or 0.0) * SLEEP_DEBT_DECAY_RATE,
+    )
+
+
+def _biometrics_row_to_payload(b: dict[str, Any]) -> DailyBiometrics:
+    """Re-run payload for a stored biometrics row: the night comes from sleep_periods / the row."""
+    def _f(key: str) -> float | None:
+        return float(b[key]) if b.get(key) is not None else None
+
+    return DailyBiometrics(
+        date=b["date"],
+        source=b.get("hrv_source") or "whoop",
+        hrv_rmssd=_f("hrv_rmssd"),
+        resting_hr=b.get("resting_hr"),
+        weight_kg=_f("weight_kg"),
+        height_cm=_f("height_cm"),
+        sleep_duration_min=None,
+        sleep_score=b.get("sleep_score"),
+        sleep_deep_pct=_f("sleep_deep_pct"),
+        sleep_rem_pct=_f("sleep_rem_pct"),
+        sleep_light_pct=_f("sleep_light_pct"),
+        sleep_awake_pct=_f("sleep_awake_pct"),
+        sleep_bedtime=None,
+        sleep_wakeup=None,
+        skin_temp=_f("skin_temp"),
+        spo2_pct=_f("spo2_pct"),
+        skin_temp_deviation_c=_f("skin_temp_deviation_c"),
+        recovery_score=b.get("recovery_score"),
+    )
+
+
+def _propagate_sleep_forward_sync(
+    db: Any,
+    athlete_id: str,
+    day: date,
+    offset_min: int | None,
+    *,
+    through: date | None = None,
+    max_days: int = SLEEP_FORWARD_MAX_DAYS,
+) -> int:
+    """
+    After ``day``'s strain or sleep debt changed (a late workout upload, a corrected night),
+    re-run each following night whose stored sleep need no longer matches the need implied by
+    the day before it, up to athlete-local today and at most ``max_days`` past ``through``
+    (default ``day``). Stops at the first night past ``through`` that is already up to date,
+    since nothing after it can change. Re-runs never propagate themselves (no recursion).
+    Returns the number of nights re-run.
+    """
+    through = through or day
+    today = (datetime.now(timezone.utc) + timedelta(minutes=offset_min or 0)).date()
+    last = min(today, through + timedelta(days=max_days))
+    if last <= day:
+        return 0
+    # One row per day: read a year at a time to stay under PostgREST's 1000-row cap.
+    rows: list[dict[str, Any]] = []
+    chunk_start = day
+    while chunk_start <= last:
+        chunk_end = min(last, chunk_start + timedelta(days=365))
+        res = (
+            db.table("biometrics").select("*").eq("athlete_id", athlete_id)
+            .gte("date", chunk_start.isoformat()).lte("date", chunk_end.isoformat()).order("date").execute()
+        )
+        data = res.data if res else None
+        rows.extend(data if isinstance(data, list) else [])
+        chunk_start = chunk_end + timedelta(days=1)
+    by_date = {str(r.get("date"))[:10]: r for r in rows if isinstance(r, dict) and r.get("date")}
+    prev = by_date.get(day.isoformat())
+    rerun = 0
+    d = day + timedelta(days=1)
+    while d <= last:
+        row = by_date.get(d.isoformat())
+        if row is None:
+            if d > through:
+                break  # no row: the next night's need doesn't depend on the changed day
+            prev = None
+        elif row.get("sleep_need_min") is not None and int(row["sleep_need_min"]) == _sleep_need_after(prev):
+            if d > through:
+                break
+            prev = row
+        else:
+            new = _process_and_save_biometrics(
+                _biometrics_row_to_payload(row), athlete_id, db, skip_pmc_recalc=True, propagate_forward=False
+            )
+            prev = {**row, **(new or {})}
+            rerun += 1
+        d += timedelta(days=1)
+    if rerun:
+        from app.core.body_cache import bump_body_cache_sync
+
+        bump_body_cache_sync(athlete_id)
+    return rerun
 
 
 def _workout_row_to_payload(row: dict) -> WorkoutPayload:
@@ -1858,31 +2196,13 @@ async def reprocess_athlete_metrics(athlete_id: str, db) -> dict[str, int]:
     ))
     bio_count = 0
     for b in biometrics_res.data or []:
-        payload = DailyBiometrics(
-            date=b["date"],
-            source=b.get("hrv_source") or "whoop",
-            hrv_rmssd=float(b["hrv_rmssd"]) if b.get("hrv_rmssd") is not None else None,
-            resting_hr=b.get("resting_hr"),
-            weight_kg=float(b["weight_kg"]) if b.get("weight_kg") is not None else None,
-            height_cm=float(b["height_cm"]) if b.get("height_cm") is not None else None,
-            sleep_duration_min=None,
-            sleep_score=b.get("sleep_score"),
-            sleep_deep_pct=float(b["sleep_deep_pct"]) if b.get("sleep_deep_pct") is not None else None,
-            sleep_rem_pct=float(b["sleep_rem_pct"]) if b.get("sleep_rem_pct") is not None else None,
-            sleep_light_pct=float(b["sleep_light_pct"]) if b.get("sleep_light_pct") is not None else None,
-            sleep_awake_pct=float(b["sleep_awake_pct"]) if b.get("sleep_awake_pct") is not None else None,
-            sleep_bedtime=None,
-            sleep_wakeup=None,
-            skin_temp=float(b["skin_temp"]) if b.get("skin_temp") is not None else None,
-            spo2_pct=float(b["spo2_pct"]) if b.get("spo2_pct") is not None else None,
-            skin_temp_deviation_c=(
-                float(b["skin_temp_deviation_c"]) if b.get("skin_temp_deviation_c") is not None else None
-            ),
-            recovery_score=b.get("recovery_score"),
-        )
-        process_and_save_biometrics(payload, athlete_id, db, skip_pmc_recalc=True)
+        payload = _biometrics_row_to_payload(b)
+        # Days run oldest first, so each reads the day before's fresh strain / debt.
+        process_and_save_biometrics(payload, athlete_id, db, skip_pmc_recalc=True, propagate_forward=False)
         bio_count += 1
 
-    await asyncio.to_thread(refresh_all_daily_strain_sync, db, athlete_id)
+    await asyncio.to_thread(
+        lambda: refresh_all_daily_strain_sync(db, athlete_id, propagate_forward=False)
+    )
     return {"workouts": workout_count, "biometrics": bio_count}
 

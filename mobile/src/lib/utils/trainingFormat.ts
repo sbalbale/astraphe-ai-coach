@@ -104,6 +104,38 @@ export function freeAnalysisText(w: W, now: Date = new Date()): string {
   return `${lead} ${recent ? 'Make recovery a priority tonight.' : 'A big session for that week.'}`;
 }
 
+/** Start to end in seconds (elapsed time, pauses included), or null without both ends. */
+export function elapsedSecs(w: W): number | null {
+  const start = w?.started_at ? Date.parse(w.started_at) : NaN;
+  const end = w?.ended_at ? Date.parse(w.ended_at) : NaN;
+  return Number.isFinite(start) && Number.isFinite(end) && end > start ? Math.floor((end - start) / 1000) : null;
+}
+
+/** The last sample time (s) of a workout's stored streams (the charts' elapsed time), or null. */
+export function streamEndSecs(streams: { time_series?: { time?: unknown } } | null | undefined): number | null {
+  const t = streams?.time_series?.time;
+  if (!Array.isArray(t) || t.length < 2) return null;
+  const last = Number(t[t.length - 1]);
+  return Number.isFinite(last) && last > 0 ? last : null;
+}
+
+/**
+ * The Duration tile's label: "Moving time" when the stored duration is a minute or more shorter
+ * than the elapsed time (start to end, or the stream's last sample, which the charts run on),
+ * so the header and the charts' time axis are told apart; else "Duration".
+ */
+export function durationTileLabel(w: W, streamEnd: number | null = null): string {
+  const moving = Number(w?.duration_secs ?? w?.duration_seconds);
+  const elapsed = Math.max(elapsedSecs(w) ?? 0, streamEnd ?? 0);
+  return Number.isFinite(moving) && moving > 0 && elapsed - moving >= 60 ? 'Moving time' : 'Duration';
+}
+
+/** A chart time-axis label in minutes: "44m", and "1h40" from an hour (never rounded up). */
+export function axisMinuteLabel(minutes: number): string {
+  const m = Math.max(0, Math.round(Number(minutes) || 0));
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}`;
+}
+
 /** Duration stat tile: "0:57" + "h", rounded to the minute like the list row ("57m"). */
 export function durationTile(secs: number): { v: string; unit?: string } {
   const total = Math.round(Math.max(0, Number(secs) || 0) / 60);

@@ -171,7 +171,7 @@ async def _reprocess_via_api(db, athlete_filter: str | None, dry_run: bool) -> N
             .maybe_single()
             .execute()
         )
-        if not ath.data:
+        if not ath or not ath.data:
             print("  SKIP: athlete row missing")
             skip += len(activity_ids)
             continue

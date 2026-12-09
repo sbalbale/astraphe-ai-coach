@@ -18,7 +18,7 @@ from app.services import whoop
 from app.services import strava as strava_service
 from app.services import intervals_icu as intervals_icu_service
 from app.services.strava import backfill_historical_data as strava_backfill
-from app.services.whoop_backfill import backfill_biometrics_only, backfill_historical_data
+from app.services.whoop_backfill import backfill_biometrics_only, backfill_historical_data, map_whoop_sport
 from app.config import settings
 from datetime import date, datetime, timedelta, timezone
 from app.services.token_refresh import token_expires_at
@@ -622,7 +622,7 @@ async def _whoop_sync_whoop_body_measurements(
                 .execute
             )
         )
-        row = existing.data or {}
+        row = (existing.data if existing else None) or {}
         have_height = _coerce_float(row.get("height_cm")) is not None
 
         token = access_token
@@ -1241,7 +1241,9 @@ async def strava_webhook(
         )
         raise HTTPException(status_code=500, detail="Database lookup failed")
 
-    if not owner_token.data:
+    # maybe_single() returns None (not a response with data=None) when no row matches: an
+    # unknown or disconnected owner was an AttributeError -> 500, and Strava kept retrying.
+    if not owner_token or not owner_token.data:
         print(f"[strava.webhook] unknown owner strava_id={owner_strava_id} — dropping")
         return Response(status_code=200)
 
@@ -1424,18 +1426,40 @@ async def _link_strava(athlete_id: str, data: dict, db, background_tasks: Backgr
     }
     if data.get("expires_at") is not None:
         row["expires_at"] = data["expires_at"]
-    await asyncio.to_thread(
-        db.table("oauth_tokens").upsert(encrypt_oauth_fields(row), on_conflict="athlete_id,provider").execute
-    )
+    # The athlete row first: its UNIQUE(strava_athlete_id) is what refuses a Strava account
+    # already linked elsewhere, and saving the token first left it half-linked (token row
+    # kept, 409 returned).
+    previous_strava_id = None
+    if strava_athlete_id is not None:
+        prev_res = await asyncio.to_thread(
+            db.table("athletes").select("strava_athlete_id").eq("id", athlete_id).maybe_single().execute
+        )
+        previous_strava_id = ((prev_res.data if prev_res else None) or {}).get("strava_athlete_id")
+        await asyncio.to_thread(
+            db.table("athletes").update({"strava_athlete_id": strava_athlete_id}).eq("id", athlete_id).execute
+        )
+    try:
+        await asyncio.to_thread(
+            db.table("oauth_tokens").upsert(encrypt_oauth_fields(row), on_conflict="athlete_id,provider").execute
+        )
+    except Exception:
+        if strava_athlete_id is not None:
+            try:
+                await asyncio.to_thread(
+                    db.table("athletes")
+                    .update({"strava_athlete_id": previous_strava_id})
+                    .eq("id", athlete_id)
+                    .execute
+                )
+            except Exception as e:  # noqa: BLE001
+                print(f"[strava.oauth.complete] couldn't restore strava_athlete_id athlete_id={athlete_id}: {e!r}")
+        raise
     if strava_athlete_id is None:
         print(
             f"[strava.oauth.complete] Strava athlete id unresolved; "
             f"tokens saved, skipping backfill athlete_id={athlete_id}"
         )
         return
-    await asyncio.to_thread(
-        db.table("athletes").update({"strava_athlete_id": strava_athlete_id}).eq("id", athlete_id).execute
-    )
     await invalidate_athlete_caches(athlete_id, profile=True)
     background_tasks.add_task(strava_backfill, athlete_id, strava_athlete_id, access_token, db, 90)
 
@@ -1551,6 +1575,28 @@ async def get_sync_status(athlete_id: str = Depends(get_current_athlete), db=Dep
         }
     }
 
+async def _deauthorize_strava(db, athlete_id: str) -> bool:
+    """Best effort: revoke Astraphe's Strava grant for this athlete (as account deletion
+    does). Never raises; the unlink goes ahead either way."""
+    try:
+        import httpx
+
+        from app.services.account_deletion import STRAVA_DEAUTHORIZE_URL
+
+        from app.services.strava import get_valid_token
+
+        # Refreshed first: an expired access token gets a 401 and the grant would stay.
+        token = await get_valid_token(athlete_id, db)
+        if not token:
+            return False
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(STRAVA_DEAUTHORIZE_URL, data={"access_token": token})
+        return resp.status_code < 300
+    except Exception as e:  # noqa: BLE001
+        print(f"[strava.unlink] deauthorize failed athlete_id={athlete_id}: {e!r}")
+        return False
+
+
 @router.delete("/{provider}")
 async def unlink_integration(
     provider: str,
@@ -1564,11 +1610,21 @@ async def unlink_integration(
     if not prov:
         raise HTTPException(status_code=400, detail="Missing provider")
 
+    if prov == "strava":
+        # Tell Strava to drop the grant too (else it keeps sending this athlete's webhooks).
+        await _deauthorize_strava(db, athlete_id)
+
     # Delete tokens owned by this athlete for the provider, then verify in parallel
     # whether any remain (helps clients update UI deterministically).
     await asyncio.to_thread(
         db.table("oauth_tokens").delete().eq("athlete_id", athlete_id).eq("provider", prov).execute
     )
+    if prov == "strava":
+        # Frees the Strava account to be linked again (UNIQUE strava_athlete_id).
+        await asyncio.to_thread(
+            db.table("athletes").update({"strava_athlete_id": None}).eq("id", athlete_id).execute
+        )
+        await invalidate_athlete_caches(athlete_id, profile=True)
     remaining = await asyncio.to_thread(
         db.table("oauth_tokens")
         .select("id")
@@ -1799,48 +1855,6 @@ def map_garmin_sport(garmin_type: str) -> str:
     }
     return mapping.get(garmin_type, "other")
 
-def map_whoop_sport(sport: object) -> str:
-    """Maps WHOOP sports to internal enums."""
-    # If we get the sport_name string, map it first.
-    if isinstance(sport, str):
-        s = sport.strip().lower()
-        if s in ("weightlifting", "weightlifting_msk", "powerlifting", "weight lifting", "strength training", "strength_training", "gym", "strength"):
-            return "strength"
-        if s in ("running", "run"):
-            return "run"
-        if s in ("cycling", "bike", "biking"):
-            return "bike"
-        if s in ("swimming", "swim"):
-            return "swim"
-        if s in ("rowing", "row"):
-            return "row"
-        if s in (
-            "yoga",
-            "mobility",
-            "stretching",
-            "stretch",
-            "pilates",
-            "barre",
-            "tai chi",
-            "tai_chi",
-            "meditation",
-        ):
-            return "mobility"
-        # If it's a numeric string, fall through to id mapping.
-        if s.isdigit():
-            sport = int(s)
-        else:
-            return "other"
-
-    # Sport id mapping
-    if isinstance(sport, int):
-        mapping = {
-            1: "run",
-            8: "bike",
-            66: "strength",   # WHOOP strength/weightlifting
-            70: "swim",
-            44: "mobility",   # Yoga (WHOOP sport id)
-        }
-        return mapping.get(sport, "other")
-
-    return "other"
+# WHOOP sport mapping: one function (app.services.whoop_backfill.map_whoop_sport) for the
+# webhook above and the backfill, which used to label spin / indoor cycling / peloton /
+# treadmill / erg sessions differently. Imported at the top as map_whoop_sport.

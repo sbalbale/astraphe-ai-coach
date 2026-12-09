@@ -52,7 +52,19 @@ def test_empty_when_no_valid_fields():
     assert _build_athlete_zones_update({"lthr": None, "method": None}) == {}
 
 
-def test_lthr_zero_sets_threshold_no_manual_source():
-    u = _build_athlete_zones_update({"lthr": 0})
-    assert u["threshold_hr"] == 0
-    assert "threshold_hr_source" not in u
+def test_out_of_range_or_non_numeric_values_are_422():
+    # {max_hr: 30} used to be stored and "x" was a 500 from the database.
+    for bad in ({"max_hr": 30}, {"max_hr": "x"}, {"lthr": 0}, {"resting_hr": 300}):
+        with pytest.raises(HTTPException) as exc:
+            _build_athlete_zones_update(bad)
+        assert exc.value.status_code == 422, bad
+
+
+def test_max_hr_entered_here_is_manual():
+    # Without max_hr_source 'manual' the app's estimate overwrote it on the next sync.
+    u = _build_athlete_zones_update({"max_hr": 190})
+    assert u["max_hr_source"] == "manual"
+
+
+def test_resting_hr_entered_here_is_manual():
+    assert _build_athlete_zones_update({"resting_hr": 48})["resting_hr_source"] == "manual"

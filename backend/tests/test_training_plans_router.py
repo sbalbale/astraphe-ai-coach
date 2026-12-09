@@ -173,7 +173,7 @@ def test_update_training_plan_returns_404_when_missing():
     try:
         with TestClient(app) as client:
             res = client.put(
-                "/v1/training-plans/missing-id",
+                "/v1/training-plans/55555555-5555-4555-8555-555555555555",
                 json={
                     "date": "2026-05-20",
                     "title": "X",
@@ -190,12 +190,12 @@ def test_update_training_plan_returns_404_when_missing():
 
 
 def test_update_training_plan_returns_mapped_row_on_success():
-    db = _PlanDb(rows=[{"id": "plan-1", "planned_date": "2026-05-20"}])
+    db = _PlanDb(rows=[{"id": "44444444-4444-4444-8444-444444444444", "planned_date": "2026-05-20"}])
     _override(db)
     try:
         with TestClient(app) as client:
             res = client.put(
-                "/v1/training-plans/plan-1",
+                "/v1/training-plans/44444444-4444-4444-8444-444444444444",
                 json={
                     "date": "2026-05-21",
                     "title": "Updated",
@@ -211,7 +211,7 @@ def test_update_training_plan_returns_mapped_row_on_success():
 
     assert res.status_code == 200
     body = res.json()
-    assert body["id"] == "plan-1"
+    assert body["id"] == "44444444-4444-4444-8444-444444444444"
     assert body["completed"] is True
 
 
@@ -219,7 +219,7 @@ def test_delete_training_plan_returns_404_when_nothing_deleted():
     _override(_PlanDb(rows=[]))
     try:
         with TestClient(app) as client:
-            res = client.delete("/v1/training-plans/missing-id")
+            res = client.delete("/v1/training-plans/55555555-5555-4555-8555-555555555555")
     finally:
         _teardown()
 
@@ -227,15 +227,15 @@ def test_delete_training_plan_returns_404_when_nothing_deleted():
 
 
 def test_delete_training_plan_success():
-    _override(_PlanDb(rows=[{"id": "plan-1"}]))
+    _override(_PlanDb(rows=[{"id": "44444444-4444-4444-8444-444444444444"}]))
     try:
         with TestClient(app) as client:
-            res = client.delete("/v1/training-plans/plan-1")
+            res = client.delete("/v1/training-plans/44444444-4444-4444-8444-444444444444")
     finally:
         _teardown()
 
     assert res.status_code == 200
-    assert res.json() == {"status": "success", "id": "plan-1"}
+    assert res.json() == {"status": "success", "id": "44444444-4444-4444-8444-444444444444"}
 
 
 def test_delete_training_plans_requires_date_range():

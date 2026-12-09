@@ -305,7 +305,7 @@ def test_editing_a_detection_makes_it_manual():
             workouts_router, "_refresh_daily_strain_for_instant_sync"
         ):
             with TestClient(app) as client:
-                res = client.patch("/v1/workouts/w1", json={"sport": "run"})
+                res = client.patch("/v1/workouts/11111111-1111-4111-8111-111111111111", json={"sport": "run"})
     finally:
         app.dependency_overrides = {}
     assert res.status_code == 200

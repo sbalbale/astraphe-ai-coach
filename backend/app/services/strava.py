@@ -294,7 +294,8 @@ async def get_valid_token(athlete_id: str, db: Any, delay: bool = False) -> str 
             .execute
         )
     )
-    row = decrypt_oauth_row(res.data)
+    # postgrest's maybe_single() returns None (not an empty response) when no row matches.
+    row = decrypt_oauth_row(res.data if res else None)
     if not row:
         return None
 

@@ -5,6 +5,7 @@ from app.models.workout import ClientWorkoutPayload, WorkoutUpdatePayload
 from app.services.algorithms import compute_tss_power
 from app.services.day_strain import workout_row_strain_fields
 from app.services.hr_activity_detection import dismiss_detection
+from app.services.workout_tss import recomputed_tss_for_edit
 from app.services.processing import (
     HR_DETECTED_SOURCE,
     _refresh_daily_strain_for_instant_sync,
@@ -202,7 +203,8 @@ def get_workouts(
             before = before.replace(tzinfo=timezone.utc)
         q = q.lt("started_at", before.isoformat())
     res = q.order("started_at", desc=True).limit(limit).execute()
-    rows = res.data or []
+    # Pieces of another source's recording (duplicate_of) are inside that workout already.
+    rows = [r for r in (res.data or []) if not r.get("duplicate_of")]
     # Add a computed duration_secs for the mobile app + any clients expecting it.
     for r in rows:
         d = _duration_secs(r)
@@ -230,7 +232,7 @@ async def ingest_workout(
 
 @router.patch("/{workout_id}", dependencies=[Depends(_workout_write_limit)])
 def update_workout(
-    workout_id: str,
+    workout_id: UUID,
     payload: WorkoutUpdatePayload,
     background_tasks: BackgroundTasks,
     athlete_id: str = Depends(get_current_athlete),
@@ -242,6 +244,7 @@ def update_workout(
     Integration identity, raw payloads, streams, laps, and source bookkeeping are intentionally
     not patchable here so imported activity detail remains attached to the workout.
     """
+    workout_id = str(workout_id)  # a non-UUID id is a 422, not a 500
     try:
         existing_res = (
             db.table("workouts")
@@ -264,8 +267,23 @@ def update_workout(
             update_data["source"] = "manual"
             update_data["primary_source"] = "manual"
         if _STRAIN_INPUT_COLUMNS & update_data.keys():
-            # Strain is server-computed only, from the row as it will be saved (TSS is untouched).
+            # Strain is server-computed only, from the row as it will be saved.
             update_data.update(workout_row_strain_fields({**existing, **update_data}))
+        # TSS follows an edited duration / power / zones (unless the edit sets TSS itself).
+        new_tss = recomputed_tss_for_edit(db, athlete_id, existing, update_data)
+        if new_tss is not None:
+            update_data["tss"] = new_tss
+
+        # --- Edited columns are recorded so a provider re-sync doesn't undo them
+        # (processing._drop_user_edited_fields). RPE has its own rule (rpe_source). ---
+        edited = set(existing.get("user_edited_fields") or [])
+        edited |= set(_workout_update_data(payload, existing)) - {"rpe", "rpe_source"}
+        if new_tss is not None:
+            edited.add("tss")
+        if edited & (_STRAIN_INPUT_COLUMNS - {"rpe"}):
+            edited |= {"strain_score", "strain_load_cv", "strain_load_nm"}
+        update_data["user_edited_fields"] = sorted(edited)
+        # --- end edited columns ---
 
         updated_res = (
             db.table("workouts")

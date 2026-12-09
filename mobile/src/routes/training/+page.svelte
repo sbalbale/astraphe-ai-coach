@@ -25,6 +25,7 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/stores';
   import { endOfWeek, format, startOfWeek } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { workoutStrainContribution } from '$lib/utils/bodyWide';
   import { untrack } from 'svelte';
   import {
@@ -51,7 +52,7 @@
     clearWorkoutDetailFromCache,
     preloadWorkoutDetail,
   } from '$lib/stores/workoutDetailCache';
-  import { formatElevationMeters, normalizeUnits } from '$lib/utils/units';
+  import { formatElevationMeters, normalizeUnits, weekDistanceParts } from '$lib/utils/units';
   import { supportsPaceChart } from '$lib/utils/paceChart';
   import { intervalsToSplits, lapsToSplits } from '$lib/utils/lapSplits';
   import StreamCharts from '$lib/components/workout/StreamCharts.svelte';
@@ -78,6 +79,8 @@
     recordingFeatures,
     distanceTile,
     durationTile,
+    durationTileLabel,
+    streamEndSecs,
     freeAnalysisText,
     weekEyebrow,
     formatHoursMinutes,
@@ -562,8 +565,7 @@
 
     workoutAnalysisLoading = true;
     try {
-      const res = await api.get(`/v1/analysis/workout/${workoutId}`);
-      const content = typeof res?.analysis?.content === 'string' ? res.analysis.content.trim() : null;
+      const content = await api.getWorkoutAnalysis(workoutId);
       workoutAnalysisMemo.set(workoutId, content);
       if (selectedWorkout?.id === workoutId) workoutAnalysisText = workoutAnalysisMemo.get(workoutId) ?? null;
     } finally {
@@ -699,7 +701,7 @@
   // costing an LLM generation per view. Removed.)
 
   // --- Design view: Log (this week + activities) ---
-  const isCurrentWeek = $derived(format(selectedWeekStart, "yyyy-MM-dd") === format(startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON }), "yyyy-MM-dd"));
+  const isCurrentWeek = $derived(format(selectedWeekStart, "yyyy-MM-dd") === format(startOfWeek(currentDay.date, { weekStartsOn: WEEK_STARTS_ON }), "yyyy-MM-dd"));
   const weekRangeLabel = $derived(
     format(selectedWeekStart, "MMM") === format(selectedWeekEnd, "MMM")
       ? `${format(selectedWeekStart, "d")} – ${format(selectedWeekEnd, "d MMM")}`
@@ -708,19 +710,17 @@
   // Calculated by the backend (calculate_weekly_tss_target) and stored on the athlete.
   const weeklyTarget = $derived(Number((athleteStore.profile as any)?.weekly_tss_target) || 0);
   const weekTotals = $derived.by(() => {
-    let tss = 0, secs = 0, meters = 0;
+    let tss = 0, secs = 0;
     for (const w of weekWorkouts as any[]) {
       tss += Number(w?.tss) || 0;
       secs += getDurationSecs(w);
-      meters += Number(w?.distance_m) || 0;
     }
-    const imperial = measurementUnits === "imperial";
-    const dist = imperial ? meters / 1609.344 : meters / 1000;
+    const dist = weekDistanceParts(weekWorkouts as any[], measurementUnits);
     return {
       tss: Math.round(tss),
       time: formatHoursMinutes(secs),
-      distance: dist >= 100 ? String(Math.round(dist)) : String(Math.round(dist * 10) / 10),
-      distanceUnit: imperial ? "mi" : "km"
+      distance: dist.value,
+      distanceUnit: dist.unit
     };
   });
   const activityMeta = (w: any) => formatActivityMeta(w, measurementUnits);
@@ -1008,7 +1008,7 @@
 
             <dl class="m-0 grid grid-cols-4 gap-1.5">
               {#each [
-                { k: 'Duration', ...durationTile(selSecs) },
+                { k: durationTileLabel(sel, streamEndSecs(detailStreams)), ...durationTile(selSecs) },
                 { k: 'Distance', ...distanceTile(sel.distance_m, measurementUnits, sel.sport) },
                 { k: 'Avg HR', v: sel.avg_hr ? String(sel.avg_hr) : '--' },
                 { k: 'Avg W', v: formatAvgPower(sel) }
@@ -1114,7 +1114,7 @@
                   <p class="m-0 text-[13px] text-text2 leading-relaxed px-1">Pace stream unavailable for this activity (heart rate is still shown). Try refreshing imported data if streams were imported incorrectly.</p>
                 {/if}
                 <section aria-label="Power and heart rate" class="bg-bg2 border border-border rounded-[24px] p-5 min-h-[260px]">
-                  <StreamCharts streams={detailStreams} laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} />
+                  <StreamCharts streams={detailStreams} laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} avgHr={sel.avg_hr} maxHr={sel.max_hr} movingSecs={selSecs} />
                 </section>
               {:else}
                 <p class="m-0 text-[13px] text-text2 px-1">No stream data stored for this workout.{showRepullDataButton ? ' Use “Repull data” on the Data tab to fetch it.' : ''}</p>
@@ -1189,7 +1189,7 @@
           <section aria-label="This week" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3.5">
             <WeekNavigator bind:value={weekPickerValue} max={format(new Date(), 'yyyy-MM-dd')} />
             <div class="grid grid-cols-3 gap-2">
-              <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{weekTotals.tss}{#if weeklyTarget}<span class="text-xs text-text2 font-normal">{` / ${weeklyTarget}`}</span>{/if}</span><span class="text-[11px] text-text2">TSS</span></div>
+              <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{weekTotals.tss}{#if weeklyTarget}<span class="text-xs text-text2 font-normal">{` / ${weeklyTarget}`}</span>{/if}</span><span class="text-[11px] text-text2">{weeklyTarget ? 'TSS · target' : 'TSS'}</span></div>
               <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{weekWorkouts.length ? weekTotals.time : '—'}</span><span class="text-[11px] text-text2">Time</span></div>
               <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{#if weekWorkouts.length}{weekTotals.distance}<span class="text-xs text-text2 font-normal">{` ${weekTotals.distanceUnit}`}</span>{:else}—{/if}</span><span class="text-[11px] text-text2">Distance</span></div>
             </div>

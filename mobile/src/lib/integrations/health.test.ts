@@ -63,28 +63,11 @@ describe('HealthIntegration.requestPermissions', () => {
 });
 
 describe('HealthIntegration.syncRecentData', () => {
-  it('posts a mock-synced payload on the web', async () => {
-    isNativePlatformMock.mockReturnValue(false);
-    apiPostMock.mockResolvedValue({ ok: true });
-    await HealthIntegration.syncRecentData();
-    expect(apiPostMock).toHaveBeenCalledWith('/v1/biometrics/sync', { status: 'mock_synced' });
-  });
-
-  it('posts a native payload with device platform', async () => {
-    isNativePlatformMock.mockReturnValue(true);
-    getPlatformMock.mockReturnValue('ios');
-    apiPostMock.mockResolvedValue({ ok: true });
-    const payload = await HealthIntegration.syncRecentData();
-    expect(apiPostMock).toHaveBeenCalledWith(
-      '/v1/biometrics/sync',
-      expect.objectContaining({ device: 'ios', data: [] })
-    );
-    expect(payload?.device).toBe('ios');
-  });
-
-  it('rethrows when the native sync path fails', async () => {
-    isNativePlatformMock.mockReturnValue(true);
-    apiPostMock.mockRejectedValue(new Error('network down'));
-    await expect(HealthIntegration.syncRecentData()).rejects.toThrow('network down');
+  it("doesn't call the API (there is no HealthKit ingest yet)", async () => {
+    for (const native of [false, true]) {
+      isNativePlatformMock.mockReturnValue(native);
+      expect(await HealthIntegration.syncRecentData()).toBeNull();
+    }
+    expect(apiPostMock).not.toHaveBeenCalled();
   });
 });

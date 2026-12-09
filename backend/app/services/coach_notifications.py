@@ -47,7 +47,7 @@ def admin_db():
 def load_prefs(db: Any, athlete_id: str) -> dict:
     try:
         res = db.table("athletes").select("notification_settings").eq("id", athlete_id).maybe_single().execute()
-        return notification_prefs.effective((res.data or {}).get("notification_settings"))
+        return notification_prefs.effective(((res.data if res else None) or {}).get("notification_settings"))
     except Exception:
         return notification_prefs.effective(None)
 

@@ -2,6 +2,8 @@
   import { SvelteMap } from 'svelte/reactivity';
 
   const sleepAnalysisMemo = new SvelteMap<string, string | null>();
+  /** The sleep insight request per night while it's out (one request however often the effect runs). */
+  const sleepAnalysisInFlight = new Map<string, Promise<string | null>>();
 </script>
 
 <script lang="ts">
@@ -10,6 +12,7 @@
   import EmptyStateCard from "$lib/components/ui/EmptyStateCard.svelte";
   import { afterNavigate, goto, replaceState } from "$app/navigation";
   import { liveUrl, parseDayParam, startDay, withDayParam } from "$lib/utils/dayParam";
+  import { sharedRequest } from "$lib/utils/sharedRequest";
   import {
     boundedScoreCssColor,
     sleepDebtCssColor,
@@ -20,6 +23,7 @@
   import { athleteStore } from "$lib/stores/athleteStore.svelte";
   import { api } from "$lib/api";
   import { addDays, format, parseISO, subDays } from "date-fns";
+  import { today as currentDay } from "$lib/stores/today";
   import { calculateSleepScore, currentRecoveryState } from "$lib/utils/biometrics";
   import { onMount, tick, untrack } from "svelte";
   import { stageMinutes } from "$lib/utils/sleepStages";
@@ -66,8 +70,8 @@
   let endPickerValue = $state(startDay(liveUrl($page.url), bodyDate.value));
   let nightIndex = $state(6); // most recent on the right
 
-  const today = $derived(new Date());
-  const todayStr = $derived(format(today, "yyyy-MM-dd"));
+  const today = $derived(currentDay.date);
+  const todayStr = $derived(currentDay.str);
 
   $effect(() => {
     if (!endPickerValue) {
@@ -209,14 +213,12 @@
         } satisfies NightMissing;
       }
 
-      const h = Math.floor((b.sleep_duration_min || 0) / 60);
-      const m = Math.round((b.sleep_duration_min || 0) % 60);
+      // Never show negative sleep, whatever a row holds (a bad awake share once stored -42 min).
+      const asleepMin = Math.max(0, Number(b.sleep_duration_min) || 0);
 
       const bedtime = b.sleep_bedtime ? new Date(b.sleep_bedtime) : null;
       const wakeup = b.sleep_wakeup ? new Date(b.sleep_wakeup) : null;
       const timeInBedMin = b.sleep_in_bed_min || (bedtime && wakeup ? Math.round((wakeup.getTime() - bedtime.getTime()) / 60000) : 0);
-      const inBedH = Math.floor(timeInBedMin / 60);
-      const inBedM = timeInBedMin % 60;
 
       const stagesAvailable =
         metricPresent(b.sleep_deep_pct) ||
@@ -230,9 +232,9 @@
         day: dayLabel,
         rawDate: displayDateStr,
         score: Number(b.sleep_score) > 0 ? Number(b.sleep_score) : null,
-        duration: b.sleep_duration_min ? `${h}h ${m}m` : "0h 0m",
-        durationRaw: b.sleep_duration_min || 0,
-        inBed: timeInBedMin > 0 ? `${inBedH}h ${inBedM}m` : "0h 0m",
+        duration: formatHoursMinutesFromMinutes(asleepMin),
+        durationRaw: asleepMin,
+        inBed: formatHoursMinutesFromMinutes(timeInBedMin),
         inBedRaw: timeInBedMin,
         quality: sleepQuality(b.sleep_score),
         bedtime: bedtime
@@ -273,9 +275,9 @@
             ...p,
             label: p.is_nap ? "Nap" : "Main Sleep",
             timeRange: `${pStart.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: (athleteStore.profile as any)?.time_format !== '24h' })} – ${pEnd.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: (athleteStore.profile as any)?.time_format !== '24h' })}`,
-            duration: `${Math.floor(pSleepMins / 60)}h ${pSleepMins % 60}m`,
+            duration: formatHoursMinutesFromMinutes(pSleepMins),
             durationRaw: pSleepMins,
-            inBed: `${Math.floor(pInBedMin / 60)}h ${pInBedMin % 60}m`,
+            inBed: formatHoursMinutesFromMinutes(pInBedMin),
             inBedRaw: pInBedMin,
             awakeMins: pAwakeMins,
             deep: p.deep_pct || 0,
@@ -291,7 +293,7 @@
       const aggInBed = res.periods.filter((p: any) => !p.is_nap).reduce((sum: number, p: any) => sum + p.inBedRaw, 0);
       if (aggInBed > res.inBedRaw) {
         res.inBedRaw = aggInBed;
-        res.inBed = `${Math.floor(aggInBed / 60)}h ${aggInBed % 60}m`;
+        res.inBed = formatHoursMinutesFromMinutes(aggInBed);
       }
 
       // Keep `awakeMins` consistent for the "whole night" row too.
@@ -475,10 +477,12 @@
     (async () => {
       try {
         analysisLoading = true;
-        const res = await api.get<{ analysis: { content: string } }>(`/v1/analysis/sleep?day=${scopeKey}`);
-        const content = typeof res?.analysis?.content === "string" ? res.analysis.content.trim() : "";
+        const next = await sharedRequest(sleepAnalysisInFlight, scopeKey, async () => {
+          const res = await api.get<{ analysis: { content: string } }>(`/v1/analysis/sleep?day=${scopeKey}`);
+          const content = typeof res?.analysis?.content === "string" ? res.analysis.content.trim() : "";
+          return content || null;
+        });
         if (activeAnalysisKey !== requestKey) return;
-        const next = content || null;
         sleepAnalysisMemo.set(scopeKey, next);
         analysisText = next;
       } catch {
@@ -570,7 +574,7 @@
       <div class="flex items-baseline justify-between mb-5">
         <h2 class="m-0 font-display font-normal text-[28px] text-text0">Last 7 nights</h2>
         {#if avgSleepMin7d !== null}
-          <span class="font-mono text-[12px] text-text2">Avg {Math.floor(avgSleepMin7d / 60)}h {avgSleepMin7d % 60}m</span>
+          <span class="font-mono text-[12px] text-text2">Avg {formatHoursMinutesFromMinutes(avgSleepMin7d)}</span>
         {/if}
       </div>
       <div class="flex items-end gap-2 h-[120px]">
@@ -579,7 +583,7 @@
           <button
             type="button"
             class="flex-1 h-full flex items-end bg-transparent border-0 p-0 cursor-pointer"
-            aria-label="{night.label}: {mins > 0 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : 'no sleep recorded'}"
+            aria-label="{night.label}: {mins > 0 ? formatHoursMinutesFromMinutes(mins) : 'no sleep recorded'}"
             aria-pressed={i === nightIndex}
             onclick={() => (nightIndex = i)}
           >

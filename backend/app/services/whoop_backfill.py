@@ -18,6 +18,41 @@ from app.services.token_crypto import decrypt_oauth_row
 from app.services.token_refresh import claim_and_refresh_whoop_token
 
 
+_WHOOP_SPORT_NAMES: dict[str, tuple[str, ...]] = {
+    "strength": (
+        "weightlifting", "weightlifting_msk", "powerlifting", "weight lifting", "strength training",
+        "strength_training", "gym", "strength", "functional fitness", "functional_fitness", "crossfit",
+    ),
+    "run": ("running", "run", "treadmill run", "treadmill", "track & field", "trail running"),
+    "bike": (
+        "cycling", "bike", "biking", "indoor cycling", "spin", "spinning", "stationary bike",
+        "peloton", "mountain biking", "assault bike",
+    ),
+    "swim": ("swimming", "swim"),
+    "row": ("rowing", "row", "rower", "erg", "ergometer"),
+    "mobility": (
+        "yoga", "mobility", "stretching", "stretch", "pilates", "barre", "tai chi", "tai_chi",
+        "meditation",
+    ),
+}
+_WHOOP_SPORT_BY_NAME = {name: sport for sport, names in _WHOOP_SPORT_NAMES.items() for name in names}
+# WHOOP sport ids (when only the id is sent).
+_WHOOP_SPORT_BY_ID = {1: "run", 8: "bike", 66: "strength", 70: "swim", 44: "mobility"}
+
+
+def map_whoop_sport(sport: object) -> str:
+    """A WHOOP sport name or id -> workouts.sport. Used by both the webhook
+    (routers/sync.py) and the backfill, so the two can't label one workout differently."""
+    if isinstance(sport, str):
+        s = sport.strip().lower()
+        if s.isdigit():
+            return _WHOOP_SPORT_BY_ID.get(int(s), "other")
+        return _WHOOP_SPORT_BY_NAME.get(s, "other")
+    if isinstance(sport, int) and not isinstance(sport, bool):
+        return _WHOOP_SPORT_BY_ID.get(sport, "other")
+    return "other"
+
+
 def _parse_dt(value: str) -> datetime:
     # WHOOP uses RFC3339 with Z.
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -401,30 +436,8 @@ async def _backfill_historical_data_impl(
 
         external_id = str(w.get("v1_id") or w.get("id"))
         display_name = (w.get("sport_name") or "Workout")
-        sport_name_raw = (w.get("sport_name") or "other")
-        sport_name = str(sport_name_raw).strip().lower()
-        # Normalize common WHOOP sport names into our internal enums.
-        if sport_name in ("weightlifting", "weightlifting_msk", "powerlifting", "weight lifting", "strength training", "strength_training", "gym", "strength"):
-            sport_name = "strength"
-        elif sport_name in ("cycling", "bike", "biking", "indoor cycling", "spin", "spinning", "stationary bike", "peloton"):
-            # processing.py will normalize cycling -> bike
-            sport_name = "cycling"
-        elif sport_name in ("running", "run", "treadmill run", "treadmill"):
-            sport_name = "run"
-        elif sport_name in ("rowing", "row", "rower", "erg", "ergometer"):
-            sport_name = "row"
-        elif sport_name in (
-            "yoga",
-            "mobility",
-            "stretching",
-            "stretch",
-            "pilates",
-            "barre",
-            "tai chi",
-            "tai_chi",
-            "meditation",
-        ):
-            sport_name = "mobility"
+        # The same mapping as the WHOOP webhook (routers/sync.py), so a re-sync can't relabel.
+        sport_name = map_whoop_sport(w.get("sport_name") or w.get("sport_id"))
 
         payload = WorkoutPayload(
             source="whoop",

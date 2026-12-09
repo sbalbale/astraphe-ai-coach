@@ -57,6 +57,8 @@ describe('formatting', () => {
     expect(weekSummary([{ projected_tss: 92, duration_minutes: 85 }, { projected_tss: 64, duration_minutes: 90 }])).toBe(
       '156 TSS · 2h 55m planned'
     );
+    // Fractional minutes round as a whole, never "0h 60m".
+    expect(weekSummary([{ projected_tss: 10, duration_minutes: 59.6 }])).toBe('10 TSS · 1h 0m planned');
   });
 
   it('labels readiness', () => {

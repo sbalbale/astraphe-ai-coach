@@ -195,3 +195,32 @@ describe('durationTile', () => {
     expect(durationTile(0)).toEqual({ v: '--' });
   });
 });
+
+describe('moving vs elapsed and chart axis labels', () => {
+  it('labels the tile moving time when start to end runs a minute or more longer', async () => {
+    const { durationTileLabel, elapsedSecs } = await import('./trainingFormat');
+    const bike = { duration_secs: 3 * 3600 + 2 * 60, started_at: '2026-12-05T08:00:00Z', ended_at: '2026-12-05T11:32:00Z' };
+    expect(elapsedSecs(bike)).toBe(3 * 3600 + 32 * 60);
+    expect(durationTileLabel(bike)).toBe('Moving time');
+    expect(durationTileLabel({ duration_secs: 2469, started_at: '2026-12-05T08:00:00Z', ended_at: '2026-12-05T08:41:09Z' })).toBe('Duration');
+    expect(durationTileLabel({ duration_secs: 2469 })).toBe('Duration');
+  });
+
+  it('rounds the axis label instead of rounding up, with hours from 60', async () => {
+    const { axisMinuteLabel } = await import('./trainingFormat');
+    expect(axisMinuteLabel(41.15)).toBe('41m');
+    expect(axisMinuteLabel(212)).toBe('3h32');
+    expect(axisMinuteLabel(60)).toBe('1h00');
+  });
+});
+
+describe('moving time from the stream end', () => {
+  it("labels moving time when the stream runs past the stored duration", async () => {
+    const { durationTileLabel, streamEndSecs } = await import('./trainingFormat');
+    const streams = { time_series: { time: [0, 60, 12720] } };
+    expect(streamEndSecs(streams)).toBe(12720);
+    expect(streamEndSecs(null)).toBeNull();
+    expect(durationTileLabel({ duration_secs: 10920 }, streamEndSecs(streams))).toBe('Moving time');
+    expect(durationTileLabel({ duration_secs: 12700 }, streamEndSecs(streams))).toBe('Duration');
+  });
+});

@@ -291,7 +291,7 @@ def test_update_athlete_hr_anchors_skips_out_of_range_values():
     activity = {"athlete_max_hr": 500, "icu_resting_hr": 10, "lthr": 150}
     update = intervals_icu._update_athlete_hr_anchors_from_activity(db, "athlete-1", activity)
     assert update == {"threshold_hr": 150, "threshold_hr_source": "estimated"}
-    db.table.assert_called_once_with("athletes")
+    assert {c.args for c in db.table.call_args_list} == {("athletes",)}  # read, then update
 
 
 def test_update_athlete_hr_anchors_noop_when_nothing_in_range():
@@ -497,7 +497,7 @@ def test_save_activity_summary_and_streams_success_with_streams():
 
     assert saved_workout is True
     assert saved_streams is True
-    mock_anchors.assert_called_once()
+    mock_anchors.assert_not_called()  # anchors are set once per backfill, not per activity
     mock_hr_zones.assert_called_once()
 
 

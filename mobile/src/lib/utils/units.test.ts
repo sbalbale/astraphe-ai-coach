@@ -246,3 +246,26 @@ describe('isValidPace', () => {
     for (const p of ['', '5', '5:0', '5:60', 'd:dd', '5:00/km', '123:00']) expect(isValidPace(p)).toBe(false);
   });
 });
+
+describe('weekDistanceParts', () => {
+  it('reads a swim-only week like a swim', async () => {
+    const { weekDistanceParts } = await import('./units');
+    const ws = [
+      { sport: 'swim', distance_m: 1394 * 0.9144 - 500 },
+      { sport: 'swimming', distance_m: 500 },
+      { sport: 'strength', distance_m: 0 }
+    ];
+    expect(weekDistanceParts(ws, 'imperial')).toEqual({ value: '1394', unit: 'yd' });
+    expect(weekDistanceParts([{ sport: 'swim', distance_m: 950 }], 'metric')).toEqual({ value: '950', unit: 'm' });
+  });
+
+  it('sums a mixed week in km / mi', async () => {
+    const { weekDistanceParts } = await import('./units');
+    const ws = [
+      { sport: 'run', distance_m: 10000 },
+      { sport: 'swim', distance_m: 1500 }
+    ];
+    expect(weekDistanceParts(ws, 'metric')).toEqual({ value: '11.5', unit: 'km' });
+    expect(weekDistanceParts([], 'imperial')).toEqual({ value: '0', unit: 'mi' });
+  });
+});

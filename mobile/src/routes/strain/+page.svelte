@@ -25,13 +25,14 @@
   import { liveUrl, parseDayParam, startDay, withDayParam } from '$lib/utils/dayParam';
   import { resolve } from '$app/paths';
   import { addDays, format, subDays } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { boundedScoreCssColor } from '$lib/colorSystem';
   import { CHART_ATL_STROKE, CHART_CTL_STROKE, formCssColor } from '$lib/scoreColors';
   import { canonicalHrZoneShortName } from '$lib/hrZoneDisplay';
   import { normalizeUnits, workoutDistanceParts } from '$lib/utils/units';
   import { workoutDurationSecs } from '$lib/utils/workoutDuration';
   import { viewport } from '$lib/stores/viewport.svelte';
-  import { bodyEyebrow, dayStrain, workoutStrainContribution, workoutStrainSplit } from '$lib/utils/bodyWide';
+  import { bodyEyebrow, dayStrain, ownStrainNote, workoutStrainContribution, workoutStrainSplit } from '$lib/utils/bodyWide';
   import BodyScoreTabs from '$lib/components/wide/body/BodyScoreTabs.svelte';
   import StrainWide from '$lib/components/wide/body/StrainWide.svelte';
 
@@ -62,8 +63,8 @@
     return null;
   };
 
-  const today = $derived(new Date());
-  const todayStr = $derived(format(today, 'yyyy-MM-dd'));
+  const today = $derived(currentDay.date);
+  const todayStr = $derived(currentDay.str);
   /** The score card's line: present tense for today, past for earlier days; only premium (with a plan) hears about the plan. */
   function strainCopy(score: number, isToday: boolean, premium: boolean): string {
     if (isToday) {
@@ -190,6 +191,8 @@
         strain,
         // Only show "no strain data" when a workout exists but we still can't compute strain.
         missing: hasWorkout && computedScore === 0,
+        // A synced row or a workout: a 0 is a real 0, not missing data.
+        hasData: !!b || hasWorkout,
         data: b
       };
     });
@@ -323,8 +326,7 @@
     if (workoutAnalysisMemo.has(workoutId)) return;
     workoutAnalysisLoading = true;
     try {
-      const res = await api.get(`/v1/analysis/workout/${workoutId}`);
-      workoutAnalysisMemo.set(workoutId, res?.analysis?.content ?? null);
+      workoutAnalysisMemo.set(workoutId, await api.getWorkoutAnalysis(workoutId));
     } finally {
       workoutAnalysisLoading = false;
     }
@@ -441,7 +443,7 @@
     <!-- Contributing activities -->
     {#if (d.workouts && d.workouts.length > 0) || d.strain.activity > 0}
       <section aria-label="Contributing activities" class="flex flex-col gap-2">
-        <span class="font-mono text-[11px] text-text2">Contributing</span>
+        <span class="font-mono text-[11px] text-text2">What built the day's strain</span>
         {#each d.workouts as w, i (w.id || w.started_at)}
           {@const strainVal = d.strain.workouts[i]?.value ?? 0}
           {@const part = d.strain.workouts[i]}
@@ -460,7 +462,7 @@
               </span>
             {/if}
             <span class="text-xs text-text2">
-              {formatMinutes(getDurationSecs(w))}{#if w.avg_hr}{` · ${w.avg_hr} bpm avg`}{/if}{#if tssVal !== null}{` · ${tssVal} TSS`}{/if}{#if part && part.muscular > 0}{` · Heart rate ${part.cardio} · Muscular ${part.muscular}`}{/if}
+              {formatMinutes(getDurationSecs(w))}{#if w.avg_hr}{` · ${w.avg_hr} bpm avg`}{/if}{#if tssVal !== null}{` · ${tssVal} TSS`}{/if}{#if part && part.muscular > 0}{` · Heart rate ${part.cardio} · Muscular ${part.muscular}`}{/if}{#if part && ownStrainNote(part)}{` · ${ownStrainNote(part)}`}{/if}
             </span>
           </button>
         {/each}

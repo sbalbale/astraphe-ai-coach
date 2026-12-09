@@ -2,13 +2,21 @@
   import { localDay } from '$lib/utils/localDay';
   import { onMount } from 'svelte';
   import { format, subDays } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { api } from '$lib/api';
   import { backTo, navTo } from '$lib/nav';
   import { daySessions } from '$lib/components/wide/today/todayWide';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { BarPicker } from '$lib/utils/barPick.svelte';
-  import { currentRecoveryState, firstPositiveFiniteNumber, readinessScoreFromRow } from '$lib/utils/biometrics';
+  import {
+    currentRecoveryState,
+    firstPositiveFiniteNumber,
+    previousIsoDay,
+    readinessScoreFromRow,
+    recoveryDayLabel,
+    waitingForSleep
+  } from '$lib/utils/biometrics';
   import {
     FORM_WEIGHT,
     RECOVERY_WEIGHT,
@@ -42,8 +50,8 @@
     backTo('/dashboard', { anyPrevious: true });
   }
 
-  const now = new Date();
-  const todayIso = format(now, 'yyyy-MM-dd');
+  const now = $derived(currentDay.date);
+  const todayIso = $derived(currentDay.str);
 
   type Row = Record<string, any> & { date?: string };
   const series = $derived<Row[]>(athleteStore.biometrics?.series ?? []);
@@ -63,14 +71,27 @@
     const atl = Number(r?.atl);
     return Number.isFinite(ctl) && Number.isFinite(atl) ? ctl - atl : null;
   }
-  /** The readiness formula's load term (as the backend computes it): that day's fitness minus
-   * the previous day's fatigue. Shown in the breakdown as "Load balance", not as "Form". */
+  /** The readiness formula's load term, as the backend computes it (processing.py): the day
+   * before's fitness minus the day before's fatigue, the form you wake up with. Shown in the
+   * breakdown as "Load balance", not as "Form". */
   function formFor(dateIso: string): number | null {
-    const ctl = Number(loadByDate.get(dateIso)?.ctl);
-    const atl = Number(loadByDate.get(format(subDays(new Date(dateIso + 'T12:00:00'), 1), 'yyyy-MM-dd'))?.atl);
-    return Number.isFinite(ctl) && Number.isFinite(atl) ? ctl - atl : null;
+    return sameDayForm(previousIsoDay(dateIso));
   }
   const scoreDate = $derived(row?.date ?? todayIso);
+  /** Today's row hasn't synced: today has no readiness yet, and the score shown below is an
+   * earlier day's, named with its date (as Today names it). */
+  const waiting = $derived(waitingForSleep(current));
+  const scoreDayLabel = $derived(recoveryDayLabel(scoreDate, todayIso));
+  const loadDayLabel = $derived(recoveryDayLabel(previousIsoDay(scoreDate), todayIso));
+  let checking = $state(false);
+  async function checkAgain() {
+    checking = true;
+    try {
+      await athleteStore.fetchAll(true);
+    } finally {
+      checking = false;
+    }
+  }
   // The store's current form only stands in for *today's* score, never an older day's.
   // Before the store has loaded, its tsb is a placeholder 0, not a real form value.
   const tsb = $derived(
@@ -103,7 +124,10 @@
   const last14 = $derived(Array.from({ length: 14 }, (_, i) => format(subDays(now, 13 - i), 'yyyy-MM-dd')));
   const last30 = $derived(Array.from({ length: 30 }, (_, i) => format(subDays(now, 30 - i), 'yyyy-MM-dd')));
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
-  const hm = (mins: number) => `${Math.floor(mins / 60)}h ${String(Math.round(mins % 60)).padStart(2, '0')}m`;
+  const hm = (mins: number) => {
+    const m = Math.max(0, Math.round(mins));
+    return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+  };
 
   type Driver = { name: string; value: string; delta: string; arrow: string; good: boolean | null; stroke: string; spark: ReturnType<typeof sparkline> };
   function driver(
@@ -176,7 +200,7 @@
   const trendAvg = $derived(trendScores.length ? Math.round(trendScores.reduce((a, b) => a + b, 0) / trendScores.length) : null);
   const bandColor = (s: number) => (s >= 67 ? 'var(--teal)' : s >= 34 ? 'var(--amber)' : 'var(--red)');
 
-  const session = $derived(hasPlan ? (daySessions(todaySessions, format(new Date(), 'yyyy-MM-dd'))[0] ?? null) : null);
+  const session = $derived(hasPlan ? (daySessions(todaySessions, todayIso)[0] ?? null) : null);
 </script>
 
 <div class="flex flex-col gap-4 pt-1 pb-6">
@@ -191,6 +215,21 @@
       <p class="m-0 text-[13px] text-text2">Readiness appears once your watch syncs a night of recovery data.</p>
     </section>
   {:else}
+    {#if waiting}
+      <!-- Today isn't scored until last night's sleep syncs (as Today shows it) -->
+      <header class="flex flex-col gap-2.5">
+        <span class="font-mono text-[11px] text-text2">{format(now, 'EEE d MMM')} · Readiness</span>
+        <span class="block w-8 h-1 rounded-full bg-text2/60 mt-4 mb-2" aria-label="No score yet"></span>
+        <span class="text-[15px] text-amber">Waiting for sleep</span>
+        <p class="m-0 text-[15px] leading-normal text-text1">
+          Last night's sleep hasn't synced yet, so today has no readiness score.
+          {scoreDayLabel}'s readiness was <span class="text-text0">{score}</span>.
+        </p>
+        <button type="button" class="self-start h-11 px-4 rounded-[12px] border border-border bg-bg2 text-sm text-text0 cursor-pointer disabled:opacity-60" onclick={checkAgain} disabled={checking}>
+          {checking ? 'Checking…' : 'Check again'}
+        </button>
+      </header>
+    {:else}
     <!-- Score + verdict -->
     <header class="flex flex-col gap-2.5">
       <span class="font-mono text-[11px] text-text2">{format(now, 'EEE d MMM')} · Readiness</span>
@@ -203,11 +242,12 @@
       </div>
       <p class="m-0 text-[15px] leading-normal text-text1">{(hasPlan ? SUMMARY : SUMMARY_NO_PLAN)[band]}</p>
     </header>
+    {/if}
 
     <!-- How it's built -->
     <section aria-label="How it's built" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3.5">
       <div class="flex justify-between items-baseline">
-        <h2 class="m-0 font-display font-normal text-2xl">How it's built</h2>
+        <h2 class="m-0 font-display font-normal text-2xl">{waiting ? `How ${scoreDayLabel}'s was built` : "How it's built"}</h2>
         <span class="font-mono text-[11px] text-text2">{breakdown.recovery != null ? `${RECOVERY_WEIGHT * 100} / ${FORM_WEIGHT * 100}` : 'Form only'}</span>
       </div>
       <div role="img" aria-label="Readiness made of recovery {breakdown.recoveryPart?.toFixed(1) ?? 0} and form {breakdown.formPart.toFixed(1)} points" class="flex h-3 rounded-md overflow-hidden bg-bg3">
@@ -224,11 +264,11 @@
         {/if}
         <div class="grid grid-cols-[10px_1fr_auto] gap-2.5 items-center py-2.5 border-t border-border">
           <span aria-hidden="true" class="w-2.5 h-2.5 rounded-[3px] bg-text2"></span>
-          <span class="flex flex-col gap-0.5"><span class="text-sm font-medium">Load balance · {Number.isFinite(tsb) ? `${tsb > 0 ? '+' : ''}${tsb.toFixed(1)}` : '--'} → {Number.isFinite(tsb) ? Math.round(breakdown.formScore) : '--'}</span><span class="text-xs text-text2">Today's fitness minus yesterday's fatigue, scaled 0–100{breakdown.recovery != null ? ` · weighted ${FORM_WEIGHT * 100}%` : ''}</span></span>
+          <span class="flex flex-col gap-0.5"><span class="text-sm font-medium">Load balance · {Number.isFinite(tsb) ? `${tsb > 0 ? '+' : ''}${tsb.toFixed(1)}` : '--'} → {Number.isFinite(tsb) ? Math.round(breakdown.formScore) : '--'}</span><span class="text-xs text-text2">{loadDayLabel}'s fitness minus fatigue, scaled 0–100{breakdown.recovery != null ? ` · weighted ${FORM_WEIGHT * 100}%` : ''}</span></span>
           <span class="font-mono text-sm">{breakdown.formPart.toFixed(1)}</span>
         </div>
         <div class="flex justify-between pt-2.5 border-t border-border text-[13px]">
-          <span class="text-text2">Readiness (rounded)</span>
+          <span class="text-text2">{waiting ? `${scoreDayLabel}'s readiness (rounded)` : 'Readiness (rounded)'}</span>
           <span class="font-mono font-medium">{score}</span>
         </div>
       </div>
@@ -239,7 +279,7 @@
       <section aria-label="What's driving it" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col">
         <div class="flex justify-between items-baseline pb-2">
           <h2 class="m-0 font-display font-normal text-2xl">What's driving it</h2>
-          <span class="font-mono text-[11px] text-text2">vs 30-day baseline</span>
+          <span class="font-mono text-[11px] text-text2">{waiting ? `${scoreDayLabel} vs 30-day` : 'vs 30-day baseline'}</span>
         </div>
         {#each drivers as d (d.name)}
           <div class="grid grid-cols-[1fr_96px_64px] gap-2.5 items-center py-2.5 border-t border-border">
@@ -320,7 +360,9 @@
     <section aria-label="What it means today" class="flex flex-col gap-3 p-5 rounded-[24px] bg-blue-dim border border-blue/25">
       <span class="font-mono text-[11px] text-blue">What it means today</span>
       <p class="m-0 text-[15px] leading-normal text-text0">
-        {#if session}
+        {#if waiting}
+          {#if session}Today's session is <strong class="font-medium">{session.title}</strong>.{' '}{/if}Today isn't scored until your sleep syncs, so go by feel for now.
+        {:else if session}
           {#if band === 'low'}
             Swap <strong class="font-medium">{session.title}</strong> for an easy session or rest.
           {:else if band === 'high'}
@@ -334,7 +376,7 @@
       </p>
       <div class="grid grid-cols-3 gap-1.5 text-[11px] text-center">
         {#each (['low', 'mid', 'high'] as const) as b (b)}
-          <span class="py-2 px-1 rounded-[10px] {band === b ? 'bg-bg0 border border-blue text-text0' : 'bg-bg3 text-text2'}">{bandCopy(b, hasPlan).range}<br />{bandCopy(b, hasPlan).action}</span>
+          <span class="py-2 px-1 rounded-[10px] {band === b && !waiting ?'bg-bg0 border border-blue text-text0' : 'bg-bg3 text-text2'}">{bandCopy(b, hasPlan).range}<br />{bandCopy(b, hasPlan).action}</span>
         {/each}
       </div>
       {#if session}

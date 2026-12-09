@@ -177,9 +177,18 @@ describe('getWorkoutsOrThrow', () => {
 
   it('throws when the response is not ok, so callers can tell failure from empty', async () => {
     fetchMock.mockResolvedValue(jsonResponse(null, false, 429));
-    const err = await api.getWorkoutsOrThrow('2026-05-01', '2026-05-20').catch((e) => e);
-    expect(err).toBeInstanceOf(ApiError);
-    expect(err.status).toBe(429);
+    vi.useFakeTimers();
+    try {
+      const pending = api.getWorkoutsOrThrow('2026-05-01', '2026-05-20').catch((e) => e);
+      await vi.runAllTimersAsync();
+      const err = await pending;
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err.status).toBe(429);
+      // A 429 GET is retried once, then the error reaches the caller.
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('throws a premium-required ApiError on the plan 403, so callers can stay quiet', async () => {

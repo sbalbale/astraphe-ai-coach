@@ -11,6 +11,7 @@
    * a week of resting HR. `wide` moves the stats and side cards into a 300 px column.
    */
   import { addDays, format, parseISO, subDays } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { MediaQuery } from 'svelte/reactivity';
   import { api } from '$lib/api';
   import { navTo } from '$lib/nav';
@@ -18,6 +19,10 @@
   import type { HeartRateDay } from '$lib/types/heartRate';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { bodyDate, rememberBodyDate } from '$lib/stores/bodyDate.svelte';
+  import { afterNavigate, replaceState } from '$app/navigation';
+  import { page } from '$app/stores';
+  import { untrack } from 'svelte';
+  import { liveUrl, parseDayParam, startDay, withDayParam } from '$lib/utils/dayParam';
   import { cachedHeartRateDay, heartRateDayIsFresh, loadHeartRateDay } from '$lib/stores/bodyCache';
   import { hrZoneAnchorLabel } from '$lib/hrZoneDisplay';
   import {
@@ -47,10 +52,31 @@
   const MAX_BACK_DAYS = 365;
 
   const todayStr = format(new Date(), 'yyyy-MM-dd');
-  let day = $state(bodyDate.value ?? todayStr);
+  // Opens on ?day= when the URL has one (as Recovery, Sleep and Strain do), else the day picked
+  // on another Body tab, else today.
+  let day = $state(startDay(liveUrl($page.url), bodyDate.value));
   let data = $state<HeartRateDay | null>(null);
   let loading = $state(true);
-  let zoom = $state<[number, number] | null>(zoomByDay.get(bodyDate.value ?? todayStr) ?? null);
+  let zoom = $state<[number, number] | null>(zoomByDay.get(untrack(() => day)) ?? null);
+
+  // Deep links (/heart-rate?day=2026-12-07) move the day; only real navigations, never the
+  // shallow URL writes below.
+  afterNavigate((nav) => {
+    const to = nav.to ? liveUrl(nav.to.url) : null;
+    if (!to?.searchParams.has('day')) return;
+    const d = parseDayParam(to.searchParams.get('day')) ?? format(new Date(), 'yyyy-MM-dd');
+    if (d !== untrack(() => day)) setDay(d);
+  });
+  // Write the shown day to ?day= in place (no history entry); today drops it.
+  $effect(() => {
+    const next = withDayParam(liveUrl(untrack(() => $page.url)), day, todayStr);
+    if (!next) return;
+    try {
+      replaceState(next, untrack(() => $page.state));
+    } catch {
+      // router not started yet: the URL catches up on the next pick
+    }
+  });
   $effect(() => {
     if (zoom) zoomByDay.set(day, zoom);
     else zoomByDay.delete(day);
@@ -121,7 +147,7 @@
     hover = null;
   }
   const atToday = $derived(day >= todayStr);
-  const atFirst = $derived(day <= format(subDays(new Date(), MAX_BACK_DAYS), 'yyyy-MM-dd'));
+  const atFirst = $derived(day <= format(subDays(currentDay.date, MAX_BACK_DAYS), 'yyyy-MM-dd'));
   const dayLabel = $derived(format(parseISO(day), 'EEE d MMM') + (atToday ? ' · so far' : ''));
 
   const model = $derived(data ? buildDayModel(data) : null);
@@ -498,6 +524,10 @@
         class="h-11 px-3 rounded-xl text-[13px] font-medium {atToday ? 'bg-transparent border border-border text-text3' : 'bg-blue border-0 text-on-accent cursor-pointer'}"
       >Today</button>
     </div>
+
+    <!-- The wide header names the source; the phone says it here, so a workout's average on this
+         page (from the all-day series) isn't read as the workout's own recorded average. -->
+    {#if !wide && sourceLabel}<span class="px-1 font-mono text-[11px] text-text2">{sourceLabel}</span>{/if}
 
     {#if !wide}{@render statGrid(false)}{/if}
 

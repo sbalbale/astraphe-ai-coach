@@ -346,7 +346,7 @@ def test_backfill_historical_data_impl_covers_main_flow():
     # Two workouts attempted (one skipped for missing start/end).
     assert mock_save_workout.await_count == 2
     saved_sports = {call.args[0].workout_type for call in mock_save_workout.await_args_list}
-    assert saved_sports == {"strength", "cycling"}
+    assert saved_sports == {"strength", "bike"}  # the shared map_whoop_sport
 
     mock_recalc.assert_called_once_with("athlete-1", db)
     mock_invalidate.assert_called_once_with("athlete-1")

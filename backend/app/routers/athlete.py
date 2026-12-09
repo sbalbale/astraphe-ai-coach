@@ -5,6 +5,7 @@ import asyncio
 import json
 
 import numpy as np
+from pydantic import ValidationError
 
 from app.models.athlete import AthleteState, AthleteProfileUpdate
 from app.services.algorithms import compute_z_score
@@ -28,6 +29,7 @@ from app.dependencies import (
     get_admin_db,
     run_supabase_call,
 )
+from app.core.cache_invalidation import invalidate_athlete_caches
 from app.core.redis import get_redis
 from app.services.time_utils import athlete_local_date
 
@@ -379,46 +381,38 @@ def _build_athlete_zones_update(payload: dict) -> dict:
     """
     Map PUT /zones JSON to athletes columns. Never includes `lthr` (GENERATED ALWAYS).
     Client may send `method` (mapped to hr_zone_method) or `lthr` (mapped to threshold_hr).
-    Normalizes hr_zone_method values (e.g. max_hr_percent -> max_hr) for DB CHECK constraint.
+    Values get the profile's bounds (AthleteProfileUpdate) and sources (max / resting /
+    threshold HR entered here are 'manual'), so a bad value is a 422, never stored or a 500.
     """
     if not isinstance(payload, dict):
         return {}
-    out: dict = {}
-    hm, m = payload.get("hr_zone_method"), payload.get("method")
-    if hm is not None:
-        out["hr_zone_method"] = hm
-    elif m is not None:
-        out["hr_zone_method"] = m
+    fields: dict = {}
+    method = payload.get("hr_zone_method")
+    if method is None:
+        method = payload.get("method")
+    if method is not None:
+        fields["hr_zone_method"] = method
     for k in ("max_hr", "resting_hr"):
-        if k in payload and payload[k] is not None:
-            out[k] = payload[k]
-            if k == "resting_hr":
-                out["resting_hr_source"] = "manual"
-    thr_raw = None
-    if "lthr" in payload and payload.get("lthr") is not None:
-        thr_raw = payload["lthr"]
-    elif "threshold_hr" in payload and payload.get("threshold_hr") is not None:
-        thr_raw = payload["threshold_hr"]
-    if thr_raw is not None:
-        try:
-            tv = int(thr_raw)
-            out["threshold_hr"] = tv
-            if tv > 0:
-                out["threshold_hr_source"] = "manual"
-        except (TypeError, ValueError):
-            pass
-    if "hr_zone_method" in out and out["hr_zone_method"] is not None:
-        try:
-            canon = optional_canonical_hr_zone_method(out["hr_zone_method"])
-            if canon is None:
-                out.pop("hr_zone_method", None)
-            else:
-                out["hr_zone_method"] = canon
-        except ValueError:
-            raise HTTPException(
-                status_code=422,
-                detail="hr_zone_method must be lthr, hrr, or max_hr",
-            )
+        if payload.get(k) is not None:
+            fields[k] = payload[k]
+    thr = payload.get("lthr")
+    if thr is None:
+        thr = payload.get("threshold_hr")
+    if thr is not None:
+        fields["threshold_hr"] = thr
+    if not fields:
+        return {}
+    try:
+        validated = AthleteProfileUpdate(**fields).model_dump(exclude_unset=True)
+        out = normalize_profile_update(validated)
+    except ValidationError as e:
+        first = e.errors()[0] if e.errors() else {}
+        loc = ".".join(str(x) for x in first.get("loc", ()))
+        raise HTTPException(status_code=422, detail=f"{loc}: {first.get('msg', 'invalid value')}".strip(": "))
+    except ProfileValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if out.get("hr_zone_method") is None:
+        out.pop("hr_zone_method", None)
     return out
 
 
@@ -439,7 +433,7 @@ async def get_zones(
         .maybe_single()
         .execute
     )
-    athlete = res.data or {}
+    athlete = (res.data if res else None) or {}
     zones = get_athlete_zones(athlete)
     result = {
         "zones": [
@@ -478,8 +472,9 @@ async def update_zones(
     if getattr(update_res, "data", None) == []:
         raise HTTPException(status_code=403, detail="Zones update was not permitted")
     await _cache_del(f"zones:{athlete_id}")
-    await _cache_del(f"profile:{athlete_id}")
     await _increment_zones_version(athlete_id)
+    # Profile cache, coach context and the Body payloads (body_version).
+    await invalidate_athlete_caches(athlete_id, profile=True)
     return {"status": "updated", "fields": list(update.keys())}
 
 
@@ -577,9 +572,11 @@ async def update_athlete_profile(
             # The profile is saved; history / re-scoring catch up on the next change.
             print(f"[athlete.profile.patch] anchor history update failed: {repr(e)}")
 
-    await _cache_del(f"profile:{athlete_id}")
     await _cache_del(f"zones:{athlete_id}")
     await _increment_zones_version(athlete_id)
+    # Profile cache, coach context and the Body payloads (body_version: the weight screen),
+    # which otherwise showed the old values for up to 10 minutes.
+    await invalidate_athlete_caches(athlete_id, profile=True)
 
     # Sync marketing opt-in/out with Resend whenever privacy_settings.marketing changes.
     new_privacy = update_data.get("privacy_settings") or {}

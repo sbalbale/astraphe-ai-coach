@@ -53,6 +53,57 @@ def _workout_seconds(row: dict[str, Any]) -> float:
     return float(_workout_duration_seconds_from_row(row))
 
 
+DUPLICATE_START_TOLERANCE_S = 120
+DUPLICATE_DURATION_TOLERANCE = 0.10
+
+
+def _source_rank(source: Any) -> int:
+    from app.services.processing import SOURCE_PRIORITY
+
+    try:
+        return SOURCE_PRIORITY.index(str(source or "manual"))
+    except ValueError:
+        return len(SOURCE_PRIORITY)
+
+
+def drop_cross_source_duplicates(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Drop a workout that another source also recorded: same sport, a different source,
+    starting within 2 minutes of a kept workout and lasting within 10% of it. The
+    higher-priority source (processing.SOURCE_PRIORITY) is kept. A guard for sums (TSS,
+    day strain) in case ingest stored the same session twice; same-source rows are never
+    merged (two real back-to-back sessions). Rows keep their original order.
+    """
+    if len(rows) < 2:
+        return list(rows)
+    order = sorted(range(len(rows)), key=lambda i: _source_rank(rows[i].get("source")))
+    kept: list[int] = []
+    for i in order:
+        w = rows[i]
+        start = _parse_ts(w.get("started_at"))
+        dur = _workout_seconds(w)
+        sport = str(w.get("sport") or "").lower()
+        duplicate = False
+        for k in kept:
+            o = rows[k]
+            if not w.get("source") or not o.get("source") or w.get("source") == o.get("source"):
+                continue
+            if sport != str(o.get("sport") or "").lower():
+                continue
+            o_start = _parse_ts(o.get("started_at"))
+            if start is None or o_start is None or abs((start - o_start).total_seconds()) > DUPLICATE_START_TOLERANCE_S:
+                continue
+            o_dur = _workout_seconds(o)
+            longest = max(dur, o_dur)
+            if longest > 0 and abs(dur - o_dur) / longest <= DUPLICATE_DURATION_TOLERANCE:
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(i)
+    keep = set(kept)
+    return [r for i, r in enumerate(rows) if i in keep]
+
+
 def workout_zone_minutes(rows: list[dict[str, Any]]) -> dict[int, float]:
     """Zone minutes from workouts' stored zone percentages."""
     out = {z: 0.0 for z in range(1, 6)}
@@ -87,6 +138,7 @@ def workouts_nm_load(rows: list[dict[str, Any]]) -> float:
 
 def workouts_strain_parts(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Strain from workouts alone (no all-day heart rate), with its two loads."""
+    rows = drop_cross_source_duplicates(rows)
     cv = cardiovascular_load(workout_zone_minutes(rows))
     nm = workouts_nm_load(rows)
     return {"strain": strain_from_loads(cv, nm), "cv": round(cv, 2), "nm": round(nm, 2)}
@@ -145,6 +197,7 @@ def day_strain(
     ``cv`` is the heart-rate load (workout zones + all-day minutes), ``nm`` the workouts'
     neuromuscular load; ``strain`` = strain_from_loads(cv, nm).
     """
+    workout_rows = drop_cross_source_duplicates(workout_rows)
     wz = workout_zone_minutes(workout_rows)
     az = all_day_zone_minutes(samples, workout_rows, zones, max_hr)
     total = {z: wz[z] + az[z] for z in range(1, 6)}

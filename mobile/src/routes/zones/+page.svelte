@@ -34,6 +34,7 @@
     startOfWeek,
     subDays
   } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
 
   let sport = $state('all');
 
@@ -78,8 +79,8 @@
   });
 
   /** Local calendar caps for navigation and pickers (ISO strings compare lexicographically). */
-  const todayDayMax = $derived(toDateInputValue(new Date()));
-  const todayMonthMax = $derived(toMonthInputValue(new Date()));
+  const todayDayMax = $derived(toDateInputValue(currentDay.date));
+  const todayMonthMax = $derived(toMonthInputValue(currentDay.date));
 
   $effect(() => {
     if (selectedDay > todayDayMax) selectedDay = todayDayMax;

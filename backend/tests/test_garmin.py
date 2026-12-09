@@ -117,7 +117,7 @@ def test_daily_biometrics_from_garmin():
     assert bio.sleep_deep_pct == 18.8
     assert bio.sleep_rem_pct == 25.0
     assert bio.sleep_light_pct == 56.2
-    assert bio.sleep_awake_pct == 6.2
+    assert bio.sleep_awake_pct == 5.9  # 30 of 510 min in bed
     assert bio.sleep_bedtime == datetime(2026, 6, 17, 23, 0, tzinfo=timezone.utc)
     assert bio.sleep_wakeup == datetime(2026, 6, 18, 7, 0, tzinfo=timezone.utc)
 
@@ -903,3 +903,35 @@ def test_mfa_without_redis_still_resumes_on_the_same_replica(monkeypatch):
     c = MagicMock()
     garmin_service._store_pending_mfa("tok-b", c, {"flow": "ios"})
     assert garmin_service._pop_pending_mfa("tok-b") == (c, {})
+
+
+def test_garmin_awake_is_a_share_of_time_in_bed_on_a_broken_night():
+    # 1:40-4:59: 90 min asleep (all light), 109 min awake. Awake over sleep time was 121%,
+    # and time asleep = in bed x (1 - awake%) came out at -42 min.
+    sleep = {
+        "dailySleepDTO": {
+            "sleepTimeSeconds": 90 * 60,
+            "lightSleepSeconds": 90 * 60,
+            "deepSleepSeconds": 0,
+            "remSleepSeconds": 0,
+            "awakeSleepSeconds": 109 * 60,
+        }
+    }
+    bio = garmin_service._daily_biometrics_from_garmin(date(2026, 12, 9), sleep, {}, {})
+    assert bio is not None
+    assert bio.sleep_duration_min == 90
+    assert bio.sleep_light_pct == 100.0
+    assert bio.sleep_awake_pct == 54.8
+    in_bed = 199
+    assert round(in_bed * (1 - bio.sleep_awake_pct / 100)) == 90
+
+
+def test_awake_share_is_held_to_0_100():
+    from app.services.processing import _awake_share
+
+    assert _awake_share(121.1) == 100.0
+    assert _awake_share(-3) == 0.0
+    assert _awake_share(None) == 0.0
+    assert _awake_share("x") == 0.0
+    assert _awake_share(float("nan")) == 0.0
+    assert _awake_share(12.5) == 12.5

@@ -5,7 +5,8 @@ import {
   calculateSleepScore,
   calculateRecoveryScore,
   currentRecoveryState,
-  firstPositiveFiniteNumber
+  firstPositiveFiniteNumber,
+  mergeBiometricsRefresh
 } from '../utils/biometrics';
 
 const CACHE_KEY = 'astraphe:athlete-cache:v2';
@@ -382,7 +383,8 @@ export class AthleteState {
       if (metricsData) this.metrics = metricsData;
       // A weight save reloads biometrics itself; don't let this older response undo it.
       if (biometricsData && profileWritesAtStart === this._profileWrites) {
-        this.biometrics = biometricsData;
+        // Merge rather than replace: keep older pages already loaded by paging back.
+        this.biometrics = mergeBiometricsRefresh(this.biometrics, biometricsData);
         if (this.biometrics?.series?.length > 0) {
           const { row } = currentRecoveryState(
             this.biometrics.series,
@@ -539,7 +541,7 @@ export class AthleteState {
         // every screen that shows "latest weight" picks it up.
         try {
           const bio = await api.getBiometricsPage({ limit: 60 });
-          if (bio && this.current(gen)) this.biometrics = bio;
+          if (bio && this.current(gen)) this.biometrics = mergeBiometricsRefresh(this.biometrics, bio);
         } catch {
           // keep the old series; the profile copy is still current
         }

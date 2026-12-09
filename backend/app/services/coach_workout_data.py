@@ -37,7 +37,7 @@ WORKOUT_LIST_COLUMNS = (
     "strain_score, strain_load_cv, strain_load_nm, rpe, rpe_source, "
     "strava_activity_id, strava_streams_fetched, intervals_source, "
     "hr_zone_0_pct, hr_zone_1_pct, hr_zone_2_pct, hr_zone_3_pct, hr_zone_4_pct, "
-    "hr_zone_5_pct, elevation_gain_m, primary_source, source_ids"
+    "hr_zone_5_pct, elevation_gain_m, primary_source, source_ids, duplicate_of"
 )
 
 LIST_WORKOUTS_MAX = 25
@@ -167,11 +167,16 @@ def _compact_list_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def recent_workouts_teaser(db: Client, athlete_id: str, limit: int = 2) -> list[dict[str, Any]]:
     """Compact last-N completed workouts for system context (id, sport, date, tss)."""
+    from app.services.plan_matching import local_day
+
     rows = query_workouts(db, athlete_id, limit=limit)
+    # The athlete's own day, not the UTC one: an evening run in UTC-5 is still that day.
+    offset = fetch_athlete_timezone_offset_min(db, athlete_id) if rows else 0
     teaser: list[dict[str, Any]] = []
     for row in rows:
         started = row.get("started_at")
-        local_date = str(started)[:10] if started else None
+        day = local_day(started, offset) if started else None
+        local_date = day.isoformat() if day else (str(started)[:10] if started else None)
         teaser.append(
             {
                 "id": row.get("id"),
@@ -257,7 +262,9 @@ def query_workouts(
         q = q.eq("sport", normalize_coach_sport(sport))
 
     res = q.order("started_at", desc=True).limit(limit).execute()
-    return list(res.data or [])
+    # A piece of another source's recording (duplicate_of set) is already inside that workout:
+    # listing or summing it would count the same effort twice.
+    return [r for r in (res.data or []) if not r.get("duplicate_of")]
 
 
 def fetch_workout_by_id(db: Client, athlete_id: str, workout_id: str) -> dict[str, Any] | None:
@@ -705,8 +712,26 @@ def update_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> di
         return {"error": "no_fields_to_update"}
     # Strain (server-computed) follows the edited sport / duration / RPE.
     update_data.update(workout_row_strain_fields({**row, **update_data}))
+    # TSS follows an edited duration / power (unless the coach set TSS itself).
+    from app.services.workout_tss import recomputed_tss_for_edit
+
+    new_tss = recomputed_tss_for_edit(db, athlete_id, row, update_data)
+    if new_tss is not None:
+        update_data["tss"] = new_tss
 
     workout_id = str(row["id"])
+    # Recorded like an edit in the app, so a provider re-sync doesn't undo the coach's change
+    # (processing._drop_user_edited_fields). RPE has its own rule (rpe_source).
+    try:
+        prev = (
+            db.table("workouts").select("user_edited_fields")
+            .eq("id", workout_id).eq("athlete_id", athlete_id).limit(1).execute()
+        )
+        edited = set(((prev.data or [{}])[0] or {}).get("user_edited_fields") or [])
+    except Exception:  # noqa: BLE001
+        edited = set()
+    edited |= set(update_data) - {"rpe", "rpe_source"}
+    update_data["user_edited_fields"] = sorted(edited)
     try:
         db.table("workouts").update(update_data).eq("id", workout_id).eq("athlete_id", athlete_id).execute()
         recalculate_tss_history(athlete_id, db)
@@ -767,7 +792,7 @@ def get_athlete_zones_payload(db: Client, athlete_id: str) -> dict[str, Any]:
             .maybe_single()
             .execute()
         )
-        athlete = res.data or {}
+        athlete = (res.data if res else None) or {}
     except Exception as e:
         return {"error": f"athlete_query_failed: {e}"}
 
@@ -835,14 +860,76 @@ def resolve_plan_row(
     return rows[0] if rows else None
 
 
+# The coach edits and deletes only sessions still to do: a done session is history, and its
+# link to the recorded workout must stay as the athlete left it.
+_EDITABLE_PLAN_STATUSES = ("planned", "modified")
+
+
+def _plan_status(row: dict[str, Any]) -> str:
+    return str(row.get("status") or "planned").strip().lower()
+
+
+def resolve_editable_plan(
+    db: Client,
+    athlete_id: str,
+    args: dict[str, Any],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """(row, None) for the one planned / modified session the args name, else (None, error).
+    By date (and sport) with several matches it returns the candidates instead of guessing
+    (it used to take the day's first row, done or not)."""
+    if args.get("plan_id"):
+        row = resolve_plan_row(db, athlete_id, args)
+        if not row:
+            return None, {"error": "plan_not_found"}
+        rows = [row]
+    else:
+        on_date_raw = args.get("on_date") or args.get("date")
+        if not on_date_raw:
+            return None, {"error": "plan_not_found"}
+        on_date = parse_coach_date(str(on_date_raw))
+        rows = query_planned_workouts(db, athlete_id, on_date, on_date)
+        if args.get("sport"):
+            sport = normalize_coach_sport(str(args["sport"]))
+            rows = [r for r in rows if r.get("sport") == sport]
+        if not rows:
+            return None, {"error": "plan_not_found"}
+    editable = [r for r in rows if _plan_status(r) in _EDITABLE_PLAN_STATUSES]
+    if not editable:
+        r = rows[0]
+        return None, {
+            "error": "plan_not_editable",
+            "detail": (
+                f"'{r.get('title') or 'This session'}' on {str(r.get('planned_date') or '')[:10]} is "
+                f"{_plan_status(r)}, so it is history and can't be changed or deleted here. Only sessions "
+                "still to do (planned / modified) can."
+            ),
+        }
+    if len(editable) > 1:
+        return None, {
+            "error": "ambiguous_plan",
+            "detail": "Several sessions match. Call again with the plan_id of the one you mean.",
+            "candidates": [
+                {k: r.get(k) for k in ("id", "planned_date", "sport", "title", "status")} for r in editable
+            ],
+        }
+    return editable[0], None
+
+
 def update_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> dict[str, Any]:
-    row = resolve_plan_row(db, athlete_id, args)
-    if not row:
-        return {"error": "plan_not_found"}
+    row, err = resolve_editable_plan(db, athlete_id, args)
+    if err or not row:
+        return err or {"error": "plan_not_found"}
 
     update: dict[str, Any] = {}
     if args.get("new_date"):
         update["planned_date"] = parse_coach_date(str(args["new_date"])).isoformat()
+        wid = row.get("completed_workout_id")
+        if wid and update["planned_date"] != str(row.get("planned_date") or "")[:10]:
+            # A moved session no longer matches the workout it was linked to: unlink it, and keep
+            # auto-match from linking that one again (as the app's PUT /training-plans does).
+            update["completed_workout_id"] = None
+            update["link_source"] = None
+            update["dismissed_workout_ids"] = list(dict.fromkeys([*(row.get("dismissed_workout_ids") or []), wid]))
     if args.get("duration_minutes") is not None:
         update["duration_min"] = int(args["duration_minutes"])
     if args.get("sport"):
@@ -911,9 +998,9 @@ def update_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any
 
 
 def delete_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> dict[str, Any]:
-    row = resolve_plan_row(db, athlete_id, args)
-    if not row:
-        return {"error": "plan_not_found"}
+    row, err = resolve_editable_plan(db, athlete_id, args)
+    if err or not row:
+        return err or {"error": "plan_not_found"}
 
     plan_id = str(row["id"])
     try:
@@ -955,14 +1042,35 @@ def _period_bounds(db: Client, athlete_id: str, period: str) -> tuple[date, date
     raise ValueError("period must be 'week' or 'month'")
 
 
-def _compact_plan_row(row: dict[str, Any]) -> dict[str, Any]:
+def plan_row_length_and_tss(db: Any, athlete_id: str, row: dict[str, Any]) -> tuple[int, int]:
+    """(duration_min, target_tss) as the app shows them (training_plans._to_workout_row): from
+    the blocks, not the stored columns, which older rows can have out of step with them."""
+    from app.services.coach_tools import consistent_plan_fields
+    from app.services.planned_tss_rates import gym_rate_for
+
+    sport = normalize_coach_sport(str(row.get("sport") or ""))
+    try:
+        return consistent_plan_fields(
+            row.get("structure") or [], row.get("duration_min"), row.get("primary_zone"), sport,
+            gym_rate_for(db, athlete_id, sport),
+        )
+    except Exception:
+        return int(row.get("duration_min") or 0), int(row.get("target_tss") or 0)
+
+
+def _compact_plan_row(row: dict[str, Any], db: Any = None, athlete_id: str | None = None) -> dict[str, Any]:
+    duration, tss = (
+        plan_row_length_and_tss(db, athlete_id, row)
+        if db is not None and athlete_id
+        else (row.get("duration_min"), row.get("target_tss"))
+    )
     return {
         "id": row.get("id"),
         "planned_date": row.get("planned_date"),
         "sport": row.get("sport"),
         "title": row.get("title"),
-        "duration_min": row.get("duration_min"),
-        "target_tss": row.get("target_tss"),
+        "duration_min": duration,
+        "target_tss": tss,
         "primary_zone": row.get("primary_zone"),
         "status": row.get("status"),
         # The blocks, so the coach can change a session's length by editing them.
@@ -985,7 +1093,7 @@ def list_planned_workouts_compact(db: Client, athlete_id: str, args: dict[str, A
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
         "count": len(rows),
-        "plans": [_compact_plan_row(r) for r in rows],
+        "plans": [_compact_plan_row(r, db, athlete_id) for r in rows],
     }
 
 

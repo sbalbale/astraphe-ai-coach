@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { splitTime } from '$lib/utils/trainingFormat';
+  import { axisMinuteLabel, durationTile, splitTime } from '$lib/utils/trainingFormat';
   import * as d3 from 'd3';
   import { slide } from 'svelte/transition';
   import {
@@ -63,12 +63,22 @@
     sport = '',
     zones = [],
     measurementUnits = 'metric',
+    avgHr = null,
+    maxHr = null,
+    movingSecs = null,
   }: {
     streams: any;
     laps?: any[];
     sport?: string;
     zones?: Zone[];
     measurementUnits?: Units;
+    /** The workout's own average and max HR (the header's numbers). The stored stream can miss
+     *  samples the device counted, so its own average and peak read a few bpm off the header. */
+    avgHr?: number | null;
+    maxHr?: number | null;
+    /** The workout's moving time: when the stream runs a minute or more past it, the charts
+     *  (which run on elapsed time) say so. */
+    movingSecs?: number | null;
   } = $props();
 
   const zonesSorted = $derived(
@@ -159,6 +169,13 @@
     Math.max(tArr.length ? (tArr[tArr.length - 1] ?? 0) : 0, d3.max(tArr) ?? 0)
   );
   const xMaxMin = $derived(tEndSec / 60);
+  /** "3:32 h" when the charts' elapsed time runs past the header's moving time, else null. */
+  const elapsedNote = $derived.by(() => {
+    const moving = Number(movingSecs);
+    if (!(moving > 0) || tEndSec - moving < 60) return null;
+    const t = durationTile(tEndSec);
+    return `Elapsed ${t.v}${t.unit ? ` ${t.unit}` : ''}`;
+  });
 
   const xScale = $derived(
     d3.scaleLinear<number>().domain([0, xMaxMin || 1]).range([0, innerW])
@@ -197,12 +214,9 @@
     return [...spacedTicks, xMax];
   }
 
-  function formatXAxisTickMinute(value: number, xMax: number): string {
-    const minutes =
-      Math.abs(value - xMax) < AXIS_TICK_EPSILON
-        ? Math.ceil(xMax)
-        : Math.round(value);
-    return `${minutes}m`;
+  // The last tick is the stream's last sample, rounded like the header (41:09 reads 41m, not 42m).
+  function formatXAxisTickMinute(value: number, _xMax: number): string {
+    return axisMinuteLabel(value);
   }
 
   function plotXFromClientX(clientX: number): number | null {
@@ -549,9 +563,12 @@
 
       const linePath = lineGen(hrArr) as string | null;
 
+      // The workout's recorded average and max when it has them, so the chart and the header
+      // agree; the stream's own figures otherwise.
+      const pos = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
       const avg =
-        hrs.reduce((a, b) => a + b, 0) / Math.max(1, hrs.length);
-      const max = d3.max(hrs) ?? 0;
+        pos(avgHr) ?? hrs.reduce((a, b) => a + b, 0) / Math.max(1, hrs.length);
+      const max = pos(maxHr) ?? d3.max(hrs) ?? 0;
 
       list.push({
         id: 'hr',
@@ -1028,6 +1045,9 @@
   <div>
     <div class="flex h-8 items-center justify-between gap-2">
       <h2 class="m-0 truncate font-display font-normal text-[22px]">Activity streams</h2>
+      {#if !hasSelection && elapsedNote && chartModels.length > 0}
+        <span class="shrink-0 font-mono text-[11px] text-text2">{elapsedNote}</span>
+      {/if}
       {#if hasSelection}
         <button
           type="button"

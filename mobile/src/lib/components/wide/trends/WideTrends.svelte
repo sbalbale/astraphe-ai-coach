@@ -8,6 +8,7 @@
   import { onMount, untrack } from 'svelte';
   import { addDays, differenceInCalendarDays, format, startOfWeek } from 'date-fns';
   import { api } from '$lib/api';
+  import { isPremiumRequired } from '$lib/apiError';
   import type { Workout } from '$lib/types/training';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
@@ -39,12 +40,31 @@
     loaded = true;
   });
   let planFetched = false;
+  /** The plan request failed: say so with Retry rather than drawing weeks with no plan. */
+  let planFailed = $state(false);
+  let planRetrying = $state(false);
+  async function loadPlan() {
+    const start = format(rangeStart(today, MAX_WEEKS), 'yyyy-MM-dd');
+    const end = format(addDays(startOfWeek(today, { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
+    try {
+      planned = (await api.getWorkoutsOrThrow(start, end)) ?? [];
+      planFailed = false;
+    } catch (e) {
+      planFailed = !isPremiumRequired(e);
+    }
+  }
+  async function retryPlan() {
+    planRetrying = true;
+    try {
+      await loadPlan();
+    } finally {
+      planRetrying = false;
+    }
+  }
   $effect(() => {
     if (!hasPlan || planFetched) return;
     planFetched = true;
-    const start = format(rangeStart(today, MAX_WEEKS), 'yyyy-MM-dd');
-    const end = format(addDays(startOfWeek(today, { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
-    void api.getWorkouts(start, end).then((plan) => (planned = plan ?? []));
+    void loadPlan();
   });
 
   const weeks = $derived(weeklyBuckets(rows, hasPlan ? planned : [], range, today));
@@ -113,6 +133,12 @@
         {#if loaded}
           <LoadChart {weeks} selected={sel} onselect={selectWeek} />
           <WeeklyTssChart {weeks} selected={sel} onselect={selectWeek} />
+          {#if hasPlan && planFailed}
+            <p class="m-0 -mt-2 px-1 text-[12px] text-text2">
+              Planned TSS couldn't load.
+              <button type="button" class="p-0 border-0 bg-transparent text-[12px] text-blue cursor-pointer disabled:opacity-60" onclick={retryPlan} disabled={planRetrying}>{planRetrying ? 'Loading…' : 'Retry'}</button>
+            </p>
+          {/if}
         {:else}
           <div class="h-72 rounded-[24px] bg-bg2 animate-pulse"></div>
           <div class="h-[240px] rounded-[24px] bg-bg2 animate-pulse"></div>

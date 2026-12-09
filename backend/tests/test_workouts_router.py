@@ -192,7 +192,7 @@ def test_update_workout_404_when_missing():
     _override(_PatchDb(existing=None))
     try:
         with TestClient(app) as client:
-            res = client.patch("/v1/workouts/missing-id", json={"title": "New title"})
+            res = client.patch("/v1/workouts/22222222-2222-4222-8222-222222222222", json={"title": "New title"})
     finally:
         _teardown()
 
@@ -203,7 +203,7 @@ def test_update_workout_400_when_no_editable_fields():
     _override(_PatchDb(existing={"id": "w1", "started_at": "2026-05-20T10:00:00Z"}))
     try:
         with TestClient(app) as client:
-            res = client.patch("/v1/workouts/w1", json={})
+            res = client.patch("/v1/workouts/11111111-1111-4111-8111-111111111111", json={})
     finally:
         _teardown()
 
@@ -214,7 +214,7 @@ def test_update_workout_400_for_blank_sport():
     _override(_PatchDb(existing={"id": "w1", "started_at": "2026-05-20T10:00:00Z"}))
     try:
         with TestClient(app) as client:
-            res = client.patch("/v1/workouts/w1", json={"sport": ""})
+            res = client.patch("/v1/workouts/11111111-1111-4111-8111-111111111111", json={"sport": ""})
     finally:
         _teardown()
 
@@ -225,7 +225,7 @@ def test_update_workout_400_for_negative_duration():
     _override(_PatchDb(existing={"id": "w1", "started_at": "2026-05-20T10:00:00Z"}))
     try:
         with TestClient(app) as client:
-            res = client.patch("/v1/workouts/w1", json={"duration_seconds": -5})
+            res = client.patch("/v1/workouts/11111111-1111-4111-8111-111111111111", json={"duration_seconds": -5})
     finally:
         _teardown()
 
@@ -237,7 +237,7 @@ def test_update_workout_500_on_unexpected_error():
     with patch.object(workouts_router, "_workout_update_data", side_effect=RuntimeError("boom")):
         try:
             with TestClient(app) as client:
-                res = client.patch("/v1/workouts/w1", json={"title": "x"})
+                res = client.patch("/v1/workouts/11111111-1111-4111-8111-111111111111", json={"title": "x"})
         finally:
             _teardown()
 

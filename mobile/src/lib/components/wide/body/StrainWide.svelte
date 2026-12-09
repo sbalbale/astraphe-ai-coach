@@ -4,10 +4,14 @@
    * wearable all-day activity), load balance for the day, and strain over the last 7 days.
    */
   import { format, parseISO } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { formCssColor } from '$lib/scoreColors';
-  import { workoutMeta, type DayStrain } from '$lib/utils/bodyWide';
+  import { ownStrainNote, workoutMeta, type DayStrain } from '$lib/utils/bodyWide';
 
-  type Day = { date: string; score: number };
+  /** `hasData`: the day has a synced row or a workout, so a 0 is a real 0 (else "--"). */
+  type Day = { date: string; score: number; hasData?: boolean };
+  /** The bar label and the header read the same: 0 for a synced day with no strain, "--" with no data. */
+  const shown = (d: Day | undefined, score: number) => (score > 0 || d?.hasData !== false ? String(score) : '--');
   let {
     day,
     strain,
@@ -28,7 +32,7 @@
     onSelect: (i: number) => void;
   } = $props();
 
-  const isToday = $derived(day === format(new Date(), 'yyyy-MM-dd'));
+  const isToday = $derived(day === currentDay.str);
   const heading = $derived(isToday ? "What built today's strain" : `What built ${format(parseISO(day), 'EEEE')}'s strain`);
   /**
    * Bar segments on the 0–100 scale: heart rate (workout zones and all-day activity, blue),
@@ -54,7 +58,7 @@
   <section aria-label="Contributing" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">
     <div class="flex justify-between items-baseline">
       <h2 class="m-0 font-display font-normal text-[26px]">{heading}</h2>
-      <span class="font-mono text-[11px] text-text2">{strain.score} / 100</span>
+      <span class="font-mono text-[11px] text-text2">{shown(days[selected], strain.score)} / 100</span>
     </div>
     <!-- Heart rate, then muscular, then the unused scale. -->
     <div class="flex flex-col gap-2">
@@ -79,13 +83,13 @@
         href="/training?workout_id={encodeURIComponent(String(p.workout.id))}"
         class="flex flex-col gap-2 px-4 py-3.5 rounded-2xl bg-bg1 border border-rail-border no-underline text-text0 hover:border-popover-border"
       >
-        <span class="flex justify-between gap-3"><span class="text-[14px] font-medium truncate">{p.workout.title || 'Workout'}</span><span class="font-mono text-[14px] text-blue">+{p.value}</span></span>
+        <span class="flex justify-between gap-3"><span class="text-[14px] font-medium truncate">{p.workout.title || 'Workout'}</span><span class="font-mono text-[14px] text-blue" title="Adds {p.value} to the day's strain">+{p.value}</span></span>
         <span aria-hidden="true" class="flex gap-1 h-1.5">
           {#if p.cardio > 0}<span class="rounded-[3px] bg-blue" style="flex: {p.cardio} 1 0; min-width: 4px"></span>{/if}
           {#if p.muscular > 0}<span class="rounded-[3px] bg-steel" style="flex: {p.muscular} 1 0; min-width: 4px"></span>{/if}
           {#if p.value < 100}<span class="rounded-[3px] bg-border" style="flex: {100 - p.value} 1 0"></span>{/if}
         </span>
-        <span class="text-[12px] text-text2">{[workoutMeta(p.workout), p.muscular > 0 ? `Heart rate ${p.cardio} · Muscular ${p.muscular}` : null, 'open workout'].filter(Boolean).join(' · ')}</span>
+        <span class="text-[12px] text-text2">{[workoutMeta(p.workout), p.muscular > 0 ? `Heart rate ${p.cardio} · Muscular ${p.muscular}` : null, ownStrainNote(p), 'open workout'].filter(Boolean).join(' · ')}</span>
       </a>
     {/each}
     {#if strain.activity > 0}
@@ -121,7 +125,7 @@
           aria-pressed={on}
           onclick={() => onSelect(i)}
         >
-          <span class="font-mono text-[11px] text-center {on ? 'text-text0' : 'text-text1'}">{d.score > 0 ? d.score : '--'}</span>
+          <span class="font-mono text-[11px] text-center {on ? 'text-text0' : 'text-text1'}">{shown(d, d.score)}</span>
           <span aria-hidden="true" class="block rounded-md {on ? 'bg-blue' : 'bg-popover-border'}" style="height: {d.score > 0 ? Math.max(4, Math.round((d.score / maxDay) * 100)) : 2}%"></span>
           <span class="font-mono text-[11px] text-center {on ? 'text-text0' : 'text-text2'}">{format(parseISO(d.date), 'EEEEE')}</span>
         </button>

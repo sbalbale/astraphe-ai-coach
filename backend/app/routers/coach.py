@@ -1,12 +1,13 @@
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, BackgroundTasks, Request
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, BackgroundTasks, Request, Path as PathParam
 from fastapi.responses import StreamingResponse
 from pathlib import Path
-from pydantic import BaseModel, field_validator
-from typing import Any, Optional, List
+from pydantic import BaseModel, Field, field_validator
+from typing import Any, Literal, Optional, List
+from uuid import UUID
 import asyncio
 import json
 import traceback
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from app.services.ai_coach import (
     MAX_IMAGE_URL_LENGTH,
@@ -22,6 +23,7 @@ from app.services.gemini_quota import GeminiQuotaExceededError
 from app.services.memory import extract_and_save_memories
 from app.services import coach_progress
 from app.dependencies import (
+    action_rate_limit,
     get_current_athlete,
     get_user_config,
     get_user_db,
@@ -185,6 +187,10 @@ def _generate_conversation_title(message: str | None, image_urls: Optional[List[
         title += "…"
     return title[:60]
 
+# A malformed id is a 422 here, not a 500 from Postgres.
+_UUID_PATTERN = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+
+
 def _require_own_conversation(db, athlete_id: str, conversation_id: Optional[str]) -> None:
     """
     404 unless the conversation belongs to this athlete. RLS on coach_messages only
@@ -193,6 +199,10 @@ def _require_own_conversation(db, athlete_id: str, conversation_id: Optional[str
     """
     if not conversation_id:
         return
+    try:
+        UUID(str(conversation_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
     res = (
         db.table("coach_conversations")
         .select("id")
@@ -343,7 +353,7 @@ def _with_messages(rows: list[dict]) -> list[dict]:
 
 @router.post("/conversations/{conversation_id}/read")
 def mark_conversation_read(
-    conversation_id: str,
+    conversation_id: str = PathParam(..., pattern=_UUID_PATTERN),
     athlete_id: str = Depends(get_current_athlete),
     db = Depends(get_user_db),
 ):
@@ -373,35 +383,68 @@ async def list_memories(
     return {"status": "success", "memories": rows}
 
 
-@router.patch("/memories/{memory_id}")
+class MemoryUpdatePayload(BaseModel):
+    """PATCH /memories/{id}. memory_type matches coach_memories_memory_type_check."""
+
+    content: Optional[str] = Field(None, max_length=2000)
+    memory_type: Optional[Literal["note", "race"]] = None
+    entity_key: Optional[str] = Field(None, max_length=200)
+    event_date: Optional[date] = None
+
+    @field_validator("content")
+    @classmethod
+    def _content_not_blank(cls, v: Optional[str]) -> str:
+        # Explicit null is refused too: the column is NOT NULL.
+        text = (v or "").strip()
+        if not text:
+            raise ValueError("content can't be empty")
+        return text
+
+
+# A content edit re-embeds the memory (a paid model call).
+_memory_edit_limit = action_rate_limit("coach_memory_edit", 20, 60, "Too many memory edits. Try again in a minute.")
+
+
+@router.patch("/memories/{memory_id}", dependencies=[Depends(_memory_edit_limit)])
 async def update_memory(
-    memory_id: str,
-    payload: dict,
+    memory_id: UUID,
+    payload: MemoryUpdatePayload,
     athlete_id: str = Depends(get_current_athlete),
     config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),
 ):
     _require_premium(config)
-    update: dict = {}
-    for k in ("content", "memory_type", "entity_key", "event_date"):
-        if k in payload:
-            update[k] = payload.get(k)
+    update: dict = payload.model_dump(exclude_unset=True)
     if not update:
         raise HTTPException(status_code=400, detail="No fields provided")
+    if update.get("event_date") is not None:
+        update["event_date"] = update["event_date"].isoformat()
+    if "content" in update:
+        # Retrieval searches by embedding: the old one would keep matching the old text.
+        from app.services.memory import _extract_embedding
+
+        try:
+            update["embedding"] = await asyncio.to_thread(_extract_embedding, update["content"])
+        except Exception as e:  # noqa: BLE001
+            print(f"[coach.memories] re-embedding failed memory_id={memory_id}: {e!r}")
+            raise HTTPException(status_code=503, detail="Couldn't update the memory right now. Try again.")
     update["updated_at"] = _now_iso()
     res = await asyncio.to_thread(
         db.table("coach_memories")
         .update(update)
-        .eq("id", memory_id)
+        .eq("id", str(memory_id))
         .eq("athlete_id", athlete_id)
         .execute
     )
-    return {"status": "success", "memory": (res.data or [{}])[0] if res else None}
+    row = (res.data or [None])[0] if res else None
+    if row:
+        row.pop("embedding", None)
+    return {"status": "success", "memory": row}
 
 
 @router.delete("/memories/{memory_id}")
 async def delete_memory(
-    memory_id: str,
+    memory_id: UUID,
     athlete_id: str = Depends(get_current_athlete),
     config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),
@@ -410,7 +453,7 @@ async def delete_memory(
     res = await asyncio.to_thread(
         db.table("coach_memories")
         .delete()
-        .eq("id", memory_id)
+        .eq("id", str(memory_id))
         .eq("athlete_id", athlete_id)
         .execute
     )
@@ -429,7 +472,7 @@ async def create_conversation(
 
 @router.get("/conversations/{conversation_id}/messages")
 def get_conversation_messages(
-    conversation_id: str,
+    conversation_id: str = PathParam(..., pattern=_UUID_PATTERN),
     athlete_id: str = Depends(get_current_athlete),
     config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),
@@ -459,7 +502,7 @@ def get_conversation_messages(
 
 @router.get("/conversations/{conversation_id}/progress")
 async def get_conversation_progress(
-    conversation_id: str,
+    conversation_id: str = PathParam(..., pattern=_UUID_PATTERN),
     visible: bool = False,
     athlete_id: str = Depends(get_current_athlete),
     config: UserConfig = Depends(get_user_config),
@@ -480,7 +523,7 @@ async def get_conversation_progress(
 
 @router.delete("/conversations/{conversation_id}")
 def delete_conversation(
-    conversation_id: str,
+    conversation_id: str = PathParam(..., pattern=_UUID_PATTERN),
     athlete_id: str = Depends(get_current_athlete),
     config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),

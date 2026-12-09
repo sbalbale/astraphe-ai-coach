@@ -409,6 +409,26 @@ def build_structure(blocks: list[dict], focus_zone: str) -> tuple[list[dict], fl
     return out, total, filled
 
 
+# Blocks this much longer than the session they belong to mean a set's total was read as one rep.
+_SET_TOTAL_RATIO = 1.5
+MAX_SESSION_MINUTES = 600
+
+
+def per_rep_blocks(blocks: list[dict]) -> list[dict]:
+    """Blocks with each interval set's `minutes` read as the whole set: minutes / repeat per rep."""
+    out: list[dict] = []
+    for b in blocks or []:
+        if not isinstance(b, dict):
+            continue
+        try:
+            reps = max(1, min(int(b.get("repeat") or 1), 50))
+        except (TypeError, ValueError):
+            reps = 1
+        mins = _num(b.get("minutes"))
+        out.append({**b, "minutes": round(mins / reps, 2)} if reps > 1 and mins > 0 else dict(b))
+    return out
+
+
 def notes_markdown(notes: str, blocks: list[dict], focus_zone: str) -> str:
     """Plain notes, then a real (multi-line) prescription table built from the blocks."""
     rows = []
@@ -480,7 +500,23 @@ def check_sessions(raw: list[Any], start: date, end: date) -> tuple[list[dict], 
             blocks = []
         else:
             structure, total, filled = build_structure(blocks, focus)
+            if structure and duration > 0 and total > _SET_TOTAL_RATIO * duration:
+                # The reader gave an interval set's whole length as `minutes` (17x100 swim =
+                # 38 min, repeat 17) and it expanded to 17 x 38 min (prod: a 60' swim saved as
+                # 600' / 1020 TSS). Read those minutes as the set's total and check again.
+                per_rep = per_rep_blocks(blocks)
+                structure, total, filled = build_structure(per_rep, focus)
+                if total > _SET_TOTAL_RATIO * duration:
+                    skipped.append({
+                        "date": d_raw, "title": title,
+                        "reason": f"blocks add up to {_fmt_min(total)}, far more than the {_fmt_min(duration)} session",
+                    })
+                    continue
+                blocks = per_rep
             zones_filled += filled
+            if structure and total > MAX_SESSION_MINUTES:
+                skipped.append({"date": d_raw, "title": title, "reason": f"blocks add up to {_fmt_min(total)}, over 10 hours"})
+                continue
             if structure:
                 # A session with blocks is as long as its blocks (one 60' block = 60').
                 duration = total

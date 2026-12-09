@@ -5,12 +5,13 @@
    * `wide` moves the cards, goal and weigh-in list into a 340 px column.
    */
   import { addDays, format, parseISO } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { api, errorMessage } from '$lib/api';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import type { WeightPayload } from '$lib/types/weight';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { cachedWeight, storeWeight } from '$lib/stores/bodyCache';
+  import { bodyCacheGeneration, cachedWeight, storeWeight } from '$lib/stores/bodyCache';
   import { normalizeUnits } from '$lib/utils/units';
   import { MediaQuery } from 'svelte/reactivity';
   import {
@@ -67,10 +68,11 @@
   let loadFailed = $state(false);
   let retrying = $state(false);
   async function load() {
+    const gen = bodyCacheGeneration();
     const res = await api.getWeight();
     if (res) {
       data = res;
-      storeWeight(res);
+      storeWeight(res, gen);
     }
     loadFailed = !res;
     loading = false;
@@ -92,7 +94,7 @@
   );
   const K = (kg: number) => toUnit(kg, u);
 
-  const today = $derived(data?.today ?? format(new Date(), 'yyyy-MM-dd'));
+  const today = $derived(data?.today ?? currentDay.str);
   const entries = $derived(withOffsets(data?.entries ?? [], today));
   const hasEntries = $derived(entries.length > 0);
   const tr = $derived(smooth(entries.map((e) => ({ o: e.o, v: e.weight_kg })), -365));

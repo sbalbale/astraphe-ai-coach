@@ -120,8 +120,8 @@ export function sessionTarget(w: Pick<Workout, 'sport' | 'structure' | 'primary_
 /** "412 TSS · 9h 5m planned" for the week strip header. */
 export function weekSummary(workouts: Pick<Workout, 'projected_tss' | 'duration_minutes'>[]): string {
   const tss = workouts.reduce((a, w) => a + (Number(w.projected_tss) || 0), 0);
-  const mins = workouts.reduce((a, w) => a + (Number(w.duration_minutes) || 0), 0);
-  return `${Math.round(tss)} TSS · ${Math.floor(mins / 60)}h ${Math.round(mins % 60)}m planned`;
+  const mins = Math.max(0, Math.round(workouts.reduce((a, w) => a + (Number(w.duration_minutes) || 0), 0)));
+  return `${Math.round(tss)} TSS · ${Math.floor(mins / 60)}h ${mins % 60}m planned`;
 }
 
 type Movable = Pick<Workout, 'id' | 'date' | 'completed'>;

@@ -118,9 +118,15 @@ export function timeDigitsToMinutes(digits: string): number {
   return Number(d.slice(0, 2)) * 60 + Number(d.slice(2, 4)) + Number(d.slice(4)) / 60;
 }
 
-/** Minutes as the digits a field starts from (formatMinSec without colons): 1.5 → "130", 90 → "9000". */
+/**
+ * Minutes as the digits a field starts from: m:ss under an hour, h:mm:ss from an hour, so they
+ * read back the same through timeDigitsToMinutes: 1.5 → "130", 90 → "13000", 105 → "14500".
+ */
 export function minutesToTimeDigits(minutes: number): string {
-  return timeDigits(formatMinSec(minutes));
+  const total = Math.round(Math.max(0, Number(minutes) || 0) * 60);
+  const h = Math.floor(total / 3600);
+  const mm = Math.floor((total % 3600) / 60);
+  return timeDigits(String(h * 10000 + mm * 100 + (total % 60)));
 }
 
 /**

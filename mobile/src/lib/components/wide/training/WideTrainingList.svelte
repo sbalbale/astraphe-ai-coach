@@ -68,7 +68,8 @@
     <div class="grid grid-cols-3 gap-2">
       <div class="flex flex-col gap-0.5">
         <span class="text-[20px] font-medium tracking-[-0.02em]">{totals.tss}{#if weeklyTarget}<span class="text-xs text-text2 font-normal">{` / ${weeklyTarget}`}</span>{/if}</span>
-        <span class="text-[11px] text-text2">TSS</span>
+        <!-- The profile's weekly target (Trends shows it as "target"), not the plan's planned TSS. -->
+        <span class="text-[11px] text-text2">{weeklyTarget ? 'TSS · target' : 'TSS'}</span>
       </div>
       <div class="flex flex-col gap-0.5">
         <span class="text-[20px] font-medium tracking-[-0.02em] whitespace-nowrap">{workouts.length ? totals.time : '—'}</span>

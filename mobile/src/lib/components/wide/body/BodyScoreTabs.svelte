@@ -9,7 +9,7 @@
    * between /recovery, /sleep and /strain; the picked day carries over via bodyDate.
    */
   import { goto } from '$app/navigation';
-  import { format } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { onMount } from 'svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { boundedScoreCssColor } from '$lib/scoreColors';
@@ -21,7 +21,7 @@
   const C = 302; // 2πr for r = 48
 
   const series = $derived((athleteStore.biometrics?.series ?? []) as Record<string, any>[]);
-  const todayStr = $derived(format(new Date(), 'yyyy-MM-dd'));
+  const todayStr = $derived(currentDay.str);
   const dayRow = $derived(series.find((r) => r?.date === day) ?? null);
   // Nothing is carried over from an earlier night: before last night syncs, the tiles say so
   // instead of showing yesterday's recovery and sleep as today's.

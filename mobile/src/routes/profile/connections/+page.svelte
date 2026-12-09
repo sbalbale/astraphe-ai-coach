@@ -8,7 +8,6 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { HealthIntegration } from '$lib/integrations/health';
   import { api } from '$lib/api';
   import { getAuthHeaders } from '$lib/apiAuth';
   import {
@@ -253,15 +252,8 @@
 
   async function runToggle(id: string) {
     if (id === 'apple') {
-      if (integrations.apple.connected) {
-        await athleteStore.unlinkIntegration('healthkit');
-      } else {
-        const granted = await HealthIntegration.requestPermissions();
-        if (granted) {
-          await HealthIntegration.syncRecentData();
-          await refreshAfterConnect();
-        }
-      }
+      // Unlink only: connecting is "Soon" (COMING_SOON) until there's a HealthKit ingest to send to.
+      if (integrations.apple.connected) await athleteStore.unlinkIntegration('healthkit');
     } else if (id === 'whoop') {
       if (integrations.whoop.connected) {
         await athleteStore.unlinkIntegration('whoop');

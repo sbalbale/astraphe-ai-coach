@@ -8,6 +8,14 @@ import { clearBodyCache } from './stores/bodyCache';
 import { getTimeOfDayPeriod, type TimeOfDayPeriod } from './utils/greeting';
 import { ApiError, apiErrorFrom, OFFLINE, SAVE_FAILED } from './apiError';
 import { profileErrorDetail } from './utils/profileValidation';
+import { fetchWithRetry } from './fetchRetry';
+import { sharedRequest } from './utils/sharedRequest';
+
+/** Every request in this module: a GET answered 429 is retried once after a short wait. */
+const fetch = fetchWithRetry;
+
+/** Workout insight requests while they're out: one request per workout however many views ask. */
+const workoutAnalysisInFlight = new Map<string, Promise<string | null>>();
 
 const PROFILE_SAVE_FAILED = "Couldn't save your changes. Try again.";
 
@@ -469,6 +477,18 @@ export const api = {
       console.warn(`Failed to GET ${path} from backend.`, e);
     }
     return null;
+  },
+
+  /**
+   * The AI insight for one workout (trimmed text, null when there is none or it failed). The
+   * Training and Strain views share one request per workout while it's in flight.
+   */
+  getWorkoutAnalysis(workoutId: string): Promise<string | null> {
+    return sharedRequest(workoutAnalysisInFlight, workoutId, async () => {
+      const res = await api.get<{ analysis?: { content?: unknown } }>(`/v1/analysis/workout/${workoutId}`);
+      const content = res?.analysis?.content;
+      return typeof content === 'string' && content.trim() ? content.trim() : null;
+    });
   },
 
   /** Integration status; throws ApiError when it couldn't be loaded, so a failure never reads as "not connected". */

@@ -120,7 +120,7 @@ class _WorkoutTableQuery:
 class _WorkoutDb:
     def __init__(self):
         self.row = {
-            "id": "workout-1",
+            "id": "88888888-8888-4888-8888-888888888888",
             "athlete_id": "athlete-1",
             "source": "strava",
             "strava_activity_id": 123,
@@ -159,7 +159,7 @@ def test_patch_workout_updates_only_editable_scalar_fields(monkeypatch):
     try:
         with TestClient(app) as client:
             res = client.patch(
-                "/v1/workouts/workout-1",
+                "/v1/workouts/88888888-8888-4888-8888-888888888888",
                 json={
                     "sport": "bike",
                     "started_at": "2026-05-21T09:30:00Z",

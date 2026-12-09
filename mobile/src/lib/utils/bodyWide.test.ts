@@ -158,3 +158,21 @@ describe('workoutMeta / hourTicks', () => {
   });
 });
 
+
+describe('ownStrainNote', () => {
+  it("names the workout's own strain when its share of the day is smaller", async () => {
+    const { dayStrain, ownStrainNote } = await import('./bodyWide');
+    const a = { id: 'a', strain_score: 50 };
+    const b = { id: 'b', strain_score: 20 };
+    const day = dayStrain({ strain_score: 60 }, [a, b]);
+    const pa = day.workouts[0];
+    expect(pa.value).toBeLessThan(50);
+    expect(ownStrainNote(pa)).toBe('50 on its own');
+  });
+
+  it('says nothing when the workout is the whole day', async () => {
+    const { dayStrain, ownStrainNote } = await import('./bodyWide');
+    const day = dayStrain({ strain_score: 50 }, [{ id: 'a', strain_score: 50 }]);
+    expect(ownStrainNote(day.workouts[0])).toBeNull();
+  });
+});

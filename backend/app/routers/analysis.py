@@ -5,6 +5,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 import re
 from typing import Any, Dict, Optional
+from uuid import UUID
 
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -276,7 +277,17 @@ def _resolve_current_recovery_state(
     if effective:
         wake_s = _row_wake_epoch_s(effective, offset)
         if wake_s is not None:
-            age_hours = max(0.0, (datetime.now(timezone.utc).timestamp() - wake_s) / 3600.0)
+            # Age as of the selected day, not as of now: a past day's own row (a night from
+            # last week) is that day's data, not stale data, and was shown as "missing".
+            now_s = datetime.now(timezone.utc).timestamp()
+            day_end_s = (
+                datetime.fromisoformat(f"{(day + timedelta(days=1)).isoformat()}T00:00:00")
+                .replace(tzinfo=timezone.utc)
+                .timestamp()
+                - offset * 60
+            )
+            ref_s = min(now_s, day_end_s)
+            age_hours = max(0.0, (ref_s - wake_s) / 3600.0)
             is_stale = age_hours > _STALE_AFTER_HOURS
 
     source_date = str(effective.get("date") or "")[:10] if effective else None
@@ -665,6 +676,15 @@ def _prompt(analysis_type: str, context: Dict[str, Any]) -> str:
     )
 
 
+def _day_label(day: Any) -> str:
+    """'Mon 7 Dec' for an ISO day, as the app names days; 'the selected day' without one."""
+    try:
+        d = date.fromisoformat(str(day)[:10])
+    except Exception:
+        return "the selected day"
+    return f"{d:%a} {d.day} {d:%b}"
+
+
 def _n(v: Any) -> Optional[float]:
     try:
         if v is None:
@@ -1002,17 +1022,20 @@ def _fallback_content(analysis_type: str, context: Dict[str, Any]) -> str:
         return f"Your recovery is moderate ({s}); keep training controlled and scale intensity based on how you feel."
 
     if analysis_type == "sleep":
-        if sleep_score is None and biom.get("sleep_duration_min") is None:
-            return "Sleep insight isn't available yet because today's sleep score/duration data is missing."
+        # Only the selected night's own sleep: a row carried forward from an earlier day
+        # describes a different night.
+        dur = _n(biom.get("sleep_duration_min"))
+        if biom.get("carried_forward") or (sleep_score is None and not dur):
+            return f"Sleep insight is unavailable right now because {_day_label(ctx.get('day'))}'s sleep hasn't synced. Try again later."
         parts: list[str] = []
         if sleep_score is not None and sleep_base is not None:
             parts.append(f"sleep score {round(sleep_score)} vs {round(sleep_base)}")
         elif sleep_score is not None:
             parts.append(f"sleep score {round(sleep_score)}")
-        dur = _n(biom.get("sleep_duration_min"))
-        if dur is not None:
-            parts.append(f"{round(dur)} min asleep")
-        s = ", ".join(parts) if parts else "today's sleep signals"
+        if dur:
+            mins = int(round(dur))
+            parts.append(f"{mins // 60}h {mins % 60}m asleep")
+        s = ", ".join(parts) if parts else "the night's sleep signals"
         if sleep_score is not None and sleep_score < 34:
             return f"Your sleep quality looks poor ({s}); keep intensity low today and target an earlier bedtime."
         if sleep_score is not None and sleep_score >= 67:
@@ -1319,12 +1342,13 @@ async def dashboard_summary_analysis(
 
 @router.get("/workout/{workout_id}")
 async def workout_analysis(
-    workout_id: str,
+    workout_id: UUID,
     athlete_id: str = Depends(get_current_athlete),
     tier: str = Depends(get_current_user_tier),
     model_name: str = Depends(get_current_gemini_analysis_model),
     db: Client = Depends(get_user_db),
 ):
+    workout_id = str(workout_id)  # a non-UUID id is a 422, not a 500
     res = (
         await asyncio.to_thread(
             db.table("workouts")

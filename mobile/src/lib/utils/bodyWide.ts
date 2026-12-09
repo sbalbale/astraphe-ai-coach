@@ -180,6 +180,16 @@ export function dayStrain(bio: Row, workouts: Record<string, any>[]): DayStrain 
   return { score, workouts: parts, activity, cardio, muscular, hasLoads };
 }
 
+/**
+ * "50 on its own" when a workout's own strain (the number on its detail page) differs from what
+ * it adds to the day. Strain saturates, so a workout's share of a day with other load is smaller
+ * than its standalone score; without this note the two read as a mismatch. Null when they agree.
+ */
+export function ownStrainNote(part: { workout: Record<string, any>; value: number }): string | null {
+  const own = workoutStrainSplit(part.workout).score;
+  return own > 0 && own !== part.value ? `${own} on its own` : null;
+}
+
 /** Workouts that started on `day` (device-local day). */
 export function workoutsOn(workouts: Record<string, any>[] | undefined, day: string): Record<string, any>[] {
   return (workouts ?? []).filter((w) => localDay(w?.started_at) === day);

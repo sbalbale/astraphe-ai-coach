@@ -214,7 +214,8 @@ def test_save_activity_summary_fetches_and_stores_streams(monkeypatch):
             {
                 "id": "i55751783",
                 "type": "Ride",
-                "start_date_local": "2026-06-18T12:00:00",
+                "start_date": "2026-06-18T12:00:00Z",
+                "start_date_local": "2026-06-18T08:00:00",
                 "moving_time": 1800,
                 "icu_training_load": 42,
                 "icu_resting_hr": 52,
@@ -236,7 +237,10 @@ def test_save_activity_summary_fetches_and_stores_streams(monkeypatch):
     )
     assert calls["zone_update"] == ("workout-1", "athlete-1", [120, 121])
     assert calls["workout"].tss == 42
-    assert calls["anchor_update"] == ("athlete-1", 52, 198, 172)
+    # UTC start_date, never the local wall-clock time read as UTC.
+    assert calls["workout"].start_time.isoformat() == "2026-06-18T12:00:00+00:00"
+    # Heart-rate anchors are set once per backfill (newest activity), not per activity.
+    assert "anchor_update" not in calls
 
 
 
@@ -309,7 +313,9 @@ def test_update_workout_hr_zones_from_intervals_streams():
     assert update["strain_score"] > 0
 
 
-def test_update_athlete_hr_anchors_from_intervals_activity():
+def test_update_athlete_hr_anchors_never_replace_the_athletes_own_values():
+    # Profile: max HR 190 (set by the athlete, no 'estimated' source), resting 50, threshold
+    # 170 'manual'. Intervals' values don't replace any of them.
     db = _ZoneDb()
 
     update = intervals_icu._update_athlete_hr_anchors_from_activity(
@@ -318,13 +324,94 @@ def test_update_athlete_hr_anchors_from_intervals_activity():
         {"icu_resting_hr": 61, "athlete_max_hr": 204, "lthr": 185},
     )
 
-    assert update == {
-        "max_hr": 204,
-        "max_hr_source": "manual",
-        "resting_hr": 61,
-        "threshold_hr": 185,
-        "threshold_hr_source": "estimated",
-    }
+    assert update == {}
+
+
+class _AnchorDb:
+    def __init__(self, athlete):
+        self.athlete = athlete
+        self.updates: list[dict] = []
+
+    def table(self, name):
+        assert name == "athletes"
+        db = self
+
+        class _Q:
+            payload = None
+
+            def select(self, *_a):
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def maybe_single(self):
+                return self
+
+            def update(self, payload):
+                self.payload = payload
+                return self
+
+            def execute(self):
+                if self.payload is not None:
+                    db.updates.append(self.payload)
+                    return SimpleNamespace(data=[self.payload])
+                return SimpleNamespace(data=db.athlete)
+
+        return _Q()
+
+
+def test_update_athlete_hr_anchors_fill_empty_or_estimated_only():
+    db = _AnchorDb({"max_hr": 185, "max_hr_source": "estimated", "resting_hr": None,
+                    "threshold_hr": 160, "threshold_hr_source": "manual"})
+
+    update = intervals_icu._update_athlete_hr_anchors_from_activity(
+        db, "athlete-1", {"icu_resting_hr": 61, "athlete_max_hr": 204, "lthr": 185}
+    )
+
+    # Max HR was only estimated, resting was empty: filled. Threshold was the athlete's: kept.
+    # Filled values are 'estimated' (Intervals' settings), never 'manual'.
+    assert update == {"max_hr": 204, "max_hr_source": "estimated", "resting_hr": 61}
+    assert db.updates == [update]
+
+
+def test_backfill_sets_anchors_once_from_the_newest_activity(monkeypatch):
+    activities = [
+        {"id": "i2", "type": "Run", "start_date": "2026-06-20T10:00:00Z", "lthr": 175},
+        {"id": "i1", "type": "Ride", "start_date": "2026-06-18T10:00:00Z", "lthr": 160},
+        {"id": "123", "source": "STRAVA", "start_date_local": "2026-06-21T10:00:00", "_note": "x"},
+    ]
+    anchor_calls = []
+
+    async def _summaries(*_a, **_k):
+        return activities
+
+    async def _save(*_a, **_k):
+        return True, False
+
+    async def _nothing(*_a, **_k):
+        return []
+
+    monkeypatch.setattr(intervals_icu, "fetch_activity_summaries", _summaries)
+    monkeypatch.setattr(intervals_icu, "_save_activity_summary_and_streams", _save)
+    monkeypatch.setattr(intervals_icu, "_update_athlete_hr_anchors_from_activity",
+                        lambda db, aid, act: anchor_calls.append(act["id"]) or {})
+    monkeypatch.setattr(intervals_icu, "recompute_workout_tss_for_athlete", _nothing)
+    monkeypatch.setattr(intervals_icu, "recalculate_tss_history", lambda *_a: None)
+    monkeypatch.setattr(intervals_icu, "fetch_biometrics", _nothing)
+    monkeypatch.setattr(intervals_icu, "invalidate_context_cache", lambda *_a: None)
+
+    _run_async(intervals_icu.backfill_historical_data("athlete-1", "iid", "key", object(), days=30))
+
+    assert anchor_calls == ["i2"]
+
+
+def test_strava_stub_activities_are_skipped_and_local_time_is_never_utc():
+    stub = {"id": "17501234567", "start_date_local": "2026-06-18T08:00:00", "_note": "STRAVA activities are not available via the API"}
+    assert intervals_icu._map_activity_to_workout_payload(stub) is None
+    assert intervals_icu._map_activity_to_workout_payload({"id": "1", "source": "STRAVA", "start_date": "2026-06-18T12:00:00Z"}) is None
+    # Only a local start: no UTC instant, so not stored.
+    assert intervals_icu._map_activity_to_workout_payload({"id": "i9", "type": "Run", "start_date_local": "2026-06-18T08:00:00"}) is None
 
 
 class _RecordingQuery:

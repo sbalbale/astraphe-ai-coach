@@ -64,3 +64,33 @@ describe('loadHeartRateDay', () => {
     expect(cachedHeartRateDay('2026-11-08')?.date).toBe('2026-11-08');
   });
 });
+
+describe('sign-out while a request is in flight', () => {
+  it("drops a heart-rate day that resolves after the cache was cleared", async () => {
+    const { loadHeartRateDay } = await import('./bodyCache');
+    let resolve!: (v: HeartRateDay) => void;
+    const first = loadHeartRateDay('2026-11-08', () => new Promise<HeartRateDay>((r) => (resolve = r)));
+    clearBodyCache();
+    // The next account's request isn't joined to the old one.
+    let calls = 0;
+    const second = loadHeartRateDay('2026-11-08', async (d) => {
+      calls++;
+      return { date: d, mine: true } as unknown as HeartRateDay;
+    });
+    expect(calls).toBe(1);
+    resolve(day('2026-11-08'));
+    expect(await first).toBeNull();
+    expect(await second).toMatchObject({ mine: true });
+    expect(cachedHeartRateDay('2026-11-08')).toMatchObject({ mine: true });
+  });
+
+  it('drops a weight response started before the cache was cleared', async () => {
+    const { bodyCacheGeneration } = await import('./bodyCache');
+    const gen = bodyCacheGeneration();
+    clearBodyCache();
+    storeWeight({ entries: [] } as unknown as WeightPayload, gen);
+    expect(cachedWeight()).toBeNull();
+    storeWeight({ entries: [] } as unknown as WeightPayload, bodyCacheGeneration());
+    expect(cachedWeight()).not.toBeNull();
+  });
+});

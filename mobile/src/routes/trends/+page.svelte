@@ -2,7 +2,9 @@
   import { WEEK_STARTS_ON } from '$lib/utils/week';
   import { onMount } from 'svelte';
   import { addDays, differenceInCalendarDays, format, startOfWeek, subDays } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { api } from '$lib/api';
+  import { isPremiumRequired } from '$lib/apiError';
   import type { Workout } from '$lib/types/training';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
@@ -31,12 +33,31 @@
     if (metrics?.trainingLoadData) loadRows = metrics.trainingLoadData;
   });
   let planFetched = false;
+  /** The plan request failed: the readout says so with Retry instead of "Plan —" (no plan). */
+  let planFailed = $state(false);
+  let planRetrying = $state(false);
+  async function loadPlan() {
+    const start = format(weeksStart(), 'yyyy-MM-dd');
+    const end = format(addDays(startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
+    try {
+      planned = (await api.getWorkoutsOrThrow(start, end)) ?? [];
+      planFailed = false;
+    } catch (e) {
+      planFailed = !isPremiumRequired(e);
+    }
+  }
+  async function retryPlan() {
+    planRetrying = true;
+    try {
+      await loadPlan();
+    } finally {
+      planRetrying = false;
+    }
+  }
   $effect(() => {
     if (!hasPlan || planFetched) return;
     planFetched = true;
-    const start = format(weeksStart(), 'yyyy-MM-dd');
-    const end = format(addDays(startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
-    void api.getWorkouts(start, end).then((plan) => (planned = plan ?? []));
+    void loadPlan();
   });
   const shownPlanned = $derived(hasPlan ? planned : []);
 
@@ -47,7 +68,7 @@
     { value: '12', label: '12 wk' },
     { value: '26', label: '6 mo' }
   ];
-  const wideSports = $derived(sportsLabel(athleteStore.workouts ?? [], rangeStart(new Date(), wideRange)));
+  const wideSports = $derived(sportsLabel(athleteStore.workouts ?? [], rangeStart(currentDay.date, wideRange)));
 
   $effect(() => {
     const releaseHeader = claimPageHeader();
@@ -69,7 +90,7 @@
       .filter((r: any) => r?.date)
       .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)))
   );
-  const windowRows = $derived(rows.filter((r) => r.date >= format(subDays(new Date(), 83), 'yyyy-MM-dd')));
+  const windowRows = $derived(rows.filter((r) => r.date >= format(subDays(currentDay.date, 83), 'yyyy-MM-dd')));
   const latest = $derived(rows.length ? rows[rows.length - 1] : null);
   const ftp = $derived(Number(athleteStore.profile?.ftp_watts) || 0);
 
@@ -250,7 +271,11 @@
           <span class="font-mono text-[11px] text-text2">{activeInfo.current ? "This week · " : ""}{activeInfo.range}</span>
           <span class="flex gap-3 text-xs font-mono tabular-nums">
             <span><span class="text-text2">TSS</span> <span style="color: var(--blue)">{activeInfo.tss}</span></span>
-            {#if hasPlan}<span><span class="text-text2">Plan</span> {activeInfo.planned > 0 ? activeInfo.planned : "—"}</span>{/if}
+            {#if hasPlan && planFailed}
+              <button type="button" class="p-0 border-0 bg-transparent font-mono text-xs text-blue cursor-pointer disabled:opacity-60" onclick={retryPlan} disabled={planRetrying}>
+                <span class="text-text2">Plan</span> {planRetrying ? 'Loading…' : "couldn't load · Retry"}
+              </button>
+            {:else if hasPlan}<span><span class="text-text2">Plan</span> {activeInfo.planned > 0 ? activeInfo.planned : "—"}</span>{/if}
           </span>
         </div>
       {/if}

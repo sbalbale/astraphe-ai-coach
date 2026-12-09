@@ -198,7 +198,7 @@ def send_push_to_athlete(
             from app.services import notification_prefs
             from app.services.time_utils import local_datetime_from_timezone_offset
 
-            profile = profile_res.data or {}
+            profile = (profile_res.data if profile_res else None) or {}
             ns = profile.get("notification_settings") or {}
             if not notification_prefs.legacy_type_enabled(ns, notification_type):
                 return 0

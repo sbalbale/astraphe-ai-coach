@@ -188,6 +188,13 @@ def _invalidate_profile_caches_sync(athlete_id: str) -> None:
     except Exception:  # noqa: BLE001
         pass
     try:
+        # Weight and the coach's body context are cached under body_version.
+        from app.core.body_cache import bump_body_cache_sync
+
+        bump_body_cache_sync(athlete_id)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         from app.config import settings
 
         if not settings.REDIS_URL:

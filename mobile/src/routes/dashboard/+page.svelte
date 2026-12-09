@@ -40,7 +40,7 @@
   import type { Workout } from '$lib/types/training';
   import { boundedScoreCssColor } from '$lib/colorSystem';
   import { CHART_ATL_STROKE, CHART_CTL_STROKE, formCssColor } from '$lib/scoreColors';
-  import { currentRecoveryState, firstPositiveFiniteNumber, readinessScoreFromRow } from '$lib/utils/biometrics';
+  import { currentRecoveryState, firstPositiveFiniteNumber, readinessScoreFromRow, recoveryDayLabel } from '$lib/utils/biometrics';
 
   const CTL_IDENTITY_HEX = CHART_CTL_STROKE;
   const ATL_IDENTITY_HEX = CHART_ATL_STROKE;
@@ -227,11 +227,7 @@
   });
   /** The last readiness we do have, and how to name its day. */
   const previousReadiness = $derived(waitingForSleep ? readinessScoreFromRow(current.row) : null);
-  const previousReadinessDay = $derived.by(() => {
-    if (!current.date) return 'Yesterday';
-    const yesterday = format(addDays(new Date(todayIso + 'T12:00:00'), -1), 'yyyy-MM-dd');
-    return current.date === yesterday ? 'Yesterday' : format(new Date(current.date + 'T12:00:00'), 'EEE d MMM');
-  });
+  const previousReadinessDay = $derived(recoveryDayLabel(current.date, todayIso));
   let checking = $state(false);
   async function checkAgain() {
     checking = true;

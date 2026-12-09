@@ -207,7 +207,7 @@ def test_router_validation_and_not_found():
         with patch("app.routers.weight.athlete_local_date", return_value=date(2026, 11, 9)), _client() as c:
             assert c.post("/v1/weight", json={"weight_kg": 5}).status_code == 422
             assert c.post("/v1/weight", json={"weight_kg": 80, "date": "2026-11-10"}).status_code == 400
-            assert c.delete("/v1/weight/missing").status_code == 404
+            assert c.delete("/v1/weight/33333333-3333-4333-8333-333333333333").status_code == 404
             with patch.object(w, "log_weigh_in", return_value={"id": "n"}) as log:
                 res = c.post("/v1/weight", json={"weight_kg": 80.456, "date": "2026-11-08"})
             assert res.status_code == 200 and log.call_args.args[2] == 80.46

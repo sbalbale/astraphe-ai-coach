@@ -16,6 +16,7 @@ login, and keep polling windows small (see ``sync_activities_for_athlete``).
 from __future__ import annotations
 
 import asyncio
+import bisect
 import io
 import json
 import logging
@@ -416,6 +417,7 @@ def leg_as_list_activity(detail: dict[str, Any]) -> dict[str, Any]:
         "activityType": {"typeKey": (detail.get("activityTypeDTO") or {}).get("typeKey")},
         "startTimeGMT": s.get("startTimeGMT"),
         "duration": s.get("duration"),
+        "elapsedDuration": s.get("elapsedDuration"),
         "distance": s.get("distance"),
         "elevationGain": s.get("elevationGain"),
         "calories": s.get("calories"),
@@ -535,7 +537,13 @@ def build_workout_payload(activity: dict[str, Any]) -> WorkoutPayload | None:
     if start_time is None:
         return None
 
-    duration_seconds = _round_int(activity.get("duration"))
+    # Elapsed time (pauses included), like Strava's elapsed_time and WHOOP's end - start.
+    # Garmin's ``duration`` is timer time: a paused ride came out minutes shorter than the same
+    # ride from Strava / WHOOP, missed the duplicate match and was stored twice, and its
+    # ended_at was too early. (``workouts`` has no moving-time column; laps keep moving_time.)
+    duration_seconds = _round_int(activity.get("elapsedDuration")) or _round_int(
+        activity.get("duration")
+    )
     ended_at = (
         start_time + timedelta(seconds=duration_seconds) if duration_seconds else None
     )
@@ -586,12 +594,19 @@ def build_workout_payload(activity: dict[str, Any]) -> WorkoutPayload | None:
 _SEMICIRCLE_TO_DEG = 180.0 / (2 ** 31)
 
 
+# A day-long ultra is a few MB of FIT; anything far past that isn't a real activity file.
+MAX_FIT_BYTES = 64 * 1024 * 1024
+
+
 def _extract_fit_bytes(original_zip_bytes: bytes) -> bytes | None:
     """The ``ORIGINAL`` download format is a zip; pull out the first .fit entry."""
     try:
         with zipfile.ZipFile(io.BytesIO(original_zip_bytes)) as zf:
             fit_names = [n for n in zf.namelist() if n.lower().endswith(".fit")]
             if not fit_names:
+                return None
+            if zf.getinfo(fit_names[0]).file_size > MAX_FIT_BYTES:
+                logger.warning("garmin FIT entry too large (%s bytes): skipped", zf.getinfo(fit_names[0]).file_size)
                 return None
             return zf.read(fit_names[0])
     except zipfile.BadZipFile:
@@ -649,6 +664,13 @@ def download_and_parse_fit(
     rather than swallowing it — callers must stop, not keep requesting the
     next activity at the same pace (see GARMIN_RATE_LIMIT_COOLDOWN_SEC).
     """
+    parsed = download_and_parse_fit_file(client, activity_id)
+    if parsed is None:
+        return {}, []
+    return fit_streams_and_laps(parsed, 0, len(parsed["timestamps"]))
+
+
+def _download_fit_bytes(client: Garmin, activity_id: Any) -> bytes | None:
     try:
         raw = client.download_activity(
             str(activity_id), dl_fmt=Garmin.ActivityDownloadFormat.ORIGINAL
@@ -657,12 +679,25 @@ def download_and_parse_fit(
         raise GarminRateLimitedError(str(exc)) from exc
     except Exception as exc:
         logger.info("garmin.download_activity unavailable activity_id=%s: %s", activity_id, exc)
-        return {}, []
+        return None
+    return _extract_fit_bytes(raw)
 
-    fit_bytes = _extract_fit_bytes(raw)
+
+def download_and_parse_fit_file(client: Garmin, activity_id: Any) -> dict[str, Any] | None:
+    """An activity's FIT file, parsed (``_parse_fit``), or None without usable FIT data."""
+    fit_bytes = _download_fit_bytes(client, activity_id)
     if not fit_bytes:
-        return {}, []
+        return None
+    return _parse_fit(fit_bytes, activity_id)
 
+
+def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | None:
+    """
+    Every record (absolute timestamps and per-record values), lap and session of a FIT file.
+    Laps carry record indices; latlng is (record index, [lat, lng]) for points with a fix.
+    None if the file can't be parsed.
+    """
+    timestamps: list[datetime] = []
     time_s: list[int] = []
     heartrate: list[Any] = []
     watts: list[Any] = []
@@ -673,6 +708,8 @@ def download_and_parse_fit(
     latlng: list[Any] = []
 
     laps: list[dict[str, Any]] = []
+    lap_times: list[tuple[Any, Any]] = []
+    sessions: list[dict[str, Any]] = []
     first_ts: datetime | None = None
     last_lap_end_index = -1
 
@@ -688,6 +725,7 @@ def download_and_parse_fit(
                         continue
                     if first_ts is None:
                         first_ts = ts
+                    timestamps.append(ts)
                     time_s.append(int((ts - first_ts).total_seconds()))
                     heartrate.append(frame.get_value("heart_rate", fallback=None))
                     watts.append(frame.get_value("power", fallback=None))
@@ -712,13 +750,29 @@ def download_and_parse_fit(
                         # check). A None here before GPS lock would crash
                         # that destructuring on the frontend.
                         latlng.append(
-                            [lat * _SEMICIRCLE_TO_DEG, lng * _SEMICIRCLE_TO_DEG]
+                            (len(timestamps) - 1, [lat * _SEMICIRCLE_TO_DEG, lng * _SEMICIRCLE_TO_DEG])
                         )
+
+                elif frame.name == "session":
+                    # A multisport file has one session per leg (and per transition).
+                    sessions.append(
+                        {
+                            "start": frame.get_value("start_time", fallback=None),
+                            "elapsed": frame.get_value("total_elapsed_time", fallback=None),
+                            "sport": frame.get_value("sport", fallback=None),
+                        }
+                    )
 
                 elif frame.name == "lap":
                     start_index = last_lap_end_index + 1
                     end_index = len(time_s) - 1
                     last_lap_end_index = end_index
+                    lap_times.append(
+                        (
+                            frame.get_value("start_time", fallback=None),
+                            frame.get_value("total_elapsed_time", fallback=None),
+                        )
+                    )
                     laps.append(
                         {
                             "lap_index": len(laps),
@@ -749,28 +803,133 @@ def download_and_parse_fit(
                     )
     except Exception as exc:
         logger.warning("garmin FIT parse failed activity_id=%s: %s", activity_id, exc)
-        return {}, []
+        return None
+
+    # Laps with a start time and elapsed time index the records by time. A multisport file
+    # writes its lap messages before the records (with a placeholder timestamp), where counting
+    # records gave every lap nothing.
+    for lap, (lap_start, lap_elapsed) in zip(laps, lap_times):
+        if isinstance(lap_start, datetime) and lap_elapsed and timestamps:
+            lo = bisect.bisect_left(timestamps, lap_start)
+            hi = bisect.bisect_left(timestamps, lap_start + timedelta(seconds=float(lap_elapsed))) - 1
+            lap["start_index"], lap["end_index"] = (lo, hi) if hi >= lo else (None, None)
+
+    return {
+        "timestamps": timestamps,
+        "heartrate": heartrate,
+        "watts": watts,
+        "cadence": cadence,
+        "velocity_smooth": velocity,
+        "altitude": altitude,
+        "distance": distance,
+        "latlng": latlng,
+        "laps": laps,
+        "sessions": sessions,
+    }
+
+
+def fit_streams_and_laps(
+    parsed: dict[str, Any], lo: int, hi: int
+) -> tuple[dict[str, list], list[dict[str, Any]]]:
+    """
+    Records ``[lo, hi)`` of a parsed FIT file as Strava-shaped streams, with the laps that
+    start inside them (re-indexed from 0). The whole file is ``(0, len(timestamps))``; a
+    multisport leg is its session's slice, so each leg stores its own stream and laps.
+    """
+    n = len(parsed["timestamps"])
+    lo, hi = max(0, lo), min(n, hi)
+    whole = lo == 0 and hi == n
 
     def _series(values: list[Any]) -> list[Any] | None:
         return values if any(v is not None for v in values) else None
 
     streams: dict[str, list] = {}
-    if time_s:
-        streams["time"] = time_s
+    ts = parsed["timestamps"][lo:hi]
+    if ts:
+        streams["time"] = [int((t - ts[0]).total_seconds()) for t in ts]
+    distance = parsed["distance"][lo:hi]
+    if not whole:
+        # A leg's distance starts at 0 even if the file's records count on from the last leg.
+        base = next((d for d in distance if d is not None), None)
+        if base:
+            distance = [None if d is None else max(0.0, d - base) for d in distance]
     for key, values in (
-        ("heartrate", heartrate),
-        ("watts", watts),
-        ("cadence", cadence),
-        ("velocity_smooth", velocity),
-        ("altitude", altitude),
+        ("heartrate", parsed["heartrate"][lo:hi]),
+        ("watts", parsed["watts"][lo:hi]),
+        ("cadence", parsed["cadence"][lo:hi]),
+        ("velocity_smooth", parsed["velocity_smooth"][lo:hi]),
+        ("altitude", parsed["altitude"][lo:hi]),
         ("distance", distance),
-        ("latlng", latlng),
+        ("latlng", [p for i, p in parsed["latlng"] if lo <= i < hi]),
     ):
         series = _series(values)
         if series is not None:
             streams[key] = series
 
+    if whole:
+        return streams, list(parsed["laps"])
+    laps: list[dict[str, Any]] = []
+    for lap in parsed["laps"]:
+        start, end = lap.get("start_index"), lap.get("end_index")
+        if start is None:
+            continue
+        end = start if end is None else end
+        # A lap belongs to the slice holding most of its records (a transition lap can start a
+        # second before the previous leg's session ends).
+        inside = min(end, hi - 1) - max(start, lo) + 1
+        if inside <= 0 or inside * 2 < (end - start + 1):
+            continue
+        laps.append(
+            {
+                **lap,
+                "lap_index": len(laps),
+                "start_index": max(start, lo) - lo,
+                "end_index": min(end, hi - 1) - lo,
+            }
+        )
     return streams, laps
+
+
+# A leg's session in the parent's FIT file starts within this many seconds of the leg.
+_LEG_SESSION_MATCH_S = 120
+
+
+def multisport_leg_window(parsed: dict[str, Any], leg_start: datetime, leg_elapsed_s: int | None) -> tuple[int, int]:
+    """
+    Record range ``[lo, hi)`` of one multisport leg in the parent's parsed FIT file: the FIT
+    session starting nearest the leg's start (its start + elapsed time), else the leg's own
+    start + elapsed time.
+    """
+    start, end = leg_start, leg_start + timedelta(seconds=int(leg_elapsed_s or 0))
+    best: tuple[float, dict[str, Any]] | None = None
+    for s in parsed.get("sessions") or []:
+        s_start, s_elapsed = s.get("start"), s.get("elapsed")
+        if not isinstance(s_start, datetime) or not s_elapsed:
+            continue
+        if s_start.tzinfo is None:
+            s_start = s_start.replace(tzinfo=timezone.utc)
+        gap = abs((s_start - leg_start).total_seconds())
+        if gap <= _LEG_SESSION_MATCH_S and (best is None or gap < best[0]):
+            best = (gap, {"start": s_start, "elapsed": float(s_elapsed)})
+    if best is not None:
+        start = best[1]["start"]
+        end = start + timedelta(seconds=best[1]["elapsed"])
+    ts = [t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in parsed["timestamps"]]
+    lo = bisect.bisect_left(ts, start)
+    hi = bisect.bisect_right(ts, end)
+    return lo, hi
+
+
+def multisport_leg_streams(
+    parsed: dict[str, Any] | None, leg_start: datetime, leg_elapsed_s: int | None
+) -> tuple[dict[str, list], list[dict[str, Any]]]:
+    """One leg's streams and laps from the parent's parsed FIT file (({}, []) without it)."""
+    if not parsed or not parsed.get("timestamps"):
+        return {}, []
+    lo, hi = multisport_leg_window(parsed, leg_start, leg_elapsed_s)
+    if hi <= lo:
+        return {}, []
+    return fit_streams_and_laps(parsed, lo, hi)
 
 
 def _streams_already_stored(db: Any, workout_id: str) -> bool:
@@ -921,8 +1080,16 @@ def _update_workout_hr_zones_from_streams(
 # --------------------------------------------------------------------------
 
 async def _save_one_activity(
-    client: Garmin, activity: dict[str, Any], athlete_id: str, db: Any
+    client: Garmin,
+    activity: dict[str, Any],
+    athlete_id: str,
+    db: Any,
+    fit_cache: dict[Any, Any] | None = None,
 ) -> tuple[bool, bool]:
+    """Store one activity with its FIT streams and laps. A multisport leg (``multisportParentId``
+    set) gets its own slice of the parent's FIT file, downloaded once per parent into
+    ``fit_cache``: each leg's download is the whole multisport file, so every leg used to store
+    the full session's stream and zones."""
     payload = build_workout_payload(activity)
     if payload is None:
         return False, False
@@ -938,7 +1105,18 @@ async def _save_one_activity(
     # FIT file burned Garmin quota (and risks its multi-day lockouts) for no new data.
     if activity_id is not None and await asyncio.to_thread(_streams_already_stored, db, workout_id):
         return True, False
-    if activity_id is not None:
+    parent_id = activity.get("multisportParentId")
+    if activity_id is not None and parent_id is not None:
+        cache = fit_cache if fit_cache is not None else {}
+        if parent_id not in cache:
+            # A multisport's legs arrive together: keep only the current parent's parsed file,
+            # not every race of a 90-day backfill.
+            cache.clear()
+            cache[parent_id] = await asyncio.to_thread(download_and_parse_fit_file, client, parent_id)
+        streams, laps = multisport_leg_streams(
+            cache[parent_id], payload.start_time, payload.duration_seconds
+        )
+    elif activity_id is not None:
         # `garminconnect` is a synchronous (requests/curl_cffi) client — run its
         # blocking network calls off the event loop.
         streams, laps = await asyncio.to_thread(
@@ -985,7 +1163,9 @@ async def split_multisport(client: Garmin, db: Any, athlete_id: str, parent_id: 
         if leg_id in have:
             continue
         detail = await asyncio.to_thread(client.get_activity, leg_id)
-        legs.append(leg_as_list_activity(detail or {}))
+        leg = leg_as_list_activity(detail or {})
+        leg["multisportParentId"] = parent_id  # its streams are a slice of the parent's FIT
+        legs.append(leg)
         await asyncio.sleep(GARMIN_REQUEST_GAP_S)
     return legs
 
@@ -1023,10 +1203,11 @@ async def sync_activities_for_athlete(
             raise GarminRateLimitedError(str(exc)) from exc
         expanded.extend(legs)
 
+    fit_cache: dict[Any, Any] = {}  # multisport parent id -> parsed FIT (one download per parent)
     for activity in expanded:
         try:
             saved_workout, saved_streams = await _save_one_activity(
-                client, activity, athlete_id, db
+                client, activity, athlete_id, db, fit_cache=fit_cache
             )
         except GarminRateLimitedError:
             # Stop immediately rather than keep requesting the next activity
@@ -1089,6 +1270,16 @@ async def sync_activities_for_athlete(
 # Biometrics (sleep / HRV / resting HR / SpO2)
 # --------------------------------------------------------------------------
 
+# Resting HR outside this range is a sensor / summary glitch (Garmin once sent 129 bpm),
+# not a resting heart rate; same range as Intervals.icu (intervals_icu.py).
+RESTING_HR_MIN, RESTING_HR_MAX = 25, 120
+
+
+def _plausible_resting_hr(value: Any) -> int | None:
+    rhr = _round_int(value)
+    return rhr if rhr is not None and RESTING_HR_MIN <= rhr <= RESTING_HR_MAX else None
+
+
 def _daily_biometrics_from_garmin(
     day: date, sleep: dict[str, Any] | None, hrv: dict[str, Any] | None, heart_rates: dict[str, Any] | None
 ) -> DailyBiometrics | None:
@@ -1112,7 +1303,7 @@ def _daily_biometrics_from_garmin(
     sleep_start = _parse_epoch_ms(sleep_dto.get("sleepStartTimestampGMT"))
     sleep_end = _parse_epoch_ms(sleep_dto.get("sleepEndTimestampGMT"))
 
-    resting_hr = _round_int((heart_rates or {}).get("restingHeartRate"))
+    resting_hr = _plausible_resting_hr((heart_rates or {}).get("restingHeartRate"))
     # 0% is not a physiological SpO2 reading, so a 0 (or negative / non-numeric / absent)
     # SpO2 is treated as missing rather than stored -- otherwise it would be saved as
     # real data and could win source-priority over a valid value from another source.
@@ -1159,7 +1350,10 @@ def _daily_biometrics_from_garmin(
         sleep_deep_pct=_pct(deep_s, total_s),
         sleep_rem_pct=_pct(rem_s, total_s),
         sleep_light_pct=_pct(light_s, total_s),
-        sleep_awake_pct=_pct(awake_s, total_s),
+        # Garmin's sleepTimeSeconds excludes awake time, so awake is a share of time in bed
+        # (asleep + awake). Over sleep time it went past 100% on a broken night (90 min asleep,
+        # 109 awake = 121%), and asleep = in bed x (1 - awake%) came out negative.
+        sleep_awake_pct=_pct(awake_s, (total_s or 0) + (awake_s or 0)),
         sleep_bedtime=sleep_start,
         sleep_wakeup=sleep_end,
     )
@@ -1380,7 +1574,7 @@ async def store_heart_rate_series_and_detect(
     try:
         await asyncio.to_thread(
             save_series, db, athlete_id, day, PROVIDER, samples,
-            _round_int((heart_rates or {}).get("restingHeartRate")),
+            _plausible_resting_hr((heart_rates or {}).get("restingHeartRate")),
         )
     except Exception as exc:
         logger.warning("garmin heart rate series save failed athlete=%s date=%s: %s", athlete_id, day, exc)
@@ -1574,6 +1768,45 @@ async def backfill_historical_data(athlete_id: str, db: Any, days: int = 90) -> 
 # only needs to catch up on what's new since the last tick, and fetching the
 # smallest useful window keeps a lost tick's Garmin-quota spend cheap.
 POLL_WINDOW_DAYS = 2
+# After missed polls (rate-limit cooldown, expired session, downtime) the poll syncs from the
+# last day it completed (oauth_tokens.last_synced_on), at most this many days back. With the
+# fixed two-day window, anything older than yesterday was never imported.
+POLL_MAX_CATCHUP_DAYS = 14
+
+
+def _read_poll_cursor(db: Any, athlete_id: str) -> date | None:
+    """The last day a Garmin poll completed for this athlete, or None."""
+    try:
+        res = (
+            db.table("oauth_tokens")
+            .select("last_synced_on")
+            .eq("athlete_id", athlete_id)
+            .eq("provider", PROVIDER)
+            .maybe_single()
+            .execute()
+        )
+        raw = ((getattr(res, "data", None) if res else None) or {}).get("last_synced_on")
+        return date.fromisoformat(str(raw)[:10]) if raw else None
+    except Exception:
+        return None
+
+
+def _write_poll_cursor(db: Any, athlete_id: str, day: date) -> None:
+    try:
+        db.table("oauth_tokens").update({"last_synced_on": day.isoformat()}).eq(
+            "athlete_id", athlete_id
+        ).eq("provider", PROVIDER).execute()
+    except Exception as exc:  # the next poll just uses the short window
+        logger.warning("garmin poll: cursor write failed athlete_id=%s: %s", athlete_id, exc)
+
+
+def poll_window(end_date: date, cursor: date | None) -> date:
+    """First day to poll: yesterday, or the last completed day when that is older (at most
+    POLL_MAX_CATCHUP_DAYS back)."""
+    start = end_date - timedelta(days=POLL_WINDOW_DAYS - 1)
+    if cursor is not None and cursor < start:
+        start = max(cursor, end_date - timedelta(days=POLL_MAX_CATCHUP_DAYS - 1))
+    return start
 
 
 async def _poll_one_athlete(athlete_id: str, db: Any) -> None:
@@ -1583,9 +1816,13 @@ async def _poll_one_athlete(athlete_id: str, db: Any) -> None:
     rate_limited = False
     try:
         end_date = await asyncio.to_thread(_sync_end_date, db, athlete_id)
-        start_date = end_date - timedelta(days=POLL_WINDOW_DAYS - 1)
-        await sync_activities_for_athlete(athlete_id, db, start_date, end_date)
+        cursor = await asyncio.to_thread(_read_poll_cursor, db, athlete_id)
+        start_date = poll_window(end_date, cursor)
+        result = await sync_activities_for_athlete(athlete_id, db, start_date, end_date)
         await sync_biometrics_for_athlete(athlete_id, db, start_date, end_date)
+        if (result or {}).get("connected"):
+            # Only a completed pass moves the cursor (a rate limit or error raises above).
+            await asyncio.to_thread(_write_poll_cursor, db, athlete_id, end_date)
     except GarminRateLimitedError:
         rate_limited = True
         logger.warning(

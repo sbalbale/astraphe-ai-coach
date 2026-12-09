@@ -16,6 +16,7 @@
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
   import { bodyDate, rememberBodyDate } from '$lib/stores/bodyDate.svelte';
   import { addDays, format, subDays } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { page } from '$app/stores';
   import { viewport } from '$lib/stores/viewport.svelte';
   import { bodyEyebrow } from '$lib/utils/bodyWide';
@@ -91,8 +92,8 @@
   let endPickerValue = $state(startDay(liveUrl($page.url), bodyDate.value)); // YYYY-MM-DD
   let dayIndex = $state(6); // default to most recent day in window (right)
 
-  const today = $derived(new Date());
-  const todayStr = $derived(format(today, 'yyyy-MM-dd'));
+  const today = $derived(currentDay.date);
+  const todayStr = $derived(currentDay.str);
 
   const clampedEndDay = $derived.by(() => {
     const d = endPickerValue ? new Date(endPickerValue + 'T00:00:00') : new Date();

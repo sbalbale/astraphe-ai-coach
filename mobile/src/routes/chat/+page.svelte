@@ -11,6 +11,7 @@
   import { authStore } from '$lib/stores/authStore.svelte';
   import { confirm } from '$lib/confirm';
   import { format } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { tick, onDestroy, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { isStandaloneDisplayMode } from '$lib/utils/pwa';
@@ -637,7 +638,7 @@
     return last ? revealMessage(last.id) : scrollToBottom();
   }
 
-  const todayStr = $derived(format(new Date(), 'yyyy-MM-dd'));
+  const todayStr = $derived(currentDay.str);
   const biometricSeries = $derived(athleteStore.biometrics?.series ?? []);
   const todayBio = $derived(biometricSeries.find((s: { date?: string }) => s.date === todayStr));
   const latestBio = $derived(

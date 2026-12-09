@@ -244,7 +244,7 @@ class _Query:
 class _Db:
     def __init__(self, **row):
         self.row = {
-            "id": "w1", "athlete_id": "me", "source": "strava", "sport": "strength",
+            "id": "11111111-1111-4111-8111-111111111111", "athlete_id": "me", "source": "strava", "sport": "strength",
             "started_at": "2026-05-20T10:00:00+00:00", "ended_at": "2026-05-20T11:00:00+00:00",
             "duration_seconds": 3600, "tss": 30.0, "hr_zone_1_pct": 100, "strain_score": 29,
             "rpe": None, "rpe_source": None, **row,
@@ -272,7 +272,7 @@ def client(monkeypatch):
         app.dependency_overrides = {}
 
 
-def _patch(client, db, body, wid="w1"):
+def _patch(client, db, body, wid="11111111-1111-4111-8111-111111111111"):
     app.dependency_overrides[get_user_db] = lambda: db
     return client.patch(f"/v1/workouts/{wid}", json=body)
 

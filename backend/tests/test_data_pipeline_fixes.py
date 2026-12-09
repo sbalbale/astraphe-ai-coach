@@ -106,7 +106,7 @@ def test_split_multisport_deletes_the_parent_and_returns_only_missing_legs():
 def test_the_sync_stores_legs_instead_of_the_parent():
     saved: list = []
 
-    async def _save(client, activity, athlete_id, db):
+    async def _save(client, activity, athlete_id, db, **_kw):
         saved.append(activity["activityId"])
         return True, False
 
@@ -262,7 +262,7 @@ def test_a_near_zero_speed_is_not_a_pace():
 def test_one_failing_activity_does_not_abort_the_sync():
     saved: list = []
 
-    async def _save(client, activity, athlete_id, db):
+    async def _save(client, activity, athlete_id, db, **_kw):
         if activity["activityId"] == 2:
             raise RuntimeError('value "250000" is out of range for type smallint')
         saved.append(activity["activityId"])

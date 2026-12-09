@@ -1,13 +1,14 @@
-from fastapi import APIRouter, Depends, BackgroundTasks, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from typing import Optional
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 import math
+from uuid import UUID
 
 from app.core.cache_invalidation import invalidate_athlete_caches
-from app.models.biometrics import DailyBiometrics
+from app.models.biometrics import ClientDailyBiometrics, DailyBiometrics
 from app.services.processing import fetch_rows_newest_first, process_and_save_biometrics
-from app.dependencies import get_current_athlete, get_user_db
+from app.dependencies import action_rate_limit, get_current_athlete, get_user_db
 
 router = APIRouter(prefix="/v1/biometrics", tags=["Biometrics"])
 
@@ -125,12 +126,29 @@ async def get_biometrics(
     # If not explicitly asking for "all", cap the response size
     if not all and not (start_date or end_date):
         # Desc + limit, then reverse to preserve oldest->newest order for charts.
-        bio_res = await asyncio.to_thread(q.order("date", desc=True).limit(safe_limit + 1).execute)
+        bio_res = await asyncio.to_thread(q.order("date", desc=True).limit(safe_limit).execute)
         bio_rows = bio_res.data or []
-        has_more = len(bio_rows) > safe_limit
-        bio_rows = bio_rows[:safe_limit]
         bio_rows.reverse()
-        next_before = bio_rows[0]["date"] if has_more and bio_rows else None
+        # The window is `limit` calendar days and there's at most one row a day, so "more rows
+        # than the limit" never happened and the app stopped paging at ~60 days. Look for the
+        # newest row before the window instead, and page from just after it (a gap of empty
+        # days then doesn't end paging with an empty page).
+        older_res = await asyncio.to_thread(
+            db.table("biometrics")
+            .select("date")
+            .eq("athlete_id", athlete_id)
+            .lt("date", resolved_start.isoformat())
+            .order("date", desc=True)
+            .limit(1)
+            .execute
+        )
+        older = (older_res.data if older_res else None) or []
+        has_more = bool(older)
+        next_before = (
+            (date.fromisoformat(str(older[0]["date"])[:10]) + timedelta(days=1)).isoformat()
+            if has_more
+            else None
+        )
     else:
         bio_rows = await asyncio.to_thread(fetch_rows_newest_first, bio_q, "date")
         has_more = False
@@ -218,17 +236,119 @@ async def get_biometrics(
         await set_cached(athlete_id, cache_name, result, LIST_TTL)
     return result
 
-@router.post("/daily")
+# Sleep fields of a biometrics row, cleared when one of the night's periods is deleted so the
+# night is rebuilt from the periods that are left.
+_SLEEP_FIELDS = (
+    "sleep_duration_min", "sleep_in_bed_min", "sleep_score", "sleep_deep_pct", "sleep_rem_pct",
+    "sleep_light_pct", "sleep_awake_pct", "sleep_bedtime", "sleep_wakeup",
+)
+
+
+def _manual_night_key(day: date) -> str:
+    """One manual night per date: re-logging a night replaces it instead of adding a second."""
+    return f"manual_{day.isoformat()}"
+
+
+def _save_client_biometrics_sync(payload: DailyBiometrics, athlete_id: str, db) -> None:
+    if payload.sleep_bedtime is not None and payload.sleep_wakeup is not None and not payload.is_nap:
+        key = _manual_night_key(payload.date)
+        payload.external_id = key
+        # Earlier manual nights for this date (keyed by bedtime before) would be summed with
+        # this one (22:00-06:30 then 23:00-06:30 came out ~16 h).
+        (
+            db.table("sleep_periods")
+            .delete()
+            .eq("athlete_id", athlete_id)
+            .eq("date", payload.date.isoformat())
+            .eq("source", "manual")
+            .eq("is_nap", False)
+            .neq("external_id", key)
+            .execute()
+        )
+    else:
+        payload.external_id = None  # a nap (or no session): keyed by its own start time
+    process_and_save_biometrics(payload, athlete_id, db)
+
+
+# Each write re-runs the day's scores and up to 14 following nights.
+_biometrics_write_limit = action_rate_limit(
+    "biometrics_write", 30, 60, "Too many sleep or body updates. Try again in a minute."
+)
+
+
+@router.post("/daily", dependencies=[Depends(_biometrics_write_limit)])
 async def ingest_daily_biometrics(
-    payload: DailyBiometrics,
-    background_tasks: BackgroundTasks,
+    payload: ClientDailyBiometrics,
     athlete_id: str = Depends(get_current_athlete),
     db = Depends(get_user_db)
 ):
-    """Ingest a daily biometric summary and calculate recovery score in the background."""
-    background_tasks.add_task(process_and_save_biometrics, payload, athlete_id, db)
-    background_tasks.add_task(invalidate_athlete_caches, athlete_id)
-    return {"status": "success", "message": "Biometrics recorded and recovery analysis queued", "date": payload.date}
+    """Save a daily biometric entry from the app (always source 'manual') and its recovery
+    analysis before answering, so the app's refetch right after sees it and a failure is
+    reported instead of lost."""
+    payload.source = "manual"  # a client can't claim to be Garmin / WHOOP
+    try:
+        await asyncio.to_thread(_save_client_biometrics_sync, payload, athlete_id, db)
+    except Exception as e:  # noqa: BLE001
+        print(f"[biometrics] Failed to save daily biometrics athlete_id={athlete_id}: {e!r}")
+        raise HTTPException(status_code=500, detail="Failed to save biometrics")
+    await invalidate_athlete_caches(athlete_id)
+    return {"status": "success", "message": "Biometrics recorded", "date": payload.date}
+
+
+def _delete_sleep_period_sync(period_id: str, athlete_id: str, db) -> Optional[str]:
+    res = (
+        db.table("sleep_periods")
+        .select("id, date")
+        .eq("id", period_id)
+        .eq("athlete_id", athlete_id)
+        .maybe_single()
+        .execute()
+    )
+    # maybe_single() returns None (not a response with data=None) when no row matches.
+    row = res.data if res else None
+    if not row:
+        return None
+    day = str(row["date"])[:10]
+    db.table("sleep_periods").delete().eq("id", period_id).eq("athlete_id", athlete_id).execute()
+    # The stored night would otherwise win over the (now smaller or empty) set of periods.
+    bio = (
+        db.table("biometrics")
+        .select("metric_sources")
+        .eq("athlete_id", athlete_id)
+        .eq("date", day)
+        .maybe_single()
+        .execute()
+    )
+    if bio and bio.data:
+        sources = {k: v for k, v in (bio.data.get("metric_sources") or {}).items() if k not in _SLEEP_FIELDS}
+        (
+            db.table("biometrics")
+            .update({**{f: None for f in _SLEEP_FIELDS}, "metric_sources": sources})
+            .eq("athlete_id", athlete_id)
+            .eq("date", day)
+            .execute()
+        )
+    # Rebuild the day from the periods left (HRV, RHR and the rest stay as stored).
+    process_and_save_biometrics(DailyBiometrics(date=day, source="manual"), athlete_id, db)
+    return day
+
+
+@router.delete("/sleep-periods/{period_id}", dependencies=[Depends(_biometrics_write_limit)])
+async def delete_sleep_period(
+    period_id: UUID,
+    athlete_id: str = Depends(get_current_athlete),
+    db = Depends(get_user_db),
+):
+    """Delete one of the athlete's sleep periods (a night or a nap) and rebuild that day."""
+    try:
+        day = await asyncio.to_thread(_delete_sleep_period_sync, str(period_id), athlete_id, db)
+    except Exception as e:  # noqa: BLE001
+        print(f"[biometrics] Failed to delete sleep period {period_id}: {e!r}")
+        raise HTTPException(status_code=500, detail="Failed to delete sleep period")
+    if day is None:
+        raise HTTPException(status_code=404, detail="Sleep period not found")
+    await invalidate_athlete_caches(athlete_id)
+    return {"status": "success", "deleted_id": str(period_id), "date": day}
 
 @router.get("/heart-rate")
 async def get_heart_rate_day(

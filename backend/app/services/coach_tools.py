@@ -612,7 +612,17 @@ def prescription_table(structure: Any) -> str:
         m = _REP_NAME.match(str(b.get("name") or "").strip())
         if m and m.group(1).lower() == "work":
             reps = int(m.group(3))
-            work = [x for x in blocks[i:] if _REP_NAME.match(str(x.get("name") or "").strip())][: reps * 2 - 1]
+            # This set only: the consecutive "Work k/reps" and "Recovery k/reps-1" blocks (it
+            # used to take any rep-named blocks, so a set without rests swallowed the next set).
+            work = []
+            for x in blocks[i:]:
+                xm = _REP_NAME.match(str(x.get("name") or "").strip())
+                want = reps if (xm and xm.group(1).lower() == "work") else reps - 1
+                if not xm or int(xm.group(3)) != want or len(work) >= reps * 2 - 1:
+                    break
+                if xm.group(1).lower() == "work" and work and int(xm.group(2)) == 1:
+                    break  # a new set with the same rep count
+                work.append(x)
             rest = next((x for x in work if str(x.get("name") or "").lower().startswith("recovery")), None)
             dur = f"{reps} x {format_duration_min(b.get('duration_minutes'))}"
             if rest:
@@ -718,7 +728,7 @@ def handle_schedule_workout(
             .maybe_single()
             .execute()
         )
-        row = res.data or {}
+        row = (res.data if res else None) or {}
     except Exception as e:
         return {"error": f"athlete_query_failed: {e}"}
 
@@ -762,8 +772,18 @@ def handle_schedule_workout(
 
     clean_structure = _sanitize_workout_structure(workout_json.get("structure") or [])
     blocks_min = blocks_total_minutes(clean_structure)
+    if duration_minutes > 0 and blocks_min > 600:
+        # Saving it as 600' would keep 600+ minutes of blocks and their TSS (prod: a 60' swim
+        # whose 17 x 38' set was saved as 600' / 1020 TSS). Send it back to be fixed.
+        return {
+            "error": (
+                f"The blocks add up to {blocks_min} minutes, over the 600-minute limit for one session. "
+                "Each block's duration_minutes is ONE rep (an interval set is repeated blocks), not the "
+                "whole set. Fix the blocks so they add up to the session's length and schedule it again."
+            )
+        }
     if duration_minutes > 0 and blocks_min and blocks_min != duration_minutes:
-        duration_minutes = min(blocks_min, 600)
+        duration_minutes = blocks_min
         est_tss = round((duration_minutes / 60.0) * (ZONE_IF[focus_zone] ** 2) * 100.0, 1)
         workout_json["duration_minutes"] = duration_minutes  # what the coach reads back
     workout_json["structure"] = clean_structure
@@ -793,6 +813,16 @@ def handle_schedule_workout(
         }
 
     markdown_notes = normalize_markdown_notes(args.get("markdown_notes"))
+    if (
+        clean_structure
+        and sport not in ("strength", "mobility")
+        and isinstance(raw_ai_structure, list)
+        and raw_ai_structure
+        and any(line.strip().startswith("|") for line in markdown_notes.splitlines())
+    ):
+        # The coach sent its own blocks: the notes' table follows the saved blocks, which may
+        # have been re-timed or expanded above (as update_planned_workout does).
+        markdown_notes = with_prescription_table(markdown_notes, clean_structure)
 
     try:
         ins = (

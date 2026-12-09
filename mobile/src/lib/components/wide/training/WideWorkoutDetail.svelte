@@ -20,7 +20,7 @@
   import type { ActivityLap, ActivityStreams, ZoneDef } from '$lib/services/activityService';
   import type { ActivitySplit } from '$lib/utils/lapSplits';
   import { formatElevationMeters, type Units } from '$lib/utils/units';
-  import { formatAvgPower, getDurationSecs, getWorkoutLabel, positiveRounded, recordingFeatures, distanceTile, durationTile, freeAnalysisText } from '$lib/utils/trainingFormat';
+  import { formatAvgPower, getDurationSecs, getWorkoutLabel, positiveRounded, recordingFeatures, distanceTile, durationTile, durationTileLabel, freeAnalysisText, streamEndSecs } from '$lib/utils/trainingFormat';
 
   let {
     workout,
@@ -118,7 +118,7 @@
   const title = $derived(workout?.title || `${getWorkoutLabel(workout?.sport)} session`);
 
   const tiles = $derived<Array<{ k: string; v: string; unit?: string }>>([
-    { k: 'Duration', ...durationTile(secs) },
+    { k: durationTileLabel(workout, streamEndSecs(streams)), ...durationTile(secs) },
     { k: 'Distance', ...distanceTile(workout?.distance_m, units, workout?.sport) },
     { k: 'Avg HR', v: workout?.avg_hr ? String(workout.avg_hr) : '--' },
     { k: 'Avg W', v: formatAvgPower(workout) }
@@ -268,7 +268,7 @@
           <p class="m-0 text-[13px] text-text2 leading-relaxed px-1">Pace stream unavailable for this activity (heart rate is still shown). Try refreshing imported data if streams were imported incorrectly.</p>
         {/if}
         <section aria-label="Power and heart rate" class="bg-bg2 border border-border rounded-[24px] p-5 min-h-[260px]">
-          <StreamCharts {streams} {laps} sport={workout.sport} zones={zoneDefs} measurementUnits={units} />
+          <StreamCharts {streams} {laps} sport={workout.sport} zones={zoneDefs} measurementUnits={units} avgHr={workout.avg_hr} maxHr={workout.max_hr} movingSecs={secs} />
         </section>
       {:else}
         <p class="m-0 text-[13px] text-text2 px-1">No stream data stored for this workout.{showRepull ? ' Use “Repull data” on the Data tab to fetch it.' : ''}</p>

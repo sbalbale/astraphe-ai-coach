@@ -43,6 +43,13 @@ describe('targetWindow', () => {
     expect(targetWindow({ name: 'Easy', duration_minutes: 5, target_hr_zone: 1 }, 'hr', 280, ZONES)?.label).toBe('Z1 · < 136 bpm');
   });
 
+  it('shows the open top zone as "≥ min", not up to the API 999 sentinel', () => {
+    const zones = [...ZONES.slice(0, 4), { zone: 5, min_bpm: 191, max_bpm: 999 }];
+    const w = targetWindow({ name: 'Max', duration_minutes: 2, target_hr_zone: 5 }, 'hr', 280, zones);
+    expect(w?.label).toBe('Z5 · ≥ 191 bpm');
+    expect(w?.lo).toBe(191);
+  });
+
   it('maps an HR-zone block to the power zone when judging power', () => {
     expect(targetWindow({ name: 'Steady', duration_minutes: 60, target_hr_zone: 2 }, 'power', 280, ZONES)?.label).toBe('Z2 · 155–210 W');
   });
@@ -183,5 +190,16 @@ describe('power is judged on a 30-s rolling average', () => {
 
   it('averages over time, not sample count', () => {
     expect(rollingMean([{ t: 0, dt: 1, v: 100 }, { t: 1, dt: 1, v: 200 }], 30)).toEqual([100, 150]);
+  });
+});
+
+describe('blockTimeLabel', () => {
+  it('keeps seconds on short reps instead of rounding to whole minutes', async () => {
+    const { blockTimeLabel } = await import('./planVsActual');
+    expect(blockTimeLabel(90, 1.5)).toBe('1′30″');
+    expect(blockTimeLabel(88, 1.5)).toBe('1′30″');
+    expect(blockTimeLabel(70, 1.5)).toBe('1′10″ / 1′30″');
+    expect(blockTimeLabel(0, 1.5)).toBe('— / 1′30″');
+    expect(blockTimeLabel(600, 10)).toBe('10′');
   });
 });

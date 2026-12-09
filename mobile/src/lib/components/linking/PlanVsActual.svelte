@@ -11,6 +11,7 @@
     type Fit,
     type Metric,
     type ZoneDefLike,
+    blockTimeLabel,
     hrOnPowerScale,
     inTargetPct,
     mins,
@@ -111,11 +112,7 @@
   const zoneVar = (z: number) => (z > 0 ? `var(--zone-${z})` : 'var(--text2)');
   const avgColor = (b: (typeof blocks)[number]) =>
     b.stats.avg == null ? 'var(--text3, var(--text2))' : b.window ? FIT_COLOR[b.stats.avg > b.window.hi ? 'above' : b.stats.avg < b.window.lo ? 'below' : 'in'] : 'var(--text0)';
-  const blockTime = (b: (typeof blocks)[number]) => {
-    const done = b.stats.secs / 60;
-    if (!b.stats.secs) return `— / ${mins(b.min)}`;
-    return done < b.min - 0.5 ? `${mins(done)} / ${mins(b.min)}` : mins(b.min);
-  };
+  const blockTime = (b: (typeof blocks)[number]) => blockTimeLabel(b.stats.secs, b.min);
   const showChart = $derived(blocks.length > 0 && (hasStream || blocks.some((b) => b.window)));
   const unitLabel = $derived(
     metric === 'power' ? `Targets from FTP ${ftp} W` : 'Targets from your HR zones'

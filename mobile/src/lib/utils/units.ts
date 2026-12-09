@@ -60,6 +60,28 @@ export function swimTotalDistanceParts(meters: number, units: Units): { value: s
 }
 const FEET_PER_METER = 3.280839895;
 
+/**
+ * A week's total distance (Training week summary). A week whose distance is all swimming reads
+ * like a swim (1394 yd, not 0.8 mi); any other mix sums to km / mi.
+ */
+export function weekDistanceParts(
+  workouts: Array<{ sport?: unknown; distance_m?: unknown }>,
+  units: Units
+): { value: string; unit: string } {
+  let meters = 0;
+  let allSwim = true;
+  for (const w of workouts) {
+    const m = Number(w?.distance_m) || 0;
+    if (m <= 0) continue;
+    meters += m;
+    if (!isSwimSport(String(w?.sport ?? '').toLowerCase())) allSwim = false;
+  }
+  if (meters > 0 && allSwim) return swimTotalDistanceParts(meters, units);
+  const imperial = units === 'imperial';
+  const dist = imperial ? meters / METERS_PER_MILE : meters / 1000;
+  return { value: dist >= 100 ? String(Math.round(dist)) : String(Math.round(dist * 10) / 10), unit: imperial ? 'mi' : 'km' };
+}
+
 /** Lap / segment distance: rowing stays meters; run & bike use profile units. */
 export function formatSegmentDistance(
   meters: number | null | undefined,
