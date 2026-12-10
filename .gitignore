@@ -156,3 +156,6 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# Playwright MCP screenshots (can contain user data)
+.playwright-mcp/
