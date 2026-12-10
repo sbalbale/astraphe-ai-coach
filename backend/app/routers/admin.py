@@ -2,11 +2,20 @@ from fastapi import APIRouter, HTTPException, Depends, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, field_validator
 from typing import Optional
+from uuid import UUID
+import asyncio
 import logging
 
 from supabase import Client
 
-from app.dependencies import get_user_db, get_admin_db, VALID_TIERS, TIER_DEFAULTS, reject_third_party_oauth_token
+from app.dependencies import (
+    TIER_DEFAULTS,
+    VALID_TIERS,
+    _auth_get_user,
+    get_admin_db,
+    get_user_db,
+    reject_third_party_oauth_token,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +78,8 @@ async def get_admin_user(
     """Verifies the caller has app_metadata.is_admin = true."""
     token = credentials.credentials
     try:
-        user_res = db.auth.get_user(token)
+        # Off the event loop with a timeout (garbage tokens used to stall the worker).
+        user_res = await _auth_get_user(db, token)
         # Third-party (MCP) OAuth tokens never get admin access, even for an admin user.
         reject_third_party_oauth_token(token)
         u = user_res.user
@@ -79,8 +89,8 @@ async def get_admin_user(
         return {"user_id": u.id}
     except HTTPException:
         raise
-    except Exception:
-        logger.exception("admin auth failed")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("admin auth failed: %s", type(e).__name__)
         raise HTTPException(status_code=401, detail="Authentication failed")
 
 
@@ -185,10 +195,11 @@ async def update_user_config(
     if payload.tier is not None:
         update["tier"] = payload.tier
         if payload.tier == "trial":
-            # Setting someone to trial starts a fresh 14 days.
+            # Setting someone to trial starts a fresh 14 days (and uses up their trial).
             from app.services.tiers import new_trial_ends_at
 
             update["trial_ends_at"] = new_trial_ends_at()
+            update["trial_used"] = True
     if payload.gemini_model is not None:
         # empty string -> null (removes per-user override, falls back to server default)
         update["gemini_model"] = payload.gemini_model.strip() or None
@@ -368,3 +379,64 @@ def merge_coach_memory_duplicates(
         "deleted": deleted,
         "groups": groups_out[:200],  # cap response size
     }
+
+
+# ---------------------------------------------------------------------------
+# Premium requests (from the app's /upgrade page)
+# ---------------------------------------------------------------------------
+
+@router.get("/premium-requests")
+async def list_premium_requests(
+    status: str = "pending",
+    limit: int = 100,
+    _admin: dict = Depends(get_admin_user),
+    admin_db: Client = Depends(get_admin_db),
+):
+    """Premium requests, newest first. status: pending (default) | approved | declined | all."""
+    from app.services import premium_requests as pr
+
+    status = (status or "pending").strip().lower()
+    if status != "all" and status not in pr.STATUSES:
+        raise HTTPException(status_code=400, detail="status must be pending, approved, declined or all")
+    try:
+        rows = await asyncio.to_thread(pr.list_requests, admin_db, None if status == "all" else status, limit)
+    except Exception as e:
+        print(f"[admin] Failed to list premium requests: {e!r}")
+        raise HTTPException(status_code=500, detail="Failed to list premium requests")
+    return {"status": "success", "requests": rows}
+
+
+async def _decide_premium_request(request_id: str, approve: bool, admin: dict, admin_db: Client) -> dict:
+    from app.services import premium_requests as pr
+
+    try:
+        req, user = await asyncio.to_thread(pr.decide, admin_db, request_id, approve, admin.get("user_id"))
+    except pr.PremiumRequestError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+    except Exception as e:
+        print(f"[admin] Failed to decide premium request {request_id}: {e!r}")
+        raise HTTPException(status_code=500, detail="Failed to update the premium request")
+    out: dict = {"status": "success", "request": req}
+    if user is not None and getattr(user, "id", None):
+        out["user"] = _format_user(user)
+    return out
+
+
+@router.post("/premium-requests/{request_id}/approve")
+async def approve_premium_request(
+    request_id: UUID,
+    admin: dict = Depends(get_admin_user),
+    admin_db: Client = Depends(get_admin_db),
+):
+    """Set the requester's tier to premium (as PATCH /users/{id} does) and mark the request approved."""
+    return await _decide_premium_request(str(request_id), True, admin, admin_db)
+
+
+@router.post("/premium-requests/{request_id}/decline")
+async def decline_premium_request(
+    request_id: UUID,
+    admin: dict = Depends(get_admin_user),
+    admin_db: Client = Depends(get_admin_db),
+):
+    """Mark the request declined. The tier is not changed; the user can ask again."""
+    return await _decide_premium_request(str(request_id), False, admin, admin_db)

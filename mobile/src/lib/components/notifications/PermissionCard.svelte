@@ -67,7 +67,7 @@
 
 <section aria-label="Push permission" class="flex flex-col gap-3 p-4 rounded-[20px] border {tone.card}">
   <div class="flex gap-3 items-start">
-    <span aria-hidden="true" class="flex-none w-9 h-9 rounded-[11px] bg-bg0 flex items-center justify-center {tone.icon}">
+    <span aria-hidden="true" class="flex-none w-9 h-9 rounded-xl bg-bg0 flex items-center justify-center {tone.icon}">
       {#if status === 'granted'}
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"></path></svg>
       {:else if status === 'denied'}
@@ -79,7 +79,7 @@
       {/if}
     </span>
     <span class="flex-1 flex flex-col gap-1">
-      <span class="text-[15px] font-semibold">{copy.title}</span>
+      <span class="text-[15px] font-medium">{copy.title}</span>
       <span class="text-[13px] leading-normal text-text1">{copy.text}</span>
     </span>
   </div>
@@ -96,7 +96,7 @@
 
   {#if status === 'install'}
     <div class="flex gap-2 flex-wrap">
-      <button type="button" class="min-h-11 px-4 rounded-xl border-0 bg-blue text-on-accent text-sm font-semibold cursor-pointer" onclick={() => (showSteps ? onrecheck() : (showSteps = true))}>
+      <button type="button" class="min-h-11 px-4 rounded-xl border-0 bg-blue text-on-accent text-sm font-medium cursor-pointer" onclick={() => (showSteps ? onrecheck() : (showSteps = true))}>
         {showSteps ? 'I’ve added it' : 'Show me how'}
       </button>
       {#if showSteps}
@@ -105,7 +105,7 @@
     </div>
   {:else if status === 'default'}
     <div class="flex gap-2 flex-wrap">
-      <button type="button" disabled={busy} class="min-h-11 px-4 rounded-xl border-0 bg-blue text-on-accent text-sm font-semibold cursor-pointer disabled:opacity-50" onclick={onenable}>
+      <button type="button" disabled={busy} class="min-h-11 px-4 rounded-xl border-0 bg-blue text-on-accent text-sm font-medium cursor-pointer disabled:opacity-50" onclick={onenable}>
         {busy ? 'Waiting for permission…' : 'Turn on notifications'}
       </button>
     </div>

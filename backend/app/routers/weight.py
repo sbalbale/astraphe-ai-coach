@@ -3,6 +3,7 @@
 import asyncio
 from datetime import date as Date
 from typing import Optional
+from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -68,23 +69,23 @@ async def _set_deleted(weigh_in_id: str, deleted: bool, athlete_id: str, db, bac
 
 @router.delete("/{weigh_in_id}")
 async def delete_weigh_in(
-    weigh_in_id: str,
+    weigh_in_id: UUID,
     background_tasks: BackgroundTasks,
     athlete_id: str = Depends(get_current_athlete),
     db=Depends(get_user_db),
 ):
     """Soft delete: `POST /{id}/restore` undoes it, and a re-sync won't bring it back."""
-    return await _set_deleted(weigh_in_id, True, athlete_id, db, background_tasks)
+    return await _set_deleted(str(weigh_in_id), True, athlete_id, db, background_tasks)
 
 
 @router.post("/{weigh_in_id}/restore")
 async def restore_weigh_in(
-    weigh_in_id: str,
+    weigh_in_id: UUID,
     background_tasks: BackgroundTasks,
     athlete_id: str = Depends(get_current_athlete),
     db=Depends(get_user_db),
 ):
-    return await _set_deleted(weigh_in_id, False, athlete_id, db, background_tasks)
+    return await _set_deleted(str(weigh_in_id), False, athlete_id, db, background_tasks)
 
 
 @router.put("/goal")

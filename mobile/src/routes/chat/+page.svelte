@@ -1,20 +1,29 @@
 <script lang="ts">
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
+  import { ApiError, isPremiumRequired } from '$lib/apiError';
+  import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
+  import { notice } from '$lib/notice.svelte';
+  import { historyOverlay } from '$lib/actions/historyOverlay.svelte';
   import { renderCoachMarkdownToSafeHtml, normalizeTypographyForWrap } from '$lib/coachMarkdown';
+  import { appStorageImageUrls, MAX_CHAT_IMAGES, TOO_MANY_IMAGES } from '$lib/utils/safeImageUrl';
   import { buildMergedCoachPromptSuggestions } from '$lib/coachPromptSuggestions';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { confirm } from '$lib/confirm';
   import { format } from 'date-fns';
-  import { tick, onDestroy } from 'svelte';
+  import { today as currentDay } from '$lib/stores/today';
+  import { tick, onDestroy, untrack } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import { isStandaloneDisplayMode } from '$lib/utils/pwa';
   import { normalizeLeadingTimeOfDayGreeting } from '$lib/utils/greeting';
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
   import { page } from '$app/stores';
-  import { replaceState } from '$app/navigation';
+  import { get } from 'svelte/store';
+  import { goto } from '$app/navigation';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import ConversationList from '$lib/components/wide/coach/ConversationList.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import CoachContextPane from '$lib/components/wide/coach/CoachContextPane.svelte';
   import { buildCoachSteps, coachStatusText, type CoachStep } from '$lib/coachProgress';
   import { COACH_REPLY_WAIT_MS, remainingReplyWaitMs } from '$lib/utils/coachReply';
@@ -22,12 +31,16 @@
   import CoachThreadHeader from '$lib/components/coach/CoachThreadHeader.svelte';
   import QuickReplies from '$lib/components/coach/QuickReplies.svelte';
   import {
+    coachThreadUrl,
     isCoachThread,
     latestQuickReplies,
     outgoingMessage,
     triggerLabel,
     unreadCount,
     unreadLabel,
+    waitingStatusLine,
+    isNearBottom,
+    revealScrollTop,
     type CoachConversation
   } from '$lib/utils/coachThreads';
 
@@ -50,14 +63,48 @@
 
   let greetingMessage = $state<string>('');
   
-  const initialText = $derived(greetingMessage || `Hey ${authStore.user?.user_metadata?.full_name?.split(' ')[0] || 'there'}! I'm your ASTRAPHE Coach. ${athleteStore.ctl > 0 ? `I've analyzed your current fitness (CTL: ${Math.round(athleteStore.ctl)}).` : "Link your data so I can start analyzing your training."} How can I help you today?`);
+  const initialText = $derived(greetingMessage || `${athleteStore.ctl > 0 ? `I can see your workouts, plan, recovery and sleep. Your fitness (CTL) is ${Math.round(athleteStore.ctl)}.` : 'Connect a device or log a workout so I have training data to work with.'} Ask about today's session or your plan.`);
   
   let conversations = $state<Conversation[]>([]);
+  /** The conversation list request failed (shown as an error with Retry, not as empty). */
+  let conversationsFailed = $state(false);
+  let conversationsRetrying = $state(false);
+  async function retryConversations() {
+    conversationsRetrying = true;
+    try {
+      const res = await api.getCoachConversations();
+      if (res) {
+        conversations = res.conversations || [];
+        conversationsFailed = false;
+      }
+    } finally {
+      conversationsRetrying = false;
+    }
+  }
   let conversationId = $state<string | null>(null);
   let messages = $state<Message[]>([]);
   let aiMemories = $state<string[]>([]);
   
   let input = $state('');
+  /** Composer text per thread ('' = the new chat), so switching threads (or Back) never carries
+   *  one thread's text into another. */
+  const drafts = new Map<string, string>();
+  /** Saves the composer text for the thread on screen and loads the one for `cid`. */
+  function switchDraft(cid: string | null) {
+    const from = conversationId ?? '';
+    const to = cid ?? '';
+    if (from === to) return;
+    if (input.trim()) drafts.set(from, input);
+    else drafts.delete(from);
+    input = drafts.get(to) ?? '';
+    drafts.delete(to);
+    promptOffer = null;
+    void tick().then(() => resizeChatInput());
+  }
+  /** A ?prompt= that arrived while the composer already held a draft: offered, not forced in. */
+  let promptOffer = $state<string | null>(null);
+  /** A mouse or trackpad: the composer's Enter / Shift + Enter hint only means something there. */
+  const finePointer = new MediaQuery('(hover: hover) and (pointer: fine)', true);
   let loading = $state(false);
   let pendingImageUrls = $state<string[]>([]);
   /** Documents picked for the next message: read on the server first, then sent with it. */
@@ -67,8 +114,43 @@
   const docsReading = $derived(pendingDocs.some((d) => d.status === 'reading'));
   const readyDocs = $derived(pendingDocs.filter((d) => d.status === 'ready' && d.content));
   let chatContainer: HTMLElement;
-  let fileInput: HTMLInputElement | null = null;
+  let fileInput = $state<HTMLInputElement | null>(null);
   let chatInputEl = $state<HTMLTextAreaElement | null>(null);
+  /** The last send failed: the server's reason, with Retry (quickReply = what to resend). */
+  let sendError = $state<{ message: string; quickReply: string | null } | null>(null);
+
+  /**
+   * Coach chat is premium (or trial). Free accounts get the premium note and nothing that
+   * calls the coach. premiumBlocked covers a "premium required" 403 that arrives while the
+   * account still looks premium here (trial ended mid-session), until the tier refresh lands.
+   */
+  let premiumBlocked = $state(false);
+  const locked = $derived(!!authStore.user && (!authStore.premium || premiumBlocked));
+
+  /**
+   * The coach refused because the account isn't premium: show the note and re-read the tier.
+   * Resolves true when the account is still premium after the refresh (a spurious 403, e.g. an
+   * auth hiccup): the caller then shows an ordinary error instead.
+   */
+  async function onPremiumRequired(): Promise<boolean> {
+    premiumBlocked = true;
+    sendError = null;
+    try {
+      await authStore.refreshUser({ token: true });
+    } finally {
+      premiumBlocked = false;
+    }
+    return authStore.premium;
+  }
+
+  /**
+   * Scrolling: follow new content only while the reader is at (or near) the bottom, so
+   * scrolling up to read is never undone by a step update or an arriving reply.
+   */
+  let pinnedToBottom = true;
+  function onChatScroll() {
+    if (chatContainer) pinnedToBottom = isNearBottom(chatContainer);
+  }
 
 
   function coachStatusLabel(status: string, detail?: Record<string, unknown>): string {
@@ -111,9 +193,14 @@
   let historyLoaded = $state(false);
   let historyLoading = $state(false);
 
-  async function loadConversationMessages(cid: string) {
+  /** Shows a conversation's messages. False when they couldn't be loaded (nothing changes then). */
+  async function loadConversationMessages(cid: string): Promise<boolean> {
+    const token = activePollToken;
     const res = await api.getCoachMessages(cid);
-    const rows = res?.messages || [];
+    // Another chat was opened meanwhile (A then B quickly): don't overwrite it with this one.
+    if (token !== activePollToken || conversationId !== cid) return true;
+    if (!res) return false;
+    const rows = res.messages || [];
     if (!rows.length) {
       // Conversation exists but has no messages yet (new chat)
       messages = [{ id: 'local-greeting', role: 'ai', text: initialText }];
@@ -122,7 +209,7 @@
         id: String(m.id),
         role: m.role === 'user' ? 'user' : 'ai',
         text: String(m.content ?? ''),
-        image_urls: Array.isArray(m.image_urls) ? m.image_urls : [],
+        image_urls: appStorageImageUrls(m.image_urls),
         attachments: Array.isArray(m.attachments) ? m.attachments : [],
         quick_replies: Array.isArray(m.quick_replies) ? m.quick_replies : [],
         created_at: m.created_at
@@ -142,7 +229,10 @@
         pollForCoachReply(cid, aiMsgId, rows.length, waitMs);
       }
     }
-    await scrollToBottom();
+    // A freshly opened thread starts at its latest message (from its start when it's long).
+    pinnedToBottom = true;
+    await revealLatest();
+    return true;
   }
 
   // At most one outstanding poll loop at a time — switching conversations or
@@ -194,7 +284,7 @@
                 id: String(last.id),
                 role: 'ai',
                 text: String(last.content ?? ''),
-                image_urls: Array.isArray(last.image_urls) ? last.image_urls : [],
+                image_urls: appStorageImageUrls(last.image_urls),
                 quick_replies: Array.isArray(last.quick_replies) ? last.quick_replies : [],
                 created_at: last.created_at,
                 streaming: false,
@@ -202,7 +292,9 @@
               };
             }
             loading = false;
-            scrollToBottom();
+            // Show the reply from its first line, and only if the reader was following
+            // along at the bottom: someone who scrolled up to read stays where they are.
+            if (pinnedToBottom) void revealMessage(String(last.id));
           }
           return; // done
         }
@@ -211,6 +303,7 @@
           if (msgIndex !== -1) {
             messages[msgIndex].steps = buildCoachSteps(events, true);
             messages[msgIndex].statusText = coachStatusText(events);
+            if (pinnedToBottom) void scrollToBottom();
           }
         }
       } catch (e) {
@@ -234,8 +327,11 @@
     setTimeout(tickPoll, POLL_INTERVAL_MS);
   }
 
+  /** The page is gone: late async callbacks must not read its state (Svelte derived_inert). */
+  let destroyed = false;
   onDestroy(() => {
     activePollToken++; // invalidate any in-flight poll loop
+    destroyed = true;
   });
 
   function currentConversationTitle() {
@@ -248,12 +344,17 @@
     historyLoading = true;
     try {
       // 1. Load conversations list FIRST (so menu works immediately)
+      // getCoachConversations resolves null only on a failed request: flag it rather than
+      // showing "No past conversations yet" to an athlete with dozens of threads.
       const convoRes = await api.getCoachConversations();
       conversations = convoRes?.conversations || [];
+      conversationsFailed = !convoRes;
       historyLoaded = true;
 
       // 2. Load initialization data in the background (greeting + memories)
       api.initializeCoach().then((initRes) => {
+        // Left the page before it answered: its state (and the derived greeting) is gone.
+        if (destroyed) return;
         if (initRes?.status === 'success' || initRes?.status === 'partial_success') {
           const message = typeof initRes.message === 'string' ? initRes.message : '';
           greetingMessage = message ? normalizeLeadingTimeOfDayGreeting(message) : '';
@@ -292,7 +393,12 @@
         const created = await api.createCoachConversation();
         const cid = (created?.conversation?.id as string | undefined) ?? null;
         // Started a new chat (or opened another) meanwhile: don't point the screen at this one.
-        if (cid && token === activePollToken) conversationId = cid;
+        if (cid && token === activePollToken) {
+          conversationId = cid;
+          // The new chat goes into the URL (in place, not a new history step) so a reload keeps it.
+          urlCid = cid;
+          void replaceUrl((u) => u.searchParams.set('conversation', cid));
+        }
         return cid;
       } finally {
         creatingConversation = null;
@@ -301,24 +407,79 @@
     return creatingConversation;
   }
 
-  async function newChat() {
+  // --- The open conversation lives in the URL: /chat?conversation=<id> ---
+  // Switching threads (or starting a new chat) adds a history step, so Back returns to the
+  // previous thread; a reload reopens the same one. User actions update the screen right away
+  // and record the id in urlCid; the URL effect below only acts on changes from elsewhere
+  // (Back/Forward, a notification or palette link).
+
+  /** The conversation the URL named when it was last applied (null = a new chat). */
+  let urlCid: string | null = null;
+
+  /** Rewrites the current URL in place (no new history step). */
+  async function replaceUrl(mutate: (u: URL) => void) {
+    const cur = get(page).url;
+    const next = new URL(cur);
+    mutate(next);
+    if (next.href === cur.href) return;
+    await goto(`${next.pathname}${next.search}`, { replaceState: true, keepFocus: true, noScroll: true });
+  }
+
+  /** Goes to a thread (or the new chat, null) as a new history step. */
+  function pushConversationUrl(cid: string | null) {
+    urlCid = cid;
+    const cur = get(page).url;
+    if ((cur.searchParams.get('conversation') ?? null) === cid) return;
+    void goto(cid ? coachThreadUrl(cid) : '/chat', { keepFocus: true, noScroll: true });
+  }
+
+  /** A fresh, empty chat: nothing staged, no error left over from the last one. */
+  function resetToNewChat() {
     activePollToken++; // stop waiting on a reply for the conversation we're leaving
     loading = false;
-    input = '';
+    switchDraft(null);
     pendingImageUrls = [];
+    pendingDocs = [];
+    attachError = null;
+    sendError = null;
     conversationId = null;
     messages = [{ id: 'local-greeting', role: 'ai', text: initialText }];
     convoMenuOpen = false;
-    await scrollToBottom();
+    pinnedToBottom = true;
+    void tick().then(() => {
+      if (chatContainer) chatContainer.scrollTop = 0;
+    });
   }
 
-  async function selectConversation(cid: string) {
+  function newChat() {
+    resetToNewChat();
+    pushConversationUrl(null);
+  }
+
+  /** Shows a thread. False when its messages couldn't be loaded (the screen falls back to a new chat). */
+  async function openConversation(cid: string): Promise<boolean> {
     activePollToken++; // stop waiting on a reply for the conversation we're leaving
     loading = false; // that poll invalidation means nothing will clear it otherwise
+    sendError = null;
+    switchDraft(cid);
     conversationId = cid;
     convoMenuOpen = false;
     markRead(cid);
-    await loadConversationMessages(cid);
+    const ok = await loadConversationMessages(cid);
+    if (!ok && conversationId === cid) {
+      notice.error("Couldn't open that chat. Try again.");
+      resetToNewChat();
+      urlCid = null;
+      void replaceUrl((u) => u.searchParams.delete('conversation'));
+    }
+    return ok;
+  }
+
+  function selectConversation(cid: string) {
+    convoMenuOpen = false;
+    if (cid === conversationId) return;
+    pushConversationUrl(cid);
+    void openConversation(cid);
   }
 
   /** Opening a coach-started thread clears its unread dot (locally right away, then on the server). */
@@ -354,6 +515,10 @@
     try {
       loading = true;
       await api.deleteCoachConversation(cid);
+    } catch (e) {
+      // The chat is still there: keep it in the list and say so.
+      notice.error(errorMessage(e, "Couldn't delete the chat. Try again."));
+      return;
     } finally {
       loading = false;
     }
@@ -361,14 +526,12 @@
     conversations = conversations.filter((x) => x.id !== cid);
 
     if (conversationId === cid) {
+      // Show the next chat (or a new one) in place of the deleted one, URL included.
       const next = conversations[0]?.id ?? null;
-      conversationId = next;
-      if (next) {
-        await loadConversationMessages(next);
-      } else {
-        // no chats left; reset UI
-        messages = [{ id: 'local-greeting', role: 'ai', text: initialText }];
-      }
+      urlCid = next;
+      void replaceUrl((u) => (next ? u.searchParams.set('conversation', next) : u.searchParams.delete('conversation')));
+      if (next) await openConversation(next);
+      else resetToNewChat();
     }
   }
 
@@ -385,23 +548,29 @@
     if (files.length === 0) return;
     attachError = null;
 
-    const images = files.filter((f) => isImageFile(f) && !isDocumentFile(f));
-    const docs = files.filter((f) => !images.includes(f));
+    const picked = files.filter((f) => isImageFile(f) && !isDocumentFile(f));
+    const docs = files.filter((f) => !picked.includes(f));
     for (const f of docs) void addDocument(f);
+    // The server takes at most MAX_CHAT_IMAGES photos per message.
+    const room = Math.max(0, MAX_CHAT_IMAGES - pendingImageUrls.length);
+    const images = picked.slice(0, room);
+    if (picked.length > images.length) attachError = TOO_MANY_IMAGES;
     if (images.length === 0) return;
-
-    const cid = await ensureConversation();
-    if (!cid) return;
 
     try {
       loading = true;
+      // Inside the try: a failed (or premium-refused) create shows a reason, never an unhandled rejection.
+      const cid = await ensureConversation();
+      if (!cid) return;
       for (const f of images) {
+        if (pendingImageUrls.length >= MAX_CHAT_IMAGES) break;
         const url = await api.uploadCoachImage(f, cid);
         pendingImageUrls = [...pendingImageUrls, url];
       }
     } catch (err) {
       console.warn('Image upload failed', err);
-      attachError = "Couldn't upload that photo. Try again.";
+      if (isPremiumRequired(err) && !(await onPremiumRequired())) return;
+      attachError = errorMessage(err, "Couldn't upload that photo. Try again.");
     } finally {
       loading = false;
     }
@@ -420,7 +589,11 @@
       const res = await api.uploadCoachDocument(file);
       pendingDocs = pendingDocs.map((d) => (d.id === id ? { ...d, status: 'ready', content: res.content } : d));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : `Couldn't read ${file.name}.`;
+      if (isPremiumRequired(err) && !(await onPremiumRequired())) {
+        pendingDocs = pendingDocs.filter((d) => d.id !== id);
+        return;
+      }
+      const msg = errorMessage(err, `Couldn't read ${file.name}.`);
       pendingDocs = pendingDocs.map((d) => (d.id === id ? { ...d, status: 'error', error: msg } : d));
     }
   }
@@ -434,7 +607,8 @@
   });
 
   $effect(() => {
-    if (!authStore.user) return;
+    // Free accounts never call the coach: no conversation list, no greeting request.
+    if (!authStore.user || locked) return;
     if (!historyLoaded && !historyLoading) loadInitialHistory();
   });
 
@@ -442,10 +616,29 @@
     await tick();
     if (chatContainer) {
       chatContainer.scrollTop = chatContainer.scrollHeight;
+      pinnedToBottom = true;
     }
   }
 
-  const todayStr = $derived(format(new Date(), 'yyyy-MM-dd'));
+  /** Scrolls so a message shows from its first line (its step list, for a coach reply). */
+  async function revealMessage(id: string) {
+    await tick();
+    if (!chatContainer) return;
+    const el = chatContainer.querySelector<HTMLElement>(`[data-msg-start="${CSS.escape(id)}"]`);
+    if (!el) return scrollToBottom();
+    const box = chatContainer.getBoundingClientRect();
+    const startTop = el.getBoundingClientRect().top - box.top + chatContainer.scrollTop - 12;
+    chatContainer.scrollTop = revealScrollTop(startTop, chatContainer.scrollHeight - chatContainer.clientHeight);
+    pinnedToBottom = isNearBottom(chatContainer);
+  }
+
+  /** The latest message, from its start. */
+  function revealLatest() {
+    const last = visibleMessages[visibleMessages.length - 1];
+    return last ? revealMessage(last.id) : scrollToBottom();
+  }
+
+  const todayStr = $derived(currentDay.str);
   const biometricSeries = $derived(athleteStore.biometrics?.series ?? []);
   const todayBio = $derived(biometricSeries.find((s: { date?: string }) => s.date === todayStr));
   const latestBio = $derived(
@@ -507,11 +700,15 @@
       const t = e.target as Node | null;
       if (convoMenuEl && t && convoMenuEl.contains(t)) return;
       if (t instanceof Element && t.closest('[data-header-action="history"]')) return;
+      // A dialog opened from the list (Delete chat?) is not "outside": Cancel returns to the list.
+      if (t instanceof Element && t.closest('[aria-modal="true"]')) return;
       convoMenuOpen = false;
     };
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') convoMenuOpen = false;
     };
+    // The phone popover has no place in the wide layout (which lists chats in a column).
+    if (wide) convoMenuOpen = false;
 
     document.addEventListener('mousedown', onDocDown);
     window.addEventListener('keydown', onEsc);
@@ -537,22 +734,21 @@
     // second submit's poll would supersede and orphan the first's
     // placeholder. The send/attach buttons are already disabled via this
     // same flag; this guards direct calls to send() too (e.g. Enter key).
-    if (loading) return;
+    if (loading || locked) return;
 
-    let image_urls: string[] = [];
-    let documents: { name: string; content: string }[] = [];
+    // What goes out, and what to put back if it fails: the typed text and staged files are
+    // never lost to a failed send.
+    const draft = fromComposer ? input : '';
+    const stagedImages = fromComposer ? pendingImageUrls : [];
+    const stagedDocs = fromComposer ? pendingDocs.filter((d) => d.status === 'ready' && d.content) : [];
+    const image_urls = [...stagedImages];
+    const documents = stagedDocs.map((d) => ({ name: d.name, content: d.content as string }));
+    sendError = null;
     if (fromComposer) {
       input = '';
-      await tick();
-      resizeChatInput();
-    }
-    const cid = await ensureConversation();
-    if (fromComposer) {
-      // Staged files as of now (the composer awaited above); a quick reply never takes them.
-      image_urls = pendingImageUrls;
+      promptOffer = null;
       pendingImageUrls = [];
-      documents = readyDocs.map((d) => ({ name: d.name, content: d.content as string }));
-      pendingDocs = [];
+      pendingDocs = pendingDocs.filter((d) => !stagedDocs.includes(d));
       attachError = null;
     }
 
@@ -565,7 +761,7 @@
     };
     messages.push(userMsg);
     loading = true;
-    scrollToBottom();
+    void scrollToBottom(); // the athlete just sent: show their message and the waiting bubble
 
     const aiMsgId = `local-ai-${Date.now()}`;
     messages.push({ id: aiMsgId, role: 'ai', text: '', streaming: true });
@@ -575,6 +771,9 @@
     const sendToken = activePollToken;
 
     try {
+      // Created on first send; inside the try so a failed (or premium-refused) create is
+      // handled like any failed send.
+      const cid = await ensureConversation();
       // Fire-and-forget: the backend inserts the user message, generates the
       // reply in a background task, and returns immediately. No connection
       // is held open for however long the (possibly multi-hop) Gemini call
@@ -588,7 +787,11 @@
         documents
       });
       if (sendToken !== activePollToken) return; // user moved on; the reply is still saved server-side
-      if (data.conversation_id) conversationId = data.conversation_id;
+      if (data.conversation_id && data.conversation_id !== conversationId) {
+        conversationId = data.conversation_id;
+        urlCid = data.conversation_id;
+        void replaceUrl((u) => u.searchParams.set('conversation', data.conversation_id));
+      }
       // loading stays true — pollForCoachReply() (below) is responsible for
       // clearing it once the reply actually resolves, not this submit call.
       // Baseline off the server's own row count right after the submit call
@@ -600,18 +803,42 @@
       const baselineCount = (baselineRes?.messages || []).length;
       pollForCoachReply(data.conversation_id, aiMsgId, baselineCount);
     } catch (e) {
-      console.error('[Chat] Failed to send coach message:', e);
-      const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
-      if (msgIndex !== -1) {
-        messages[msgIndex].streaming = false;
-        messages[msgIndex].text = 'Sorry, I had trouble connecting to the coaching engine.';
+      console.warn('[Chat] Failed to send coach message:', e);
+      // 422: the server refused the request shape (too many photos, or a photo it doesn't
+      // recognise): a plain sentence, never the validation detail.
+      const message =
+        e instanceof ApiError && e.status === 422
+          ? stagedImages.length > 0
+            ? `Couldn't send those photos. Attach up to ${MAX_CHAT_IMAGES} and try again.`
+            : "Couldn't send your message. Try again."
+          : errorMessage(e, "Couldn't send your message. Try again.");
+      if (sendToken !== activePollToken) {
+        // Another chat is on screen now: don't touch its composer, just say it didn't go.
+        notice.error(message);
+        return;
+      }
+      // Take the unsent message back out of the thread and put it back in the composer.
+      messages = messages.filter((m) => m.id !== userMsg.id && m.id !== aiMsgId);
+      if (fromComposer) {
+        if (!input.trim()) input = draft;
+        pendingImageUrls = [...stagedImages, ...pendingImageUrls.filter((u) => !stagedImages.includes(u))];
+        pendingDocs = [...stagedDocs, ...pendingDocs];
       }
       loading = false;
+      const quickReply = fromComposer ? null : text;
+      if (isPremiumRequired(e)) {
+        // Free now (trial ended mid-session): the premium note replaces the composer; the
+        // typed text stays put for after an upgrade. Still premium: a spurious refusal.
+        if (await onPremiumRequired()) sendError = { message: "Couldn't send your message. Try again.", quickReply };
+        return;
+      }
+      sendError = { message, quickReply };
     } finally {
       // Refresh conversation titles (auto-named on backend after first message)
-      try {
+      if (!destroyed && !locked) try {
         const res = await api.getCoachConversations();
         conversations = res?.conversations || conversations;
+        if (res) conversationsFailed = false;
       } catch {}
     }
   }
@@ -633,8 +860,14 @@
   /** The local greeting is a placeholder; the intro card stands in for it until the first send. */
   const isFreshChat = $derived(messages.every((m) => m.id === 'local-greeting'));
   const visibleMessages = $derived(messages.filter((m) => m.id !== 'local-greeting'));
+  /** The URL names a thread that isn't on screen yet (reload, deep link): no intro flash meanwhile. */
+  const openingUrlThread = $derived.by(() => {
+    const cid = $page.url.searchParams.get('conversation');
+    return !!cid && cid !== conversationId;
+  });
 
   function useStarter(text: string) {
+    promptOffer = null;
     input = text;
     tick().then(() => {
       resizeChatInput();
@@ -642,48 +875,69 @@
     });
   }
 
-  // /chat?prompt=… (from Plan and Today): open a new conversation with the text in
-  // the composer, unsent, then drop the param so a reload doesn't repeat it.
-  let promptApplied = false;
+  /**
+   * The URL drives what's open:
+   *  - ?conversation=<id>: that thread (Back/Forward between threads, reload, notification links).
+   *  - &reply=<text> (a notification's quick reply): sent once the thread is open.
+   *  - ?prompt=<text> (palette, Plan, Today): a new chat with the text in the composer, unsent.
+   * reply and prompt are dropped from the URL once used, so a reload doesn't repeat them.
+   * Free accounts: nothing is opened or sent; reply and prompt are just dropped.
+   * Runs one at a time, always against the current URL.
+   */
+  let pendingReply = $state<string | null>(null);
+  let urlQueue: Promise<void> = Promise.resolve();
   $effect(() => {
-    const prompt = $page.url.searchParams.get('prompt');
-    if (!prompt || promptApplied || !historyLoaded || historyLoading) return;
-    promptApplied = true;
-    (async () => {
-      if (conversationId) await newChat();
-      useStarter(prompt.slice(0, 2000));
-      const url = new URL($page.url);
-      url.searchParams.delete('prompt');
-      replaceState(url, $page.state);
-    })();
+    void $page.url;
+    void historyLoaded;
+    void historyLoading;
+    void locked;
+    untrack(() => {
+      urlQueue = urlQueue.then(applyUrl).catch((e) => console.warn('[Chat] URL', e));
+    });
   });
 
-  // /chat?conversation=<id>[&reply=<text>] (from a notification): open that thread and send
-  // the quick reply once, then drop the params so a reload doesn't repeat it.
-  let lastDeepLink = '';
-  let pendingReply = $state<string | null>(null);
-  $effect(() => {
-    const cid = $page.url.searchParams.get('conversation');
-    if (!cid || !historyLoaded || historyLoading) return;
-    const reply = $page.url.searchParams.get('reply');
-    const key = `${cid}|${reply ?? ''}`;
-    if (key === lastDeepLink) return;
-    lastDeepLink = key;
-    (async () => {
-      if (!conversations.some((c) => c.id === cid)) {
-        const res = await api.getCoachConversations();
-        conversations = res?.conversations || conversations;
+  async function applyUrl() {
+    if (destroyed || !authStore.user) return;
+    const url = get(page).url;
+    if (url.pathname.replace(/\/+$/, '') !== '/chat') return; // leaving the page
+    const cid = url.searchParams.get('conversation');
+    const reply = url.searchParams.get('reply');
+    const prompt = url.searchParams.get('prompt');
+    const dropOneShots = () =>
+      replaceUrl((u) => {
+        u.searchParams.delete('reply');
+        u.searchParams.delete('prompt');
+      });
+
+    if (locked) {
+      // Free: no thread opens, so a thread id in the URL would only point at nothing.
+      if (reply !== null || prompt !== null || cid !== null)
+        await replaceUrl((u) => {
+          u.searchParams.delete('reply');
+          u.searchParams.delete('prompt');
+          u.searchParams.delete('conversation');
+        });
+      return;
+    }
+    if (!historyLoaded || historyLoading) return;
+
+    let opened = true;
+    if (cid !== urlCid) {
+      urlCid = cid;
+      if (cid && cid !== conversationId) opened = await openConversation(cid);
+      else if (!cid && conversationId) resetToNewChat();
+    }
+    if (reply !== null || prompt !== null) {
+      await dropOneShots();
+      if (opened && cid && conversationId === cid && reply?.trim()) pendingReply = reply.trim().slice(0, 500);
+      if (prompt?.trim()) {
+        if (conversationId && !cid) resetToNewChat();
+        // Never replace something already typed: offer the prompt next to the draft instead.
+        if (input.trim() && input.trim() !== prompt.trim()) promptOffer = prompt.slice(0, 2000);
+        else useStarter(prompt.slice(0, 2000));
       }
-      if (conversations.some((c) => c.id === cid)) {
-        await selectConversation(cid);
-        if (reply && reply.trim()) pendingReply = reply.trim().slice(0, 500);
-      }
-      const url = new URL($page.url);
-      url.searchParams.delete('conversation');
-      url.searchParams.delete('reply');
-      replaceState(url, $page.state);
-    })();
-  });
+    }
+  }
   // Send the notification's quick reply once the thread has loaded (and no reply is pending).
   $effect(() => {
     const text = pendingReply;
@@ -694,29 +948,57 @@
 
   $effect(() => {
     const releaseHeader = claimPageHeader();
-    pageHeader.eyebrow = 'Knows your training history';
-    pageHeader.actions = [
-      { key: 'history', label: 'Past conversations', icon: 'history', onclick: () => (convoMenuOpen = !convoMenuOpen) },
-      { key: 'new', label: 'New conversation', icon: 'plus', onclick: () => { convoMenuOpen = false; newChat(); } }
-    ];
+    pageHeader.eyebrow = locked ? '' : 'Knows your training history';
+    // Free: no chats to list or start.
+    pageHeader.actions = locked
+      ? []
+      : [
+          { key: 'history', label: 'Past conversations', icon: 'history', onclick: () => (convoMenuOpen = !convoMenuOpen) },
+          { key: 'new', label: 'New conversation', icon: 'plus', onclick: () => { convoMenuOpen = false; newChat(); } }
+        ];
     return releaseHeader;
+  });
+  // The popover has nothing to show once the account turns out to be free.
+  $effect(() => {
+    if (locked) convoMenuOpen = false;
   });
 </script>
 
 {#if wide}
   <div class="flex h-full min-h-0 w-full">
-    <ConversationList
-      {conversations}
-      activeId={conversationId}
-      onSelect={(id) => selectConversation(id)}
-      onNew={() => newChat()}
-      onDelete={(id) => deleteConversation(id)}
-    />
+    {#if locked}
+      <!-- Free: no conversations to list and no context pane, just the premium note. -->
+    {:else if conversationsFailed && conversations.length === 0}
+      <!-- Same frame as ConversationList, with an error in place of its "No past conversations yet". -->
+      <aside aria-label="Conversations" class="flex-none w-[260px] h-full box-border px-3.5 py-8 border-r border-rail-border flex flex-col gap-3 min-h-0">
+        <div class="shrink-0 flex justify-between items-end px-1.5">
+          <h1 class="m-0 font-display font-normal text-[32px] leading-none text-text0">Coach</h1>
+          <button
+            type="button"
+            aria-label="New conversation"
+            title="New conversation"
+            class="w-9 h-9 rounded-xl border border-popover-border bg-transparent text-text0 flex items-center justify-center cursor-pointer hover:border-text3"
+            onclick={() => newChat()}
+          >
+            <UiIcon name="plus" size={16} />
+          </button>
+        </div>
+        <LoadErrorCard title="Couldn't load your conversations" compact retrying={conversationsRetrying} onretry={retryConversations} />
+      </aside>
+    {:else}
+      <ConversationList
+        {conversations}
+        activeId={conversationId}
+        onSelect={(id) => selectConversation(id)}
+        onNew={() => newChat()}
+        onDelete={(id) => deleteConversation(id)}
+      />
+    {/if}
     <main class="flex-1 min-w-0 h-full flex flex-col">
       {@render chatColumn()}
     </main>
     <!-- 768–1199 px (iPad portrait): no room for a third pane; the conversations stay. -->
-    {#if viewport.landscape}<CoachContextPane />{/if}
+    {#if viewport.landscape && !locked}<CoachContextPane />{/if}
   </div>
 {:else}
   {@render chatColumn()}
@@ -726,32 +1008,36 @@
 <div class="relative flex flex-col h-full min-h-0 w-full box-border">
   {#if convoMenuOpen}
     <!-- Past conversations -->
-    <div bind:this={convoMenuEl} class="absolute left-4 right-4 top-1 z-30 rounded-[20px] border border-border bg-bg2 shadow-[0_16px_40px_rgba(0,0,0,0.5)] overflow-hidden">
+    <div bind:this={convoMenuEl} use:historyOverlay={() => (convoMenuOpen = false)} class="absolute left-4 right-4 top-1 z-30 rounded-[20px] border border-border bg-bg2 shadow-[0_16px_40px_rgba(0,0,0,0.5)] overflow-hidden">
       <div class="flex items-center justify-between px-4 pt-3 pb-2">
-        <span class="font-mono text-[10px] tracking-[0.12em] {unreadN ? 'text-blue' : 'text-text2'}">CONVERSATIONS · {unreadLabel(unreadN)}</span>
+        <span class="font-mono text-[11px] {unreadN ? 'text-blue' : 'text-text2'}">Conversations{conversationsFailed ? '' : ` · ${unreadLabel(unreadN)}`}</span>
         <button type="button" class="h-8 border-0 bg-transparent p-0 text-[13px] font-medium text-blue cursor-pointer" onclick={() => { convoMenuOpen = false; newChat(); }}>New chat</button>
       </div>
       <div class="max-h-[50dvh] overflow-y-auto">
-        {#if conversations.length === 0}
-          <p class="m-0 px-4 pb-4 text-[13px] text-text2">No past conversations yet.</p>
+        {#if conversationsFailed && conversations.length === 0}
+          <div class="px-3 pb-3">
+            <LoadErrorCard title="Couldn't load your conversations" compact retrying={conversationsRetrying} onretry={retryConversations} />
+          </div>
+        {:else if conversations.length === 0}
+          <p class="m-0 px-4 pb-4 text-[13px] text-text2">No past conversations yet</p>
         {/if}
         {#each conversations as c (c.id)}
           <div class="flex items-center gap-2 border-t border-border px-2 {c.id === conversationId ? 'bg-bg3' : ''}">
             <button type="button" class="flex-1 min-w-0 flex items-center gap-2 px-2 py-2.5 border-0 bg-transparent text-left cursor-pointer" aria-label="{c.title || 'New chat'}{c.unread ? ', unread, from your coach' : ''}" onclick={() => { convoMenuOpen = false; selectConversation(c.id); }}>
               <span class="flex-1 min-w-0 flex flex-col gap-0.5">
-                <span class="text-sm text-text0 truncate {c.unread ? 'font-semibold' : ''}">{c.title || 'New chat'}</span>
+                <span class="text-sm text-text0 truncate {c.unread ? 'font-medium' : ''}">{c.title || 'New chat'}</span>
                 {#if isCoachThread(c)}
-                  <span class="font-mono text-[9px] tracking-[0.1em] truncate {c.unread ? 'text-blue' : 'text-text3'}">FROM YOUR COACH · {triggerLabel(c.trigger)}</span>
+                  <span class="font-mono text-[11px] truncate {c.unread ? 'text-blue' : 'text-text3'}">From your coach · {triggerLabel(c.trigger)}</span>
                 {/if}
                 <span class="font-mono text-[10px] text-text2 truncate">{formatConvoDate(c.updated_at || c.created_at)}</span>
               </span>
-              {#if c.unread}<span aria-hidden="true" class="flex-none w-[9px] h-[9px] rounded-full bg-blue"></span>{/if}
+              {#if c.unread}<span aria-hidden="true" class="flex-none w-2 h-2 rounded-full bg-blue"></span>{/if}
             </button>
             <button
               type="button"
               class="w-10 h-10 shrink-0 rounded-xl border-0 bg-transparent text-text2 flex items-center justify-center cursor-pointer"
               onclick={(e) => { e.stopPropagation(); deleteConversation(c.id); }}
-              aria-label="Delete chat"
+              aria-label="Delete “{c.title || 'New chat'}”"
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg>
             </button>
@@ -761,9 +1047,14 @@
     </div>
   {/if}
 
-  <div class="flex-1 overflow-y-auto flex flex-col min-h-0 {wide ? 'px-12 pt-10 pb-5' : 'px-5 pt-2 pb-4'}" bind:this={chatContainer} aria-live={wide ? 'polite' : undefined}>
-    <div class="flex flex-col {wide ? 'w-full max-w-[680px] mx-auto gap-[18px]' : 'gap-3.5'}">
-    {#if isFreshChat && !historyLoading}
+  <div class="flex-1 overflow-y-auto flex flex-col min-h-0 {wide ? 'px-12 pt-10 pb-5' : 'px-5 pt-2 pb-4'}" bind:this={chatContainer} onscroll={onChatScroll} aria-live={wide ? 'polite' : undefined}>
+    <div class="flex flex-col {wide ? 'w-full max-w-[680px] mx-auto gap-4' : 'gap-3.5'}">
+    {#if locked && isFreshChat}
+      <section aria-label="Coach" class="flex flex-col gap-6 {wide ? 'pt-[60px]' : 'pt-4'}">
+        {#if wide}<h1 class="m-0 font-display font-normal text-[32px] leading-none text-text0">Coach</h1>{/if}
+        <PremiumNote feature="coach" />
+      </section>
+    {:else if isFreshChat && !historyLoading && !openingUrlThread}
       <section aria-labelledby="coach-intro-title" class="flex flex-col {wide ? 'pt-[60px]' : 'pt-4'}">
         <div class="w-14 h-14 rounded-2xl border border-blue/20 bg-blue-dim text-blue flex items-center justify-center mb-6">
           <UiIcon name="chat" size={24} />
@@ -771,11 +1062,11 @@
         {#if !wide && unreadN > 0}
           <button
             type="button"
-            class="self-start -mt-2 mb-5 h-9 px-3 rounded-full border border-accent-surface-border bg-accent-surface text-blue font-mono text-[11px] tracking-[0.08em] cursor-pointer"
+            class="self-start -mt-2 mb-5 h-9 px-3 rounded-full border border-accent-surface-border bg-accent-surface text-blue font-mono text-[11px] cursor-pointer"
             onclick={() => (convoMenuOpen = true)}
-          >{unreadN} FROM YOUR COACH · OPEN</button>
+          >{unreadN} from your coach · open</button>
         {/if}
-        <h2 id="coach-intro-title" class="m-0 font-display font-normal text-[34px] leading-[1.1] text-text0">Ask me anything about your training.</h2>
+        <h2 id="coach-intro-title" class="m-0 font-display font-normal text-[34px] leading-[1.1] text-text0">Ask about your workouts, plan, recovery or sleep</h2>
         <p class="m-0 mt-3 text-[16px] leading-relaxed text-text1">
           I can see your workouts, plan, recovery and sleep, so you don't need to paste numbers in. I'll show you what I checked before I answer.
         </p>
@@ -796,7 +1087,7 @@
     {#each visibleMessages as msg (msg.id)}
       {#if msg.role === 'ai'}
         {#if msg.steps && msg.steps.length > 0}
-          <ol aria-label="What the coach checked" class="list-none m-0 p-0 flex flex-col gap-1.5">
+          <ol aria-label="What the coach checked" data-msg-start={msg.id} class="list-none m-0 p-0 flex flex-col gap-1.5">
             {#each msg.steps as step (step.key)}
               <li class="flex items-center gap-2 font-mono text-[11px] text-text2">
                 {#if step.done}
@@ -809,10 +1100,10 @@
             {/each}
           </ol>
         {/if}
-        <div class="flex flex-col gap-2.5 bg-bg2 border border-border text-text0 break-words min-w-0 {wide ? 'p-5 rounded-[22px] text-[15px] leading-[1.6]' : 'p-4 rounded-[20px] text-sm leading-[1.55]'}">
+        <div data-msg-start={msg.steps?.length ? undefined : msg.id} class="flex flex-col gap-2.5 bg-bg2 border border-border text-text0 break-words min-w-0 {wide ? 'p-5 rounded-[24px] text-[15px] leading-[1.6]' : 'p-4 rounded-[20px] text-sm leading-[1.55]'}">
           {#if msg.image_urls && msg.image_urls.length > 0}
             <div class="flex gap-2 flex-wrap">
-              {#each msg.image_urls as u (u)}
+              {#each appStorageImageUrls(msg.image_urls) as u (u)}
                 <a href={u} target={isStandaloneDisplayMode() ? undefined : '_blank'} rel="noopener noreferrer" class="block">
                   <img src={u} alt="upload" class="w-24 h-24 object-cover rounded-xl border border-border" />
                 </a>
@@ -820,25 +1111,27 @@
             </div>
           {/if}
           {#if msg.streaming && !msg.text.trim()}
-            <div class="flex items-center gap-2.5 text-text2">
-              <span class="flex gap-1" aria-hidden="true">
-                <span class="w-1.5 h-1.5 bg-blue rounded-full animate-bounce"></span>
-                <span class="w-1.5 h-1.5 bg-blue rounded-full animate-bounce [animation-delay:150ms]"></span>
-                <span class="w-1.5 h-1.5 bg-blue rounded-full animate-bounce [animation-delay:300ms]"></span>
+            <!-- The step list above already names what's running; the bubble only adds what it doesn't. -->
+            {@const line = waitingStatusLine(msg.steps, msg.statusText)}
+            <div class="flex items-center gap-2.5 text-text2" role="status">
+              <span class="flex gap-1 animate-pulse" aria-hidden="true">
+                <span class="w-1.5 h-1.5 bg-blue rounded-full"></span>
+                <span class="w-1.5 h-1.5 bg-blue rounded-full"></span>
+                <span class="w-1.5 h-1.5 bg-blue rounded-full"></span>
               </span>
-              <span class="font-mono text-[11px]">{msg.statusText || 'Reviewing your data…'}</span>
+              {#if line}<span class="font-mono text-[11px]">{line}</span>{:else}<span class="sr-only">Your coach is writing</span>{/if}
             </div>
           {:else}
             <div class="chat-md">{@html renderCoachMarkdownToSafeHtml(msg.text)}</div>
           {/if}
         </div>
       {:else}
-        <div class="self-end max-w-[78%] min-w-0 rounded-[18px_18px_6px_18px] bg-border text-text0 break-words {wide ? 'px-4 py-3 text-[15px] leading-normal' : 'px-3.5 py-3 text-sm leading-[1.45]'}">
+        <div data-msg-start={msg.id} class="self-end max-w-[78%] min-w-0 rounded-[18px_18px_6px_18px] bg-border text-text0 break-words {wide ? 'px-4 py-3 text-[15px] leading-normal' : 'px-3.5 py-3 text-sm leading-[1.45]'}">
           {#if msg.attachments && msg.attachments.length > 0}
             <div class="flex gap-1.5 flex-wrap justify-end {msg.text.trim() || msg.image_urls?.length ? 'mb-2' : ''}">
               {#each msg.attachments as a, i (a.name + i)}
                 <span class="inline-flex items-center gap-2 max-w-full h-9 pl-1.5 pr-3 rounded-xl bg-bg2 border border-popover-border text-[13px]">
-                  <span aria-hidden="true" class="shrink-0 h-6 px-1.5 rounded-md bg-bg3 font-mono text-[9px] tracking-[0.06em] text-text1 flex items-center">{documentBadge(a.kind || a.name)}</span>
+                  <span aria-hidden="true" class="shrink-0 h-6 px-1.5 rounded-md bg-bg3 font-mono text-[11px] text-text1 flex items-center">{documentBadge(a.kind || a.name)}</span>
                   <span class="truncate">{a.name}</span>
                 </span>
               {/each}
@@ -846,7 +1139,7 @@
           {/if}
           {#if msg.image_urls && msg.image_urls.length > 0}
             <div class="flex gap-2 flex-wrap mb-2 justify-end">
-              {#each msg.image_urls as u (u)}
+              {#each appStorageImageUrls(msg.image_urls) as u (u)}
                 <a href={u} target={isStandaloneDisplayMode() ? undefined : '_blank'} rel="noopener noreferrer" class="block">
                   <img src={u} alt="upload" class="w-24 h-24 object-cover rounded-xl border border-border" />
                 </a>
@@ -865,21 +1158,36 @@
   </div>
 
   <div class="shrink-0 {wide ? 'w-[calc(100%-96px)] max-w-[680px] self-center flex flex-col gap-2.5 mb-8' : 'px-4 pt-1'}" style={wide ? undefined : 'padding-bottom: 12px;'}>
+    {#if locked}
+      <!-- Free (or the trial ended mid-chat): no composer. The big note covers a fresh chat. -->
+      {#if !isFreshChat}<div class={wide ? '' : 'pb-2'}><PremiumNote feature="coach" compact /></div>{/if}
+    {:else}
     {#if wide}{@render suggestions()}{/if}
     {#if quickReplies.length > 0}
       <div class={wide ? '' : 'pb-2'}><QuickReplies replies={quickReplies} disabled={loading} onPick={sendQuickReply} /></div>
     {/if}
+    {#if sendError}
+      <div role="alert" class="flex items-center gap-3 {wide ? '' : 'pb-2'}">
+        <p class="m-0 flex-1 min-w-0 text-[13px] text-red">{sendError.message}</p>
+        <button
+          type="button"
+          class="shrink-0 h-8 px-3 rounded-lg border border-border bg-transparent text-[13px] font-medium text-text0 cursor-pointer disabled:opacity-40"
+          disabled={loading}
+          onclick={() => { const q = sendError?.quickReply ?? null; void send(q); }}
+        >Retry</button>
+      </div>
+    {/if}
     {#if pendingImageUrls.length > 0}
       <div class="flex gap-2 flex-wrap pb-2">
-        {#each pendingImageUrls as u (u)}
+        {#each appStorageImageUrls(pendingImageUrls) as u (u)}
           <div class="relative">
             <img src={u} alt="pending upload" class="w-16 h-16 object-cover rounded-xl border border-border" />
             <button
-              class="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-bg2 border border-border text-text1 text-[12px] flex items-center justify-center cursor-pointer"
-              onclick={() => { pendingImageUrls = pendingImageUrls.filter((x) => x !== u); }}
+              class="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-bg2 border border-border text-text1 flex items-center justify-center cursor-pointer"
+              onclick={() => { pendingImageUrls = pendingImageUrls.filter((x) => x !== u); attachError = null; }}
               aria-label="Remove image"
               type="button"
-            >✕</button>
+            ><UiIcon name="close" size={12} /></button>
           </div>
         {/each}
       </div>
@@ -892,17 +1200,17 @@
             class="relative inline-flex items-center gap-2 max-w-full h-10 pl-1.5 pr-8 rounded-xl border text-[13px] {d.status === 'error' ? 'bg-red-dim border-red/40 text-red' : 'bg-bg2 border-popover-border text-text0'}"
             title={d.error ?? d.name}
           >
-            <span aria-hidden="true" class="shrink-0 h-7 px-1.5 rounded-md bg-bg3 font-mono text-[9px] tracking-[0.06em] text-text1 flex items-center">{documentBadge(d.name)}</span>
+            <span aria-hidden="true" class="shrink-0 h-7 px-1.5 rounded-md bg-bg3 font-mono text-[11px] text-text1 flex items-center">{documentBadge(d.name)}</span>
             <span class="flex flex-col min-w-0 leading-tight">
               <span class="truncate max-w-[220px]">{d.name}</span>
               <span class="text-[11px] {d.status === 'error' ? 'text-red' : 'text-text2'}">{d.status === 'reading' ? 'Reading…' : d.status === 'error' ? "Couldn't read" : 'Ready'}</span>
             </span>
             <button
               type="button"
-              class="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full border-0 bg-transparent text-text2 text-[12px] flex items-center justify-center cursor-pointer hover:text-text0"
+              class="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full border-0 bg-transparent text-text2 flex items-center justify-center cursor-pointer hover:text-text0"
               aria-label="Remove {d.name}"
-              onclick={() => { pendingDocs = pendingDocs.filter((x) => x.id !== d.id); }}
-            >✕</button>
+              onclick={() => { pendingDocs = pendingDocs.filter((x) => x.id !== d.id); attachError = null; }}
+            ><UiIcon name="close" size={12} /></button>
           </span>
         {/each}
       </div>
@@ -911,6 +1219,22 @@
       <p role="alert" class="m-0 text-[12px] text-red">{attachError ?? pendingDocs.find((d) => d.status === 'error')?.error}</p>
     {/if}
 
+    {#if promptOffer}
+      <div class="flex items-center gap-2 min-w-0" aria-label="Suggested message">
+        <button
+          type="button"
+          class="min-w-0 flex-1 h-9 px-3 rounded-full border border-popover-border bg-bg1 text-[13px] text-text1 text-left truncate cursor-pointer hover:text-text0"
+          title={promptOffer}
+          onclick={() => { const t = promptOffer; if (t) useStarter(t); }}
+        >Use instead: {promptOffer}</button>
+        <button
+          type="button"
+          class="w-9 h-9 shrink-0 rounded-full border-0 bg-transparent text-text2 flex items-center justify-center cursor-pointer hover:text-text0"
+          aria-label="Keep my draft"
+          onclick={() => (promptOffer = null)}
+        ><UiIcon name="close" size={12} /></button>
+      </div>
+    {/if}
     <form class="flex gap-2 items-end rounded-[20px] bg-bg2 border border-border {wide ? 'p-2' : 'p-1.5'}" onsubmit={(e) => { e.preventDefault(); if (!loading) void send(); }}>
       <input bind:this={fileInput} type="file" accept={CHAT_FILE_ACCEPT} multiple class="hidden" onchange={onFilesSelected} />
       <button
@@ -943,7 +1267,7 @@
             if (!loading) void send();
           }
         }}
-        placeholder={wide ? 'Ask your coach…  (Enter to send, Shift + Enter for a new line)' : 'Ask about your training…'}
+        placeholder={wide ? 'Message your coach' : 'Ask about your training…'}
         class="flex-1 min-w-0 min-h-11 max-h-[200px] py-3 bg-transparent border-0 text-sm leading-snug text-text0 placeholder:text-text2 outline-none resize-none overflow-hidden"
       ></textarea>
       <button
@@ -955,17 +1279,21 @@
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>
       </button>
     </form>
+    {#if wide && finePointer.current && input.trim()}
+      <p class="m-0 px-2 text-[11px] text-text3">Enter to send · Shift + Enter for a new line</p>
+    {/if}
+    {/if}
   </div>
 </div>
 {/snippet}
 
 {#snippet suggestions()}
-  {#if !loading && !isFreshChat && promptSuggestions.length > 0 && quickReplies.length === 0}
+  {#if !locked && !loading && !isFreshChat && promptSuggestions.length > 0 && quickReplies.length === 0}
     <div aria-label="Suggested questions" class="flex flex-wrap gap-2">
       {#each promptSuggestions as s, i (s + String(i))}
         <button
           type="button"
-          class="px-3 border text-[13px] cursor-pointer text-left max-w-full truncate bg-bg1 text-text1 {wide ? 'h-[34px] rounded-[17px] border-popover-border hover:border-text3 hover:text-text0' : 'h-9 rounded-[18px] border-border'}"
+          class="px-3 border text-[13px] cursor-pointer text-left max-w-full truncate bg-bg1 text-text1 h-9 rounded-full {wide ? 'border-popover-border hover:border-text3 hover:text-text0' : 'border-border'}"
           onclick={() => { input = s; tick().then(() => { resizeChatInput(); chatInputEl?.focus(); }); }}
         >{s}</button>
       {/each}
@@ -1050,8 +1378,6 @@
     text-align: left;
     color: var(--teal);
     font-size: 0.9em;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
   }
   :global(.chat-md :where(td)) {
     padding: 0.35rem 0.65rem;

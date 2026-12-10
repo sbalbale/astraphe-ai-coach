@@ -42,11 +42,10 @@
     {@const today = iso === todayIso}
     {@const sel = iso === selectedIso}
     {@const dropTarget = dragId !== null && !past}
+    <!-- The column is a drop target and a mouse shortcut for its day button; keyboard users get
+         the day button and each session's own button (no nested interactive roles). -->
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div
-      role="button"
-      tabindex="0"
-      aria-pressed={sel}
-      aria-label="{format(d, 'EEEE d MMM')}: {items.length ? items.map((s) => s.title).join(', ') : 'rest'}"
       class="h-full min-h-0 p-3 gap-2 overflow-y-auto rounded-[14px] flex flex-col items-start text-left text-text0 cursor-pointer transition-colors {sel
         ? 'bg-accent-surface border border-blue'
         : today
@@ -55,12 +54,6 @@
             ? 'bg-bg1 border border-dashed border-text3'
             : 'bg-bg1 border border-rail-border hover:border-text3'}"
       onclick={() => onpick(iso)}
-      onkeydown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onpick(iso);
-        }
-      }}
       ondragover={(e) => {
         if (!past && dragId !== null) e.preventDefault();
       }}
@@ -70,7 +63,16 @@
         if (from && !past) ondrop(from, iso);
       }}
     >
-      <span class="font-mono text-[11px] tracking-[0.08em] uppercase {today ? 'text-blue' : 'text-text2'}">{format(d, 'EEE d')}</span>
+      <button
+        type="button"
+        aria-pressed={sel}
+        aria-label="{format(d, 'EEEE d MMM')}{today ? ', today' : ''}: {items.length ? items.map((s) => s.title).join(', ') : 'rest'}"
+        class="self-stretch p-0 border-0 bg-transparent text-left cursor-pointer rounded-sm font-mono text-[11px] {today ? 'text-blue' : 'text-text2'}"
+        onclick={(e) => {
+          e.stopPropagation();
+          onpick(iso);
+        }}
+      >{format(d, 'EEE d')}</button>
       {#each items as s (s.id)}
         <PlanSessionChip
           {s}
@@ -100,6 +102,6 @@
   {/each}
 </div>
 <div class="flex justify-between gap-4 font-mono text-[11px] text-text2">
-  <span>{t.tss} TSS · {fmtHoursMinutes(t.minutes)} PLANNED</span>
-  <span class="truncate">DRAG A SESSION ONTO ANOTHER DAY TO MOVE IT</span>
+  <span>{t.tss} TSS · {fmtHoursMinutes(t.minutes)} planned</span>
+  <span class="truncate">Drag a session onto another day to move it</span>
 </div>

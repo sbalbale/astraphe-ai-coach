@@ -21,6 +21,7 @@ from typing import Any, Optional
 
 from app.config import settings
 from app.services import notification_prefs
+from app.services import tiers
 from app.services.time_utils import fetch_athlete_timezone_offset_min, local_datetime_from_timezone_offset
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,7 @@ def admin_db():
 def load_prefs(db: Any, athlete_id: str) -> dict:
     try:
         res = db.table("athletes").select("notification_settings").eq("id", athlete_id).maybe_single().execute()
-        return notification_prefs.effective((res.data or {}).get("notification_settings"))
+        return notification_prefs.effective(((res.data if res else None) or {}).get("notification_settings"))
     except Exception:
         return notification_prefs.effective(None)
 
@@ -312,6 +313,9 @@ async def post_workout_debrief(db: Any, athlete_id: str, workout_id: str) -> Opt
         if not rows or rows[0].get("notified_at") or not debrief_eligible(rows[0]):
             return None
         w = rows[0]
+        # Coach notes are premium: a free account would get a thread it can't open.
+        if not await asyncio.to_thread(tiers.athlete_has_premium, admin_db(), athlete_id):
+            return None
         log_id = await asyncio.to_thread(claim, athlete_id, "debrief", workout_id)
         if not log_id:
             return None

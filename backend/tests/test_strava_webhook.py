@@ -46,10 +46,20 @@ def _client_with_db(oauth_row: dict | None) -> TestClient:
     return TestClient(app)
 
 
+SUB_ID = 4242
+
+
 @pytest.fixture(autouse=True)
 def _clear_dependency_overrides():
     yield
     app.dependency_overrides.pop(get_admin_db, None)
+
+
+@pytest.fixture(autouse=True)
+def _subscription_id(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "STRAVA_WEBHOOK_SUBSCRIPTION_ID", SUB_ID)
 
 
 def test_strava_webhook_invalid_json_returns_200(capsys):
@@ -65,6 +75,7 @@ def test_strava_webhook_invalid_json_returns_200(capsys):
 
 def test_strava_webhook_missing_owner_id_returns_200(capsys):
     payload = {
+        "subscription_id": SUB_ID,
         "aspect_type": "create",
         "object_type": "activity",
         "object_id": 123,
@@ -78,6 +89,7 @@ def test_strava_webhook_missing_owner_id_returns_200(capsys):
 
 def test_strava_webhook_unknown_owner_returns_200(capsys):
     payload = {
+        "subscription_id": SUB_ID,
         "aspect_type": "create",
         "object_type": "activity",
         "object_id": 123,
@@ -92,6 +104,7 @@ def test_strava_webhook_unknown_owner_returns_200(capsys):
 
 def test_strava_webhook_db_lookup_failure_returns_500(capsys):
     payload = {
+        "subscription_id": SUB_ID,
         "aspect_type": "create",
         "object_type": "activity",
         "object_id": 123,
@@ -111,6 +124,7 @@ def test_strava_webhook_db_lookup_failure_returns_500(capsys):
 
 def test_strava_webhook_queues_ingest_for_known_owner():
     payload = {
+        "subscription_id": SUB_ID,
         "aspect_type": "create",
         "object_type": "activity",
         "object_id": 456,
@@ -167,3 +181,35 @@ def test_backfill_recent_iterates_strava_athletes():
         )
 
     asyncio.run(_run())
+
+
+def test_strava_webhook_fails_closed_without_subscription_id(monkeypatch, capsys):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "STRAVA_WEBHOOK_SUBSCRIPTION_ID", 0)
+    payload = {"aspect_type": "create", "object_type": "activity", "object_id": 456, "owner_id": 111}
+    with patch(
+        "app.routers.sync.strava_service.ingest_strava_activity", new_callable=AsyncMock
+    ) as mock_ingest:
+        with _client_with_db({"athlete_id": "athlete-uuid-1"}) as client:
+            resp = client.post(WEBHOOK_URL, json=payload)
+    assert resp.status_code == 200
+    mock_ingest.assert_not_called()
+    assert "STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset" in capsys.readouterr().out
+
+
+def test_strava_webhook_rejects_wrong_subscription_id():
+    payload = {
+        "subscription_id": SUB_ID + 1,
+        "aspect_type": "create",
+        "object_type": "activity",
+        "object_id": 456,
+        "owner_id": 111,
+    }
+    with patch(
+        "app.routers.sync.strava_service.ingest_strava_activity", new_callable=AsyncMock
+    ) as mock_ingest:
+        with _client_with_db({"athlete_id": "athlete-uuid-1"}) as client:
+            resp = client.post(WEBHOOK_URL, json=payload)
+    assert resp.status_code == 200
+    mock_ingest.assert_not_called()

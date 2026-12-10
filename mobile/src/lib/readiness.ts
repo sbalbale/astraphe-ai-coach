@@ -39,11 +39,32 @@ export function readinessBand(score: number): ReadinessBand {
   return score >= 67 ? 'high' : score >= 34 ? 'mid' : 'low';
 }
 
+/**
+ * The one source of the readiness verdict. Today, the Readiness page and the coach pane
+ * all read it from here, so the same score reads the same everywhere.
+ */
 export const BAND_COPY: Record<ReadinessBand, { verdict: string; range: string; action: string; color: string }> = {
-  low: { verdict: 'Take it easy', range: '< 34', action: 'Swap to easy', color: 'var(--red)' },
+  low: { verdict: 'Recovery day', range: '< 34', action: 'Swap to easy', color: 'var(--red)' },
   mid: { verdict: 'Train as planned', range: '34–66', action: 'As planned', color: 'var(--amber)' },
-  high: { verdict: 'Ready to push', range: '≥ 67', action: 'Push if possible', color: 'var(--teal)' }
+  high: { verdict: 'Good to train', range: '≥ 67', action: 'Push if possible', color: 'var(--teal)' }
 };
+
+/** Free accounts have no training plan, so their copy doesn't mention one. */
+const NO_PLAN_COPY: Record<ReadinessBand, { verdict: string; action: string }> = {
+  low: { verdict: 'Recovery day', action: 'Keep it easy' },
+  mid: { verdict: 'Train normally', action: 'Train normally' },
+  high: { verdict: 'Good to train', action: 'Push if possible' }
+};
+
+/** The band's copy; `hasPlan` false (free accounts) drops the plan wording. */
+export function bandCopy(band: ReadinessBand, hasPlan: boolean): { verdict: string; range: string; action: string; color: string } {
+  return hasPlan ? BAND_COPY[band] : { ...BAND_COPY[band], ...NO_PLAN_COPY[band] };
+}
+
+/** Verdict for a readiness score ("No data" without one). */
+export function readinessLabel(score: number | null | undefined): string {
+  return score == null || !Number.isFinite(score) ? 'No data' : BAND_COPY[readinessBand(score)].verdict;
+}
 
 /** Mean and sample SD of the finite values. */
 export function baseline(values: Array<number | null | undefined>): { mean: number; sd: number } | null {

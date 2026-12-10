@@ -5,9 +5,9 @@
 
   $effect(() => {
     const releaseHeader = claimPageHeader();
-    pageHeader.eyebrow = 'WEIGHT';
+    pageHeader.eyebrow = 'Weight';
     pageHeader.wideTitle = 'Weight';
-    pageHeader.wideEyebrow = 'BODY · WEIGH-INS AND TREND';
+    pageHeader.wideEyebrow = 'Body · weigh-ins and trend';
     return releaseHeader;
   });
 </script>

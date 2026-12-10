@@ -18,7 +18,7 @@ describe('chat attachments', () => {
     expect(documentBadge('12 week plan.pdf')).toBe('PDF');
     expect(documentBadge('docx')).toBe('DOC');
     expect(documentBadge('Sheet.xlsx')).toBe('XLS');
-    expect(documentBadge('file')).toBe('FILE');
+    expect(documentBadge('file')).toBe('File');
   });
 
   it('explains why a file cannot be attached', () => {

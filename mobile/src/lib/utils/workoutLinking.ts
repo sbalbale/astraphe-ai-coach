@@ -39,14 +39,16 @@ export function unlinkConfirmText(p: Pick<PlanSummary, 'title' | 'date'>, source
   return `${p.title} on ${dayShort(p.date)} goes back to not done.${source === 'auto' ? ' It won’t be auto-matched again.' : ''}`;
 }
 
-export type PickerTag = { label: string; kind: 'here' | 'other' | 'done' | 'sport' } | null;
+export type PickerTag = { label: string; kind: 'here' | 'other' | 'done' } | null;
 
-/** Tag on a picker row (design: LINKED HERE / LINKED TO OTHER / DONE · NO FILE / DIFFERENT SPORT). */
+/**
+ * Tag on a picker row (Linked here / Linked / Done · no file). A sport mismatch gets no tag:
+ * the row's fit reason already reads "different sport", and a tag repeated it.
+ */
 export function pickerTag(c: PlanCandidate): PickerTag {
-  if (c.linked_here) return { label: 'LINKED HERE', kind: 'here' };
-  if (c.has_other_workout) return { label: 'LINKED', kind: 'other' };
-  if (c.completed) return { label: 'DONE · NO FILE', kind: 'done' };
-  if (!c.fit.sport_ok) return { label: 'DIFFERENT SPORT', kind: 'sport' };
+  if (c.linked_here) return { label: 'Linked here', kind: 'here' };
+  if (c.has_other_workout) return { label: 'Linked', kind: 'other' };
+  if (c.completed) return { label: 'Done · no file', kind: 'done' };
   return null;
 }
 
@@ -61,12 +63,12 @@ export function pendingFor(c: PlanCandidate, workoutSport: string): Pending | nu
   let kicker = '';
   let cta = 'Link anyway';
   if (c.has_other_workout) {
-    kicker = 'REPLACE LINK';
+    kicker = 'Replace link';
     cta = 'Replace';
     parts.push(`${c.title} is already completed by another recorded workout. That one will be unlinked.`);
   }
   if (!c.fit.sport_ok) {
-    kicker = kicker || 'DIFFERENT SPORT';
+    kicker = kicker || 'Different sport';
     parts.push(`Planned ${c.sport.toLowerCase()}, recorded ${workoutSport.toLowerCase()}. Linking still marks the session done.`);
   }
   return parts.length ? { kicker, text: parts.join(' '), cta } : null;

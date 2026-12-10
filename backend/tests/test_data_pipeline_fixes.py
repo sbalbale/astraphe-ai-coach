@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.services import anchor_history, garmin, processing
-from app.services.algorithms import NEUROMUSCULAR_MULTIPLIER, compute_strain_score
+from app.services.algorithms import cardiovascular_load, neuromuscular_load, strain_from_loads
 from tests.test_process_and_save_biometrics import _BioDb, _default_responses, _payload
 
 
@@ -106,7 +106,7 @@ def test_split_multisport_deletes_the_parent_and_returns_only_missing_legs():
 def test_the_sync_stores_legs_instead_of_the_parent():
     saved: list = []
 
-    async def _save(client, activity, athlete_id, db):
+    async def _save(client, activity, athlete_id, db, **_kw):
         saved.append(activity["activityId"])
         return True, False
 
@@ -151,17 +151,17 @@ def test_a_real_tss_is_only_replaced_by_a_lower_ranked_source_when_recomputing()
 # --- Strength strain ----------------------------------------------------------------------------
 
 
-def test_daily_strain_counts_strength_with_the_neuromuscular_multiplier():
+def test_daily_strain_counts_strength_neuromuscular_load():
     lift = {"sport": "strength", "duration_seconds": 3600, "hr_zone_1_pct": 50, "hr_zone_2_pct": 50}
     ride = dict(lift, sport="bike")
     day_strength = processing._compute_daily_strain_from_workout_rows([lift])
     day_ride = processing._compute_daily_strain_from_workout_rows([ride])
     assert day_strength > day_ride
-    assert day_strength == compute_strain_score({1: 30.0, 2: 30.0, 3: 0, 4: 0, 5: 0}, sport="strength")
-    assert NEUROMUSCULAR_MULTIPLIER > 1
+    cv = cardiovascular_load({1: 30.0, 2: 30.0})
+    assert day_strength == strain_from_loads(cv, neuromuscular_load("strength", 60.0))
 
 
-def test_a_new_strength_workout_gets_the_multiplier_from_any_provider():
+def test_a_new_strength_workout_gets_its_neuromuscular_load_from_any_provider():
     from tests.test_process_and_save_workout import _base_payload, _patch_common
 
     payload = _base_payload(source="strava", sport="strength", hr_zone_1_pct=50, hr_zone_2_pct=50)
@@ -169,7 +169,11 @@ def test_a_new_strength_workout_gets_the_multiplier_from_any_provider():
     with p1, p2, p3 as upd:
         _run(processing.process_and_save_workout(payload, "a", MagicMock(), skip_tss_recalc=True, skip_daily_strain_refresh=True))
     zm = {1: 15.0, 2: 15.0, 3: 0.0, 4: 0.0, 5: 0.0}
-    assert upd.call_args[0][2]["strain_score"] == compute_strain_score(zm, sport="strength")
+    saved = upd.call_args[0][2]
+    nm = neuromuscular_load("strength", 30.0)  # no RPE logged: strength's default 6
+    assert saved["strain_score"] == strain_from_loads(cardiovascular_load(zm), nm)
+    assert saved["strain_load_nm"] == round(nm, 2)
+    assert saved["strain_load_cv"] == round(cardiovascular_load(zm), 2)
 
 
 # --- Sleep without stages -----------------------------------------------------------------------
@@ -258,7 +262,7 @@ def test_a_near_zero_speed_is_not_a_pace():
 def test_one_failing_activity_does_not_abort_the_sync():
     saved: list = []
 
-    async def _save(client, activity, athlete_id, db):
+    async def _save(client, activity, athlete_id, db, **_kw):
         if activity["activityId"] == 2:
             raise RuntimeError('value "250000" is out of range for type smallint')
         saved.append(activity["activityId"])

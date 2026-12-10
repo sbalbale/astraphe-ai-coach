@@ -278,3 +278,38 @@ def test_garmin_backfill_now_success_clamps_days():
         assert body["days"] == 365
     finally:
         _teardown()
+
+
+def test_garmin_mfa_state_token_is_bound_to_the_athlete_who_started_login():
+    """Another athlete holding the state token can't finish (or burn) the login."""
+    admin_db = MagicMock()
+    fake_client = MagicMock(display_name="garmin-user-1")
+    fake_client.login.return_value = ("needs_mfa", {"flow": "ios"})
+    try:
+        with patch.object(garmin_service, "Garmin", return_value=fake_client), patch.object(
+            garmin_service, "persist_session"
+        ) as mock_persist, patch.object(garmin_sync, "_schedule_backfill"):
+            _override(admin_db=admin_db)
+            started = client.post(
+                "/v1/sync/garmin/connect", json={"username": "u@example.com", "password": "pw"}
+            )
+            assert started.status_code == 200 and started.json()["mfa_required"] is True
+            token = started.json()["state_token"]
+
+            app.dependency_overrides[get_current_athlete] = lambda: "athlete-2"
+            other = client.post(
+                "/v1/sync/garmin/connect/mfa", json={"state_token": token, "mfa_code": "123456"}
+            )
+            assert other.status_code == 401
+            mock_persist.assert_not_called()
+            fake_client.resume_login.assert_not_called()
+
+            app.dependency_overrides[get_current_athlete] = lambda: "athlete-1"
+            own = client.post(
+                "/v1/sync/garmin/connect/mfa", json={"state_token": token, "mfa_code": "123456"}
+            )
+            assert own.status_code == 200
+            mock_persist.assert_called_once_with(admin_db, "athlete-1", fake_client, "garmin-user-1")
+    finally:
+        garmin_service._pending_mfa.clear()
+        _teardown()

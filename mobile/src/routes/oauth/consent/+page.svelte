@@ -10,14 +10,13 @@
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
 
   /**
-   * What an approved client can read: the MCP server's read-only tools
-   * (mcp-server/astraphe_mcp/tools/read_tools.py). Keep in sync if tools change.
+   * What an approved client can do. The token it gets is a user token, so it can read
+   * everything this account can read through Supabase (not only the MCP tools): say so.
+   * Don't promise it can't change anything until GoTrue/backend block writes from OAuth
+   * tokens (security review services H1/L1).
    */
   const ACCESS_ROWS = [
-    { title: 'Read your training', detail: 'Workouts, streams, load, form and zones.' },
-    { title: 'Read your recovery', detail: 'Recovery, sleep and HRV summaries.' },
-    { title: 'Read your plan', detail: 'Upcoming planned sessions.' },
-    { title: 'Read what your coach remembers', detail: 'Goals, preferences and notes your coach has saved.' },
+    { title: 'Read all your Astraphe data', detail: 'It can read your workouts, routes, health data and coach chats.' },
   ];
 
   // GoTrue's OAuth Server redirects here (site_url + authorization_url_path from
@@ -97,7 +96,7 @@
       details = await res.json();
       status = 'ready';
     } catch (e) {
-      errorMsg = e instanceof Error ? e.message : 'Failed to load this request.';
+      errorMsg = e instanceof Error ? e.message : 'Failed to load this request';
       status = 'error';
     }
   }
@@ -129,7 +128,7 @@
       }
       window.location.href = target.toString();
     } catch (e) {
-      errorMsg = e instanceof Error ? e.message : 'Failed to submit your decision.';
+      errorMsg = e instanceof Error ? e.message : 'Failed to submit your decision';
       status = 'error';
     }
   }
@@ -165,7 +164,7 @@
   <AuthShell brand title="Connect to Astraphe" subtitle="Sign in to Astraphe to approve this connection.">
     <a
       href={`/auth/signin?redirect=${encodeURIComponent($page.url.pathname + $page.url.search)}`}
-      class="inline-flex items-center justify-center w-full h-14 rounded-[18px] bg-blue text-on-accent text-[16px] font-semibold no-underline hover:bg-blue/90 transition-colors"
+      class="inline-flex items-center justify-center w-full h-14 rounded-[18px] bg-blue text-on-accent text-[16px] font-medium no-underline hover:bg-blue/90 transition-colors"
     >
       Sign in
     </a>
@@ -190,7 +189,7 @@
     <p class="text-[16px] text-text2 mb-8">Signed in as {details.user.email}</p>
 
     <section class="bg-bg2 border border-border rounded-card px-6 py-5">
-      <p class="font-mono text-[11px] tracking-[0.22em] uppercase text-text2 pb-3 border-b border-border">It will be able to</p>
+      <p class="font-mono text-[11px] text-text2 pb-3 border-b border-border">It will be able to</p>
       <ul class="list-none m-0 p-0">
         {#each ACCESS_ROWS as row (row.title)}
           <li class="flex gap-4 py-4 border-b border-border">
@@ -209,7 +208,6 @@
           </div>
         </li>
       </ul>
-      <p class="text-[14px] text-text1 leading-relaxed mt-4">Read-only: it can't change anything in your account.</p>
     </section>
 
     <p class="text-[14px] text-text2 leading-relaxed mt-6">

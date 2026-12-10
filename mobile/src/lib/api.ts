@@ -6,6 +6,23 @@ import type { HeartRateDay } from './types/heartRate';
 import type { WeightPayload } from './types/weight';
 import { clearBodyCache } from './stores/bodyCache';
 import { getTimeOfDayPeriod, type TimeOfDayPeriod } from './utils/greeting';
+import { ApiError, apiErrorFrom, OFFLINE, SAVE_FAILED } from './apiError';
+import { profileErrorDetail } from './utils/profileValidation';
+import { fetchWithRetry } from './fetchRetry';
+import { sharedRequest } from './utils/sharedRequest';
+
+/** Every request in this module: a GET answered 429 is retried once after a short wait. */
+const fetch = fetchWithRetry;
+
+/** Workout insight requests while they're out: one request per workout however many views ask. */
+const workoutAnalysisInFlight = new Map<string, Promise<string | null>>();
+
+const PROFILE_SAVE_FAILED = "Couldn't save your changes. Try again.";
+
+export { ApiError, errorMessage } from './apiError';
+
+/** Called when GET /v1/athlete/profile answers 404 or 401 (set by athleteStore). */
+let profileMissingHandler: ((status: number) => void) | null = null;
 
 const VITE_API_URL = import.meta.env.VITE_API_URL;
 const API_URL = VITE_API_URL && VITE_API_URL !== 'undefined' ? VITE_API_URL : 'http://localhost:8000';
@@ -23,22 +40,52 @@ const COACH_UPLOAD_SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 365;
 
 let _initCache: { result: unknown; expiresAt: number; period: TimeOfDayPeriod; timezoneOffsetMin: number } | null = null;
 
+/**
+ * One authenticated request that throws `ApiError` on any failure (HTTP error or no response)
+ * and resolves with the parsed JSON body (null when there is none). The base of every write
+ * helper below. `fallback` is the message shown when the server gives no readable `detail`.
+ */
+async function send<T = any>(
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+  fallback: string = SAVE_FAILED
+): Promise<T> {
+  let res: Response;
+  try {
+    const headers = await getAuthHeaders(body !== undefined ? { 'Content-Type': 'application/json' } : {});
+    res = await fetch(`${API_URL}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined
+    });
+  } catch (e) {
+    console.warn(`[API] ${method} ${path} got no response.`, e);
+    throw new ApiError(OFFLINE, 0);
+  }
+  if (!res.ok) {
+    const err = await apiErrorFrom(res, fallback);
+    console.warn(`[API] ${method} ${path} failed status=${res.status}: ${err.message}`);
+    throw err;
+  }
+  return (await res.json().catch(() => null)) as T;
+}
+
 export const api = {
   /** Drop per-user in-memory caches (sign-out / user switch). */
+  /** Run `fn` when the profile request answers 404 or 401 (the account may be gone). */
+  setProfileMissingHandler(fn: ((status: number) => void) | null) {
+    profileMissingHandler = fn;
+  },
+
   clearUserCaches() {
     _initCache = null;
     clearBodyCache();
   },
 
-  async deleteJson(path: string, payload: any): Promise<boolean> {
-    try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_URL}${path}`, { method: 'DELETE', headers, body: JSON.stringify(payload) });
-      return res.ok;
-    } catch (e) {
-      console.warn(`Failed to DELETE ${path}.`, e);
-      return false;
-    }
+  /** DELETE with a JSON body. Throws ApiError on failure. */
+  async deleteJson(path: string, payload: any): Promise<void> {
+    await send('DELETE', path, payload);
   },
 
   async getDashboardSummary(day?: string) {
@@ -150,17 +197,14 @@ export const api = {
     return null;
   },
 
-  /** One local day of all-day heart rate with its workouts, sleep and resting-HR history. */
-  async getHeartRateDay(day?: string): Promise<HeartRateDay | null> {
-    try {
-      const headers = await getAuthHeaders();
-      const qs = day && ISO_DATE_ONLY.test(day) ? `?date=${day}` : '';
-      const res = await fetch(`${API_URL}/v1/biometrics/heart-rate${qs}`, { headers });
-      if (res.ok) return (await res.json()) as HeartRateDay;
-    } catch (e) {
-      console.warn('Failed to fetch heart rate day from backend.', e);
-    }
-    return null;
+  /**
+   * One local day of all-day heart rate with its workouts, sleep and resting-HR history.
+   * Throws ApiError when the request fails, so the screen can show "couldn't load" with Retry
+   * instead of "no heart rate for this day".
+   */
+  async getHeartRateDay(day?: string): Promise<HeartRateDay> {
+    const qs = day && ISO_DATE_ONLY.test(day) ? `?date=${day}` : '';
+    return await send<HeartRateDay>('GET', `/v1/biometrics/heart-rate${qs}`, undefined, "Couldn't load heart rate.");
   },
 
   /** Weight screen: a year of weigh-ins, goal, FTP. */
@@ -175,24 +219,17 @@ export const api = {
     return null;
   },
 
-  /** Log, delete (soft), restore a weigh-in, or set the goal. The response body, or null on failure. */
+  /**
+   * Log, delete (soft), restore a weigh-in, or set the goal. The response body; throws ApiError
+   * on failure (`fallback` is the message when the server gives none).
+   */
   async weightRequest(
     method: 'POST' | 'DELETE' | 'PUT',
     path: '' | `/${string}`,
-    body?: Record<string, unknown>
-  ): Promise<Record<string, unknown> | null> {
-    try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_URL}/v1/weight${path}`, {
-        method,
-        headers,
-        body: body ? JSON.stringify(body) : undefined
-      });
-      return res.ok ? ((await res.json()) as Record<string, unknown>) : null;
-    } catch (e) {
-      console.warn(`Failed to ${method} /v1/weight${path}.`, e);
-      return null;
-    }
+    body?: Record<string, unknown>,
+    fallback: string = method === 'DELETE' ? "Couldn't delete the weigh-in. Try again." : SAVE_FAILED
+  ): Promise<Record<string, unknown>> {
+    return (await send<Record<string, unknown>>(method, `/v1/weight${path}`, body, fallback)) ?? {};
   },
 
   async getPlan() {
@@ -214,6 +251,9 @@ export const api = {
       const res = await fetch(url, { headers });
       if (res.ok) return await res.json();
       console.warn(`[API] Profile fetch failed with status: ${res.status}`);
+      // The signed-in user's own profile is missing or the token was refused: the account
+      // may have been deleted on another device (see api.setProfileMissingHandler).
+      if (res.status === 404 || res.status === 401) profileMissingHandler?.(res.status);
     } catch (e) {
       console.warn("Failed to fetch profile from backend.", e);
     }
@@ -234,98 +274,76 @@ export const api = {
     return null;
   },
 
-  async getWorkouts(startDate: string, endDate: string): Promise<Workout[]> {
+  /**
+   * Planned sessions in [startDate, endDate]. Throws ApiError when the request fails (HTTP
+   * error, network), so a caller can tell "no sessions" apart from "couldn't load", and a
+   * premium-required 403 (plans are premium) apart from both (isPremiumRequired).
+   * Malformed dates still resolve to [] without a request.
+   */
+  async getWorkoutsOrThrow(startDate: string, endDate: string): Promise<Workout[]> {
     if (!ISO_DATE_ONLY.test(startDate) || !ISO_DATE_ONLY.test(endDate)) {
       console.warn('[API] getWorkouts requires YYYY-MM-DD startDate and endDate.', { startDate, endDate });
       return [];
     }
+    const headers = await getAuthHeaders();
+    const qs = new URLSearchParams();
+    qs.set('start_date', startDate);
+    qs.set('end_date', endDate);
+    let res: Response;
     try {
-      const headers = await getAuthHeaders();
-      const qs = new URLSearchParams();
-      qs.set('start_date', startDate);
-      qs.set('end_date', endDate);
-      const res = await fetch(`${API_URL}/v1/training-plans?${qs.toString()}`, { headers });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      return Array.isArray(json) ? (json as Workout[]) : [];
+      res = await fetch(`${API_URL}/v1/training-plans?${qs.toString()}`, { headers });
+    } catch {
+      throw new ApiError(OFFLINE, 0);
+    }
+    if (!res.ok) throw await apiErrorFrom(res, "Couldn't load your plan.");
+    const json = await res.json();
+    return Array.isArray(json) ? (json as Workout[]) : [];
+  },
+
+  /** Like getWorkoutsOrThrow, but a failed request resolves to []. */
+  async getWorkouts(startDate: string, endDate: string): Promise<Workout[]> {
+    try {
+      return await api.getWorkoutsOrThrow(startDate, endDate);
     } catch (e) {
       console.warn("Failed to fetch planned workouts from backend.", e);
       return [];
     }
   },
 
-  async saveWorkout(workout: Workout): Promise<Workout | null> {
-    try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const isUuid = (v: string) =>
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-      const method = isUuid(workout.id) ? 'PUT' : 'POST';
-      const url = isUuid(workout.id)
-        ? `${API_URL}/v1/training-plans/${workout.id}`
-        : `${API_URL}/v1/training-plans`;
-
-      const res = await fetch(url, {
-        method,
-        headers,
-        body: JSON.stringify(workout)
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return (await res.json()) as Workout;
-    } catch (e) {
-      console.warn("Failed to save planned workout.", e);
-      return null;
-    }
+  /** Create (non-UUID id) or update a planned session. The saved session; throws ApiError on failure. */
+  async saveWorkout(workout: Workout): Promise<Workout> {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workout.id);
+    return await send<Workout>(
+      isUuid ? 'PUT' : 'POST',
+      isUuid ? `/v1/training-plans/${workout.id}` : '/v1/training-plans',
+      workout,
+      "Couldn't save the session. Try again."
+    );
   },
 
-  async deleteTrainingPlan(planId: string): Promise<boolean> {
-    const isUuid = (v: string) =>
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-    if (!isUuid(planId)) {
+  /** Remove a planned session. Resolves when it is gone (a 404 counts); throws ApiError otherwise. */
+  async deleteTrainingPlan(planId: string): Promise<void> {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(planId);
+    if (!isUuid) {
       console.warn('[API] deleteTrainingPlan expects a UUID plan id.', planId);
-      return false;
+      throw new ApiError("Couldn't remove the session. Try again.", 0);
     }
     try {
-      const headers = await getAuthHeaders();
-      const res = await fetch(`${API_URL}/v1/training-plans/${planId}`, {
-        method: 'DELETE',
-        headers
-      });
-      if (res.status === 404) return false;
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return true;
+      await send('DELETE', `/v1/training-plans/${planId}`, undefined, "Couldn't remove the session. Try again.");
     } catch (e) {
-      console.warn('Failed to delete planned workout from calendar.', e);
-      return false;
+      if (e instanceof ApiError && e.status === 404) return;
+      throw e;
     }
   },
 
+  /** Delete a recorded workout. Throws ApiError on failure. */
   async deleteWorkout(workoutId: string) {
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch(`${API_URL}/v1/workouts/${workoutId}`, {
-        method: 'DELETE',
-        headers
-      });
-      if (res.ok) return await res.json();
-    } catch (e) {
-      console.warn("Failed to delete workout.", e);
-    }
-    return null;
+    return await send('DELETE', `/v1/workouts/${workoutId}`, undefined, "Couldn't delete the workout. Try again.");
   },
 
+  /** Edit a recorded workout. The response body; throws ApiError on failure. */
   async updateWorkout(workoutId: string, payload: object) {
-    try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_URL}/v1/workouts/${workoutId}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) return await res.json();
-    } catch (e) {
-      console.warn("Failed to update workout.", e);
-    }
-    return null;
+    return await send('PATCH', `/v1/workouts/${workoutId}`, payload, "Couldn't save your changes. Try again.");
   },
 
   async patchAthleteProfile(payload: any): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
@@ -341,63 +359,36 @@ export const api = {
         if (res.ok) return { ok: true, data: await res.json() };
         if (res.status === 503 || res.status === 504) {
           if (attempt < 2) continue;
-          return {
-            ok: false,
-            error: 'Server is temporarily unavailable. Please try again in a minute.'
-          };
+          return { ok: false, error: 'The server is busy right now. Try again in a minute.' };
         }
-        let detail = `Save failed (${res.status})`;
+        // The backend's sentence, or one line per field for a 422 list; never a raw
+        // "Internal error" or a bare status code.
+        let detail: unknown;
         try {
-          const body = await res.json();
-          if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : detail;
+          detail = (await res.json())?.detail;
         } catch {
-          /* ignore */
+          /* not JSON */
         }
-        return { ok: false, error: detail };
+        const readable = profileErrorDetail(detail);
+        if (readable) return { ok: false, error: readable };
+        if (res.status === 429) return { ok: false, error: 'Too many requests. Wait a moment and try again.' };
+        return { ok: false, error: PROFILE_SAVE_FAILED };
       } catch (e) {
         console.warn("Failed to patch athlete profile.", e);
-        if (attempt === 2) {
-          return { ok: false, error: 'Network error while saving. Check your connection and try again.' };
-        }
+        if (attempt === 2) return { ok: false, error: OFFLINE };
       }
     }
-    return { ok: false, error: 'Failed to save changes. Please try again.' };
+    return { ok: false, error: PROFILE_SAVE_FAILED };
   },
 
+  /** Throws ApiError on failure. */
   async deleteAthleteAccount() {
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch(`${API_URL}/v1/athlete`, {
-        method: 'DELETE',
-        headers
-      });
-      if (res.ok) return await res.json();
-    } catch (e) {
-      console.warn("Failed to delete athlete account.", e);
-    }
-    return null;
+    return await send('DELETE', '/v1/athlete', undefined, "Couldn't delete your account. Try again.");
   },
 
+  /** Disconnect an integration. Throws ApiError on failure. */
   async unlinkIntegration(provider: string) {
-    try {
-      const headers = await getAuthHeaders();
-      const url = `${API_URL}/v1/sync/${provider}`;
-      console.log(`[API] Unlink integration request: ${url}`);
-      const res = await fetch(url, {
-        method: 'DELETE',
-        headers
-      });
-      if (res.ok) {
-        const json = await res.json();
-        console.log(`[API] Unlink integration OK (${provider})`, json);
-        return json;
-      }
-      const text = await res.text().catch(() => '');
-      console.warn(`[API] Unlink integration failed (${provider}) status=${res.status} body=${text}`);
-    } catch (e) {
-      console.warn(`Failed to unlink ${provider}.`, e);
-    }
-    return null;
+    return await send('DELETE', `/v1/sync/${provider}`, undefined, "Couldn't disconnect. Try again.");
   },
 
   async connectIntervalsIcu(payload: {
@@ -463,6 +454,7 @@ export const api = {
     }
   },
 
+  /** Integration status, or null when it couldn't be loaded (see getSyncStatusOrThrow). */
   async getSyncStatus() {
     try {
       const headers = await getAuthHeaders();
@@ -487,19 +479,26 @@ export const api = {
     return null;
   },
 
-  async post(path: string, payload: any) {
-    try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_URL}${path}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) return await res.json();
-    } catch (e) {
-      console.warn(`Failed to POST ${path} to backend.`, e);
-    }
-    return null;
+  /**
+   * The AI insight for one workout (trimmed text, null when there is none or it failed). The
+   * Training and Strain views share one request per workout while it's in flight.
+   */
+  getWorkoutAnalysis(workoutId: string): Promise<string | null> {
+    return sharedRequest(workoutAnalysisInFlight, workoutId, async () => {
+      const res = await api.get<{ analysis?: { content?: unknown } }>(`/v1/analysis/workout/${workoutId}`);
+      const content = res?.analysis?.content;
+      return typeof content === 'string' && content.trim() ? content.trim() : null;
+    });
+  },
+
+  /** Integration status; throws ApiError when it couldn't be loaded, so a failure never reads as "not connected". */
+  async getSyncStatusOrThrow() {
+    return await send('GET', '/v1/sync/status', undefined, "Couldn't load your connected apps.");
+  },
+
+  /** POST JSON. The response body; throws ApiError (message from the server's `detail` or `fallback`). */
+  async post(path: string, payload: any, fallback: string = SAVE_FAILED) {
+    return await send('POST', path, payload, fallback);
   },
 
   // --- Planned session ↔ recorded workout ------------------------------------------------
@@ -543,35 +542,27 @@ export const api = {
    * Undo of a link passes `{ dismiss: false }` (keep the workout suggestible) and
    * `{ done: true }` when the session was done by hand before the link.
    */
-  async unlinkPlanWorkout(planId: string, opts: { dismiss?: boolean; done?: boolean } = {}): Promise<Workout | null> {
-    try {
-      const headers = await getAuthHeaders();
-      const q = new URLSearchParams();
-      if (opts.dismiss === false) q.set('dismiss', 'false');
-      if (opts.done) q.set('done', 'true');
-      const qs = q.toString() ? `?${q}` : '';
-      const res = await fetch(`${API_URL}/v1/training-plans/${encodeURIComponent(planId)}/link${qs}`, { method: 'DELETE', headers });
-      if (res.ok) return await res.json();
-    } catch (e) {
-      console.warn('Failed to unlink workout.', e);
-    }
-    return null;
+  async unlinkPlanWorkout(planId: string, opts: { dismiss?: boolean; done?: boolean } = {}): Promise<Workout> {
+    const q = new URLSearchParams();
+    if (opts.dismiss === false) q.set('dismiss', 'false');
+    if (opts.done) q.set('done', 'true');
+    const qs = q.toString() ? `?${q}` : '';
+    return await send<Workout>(
+      'DELETE',
+      `/v1/training-plans/${encodeURIComponent(planId)}/link${qs}`,
+      undefined,
+      "Couldn't unlink the workout. Try again."
+    );
   },
 
-  /** "Not this one": stop suggesting this workout for the session. */
-  async dismissPlanSuggestion(planId: string, workoutId: string): Promise<Workout | null> {
-    try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_URL}/v1/training-plans/${encodeURIComponent(planId)}/dismiss`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ workout_id: workoutId })
-      });
-      if (res.ok) return await res.json();
-    } catch (e) {
-      console.warn('Failed to dismiss suggestion.', e);
-    }
-    return null;
+  /** "Not this one": stop suggesting this workout for the session. Throws ApiError on failure. */
+  async dismissPlanSuggestion(planId: string, workoutId: string): Promise<Workout> {
+    return await send<Workout>(
+      'POST',
+      `/v1/training-plans/${encodeURIComponent(planId)}/dismiss`,
+      { workout_id: workoutId },
+      "Couldn't update the suggestion. Try again."
+    );
   },
 
   /** The planned session a recorded workout completes, sessions within two days, a suggestion. */
@@ -666,22 +657,14 @@ export const api = {
     return null;
   },
 
+  /** Throws ApiError on failure. */
   async createCoachConversation(title?: string) {
-    return await this.post('/v1/coach/conversations', { title: title ?? null });
+    return await send('POST', '/v1/coach/conversations', { title: title ?? null }, "Couldn't start a new chat. Try again.");
   },
 
+  /** Throws ApiError on failure, so the chat stays in the list. */
   async deleteCoachConversation(conversationId: string) {
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch(`${API_URL}/v1/coach/conversations/${conversationId}`, {
-        method: 'DELETE',
-        headers
-      });
-      if (res.ok) return await res.json();
-    } catch (e) {
-      console.warn("Failed to delete coach conversation.", e);
-    }
-    return null;
+    return await send('DELETE', `/v1/coach/conversations/${conversationId}`, undefined, "Couldn't delete the chat. Try again.");
   },
 
   async getCoachMessages(conversationId: string) {
@@ -719,20 +702,18 @@ export const api = {
    * PDF, old .doc) so the composer can show it.
    */
   async uploadCoachDocument(file: File): Promise<{ filename: string; content: string; chars: number }> {
-    const headers = await getAuthHeaders();
-    const form = new FormData();
-    form.append('file', file, file.name);
-    const res = await fetch(`${API_URL}/v1/coach/upload-document`, { method: 'POST', headers, body: form });
-    if (!res.ok) {
-      let detail = `Couldn't read ${file.name}.`;
-      try {
-        const body = (await res.json()) as { detail?: unknown };
-        if (typeof body.detail === 'string') detail = body.detail;
-      } catch {
-        /* keep the generic message */
-      }
-      throw new Error(detail);
+    let res: Response;
+    try {
+      const headers = await getAuthHeaders();
+      const form = new FormData();
+      form.append('file', file, file.name);
+      res = await fetch(`${API_URL}/v1/coach/upload-document`, { method: 'POST', headers, body: form });
+    } catch (e) {
+      console.warn('[API] POST /v1/coach/upload-document got no response.', e);
+      throw new ApiError(OFFLINE, 0);
     }
+    // ApiError: the server's reason (scanned PDF, too long…), with the status kept.
+    if (!res.ok) throw await apiErrorFrom(res, `Couldn't read ${file.name}.`);
     return await res.json();
   },
 
@@ -772,11 +753,11 @@ export const api = {
     /** Documents parsed by uploadCoachDocument(), sent back with their names. */
     documents?: { name: string; content: string }[] | null;
   }): Promise<{ status: string; conversation_id: string }> {
-    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-    const response = await fetch(`${API_URL}/v1/coach/message/async`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
+    // Throws ApiError with the status kept, so the chat can tell "premium required" apart.
+    return await send(
+      'POST',
+      '/v1/coach/message/async',
+      {
         message: params.message,
         recent_tss: params.recent_tss,
         conversation_id: params.conversation_id ?? null,
@@ -784,20 +765,9 @@ export const api = {
         document_contents: params.document_contents ?? null,
         documents: params.documents?.length ? params.documents : null,
         timezone_offset_min: getUserTimezoneOffsetMin()
-      })
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      let detail = text?.trim() || `HTTP ${response.status}`;
-      try {
-        const body = JSON.parse(text) as { detail?: unknown };
-        if (typeof body.detail === 'string') detail = body.detail;
-      } catch {
-        /* ignore */
-      }
-      throw new Error(detail);
-    }
-    return await response.json();
+      },
+      "Couldn't send your message. Try again."
+    );
   },
 
   async streamCoachMessage(params: {

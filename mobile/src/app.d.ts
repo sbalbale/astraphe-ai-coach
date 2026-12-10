@@ -7,7 +7,10 @@ declare global {
 		// interface Error {}
 		// interface Locals {}
 		// interface PageData {}
-		// interface PageState {}
+		interface PageState {
+			/** Ids of the overlays open on this history entry (lib/actions/historyOverlay). */
+			overlays?: string[];
+		}
 		// interface Platform {}
 	}
 }

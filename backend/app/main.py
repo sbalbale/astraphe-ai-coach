@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
-from app.routers import workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight
+from app.routers import workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
 from app.config import settings
 from app.core.rate_limiter import RateLimiter
 from app.core.redis import close_redis, describe_redis_url, ping_redis
@@ -117,6 +117,11 @@ async def validate_production_config():
                 "OAUTH_TOKEN_ENCRYPTION_KEY is missing or invalid; refusing to start in production "
                 "(provider tokens would be stored unencrypted)."
             )
+    if not int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0):
+        logger.warning(
+            "[startup] WARNING: STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset; every Strava webhook event will be rejected."
+        )
+
     # WHOOP uses the OAuth client secret as the HMAC key for webhook signatures.
     # WHOOP_WEBHOOK_SECRET must equal WHOOP_CLIENT_SECRET — this is correct by design.
     if settings.APP_ENV == "production" and not settings.WHOOP_WEBHOOK_SECRET:
@@ -282,6 +287,7 @@ if settings.APP_ENV != "production":
     app.include_router(debug.router)
 app.include_router(analysis.router)
 app.include_router(admin.router)
+app.include_router(account.router)
 app.include_router(notifications.router)
 app.include_router(messaging.router)
 

@@ -56,6 +56,55 @@ def test_get_admin_user_wraps_auth_failure_as_401():
     assert exc_info.value.status_code == 401
 
 
+def test_get_admin_user_does_not_block_the_event_loop():
+    """The GoTrue lookup runs in a worker thread: other tasks keep running meanwhile."""
+    import threading
+    import time
+
+    loop_thread = threading.get_ident()
+    seen = {}
+
+    def slow_get_user(_token):
+        seen["thread"] = threading.get_ident()
+        time.sleep(0.2)
+        return SimpleNamespace(user=SimpleNamespace(id="user-1", app_metadata={"is_admin": True}))
+
+    fake_db = MagicMock()
+    fake_db.auth.get_user.side_effect = slow_get_user
+
+    async def main():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            for _ in range(10):
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        t = asyncio.create_task(ticker())
+        result = await admin_router.get_admin_user(credentials=_creds(), db=fake_db)
+        await t
+        return result, ticks
+
+    result, ticks = _run_async(main())
+    assert result == {"user_id": "user-1"}
+    assert seen["thread"] != loop_thread
+    assert ticks == 10
+
+
+def test_get_admin_user_times_out_instead_of_hanging(monkeypatch):
+    from app import dependencies
+
+    async def timed_out(*_a, **_k):
+        raise HTTPException(status_code=503, detail="Database request timed out, please retry.")
+
+    monkeypatch.setattr(admin_router, "_auth_get_user", timed_out)
+    with pytest.raises(HTTPException) as exc_info:
+        _run_async(admin_router.get_admin_user(credentials=_creds(), db=MagicMock()))
+    assert exc_info.value.status_code == 503
+    assert dependencies.SUPABASE_CALL_TIMEOUT_SECONDS <= 10
+
+
 # ---------------------------------------------------------------------------
 # _format_user
 # ---------------------------------------------------------------------------

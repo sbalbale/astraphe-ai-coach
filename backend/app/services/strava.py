@@ -112,6 +112,18 @@ def _avg_pace_sec_km_from_strava(activity: dict[str, Any]) -> int | None:
     return int(round(1000.0 / float(speed)))
 
 
+def _strava_rpe(activity: dict[str, Any]) -> float | None:
+    """Strava's perceived_exertion (1-10, set by the athlete in Strava); None if absent/invalid."""
+    raw = activity.get("perceived_exertion")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return round(v, 1) if 1.0 <= v <= 10.0 else None
+
+
 def _workout_payload_from_strava(
     activity: dict[str, Any],
     activity_id: int,
@@ -122,6 +134,7 @@ def _workout_payload_from_strava(
     zone_dist: dict[str, Any],
 ) -> WorkoutPayload:
     zone_cols = _hr_stream_zone_dist_to_workout_columns(zone_dist)
+    rpe = _strava_rpe(activity)
     return WorkoutPayload(
         source="strava",
         external_id=str(activity_id),
@@ -136,6 +149,8 @@ def _workout_payload_from_strava(
         max_hr=_optional_smallint(activity.get("max_heartrate")),
         avg_pace_sec_km=_avg_pace_sec_km_from_strava(activity),
         title=activity.get("name"),
+        rpe=rpe,
+        rpe_source="vendor" if rpe is not None else None,
         hr_zone_0_pct=zone_cols.get("hr_zone_0_pct"),
         hr_zone_1_pct=zone_cols.get("hr_zone_1_pct"),
         hr_zone_2_pct=zone_cols.get("hr_zone_2_pct"),
@@ -279,7 +294,8 @@ async def get_valid_token(athlete_id: str, db: Any, delay: bool = False) -> str 
             .execute
         )
     )
-    row = decrypt_oauth_row(res.data)
+    # postgrest's maybe_single() returns None (not an empty response) when no row matches.
+    row = decrypt_oauth_row(res.data if res else None)
     if not row:
         return None
 
@@ -856,6 +872,15 @@ def _strava_activity_is_linked(workout: dict, activity_id: int) -> bool:
     return False
 
 
+def _activity_belongs_to(activity: dict, owner_strava_id) -> bool:
+    """True when the fetched activity's ``athlete.id`` is ``owner_strava_id`` (fails closed)."""
+    owner = (activity.get("athlete") or {}) if isinstance(activity, dict) else {}
+    try:
+        return int(owner.get("id")) == int(owner_strava_id)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
 async def ingest_strava_activity(
     owner_strava_id: int,
     activity_id: int,
@@ -906,6 +931,14 @@ async def ingest_strava_activity(
 
     activity = await get_activity(activity_id, access_token, delay=delay)
     if not activity or "id" not in activity:
+        return None
+    # Store only the owner's own activities. Webhook events are unsigned, and a
+    # token can often read other athletes' visible activities, so a forged or
+    # mismatched activity id must not land on this athlete.
+    if not _activity_belongs_to(activity, owner_strava_id):
+        print(
+            f"[strava.ingest] activity_id={activity_id} is not owned by strava_id={owner_strava_id}; skipping"
+        )
         return None
 
     sport_type = normalize_sport(activity.get("sport_type") or activity.get("type") or "")

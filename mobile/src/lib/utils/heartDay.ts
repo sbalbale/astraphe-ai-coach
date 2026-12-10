@@ -138,7 +138,7 @@ export function clockAt(m: number): string {
 
 export function formatMins(n: number): string {
   const r = Math.round(n);
-  return r >= 60 ? `${Math.floor(r / 60)}h ${String(r % 60).padStart(2, '0')}` : `${r}m`;
+  return r >= 60 ? `${Math.floor(r / 60)}h ${String(r % 60).padStart(2, '0')}m` : `${r}m`;
 }
 
 export function zoneOf(bpm: number, zones: ZoneDef[]): number | null {

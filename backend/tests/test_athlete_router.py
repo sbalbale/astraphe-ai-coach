@@ -7,7 +7,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 
-from app.dependencies import get_admin_db, get_current_athlete, get_current_user_email, get_user_db
+from app.dependencies import (
+    get_admin_db,
+    get_current_athlete,
+    get_current_user_email,
+    get_recently_authenticated_user,
+    get_user_db,
+)
 from app.main import app
 from app.routers import athlete as athlete_router
 
@@ -20,6 +26,8 @@ def _override(db, admin_db=None, email=None):
     app.dependency_overrides[get_current_athlete] = lambda: "athlete-1"
     app.dependency_overrides[get_user_db] = lambda: db
     app.dependency_overrides[get_current_user_email] = lambda: email
+    # Account deletion: a live session that signed in moments ago (tests/test_recent_auth.py).
+    app.dependency_overrides[get_recently_authenticated_user] = lambda: SimpleNamespace(id="user-1")
     if admin_db is not None:
         app.dependency_overrides[get_admin_db] = lambda: admin_db
 
@@ -369,7 +377,7 @@ def test_update_zones_success_invalidates_cache():
     _override(db)
     with patch.object(athlete_router, "_cache_del", AsyncMock()) as mock_del, patch.object(
         athlete_router, "_increment_zones_version", AsyncMock()
-    ) as mock_incr:
+    ) as mock_incr, patch.object(athlete_router, "invalidate_athlete_caches", AsyncMock()) as inval:
         try:
             with TestClient(app) as client:
                 res = client.put("/v1/athlete/zones", json={"max_hr": 190})
@@ -378,8 +386,10 @@ def test_update_zones_success_invalidates_cache():
 
     assert res.status_code == 200
     assert res.json()["status"] == "updated"
-    assert mock_del.await_count == 2
+    mock_del.assert_awaited_once_with("zones:athlete-1")
     mock_incr.assert_awaited_once()
+    # Profile cache, coach context and body_version go through the shared invalidation.
+    inval.assert_awaited_once_with("athlete-1", profile=True)
 
 
 def test_update_zones_403_when_rls_blocks():
@@ -505,6 +515,8 @@ def test_update_athlete_profile_success_normalizes_and_syncs_marketing():
     with patch.object(athlete_router, "_cache_del", AsyncMock()), patch.object(
         athlete_router, "_increment_zones_version", AsyncMock()
     ), patch.object(athlete_router, "sync_marketing_contact", AsyncMock()) as mock_sync, patch.object(
+        athlete_router, "invalidate_athlete_caches", AsyncMock()
+    ) as inval, patch.object(
         q, "execute", side_effect=[SimpleNamespace(data=[{"id": "athlete-1"}]), _execute_override()]
     ):
         try:
@@ -529,6 +541,9 @@ def test_update_athlete_profile_success_normalizes_and_syncs_marketing():
     assert body["updated_fields"]["gender"] == "female"
     assert body["updated_fields"]["hr_zone_method"] == "max_hr"
     mock_sync.assert_awaited_once_with("a@example.com", True)
+    # The weight screen / coach context were stale for 10 min: body_version and the coach
+    # context cache must be retired too, not only profile:/zones:.
+    inval.assert_awaited_once_with("athlete-1", profile=True)
 
 
 def test_update_athlete_profile_500_when_refetch_returns_empty():
@@ -727,8 +742,14 @@ def test_delete_athlete_account_revokes_grants_then_deletes_auth_user():
     revoke = AsyncMock(return_value={"strava": True})
 
     _override(db, admin_db=admin_db)
+    order = []
+    admin_db.auth.admin.delete_user.side_effect = lambda _uid: order.append("auth")
+    storage = MagicMock(side_effect=lambda *_a: order.append("storage") or {})
+    caches = AsyncMock(side_effect=lambda *_a: order.append("caches") or 0)
     try:
-        with patch("app.services.account_deletion.revoke_provider_grants", revoke):
+        with patch("app.services.account_deletion.revoke_provider_grants", revoke), patch(
+            "app.services.account_deletion.delete_storage_objects", storage
+        ), patch("app.services.account_deletion.clear_account_caches", caches):
             with TestClient(app) as client:
                 res = client.request("DELETE", "/v1/athlete")
     finally:
@@ -737,6 +758,29 @@ def test_delete_athlete_account_revokes_grants_then_deletes_auth_user():
     assert res.status_code == 200
     revoke.assert_awaited_once()
     admin_db.auth.admin.delete_user.assert_called_once_with("user-1")
+    # Files and caches go only once the account itself is gone.
+    storage.assert_called_once_with(admin_db, "athlete-1", "user-1")
+    caches.assert_awaited_once_with("athlete-1", "user-1")
+    assert order == ["auth", "storage", "caches"]
+
+
+def test_delete_athlete_account_keeps_files_when_auth_delete_fails():
+    db = _AthleteDb()
+    db.table("athletes")._rows = {"user_id": "user-1"}
+    admin_db = MagicMock()
+    admin_db.auth.admin.delete_user.side_effect = RuntimeError("auth service down")
+    storage = MagicMock()
+    _override(db, admin_db=admin_db)
+    try:
+        with patch("app.services.account_deletion.revoke_provider_grants", AsyncMock(return_value={})), patch(
+            "app.services.account_deletion.delete_storage_objects", storage
+        ):
+            with TestClient(app) as client:
+                res = client.request("DELETE", "/v1/athlete")
+    finally:
+        _teardown()
+    assert res.status_code == 500
+    storage.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -881,3 +925,88 @@ def test_entering_max_hr_marks_it_manual_so_the_estimate_never_replaces_it():
             _teardown()
     assert res.status_code == 200
     assert sent and sent[0]["max_hr_source"] == "manual"
+
+
+# ---------------------------------------------------------------------------
+# PATCH /profile: a weight only becomes a weigh-in when it changed
+# ---------------------------------------------------------------------------
+
+
+def _patch_profile_with_weight(stored_weight, sent_weight):
+    db = _AthleteDb()
+    q = db.table("athletes")
+    _override(db, email=None)
+    record = MagicMock(return_value=True)
+    with patch.object(athlete_router, "_cache_del", AsyncMock()), patch.object(
+        athlete_router, "_increment_zones_version", AsyncMock()
+    ), patch.object(
+        q,
+        "execute",
+        side_effect=[SimpleNamespace(data=[{"id": "athlete-1"}]), SimpleNamespace(data={"id": "athlete-1", "weight_kg": sent_weight})],
+    ), patch.object(athlete_router, "_stored_weight_sync", return_value=stored_weight), patch.object(
+        athlete_router, "_record_manual_weight_sync", record
+    ):
+        try:
+            with TestClient(app) as client:
+                res = client.patch("/v1/athlete/profile", json={"display_name": "Sean", "weight_kg": sent_weight})
+        finally:
+            _teardown()
+    return res, record
+
+
+def test_unchanged_weight_is_not_recorded_as_a_weigh_in():
+    # Personal info re-sent the shown weight (185 lb -> 83.91 kg) with a name change.
+    res, record = _patch_profile_with_weight(83.93, 83.91)
+    assert res.status_code == 200
+    record.assert_not_called()
+
+
+def test_changed_weight_is_recorded_as_a_weigh_in():
+    res, record = _patch_profile_with_weight(83.93, 82.5)
+    assert res.status_code == 200
+    record.assert_called_once()
+    assert record.call_args.args[1:] == ("athlete-1", 82.5)
+
+
+def test_first_weight_is_recorded_when_nothing_is_stored():
+    res, record = _patch_profile_with_weight(None, 70.0)
+    assert res.status_code == 200
+    record.assert_called_once()
+
+
+def test_stored_weight_prefers_the_newest_reading(monkeypatch):
+    monkeypatch.setattr(athlete_router, "_fetch_latest_weight_kg_sync", lambda db, aid: 81.2)
+    monkeypatch.setattr(athlete_router, "_fetch_profile_weight_sync", lambda db, aid: 79.0)
+    assert athlete_router._stored_weight_sync(None, "athlete-1") == 81.2
+    monkeypatch.setattr(athlete_router, "_fetch_latest_weight_kg_sync", lambda db, aid: None)
+    assert athlete_router._stored_weight_sync(None, "athlete-1") == 79.0
+
+
+def test_clearing_an_anchor_sends_null_to_the_database():
+    """Training settings clears FTP by sending null; the column is set to null, not left alone."""
+    db = _AthleteDb()
+    q = db.table("athletes")
+    sent: list = []
+    real_update = q.update
+
+    def _capture(payload):
+        sent.append(dict(payload))
+        return real_update(payload)
+
+    _override(db, email=None)
+    with patch.object(athlete_router, "_cache_del", AsyncMock()), patch.object(
+        athlete_router, "_increment_zones_version", AsyncMock()
+    ), patch.object(q, "update", side_effect=_capture), patch.object(
+        q, "execute", side_effect=[SimpleNamespace(data=[{"id": "athlete-1"}]), SimpleNamespace(data={"id": "athlete-1"})]
+    ), patch.object(athlete_router, "record_anchor_change"), patch.object(athlete_router, "spawn_background"), patch.object(
+        athlete_router, "get_admin_db", return_value=MagicMock()
+    ), patch.object(athlete_router, "athlete_local_date", return_value=date(2026, 12, 7)):
+        try:
+            with TestClient(app) as client:
+                res = client.patch("/v1/athlete/profile", json={"ftp_watts": None, "max_hr": None})
+        finally:
+            _teardown()
+    assert res.status_code == 200
+    assert sent[0]["ftp_watts"] is None
+    assert sent[0]["max_hr"] is None
+    assert sent[0]["max_hr_source"] is None

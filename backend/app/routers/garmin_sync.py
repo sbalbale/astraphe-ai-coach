@@ -87,7 +87,7 @@ async def garmin_connect(
     try:
         # garminconnect is a synchronous (requests/curl_cffi) client.
         client = await asyncio.to_thread(
-            garmin_service.login, payload.username, payload.password
+            garmin_service.login, payload.username, payload.password, athlete_id=athlete_id
         )
     except garmin_service.GarminMfaRequired as exc:
         return {"status": "mfa_required", "mfa_required": True, "state_token": exc.state_token}
@@ -120,12 +120,14 @@ async def garmin_connect_mfa(
     """
     Complete a Garmin login that returned ``mfa_required``.
 
-    The pending login is kept in Redis (encrypted), so any replica can finish it;
-    see the MFA session note in ``app/services/garmin.py``.
+    The pending login is kept in Redis (encrypted), so any replica can finish it; see the
+    MFA session note in ``app/services/garmin.py``. Only the athlete who started the login
+    can finish it: the pending login is stored under that athlete, so another account's
+    ``state_token`` is unknown here.
     """
     try:
         client = await asyncio.to_thread(
-            garmin_service.resume_mfa, payload.state_token, payload.mfa_code
+            garmin_service.resume_mfa, payload.state_token, payload.mfa_code, athlete_id=athlete_id
         )
     except garmin_service.GarminRateLimitedError as exc:
         raise HTTPException(

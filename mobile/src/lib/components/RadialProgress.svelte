@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { value, max = 100, size = 56, color = '#7FB4FF', label, sub } = $props<{
+  let { value, max = 100, size = 56, color = 'var(--sky)', label, sub } = $props<{
     value: number;
     max?: number;
     size?: number;
@@ -11,24 +11,17 @@
   const radius = $derived(size / 2 - 5);
   const circumference = $derived(2 * Math.PI * radius);
   const strokeDashoffset = $derived(circumference - (value / max) * circumference);
-  const id = $derived(Math.random().toString(36).substring(2, 9));
 </script>
 
 <div class="radial-container" style="width: {size}px; height: {size}px;">
   <svg width={size} height={size}>
-    <defs>
-      <linearGradient id="grad-{id}" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color={color} />
-        <stop offset="100%" stop-color="{color}AA" />
-      </linearGradient>
-    </defs>
     <!-- Background track -->
     <circle
       cx={size / 2}
       cy={size / 2}
       r={radius}
       fill="transparent"
-      stroke="rgba(255,255,255,0.07)"
+      stroke="var(--bg3)"
       stroke-width="4"
     />
     <!-- Progress track -->
@@ -37,7 +30,7 @@
       cy={size / 2}
       r={radius}
       fill="transparent"
-      stroke="url(#grad-{id})"
+      stroke={color}
       stroke-width="4"
       stroke-linecap="round"
       stroke-dasharray={circumference}
@@ -67,12 +60,12 @@
     justify-content: center;
   }
   .label {
-    font-weight: 700;
-    color: #EDEBE6;
+    font-weight: 500;
+    color: var(--text0);
     line-height: 1;
   }
   .sub {
-    font-size: 8px;
+    font-size: 11px;
     color: var(--text2);
     font-family: var(--mono);
   }

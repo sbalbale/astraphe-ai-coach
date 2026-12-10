@@ -2,9 +2,13 @@
   import '../app.css';
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
-  import { afterNavigate, goto } from '$app/navigation';
+  import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
+  import { initOverlayHistory, overlayAfterNavigate, overlayBeforeNavigate } from '$lib/actions/historyOverlay.svelte';
+  import { createScrollRestorer } from '$lib/scrollRestore';
+  import NoticeHost from '$lib/components/NoticeHost.svelte';
   import { resolve } from '$app/paths';
-  import { installInAppLinkInterceptor, navTo } from '$lib/nav';
+  import { installInAppLinkInterceptor, navTo, recordHistoryEntry } from '$lib/nav';
+  import { safeRedirectPath, signInPathFor } from '$lib/utils/safeRedirect';
   import { isStandaloneDisplayMode } from '$lib/utils/pwa';
   import WideNav from '$lib/components/WideNav.svelte';
   import CommandPalette from '$lib/components/CommandPalette.svelte';
@@ -21,13 +25,25 @@
   import { analysisNavEpoch } from '$lib/analysisNavEpoch.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { clearUserScopedState } from '$lib/stores/userSession';
-  import { authLinkTarget, sessionFromAuthLink } from '$lib/authDeepLink';
+  import { clearUserScopedState, syncUserScope } from '$lib/stores/userSession';
+  import { authLinkForwardPath, authLinkTarget, sessionFromAuthLink } from '$lib/authDeepLink';
   import { NOTIFICATION_OPEN_MESSAGE } from '$lib/utils/coachThreads';
   import { safeNotificationPath } from '$lib/services/pushNotifications';
 
-  afterNavigate(() => {
+  /** The element that scrolls the page (the window never does): see lib/scrollRestore. */
+  let scroller = $state<HTMLElement | null>(null);
+  const scroll = createScrollRestorer(() => scroller);
+
+  beforeNavigate((nav) => {
+    overlayBeforeNavigate(nav);
+    scroll.before(nav);
+  });
+
+  afterNavigate((nav) => {
     analysisNavEpoch.bump();
+    overlayAfterNavigate(nav);
+    scroll.after(nav);
+    if (nav.to) recordHistoryEntry(nav.to.url);
   });
 
   /** Same pathname but ?workout_id= — plain <a href="/training"> may not navigate; force list view. */
@@ -48,13 +64,17 @@
     viewport.width = innerWidth;
   });
   let wide = $derived(viewport.wide);
+  // The palette only exists on wide layouts: don't let it reappear after a resize round trip.
+  $effect(() => {
+    if (!wide) commandPalette.hide();
+  });
   let pushInitialized = false;
   // Plain (non-reactive) so writing it never re-runs the effect that reads it.
   let lastUserId: string | null = null;
   
   let isAuthRoute = $derived($page.url.pathname.startsWith('/auth'));
   let isAuthFlowRoute = $derived(
-    ['/auth/callback', '/auth/reset-password'].includes($page.url.pathname)
+    ['/auth/callback', '/auth/reset-password', '/auth/account-deleted'].includes($page.url.pathname)
   );
   let isOnboardingRoute = $derived($page.url.pathname === '/onboarding');
   // The MCP OAuth consent screen: needs to render standalone (no Sidebar/BottomNav) and,
@@ -64,9 +84,15 @@
   // and docs/MCP_SERVER.md.
   let isOAuthRoute = $derived($page.url.pathname.startsWith('/oauth/'));
   let isNoShellRoute = $derived(isAuthRoute || isOnboardingRoute || isOAuthRoute);
-  /** Workout detail (map hero) and Me pages draw their own header, so the page header steps aside. */
+  /**
+   * Workout detail (map hero), Me pages and Upgrade draw their own header, so the page header
+   * steps aside. Matched on the route, not the path, so a 404 under /profile keeps its title.
+   */
   let hidePageHeader = $derived(
-    ($page.url.pathname === '/training' && $page.url.searchParams.has('workout_id')) || $page.url.pathname.startsWith('/profile') || $page.url.pathname === '/readiness'
+    ($page.url.pathname === '/training' && $page.url.searchParams.has('workout_id')) ||
+      !!$page.route.id?.startsWith('/profile') ||
+      $page.route.id === '/upgrade' ||
+      $page.url.pathname === '/readiness'
   );
   let mobileSubtabs = $derived(subtabsFor($page.url.pathname));
   /** Wide layouts: pages with their own header (workout detail, Me, Readiness, Coach, …) opt out. */
@@ -82,6 +108,9 @@
     if (!wide || isNoShellRoute || !authStore.user) return;
     if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
       e.preventDefault();
+      // Not over a modal (a confirm, Log activity, …): the palette would open on top of it and a
+      // pick would leave it on the next page. The palette's own dialog can still close itself.
+      if (!commandPalette.open && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       commandPalette.toggle();
       return;
     }
@@ -110,6 +139,8 @@
   onMount(() => {
     // Remove the HTML-only pre-load indicator once Svelte has mounted
     document.getElementById('pre-load')?.remove();
+    // A reload with a modal or sheet open left its Back entry behind: drop it.
+    initOverlayHistory();
 
     if (isStandaloneDisplayMode()) {
       document.documentElement.classList.add('pwa-standalone');
@@ -133,11 +164,20 @@
             const parsed = new URL(url);
             const target = authLinkTarget(parsed);
             if (!target) return;
-            // Create the session from the link here: supabase-js only reads the URL
-            // when it starts, so a link that opens the running app never signed in
-            // (the callback said "Link expired", reset sat on "Verifying link…").
-            await sessionFromAuthLink(parsed).catch(() => false);
-            await goto(target, { replaceState: true });
+            if (parsed.searchParams.get('code')) {
+              // PKCE: exchange the code here: supabase-js only reads the URL when it
+              // starts, so a link that opens the running app never signed in (the callback
+              // said "Link expired", reset sat on "Verifying link…").
+              await sessionFromAuthLink(parsed).catch(() => false);
+              await goto(target, { replaceState: true });
+              return;
+            }
+            // token_hash / fragment-token links: never applied here. The auth screen shows
+            // whose account the link is for before it signs this device in.
+            const dest = authLinkForwardPath(parsed, target);
+            // Already on that screen: reload it so it reads the new link.
+            if (location.pathname === target) location.replace(dest);
+            else await goto(dest, { replaceState: true });
           } catch {
             // Malformed URL — ignore
           }
@@ -146,7 +186,14 @@
       .then((handle) => { cleanup = () => handle.remove(); })
       .catch(() => { /* Not in Capacitor context */ });
 
+    // Pick up tier changes (trial ended, premium approved) when the user comes back to the app.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void authStore.refreshUser({ minIntervalMs: 5 * 60_000 });
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
     return () => {
+      document.removeEventListener('visibilitychange', onVisible);
       removeLinkInterceptor();
       navigator.serviceWorker?.removeEventListener('message', onWorkerMessage);
       cleanup?.();
@@ -165,13 +212,18 @@
     if (uid !== lastUserId) {
       // Sign-out or a different account on this device: forget the previous user's
       // data and register push for the new one.
-      if (lastUserId !== null) clearUserScopedState();
+      // syncUserScope also catches a previous user whose session ended outside the app
+      // (revoked, expired, signed out in another tab): their cached data is still stored.
+      if (!syncUserScope(uid) && lastUserId !== null) clearUserScopedState();
       lastUserId = uid;
       pushInitialized = false;
     }
 
     if (!authStore.user) {
-      if (!isAuthRoute && !isOAuthRoute) goto('/auth/signin', { replaceState: true });
+      // Keep the page they asked for, so sign-in can bring them back to it.
+      if (!isAuthRoute && !isOAuthRoute) {
+        goto(signInPathFor($page.url.pathname, $page.url.search), { replaceState: true });
+      }
       return;
     }
 
@@ -196,7 +248,8 @@
     // Signed in but on an auth route: onboarding until profile is complete, then home.
     // Exempt callback/reset-password so email deep-link flows can complete.
     if (isAuthRoute && !isAuthFlowRoute) {
-      goto(needsOnboarding ? '/onboarding' : '/dashboard', { replaceState: true });
+      const back = safeRedirectPath($page.url.searchParams.get('redirect'), $page.url.origin);
+      goto(needsOnboarding ? '/onboarding' : back, { replaceState: true });
       return;
     }
 
@@ -216,11 +269,11 @@
 
 <!-- Show loading state briefly while checking auth -->
 {#if authStore.loading}
-  <div class="h-full flex items-center justify-center bg-bg0 text-text0 font-mono tracking-widest text-xs">
-    ASTRAPHE
+  <div class="h-full flex items-center justify-center bg-bg0 text-text2 font-mono text-xs">
+    Astraphe
   </div>
 {:else if isNoShellRoute}
-  <div class="h-full bg-bg0 text-text0 font-sans overflow-y-auto">
+  <div bind:this={scroller} class="h-full bg-bg0 text-text0 font-sans overflow-y-auto">
     {@render props.children()}
   </div>
 {:else}
@@ -236,9 +289,9 @@
       <div class="px-5 pt-4 {mobileSubtabs ? 'pb-3' : 'pb-2'} flex {pageHeader.dateMax ? 'items-center' : 'items-end'} justify-between shrink-0">
         <div class="flex flex-col gap-1">
           {#if $page.url.pathname === '/dashboard'}
-            <span class="font-mono text-[11px] tracking-[0.14em] text-text2 uppercase">{format(new Date(), 'EEE dd MMM')}</span>
+            <span class="font-mono text-[11px] text-text2">{format(new Date(), 'EEE dd MMM')}</span>
           {:else if pageHeader.eyebrow}
-            <span class="font-mono text-[11px] tracking-[0.14em] text-text2 uppercase">{pageHeader.eyebrow}</span>
+            <span class="font-mono text-[11px] text-text2">{pageHeader.eyebrow}</span>
           {/if}
           <h1 class="font-display text-[36px] leading-none text-text0">{pageHeader.title || headerTitle}</h1>
         </div>
@@ -290,9 +343,9 @@
     {#if wide && showWideHeader}
       <!-- Wide header (design: 44 px serif title, 12 px mono eyebrow, controls on the right) -->
       <header class="relative z-20 px-10 pt-8 pb-6 flex justify-between items-end gap-6 shrink-0">
-        <div class="flex flex-col gap-1.5 min-w-0">
+        <div class="flex flex-col gap-2 min-w-0">
           {#if wideEyebrow}
-            <span class="font-mono text-[12px] tracking-[0.14em] text-text2 uppercase truncate">{wideEyebrow}</span>
+            <span class="font-mono text-[12px] text-text2 truncate">{wideEyebrow}</span>
           {/if}
           <h1 class="m-0 font-display font-normal text-[44px] leading-none text-text0 truncate">{pageHeader.wideTitle || pageHeader.title || headerTitle}</h1>
         </div>
@@ -301,6 +354,7 @@
     {/if}
 
     <div
+      bind:this={scroller}
       class="flex-1 flex flex-col relative min-h-0 {$page.url.pathname === '/chat'
         ? 'overflow-hidden p-0'
         : wide
@@ -330,23 +384,23 @@
 {#snippet headerControls(isWide: boolean)}
   {#if pageHeader.dateMax}
     <!-- Day stepper (‹ calendar · label ›) plus a Today shortcut (design: DateBar). -->
-    <div class="flex items-center {isWide ? 'gap-1.5 w-[268px]' : 'gap-2'}">
+    <div class="flex items-center {isWide ? 'gap-2 w-[268px]' : 'gap-2'}">
       <div class="flex items-center border border-border bg-bg2 {isWide ? 'flex-1 h-10 rounded-xl' : 'h-11 rounded-[14px] px-1'}">
         <button type="button" aria-label="Previous day" class="{isWide ? 'w-9 h-10' : 'w-8 h-9'} border-0 bg-transparent text-text1 flex items-center justify-center cursor-pointer" onclick={pageHeader.prev}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
         </button>
         <div class={isWide ? 'flex-1' : 'min-w-[84px]'}>
-          <DatePicker bind:value={pageHeader.dateValue} max={pageHeader.dateMax} label={pageHeader.dateLabel} marked={pageHeader.dateMarks} hideChevron ariaLabel="Pick a date" buttonClass="{isWide ? 'h-10 w-full' : 'h-9'} px-1 justify-center gap-1.5 rounded-[10px] bg-transparent border-0 text-[13px] font-semibold text-text0" popoverClass={isWide ? '!right-0 !left-auto mt-2' : '!fixed !left-1/2 -translate-x-1/2 !top-auto mt-2'} />
+          <DatePicker bind:value={pageHeader.dateValue} max={pageHeader.dateMax} label={pageHeader.dateLabel} marked={pageHeader.dateMarks} hideChevron ariaLabel="Pick a date" buttonClass="{isWide ? 'h-10 w-full' : 'h-9'} px-1 justify-center gap-1.5 rounded-[10px] bg-transparent border-0 text-[13px] font-medium text-text0" align={isWide ? 'right' : 'center'} />
         </div>
         <button type="button" aria-label="Next day" disabled={!pageHeader.canNext} class="{isWide ? 'w-9 h-10' : 'w-8 h-9'} border-0 bg-transparent flex items-center justify-center {pageHeader.canNext ? 'text-text1 cursor-pointer' : 'text-text2/40 cursor-not-allowed'}" onclick={pageHeader.next}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
         </button>
       </div>
-      <button type="button" disabled={!pageHeader.canNext} class="{isWide ? 'h-10 rounded-xl' : 'h-11 rounded-[14px]'} px-3 text-[13px] font-semibold {pageHeader.canNext ? 'border-0 bg-blue text-on-accent cursor-pointer' : 'border border-border bg-transparent text-text2/60 cursor-default'}" onclick={pageHeader.today ?? undefined}>Today</button>
+      <button type="button" disabled={!pageHeader.canNext} class="{isWide ? 'h-10 rounded-xl' : 'h-11 rounded-[14px]'} px-3 text-[13px] font-medium {pageHeader.canNext ? 'border-0 bg-blue text-on-accent cursor-pointer' : 'border border-border bg-transparent text-text2/60 cursor-default'}" onclick={pageHeader.today ?? undefined}>Today</button>
     </div>
   {:else if pageHeader.add}
     <button type="button" aria-label={pageHeader.addLabel} class="w-11 h-11 rounded-[14px] border-0 bg-blue text-on-accent flex items-center justify-center cursor-pointer" onclick={pageHeader.add}>
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
     </button>
   {:else if pageHeader.actions.length}
     <div class="flex items-center gap-2">
@@ -367,12 +421,13 @@
       {/each}
     </div>
   {:else if pageHeader.segments.length}
-    <div role="tablist" aria-label="Period" class="flex gap-0.5 p-[3px] {isWide ? 'h-10 rounded-xl' : 'h-11 rounded-[14px]'} bg-bg2 border border-border">
+    <div role="tablist" aria-label="Period" class="flex gap-0.5 p-1 {isWide ? 'h-10 rounded-xl' : 'h-11 rounded-[14px]'} bg-bg2 border border-border">
       {#each pageHeader.segments as seg (seg.value)}
-        <button type="button" role="tab" aria-selected={pageHeader.segment === seg.value} class="px-3.5 border-0 rounded-[10px] text-[13px] font-medium cursor-pointer {pageHeader.segment === seg.value ? 'bg-bg3 text-text0' : 'bg-transparent text-text2'}" onclick={() => pageHeader.onSegment?.(seg.value)}>{seg.label}</button>
+        <button type="button" role="tab" aria-selected={pageHeader.segment === seg.value} class="px-4 border-0 rounded-[10px] text-[13px] font-medium cursor-pointer {pageHeader.segment === seg.value ? 'bg-bg3 text-text0' : 'bg-transparent text-text2'}" onclick={() => pageHeader.onSegment?.(seg.value)}>{seg.label}</button>
       {/each}
     </div>
   {/if}
 {/snippet}
 
 <ConfirmHost />
+<NoticeHost />

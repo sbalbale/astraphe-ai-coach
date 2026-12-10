@@ -3,30 +3,44 @@
   import type { ActivitySplit } from '$lib/utils/lapSplits';
   import type { Units } from '$lib/utils/units';
   import { buildSplitChart } from '$lib/utils/splitChart';
-  import { splitDistance, splitPace, splitSpeed, splitTime } from '$lib/utils/trainingFormat';
+  import SplitsTable from '$lib/components/workout/SplitsTable.svelte';
 
-  let { splits, sport, units }: { splits: ActivitySplit[]; sport: string; units: Units } = $props();
+  let {
+    splits,
+    sport,
+    units,
+    selectable = false,
+    selected = $bindable(null),
+    onselect
+  }: {
+    splits: ActivitySplit[];
+    sport: string;
+    units: Units;
+    /** Table rows select the lap in the lap strip (rows are the workout's laps). */
+    selectable?: boolean;
+    selected?: number | null;
+    /** A table row was picked (e.g. to bring the lap strip into view). */
+    onselect?: (index: number | null) => void;
+  } = $props();
 
   const W = 318;
   const H = 120;
   const chart = $derived(buildSplitChart(splits, W, H));
   let view = $state<'chart' | 'table'>('chart');
   const shown = $derived(chart ? view : 'table');
-  const usePace = $derived(sport === 'row' || sport === 'run');
-  const showWatts = $derived(splits.some((r) => Number(r.average_watts) > 0));
 </script>
 
 <section aria-label="Splits" class="bg-bg2 border border-border rounded-[24px] p-4 flex flex-col gap-3 min-w-0">
   <div class="flex justify-between items-baseline">
     <h2 class="m-0 font-display font-normal text-[22px]">Splits</h2>
     {#if chart}
-      <div role="tablist" aria-label="Split view" class="flex gap-0.5 p-[3px] rounded-[10px] bg-bg0 border border-border">
+      <div role="tablist" aria-label="Split view" class="flex gap-0.5 p-1 rounded-[10px] bg-bg0 border border-border">
         {#each [['chart', 'Chart'], ['table', 'Table']] as [id, label] (id)}
           <button
             type="button"
             role="tab"
             aria-selected={view === id}
-            class="h-7 px-2.5 border-0 rounded-[7px] text-[12px] font-medium cursor-pointer {view === id ? 'bg-border text-text0' : 'bg-transparent text-text2'}"
+            class="h-7 px-2.5 border-0 rounded-lg text-[12px] font-medium cursor-pointer {view === id ? 'bg-border text-text0' : 'bg-transparent text-text2'}"
             onclick={() => (view = id as 'chart' | 'table')}
           >{label}</button>
         {/each}
@@ -55,31 +69,6 @@
       </div>
     </div>
   {:else}
-    <div class="w-full overflow-x-auto">
-      <table class="w-full border-collapse text-[13px]">
-        <thead>
-          <tr class="text-right font-mono text-[10px] tracking-[0.06em] text-text2">
-            <th scope="col" class="py-1.5 text-left font-normal">LAP</th>
-            <th scope="col" class="font-normal">TIME</th>
-            <th scope="col" class="font-normal">DIST</th>
-            <th scope="col" class="font-normal">{usePace ? 'PACE' : 'SPEED'}</th>
-            <th scope="col" class="font-normal">HR</th>
-            {#if showWatts}<th scope="col" class="font-normal">WATTS</th>{/if}
-          </tr>
-        </thead>
-        <tbody>
-          {#each splits as r (r.split_number)}
-            <tr class="border-t border-border text-right font-mono text-xs tabular-nums">
-              <th scope="row" class="py-[9px] text-left font-sans font-medium">{r.split_number}</th>
-              <td>{splitTime(r.elapsed_time)}</td>
-              <td>{splitDistance(r.distance, units)}</td>
-              <td>{usePace ? splitPace(r.pace_seconds) : splitSpeed(r, units)}</td>
-              <td class="text-text1">{r.average_heartrate ? Math.round(r.average_heartrate) : '—'}</td>
-              {#if showWatts}<td>{Number(r.average_watts) > 0 ? Math.round(Number(r.average_watts)) : '—'}</td>{/if}
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
+    <SplitsTable {splits} {sport} {units} {selectable} bind:selected {onselect} />
   {/if}
 </section>

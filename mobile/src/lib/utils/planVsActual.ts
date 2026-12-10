@@ -9,6 +9,8 @@
 import type { Interval } from '$lib/types/training';
 import { zoneForFtpPct } from '$lib/components/wide/today/todayWide';
 import { powerBand } from '$lib/utils/powerBand';
+import { bpmRangeLabel } from '$lib/hrZoneDisplay';
+import { formatStepDuration } from '$lib/utils/stepDuration';
 
 export type Metric = 'power' | 'hr';
 export type Fit = 'below' | 'in' | 'above' | 'none';
@@ -98,7 +100,9 @@ export function targetWindow(block: Interval, metric: Metric, ftp: number, zones
   // Zones are [min, max): the top bpm of a zone is max - 1 (so the window and its label agree).
   const lo = zone === 1 ? 0 : Math.round(def.min_bpm);
   const hi = Math.round(def.max_bpm) - 1;
-  return { lo, hi, zone, label: rangeLabel(zone, lo, hi + (zone === 1 ? 1 : 0), 'bpm') };
+  // The same range text as the zone tables: "< 143", "143–157", and "≥ 191" for the open top
+  // zone (the API's max_bpm 999 means no upper limit, so it is never shown as "191–998").
+  return { lo, hi, zone, label: `Z${zone} · ${bpmRangeLabel(lo, Math.round(def.max_bpm), 'bpm')}` };
 }
 
 /** Planned blocks with their start times (blocks without a duration are skipped). */
@@ -244,6 +248,18 @@ export function tracePoints(
 export function mins(m: number): string {
   const r = Math.round(m);
   return r >= 60 ? `${Math.floor(r / 60)}h${String(r % 60).padStart(2, '0')}` : `${r}′`;
+}
+
+/**
+ * A block's time in the list, as the plan writes it (1′30″, never rounded to 2′): the planned
+ * length, or "done / planned" when the recording stopped short of it, "— / planned" without data.
+ */
+export function blockTimeLabel(doneSecs: number, plannedMin: number): string {
+  const planned = formatStepDuration(plannedMin);
+  if (!(doneSecs > 0)) return `— / ${planned}`;
+  const done = doneSecs / 60;
+  // Short by more than 10% (at most 30 s): a 1′30″ rep cut at 1′10″ shows as cut.
+  return done < plannedMin - Math.min(0.5, plannedMin * 0.1) ? `${formatStepDuration(done)} / ${planned}` : planned;
 }
 
 /**

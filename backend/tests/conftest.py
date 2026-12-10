@@ -85,6 +85,16 @@ def fresh_athlete_id_cache():
 
 
 @pytest.fixture(autouse=True)
+def fresh_gym_rate_cache():
+    """Strength / mobility TSS-per-hour rates are cached per process too."""
+    from app.services import planned_tss_rates
+
+    planned_tss_rates.clear_cache()
+    yield
+    planned_tss_rates.clear_cache()
+
+
+@pytest.fixture(autouse=True)
 def disable_startup_backfills(monkeypatch):
     """Prevent TestClient startup from scheduling real Strava/WHOOP API backfills."""
     monkeypatch.setattr(settings, "STRAVA_STARTUP_BACKFILL_ENABLED", False)
@@ -248,10 +258,15 @@ class _FakeSupabaseQuery:
 
     def maybe_single(self):
         self._single_mode = True
+        self._maybe_single = True
         return self
 
     def execute(self):
         if self._single_mode:
+            if not self._rows and getattr(self, "_maybe_single", False):
+                # Real postgrest: maybe_single().execute() returns None (not data=None)
+                # when no row matches.
+                return None
             data = self._rows[0] if self._rows else None
         else:
             data = self._rows
@@ -263,7 +278,7 @@ class _FakeSupabaseClient:
 
     # Per-table fake row id used when an insert payload doesn't supply one.
     _FAKE_IDS: dict[str, str] = {
-        "coach_conversations": "fake-conversation-id",
+        "coach_conversations": "00000000-0000-4000-8000-0000000000fc",
         "coach_messages": "fake-message-id",
     }
 
@@ -273,7 +288,7 @@ class _FakeSupabaseClient:
         # so title-setting logic exercises both branches.
         self._table_seeds: dict[str, list[dict]] = {
             "coach_conversations": [
-                {"id": "fake-conversation-id", "athlete_id": MOCK_ATHLETE_ID, "title": None}
+                {"id": "00000000-0000-4000-8000-0000000000fc", "athlete_id": MOCK_ATHLETE_ID, "title": None}
             ],
             "coach_messages": [],
         }

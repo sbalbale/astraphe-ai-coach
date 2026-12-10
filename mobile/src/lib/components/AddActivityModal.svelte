@@ -1,8 +1,17 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import { errorMessage } from '$lib/apiError';
+  import { buildEditPayload } from '$lib/utils/activityEditPayload';
+  import { confirm } from '$lib/confirm';
+  import { openOverlay } from '$lib/actions/historyOverlay.svelte';
   import Modal from './Modal.svelte';
   import DropdownSelect from './DropdownSelect.svelte';
   import DatePicker from './DatePicker.svelte';
   import TimePicker from './TimePicker.svelte';
+  import { manualTitlePlaceholder, sportHasDistance, sportHasPower } from '$lib/utils/manualWorkoutFields';
+  import RpePicker from './workout/RpePicker.svelte';
+  import { workoutEffort } from '$lib/utils/manualWorkout';
+  import { normalizeRpe } from '$lib/utils/rpe';
 
   type ActivityMode = 'add' | 'edit';
   type NumericInputValue = string | number | undefined;
@@ -56,6 +65,8 @@
     maxHr: NumericInputValue;
     avgPowerW: NumericInputValue;
     normPowerW: NumericInputValue;
+    /** Session RPE 1–10, or null when not given. */
+    rpe: number | null;
   };
 
   function todayStr() {
@@ -122,58 +133,35 @@
   }
 
   let swimDistanceUnit = $state<Extract<DistanceUnit, 'm' | 'km' | 'yd' | 'mi'>>(
-    mode === 'edit' && workout ? defaultSwimDistanceUnit(workout?.distance_m) : units === 'imperial' ? 'yd' : 'm'
+    untrack(() =>
+      mode === 'edit' && workout ? defaultSwimDistanceUnit(workout?.distance_m) : units === 'imperial' ? 'yd' : 'm'
+    )
   );
 
-  let lastSwimDistanceUnit = $state(swimDistanceUnit);
-  $effect(() => {
-    if (!isSwimSport(form.sport)) {
-      lastSwimDistanceUnit = swimDistanceUnit;
-      return;
-    }
-    if (swimDistanceUnit === lastSwimDistanceUnit) return;
-
-    const raw = String(form.distanceRaw ?? '').trim();
-    const v = Number(raw);
-    if (!raw || !Number.isFinite(v) || v <= 0) {
-      lastSwimDistanceUnit = swimDistanceUnit;
-      return;
-    }
-
-    const toMeters = (value: number, unit: DistanceUnit) => {
-      if (unit === 'm') return value;
-      if (unit === 'km') return value * 1000;
-      if (unit === 'yd') return value * METERS_PER_YARD;
-      return value * METERS_PER_MILE; // mi
-    };
-    const fromMeters = (meters: number, unit: DistanceUnit) => {
-      if (unit === 'm') return { value: String(Math.round(meters)), step: 'int' as const };
-      if (unit === 'yd') return { value: String(Math.round(meters / METERS_PER_YARD)), step: 'int' as const };
-      if (unit === 'km') return { value: Number((meters / 1000).toFixed(2)).toString(), step: 'dec' as const };
-      return { value: Number((meters / METERS_PER_MILE).toFixed(2)).toString(), step: 'dec' as const };
-    };
-
-    const meters = toMeters(v, lastSwimDistanceUnit);
-    form.distanceRaw = fromMeters(meters, swimDistanceUnit).value;
-    lastSwimDistanceUnit = swimDistanceUnit;
-  });
-
   function effectiveDistanceUnit(sport: unknown): DistanceUnit {
-    const base = distanceUnitForSport(sport);
-    if (base === 'm') return 'm';
+    // Swim first: its unit is whatever the Meters/Kilometers (Yards/Miles) select says.
     if (isSwimSport(sport)) return swimDistanceUnit;
-    return base as Exclude<DistanceUnit, 'm' | 'yd'>;
+    return distanceUnitForSport(sport);
+  }
+
+  function toMeters(value: number, unit: DistanceUnit) {
+    if (unit === 'm') return value;
+    if (unit === 'km') return value * 1000;
+    if (unit === 'yd') return value * METERS_PER_YARD;
+    return value * METERS_PER_MILE; // mi
+  }
+
+  function metersToInput(meters: number, unit: DistanceUnit) {
+    if (unit === 'm') return String(Math.round(meters));
+    if (unit === 'yd') return String(Math.round(meters / METERS_PER_YARD));
+    const value = unit === 'mi' ? meters / METERS_PER_MILE : meters / 1000;
+    return Number(value.toFixed(2)).toString();
   }
 
   function formatDistanceInput(distanceM: unknown, sport: unknown) {
     const meters = Number(distanceM);
     if (!Number.isFinite(meters) || meters <= 0) return '';
-
-    const unit = effectiveDistanceUnit(sport);
-    if (unit === 'm') return String(Math.round(meters));
-    if (unit === 'yd') return String(Math.round(meters / METERS_PER_YARD));
-    const value = unit === 'mi' ? meters / 1609.34 : meters / 1000;
-    return Number(value.toFixed(2)).toString();
+    return metersToInput(meters, effectiveDistanceUnit(sport));
   }
 
   function defaultFormValues(): ActivityFormValues {
@@ -188,7 +176,8 @@
       avgHr: '',
       maxHr: '',
       avgPowerW: '',
-      normPowerW: ''
+      normPowerW: '',
+      rpe: null
     };
   }
 
@@ -210,7 +199,8 @@
       avgHr: formatOptionalNumber(w?.avg_hr),
       maxHr: formatOptionalNumber(w?.max_hr),
       avgPowerW: formatOptionalNumber(w?.avg_power_w ?? w?.average_watts),
-      normPowerW: formatOptionalNumber(w?.norm_power_w)
+      normPowerW: formatOptionalNumber(w?.norm_power_w),
+      rpe: workoutEffort(w)
     };
   }
 
@@ -224,13 +214,39 @@
   let error = $state('');
 
   const isEditMode = $derived(mode === 'edit');
-  const modalTitle = $derived(isEditMode ? 'Edit Activity' : 'Log Activity');
-  const submitText = $derived(isEditMode ? 'Save Changes' : 'Log Activity');
+  const modalTitle = $derived(isEditMode ? 'Edit activity' : 'Log activity');
+  const submitText = $derived(isEditMode ? 'Save changes' : 'Log activity');
   const totalDurationSecs = $derived(
     (Number(form.durationHrs) || 0) * 3600 + (Number(form.durationMins) || 0) * 60
   );
   const distanceUnit = $derived(effectiveDistanceUnit(form.sport));
+  // Only the fields this sport records (no distance or watts on a lift). An edited workout
+  // that already has a value keeps its field, so it can still be changed or cleared.
+  const showDistance = $derived(
+    sportHasDistance(form.sport) || (isEditMode && Number(workout?.distance_m) > 0)
+  );
+  const showPower = $derived(
+    sportHasPower(form.sport) ||
+      (isEditMode && (Number(workout?.avg_power_w ?? workout?.average_watts) > 0 || Number(workout?.norm_power_w) > 0))
+  );
+  const titlePlaceholder = $derived(`e.g. ${manualTitlePlaceholder(form.sport, form.startTime)}`);
   const distanceLabel = $derived(distanceUnit);
+
+  // When the unit changes (another sport, or the swim unit select), convert the typed distance
+  // so it still means the same length instead of being read in the new unit.
+  let lastDistanceUnit: DistanceUnit = untrack(() => distanceUnit);
+  $effect(() => {
+    const unit = distanceUnit;
+    const prev = lastDistanceUnit;
+    lastDistanceUnit = unit;
+    if (unit === prev) return;
+    untrack(() => {
+      const raw = String(form.distanceRaw ?? '').trim();
+      const v = Number(raw);
+      if (!raw || !Number.isFinite(v) || v <= 0) return;
+      form.distanceRaw = metersToInput(toMeters(v, prev), unit);
+    });
+  });
   const distanceStep = $derived(distanceUnit === 'm' || distanceUnit === 'yd' ? 1 : 0.01);
   const distancePlaceholder = $derived(distanceUnit === 'm' || distanceUnit === 'yd' ? '0' : '0.00');
   const distanceInputMode = $derived(distanceUnit === 'm' || distanceUnit === 'yd' ? 'numeric' : 'decimal');
@@ -243,7 +259,59 @@
     error = '';
   }
 
-  function handleClose() {
+  // --- Unsaved input: closing asks first ---
+  // What the form held when it opened; anything else is typed input a close would throw away.
+  const openedForm = untrack(() => $state.snapshot(form));
+  const openedWith = JSON.stringify(openedForm);
+  const openedSwimUnit = untrack(() => swimDistanceUnit);
+  /** True when the user changed any of these fields since the modal opened. */
+  function changed(...keys: (keyof ActivityFormValues)[]) {
+    return keys.some((k) => String(form[k] ?? '').trim() !== String(openedForm[k] ?? '').trim());
+  }
+  const dirty = $derived(JSON.stringify(form) !== openedWith);
+  let askingDiscard = false;
+
+  // While there is unsaved input, an extra history entry sits above the modal's own, so
+  // Back asks too instead of dropping the input (and Keep editing puts the entry back).
+  let releaseGuard: (() => void) | null = null;
+  let closed = false;
+  function holdBack() {
+    if (!releaseGuard && !closed) releaseGuard = openOverlay(onGuardBack);
+  }
+  function dropGuard() {
+    const r = releaseGuard;
+    releaseGuard = null;
+    r?.();
+  }
+  function onGuardBack() {
+    releaseGuard = null; // Back already took the entry
+    void handleClose(true);
+  }
+  $effect(() => {
+    const want = show && dirty;
+    untrack(() => (want ? holdBack() : dropGuard()));
+  });
+  $effect(() => () => dropGuard());
+
+  async function handleClose(fromBack = false) {
+    if (askingDiscard) return;
+    if (dirty && !saving) {
+      askingDiscard = true;
+      const discard = await confirm({
+        title: 'Discard changes?',
+        message: isEditMode ? 'Your edits to this activity will be lost.' : 'What you entered will be lost.',
+        confirmText: 'Discard',
+        cancelText: 'Keep editing',
+        confirmTone: 'danger'
+      });
+      askingDiscard = false;
+      if (!discard) {
+        if (fromBack && show && dirty) holdBack();
+        return;
+      }
+    }
+    closed = true;
+    dropGuard();
     resetForm();
     onClose();
   }
@@ -297,9 +365,8 @@
       date.getFullYear() === year &&
       date.getMonth() === month - 1 &&
       date.getDate() === day;
-    // In edit mode the existing workout's UTC timestamp may display as a
-    // local date that differs from todayStr(), so skip the future-date guard.
-    const isValid = isCalendarDate && (isEditMode || date <= new Date());
+    // No future dates. In edit mode an unchanged date is always kept as it was.
+    const isValid = isCalendarDate && (date <= new Date() || (isEditMode && !changed('date')));
 
     return isValid ? { value: { year, month, day }, error: '' } : { value: null, error: 'Enter a valid date.' };
   }
@@ -351,6 +418,45 @@
     }
   }
 
+  /** Edit mode: only what the user changed, keeping the recorded seconds otherwise. */
+  function editPayload(
+    startedAt: Date,
+    distanceM: number | null,
+    avgHr: number | null,
+    maxHr: number | null,
+    avgPowerW: number | null,
+    normPowerW: number | null
+  ) {
+    const direct = Number(workout?.duration_seconds ?? workout?.duration_secs);
+    return buildEditPayload(
+      {
+        started_at: workout?.started_at ?? null,
+        duration_seconds: Number.isFinite(direct) && direct > 0 ? direct : getWorkoutDurationSecs(workout)
+      },
+      {
+        startedAt,
+        durationSecs: totalDurationSecs,
+        dateChanged: changed('date'),
+        timeChanged: changed('startTime'),
+        durationChanged: changed('durationHrs', 'durationMins')
+      },
+      [
+        { key: 'sport', value: form.sport, changed: changed('sport') },
+        { key: 'title', value: form.title.trim() || null, changed: changed('title') },
+        {
+          key: 'distance_m',
+          value: distanceM,
+          changed: changed('distanceRaw') || swimDistanceUnit !== openedSwimUnit || (changed('sport') && distanceM != null)
+        },
+        { key: 'avg_hr', value: avgHr, changed: changed('avgHr') },
+        { key: 'max_hr', value: maxHr, changed: changed('maxHr') },
+        { key: 'avg_power_w', value: avgPowerW, changed: changed('avgPowerW') },
+        { key: 'norm_power_w', value: normPowerW, changed: changed('normPowerW') },
+        { key: 'rpe', value: normalizeRpe(form.rpe), changed: changed('rpe') }
+      ]
+    );
+  }
+
   async function handleSubmit(e: Event) {
     e.preventDefault();
     error = '';
@@ -387,7 +493,7 @@
       return;
     }
 
-    const distanceM = parseDistanceM();
+    const distanceM: OptionalNumberResult = showDistance ? parseDistanceM() : { value: null, error: '' };
     if (distanceM.error) {
       error = distanceM.error;
       return;
@@ -405,13 +511,19 @@
       return;
     }
 
-    const avgPowerW = parseOptionalPositiveInt(form.avgPowerW, 'average watts', 1, 2000);
+    if (avgHr.value != null && maxHr.value != null && maxHr.value < avgHr.value) {
+      error = "Max heart rate can't be lower than the average.";
+      return;
+    }
+
+    const noPower: OptionalNumberResult = { value: null, error: '' };
+    const avgPowerW = showPower ? parseOptionalPositiveInt(form.avgPowerW, 'average watts', 1, 2000) : noPower;
     if (avgPowerW.error) {
       error = avgPowerW.error;
       return;
     }
 
-    const normPowerW = parseOptionalPositiveInt(form.normPowerW, 'normalized power', 1, 2000);
+    const normPowerW = showPower ? parseOptionalPositiveInt(form.normPowerW, 'normalized power', 1, 2000) : noPower;
     if (normPowerW.error) {
       error = normPowerW.error;
       return;
@@ -423,43 +535,49 @@
     const startedAt = new Date(year, month - 1, day, hrs, mins, 0, 0);
     const endedAt = new Date(startedAt.getTime() + totalDurationSecs * 1000);
 
-    const payload: Record<string, unknown> = {
-      sport: form.sport,
-      started_at: startedAt.toISOString(),
-      ended_at: endedAt.toISOString(),
-      duration_seconds: totalDurationSecs,
-    };
-    if (!isEditMode) payload.source = 'manual';
-
-    const includeNulls = isEditMode;
-    assignOptionalPayloadValue(payload, 'title', form.title.trim() || null, includeNulls);
-    assignOptionalPayloadValue(payload, 'distance_m', distanceM.value, includeNulls);
-    assignOptionalPayloadValue(payload, 'avg_hr', avgHr.value, includeNulls);
-    assignOptionalPayloadValue(payload, 'max_hr', maxHr.value, includeNulls);
-    assignOptionalPayloadValue(payload, 'avg_power_w', avgPowerW.value, includeNulls);
-    assignOptionalPayloadValue(payload, 'norm_power_w', normPowerW.value, includeNulls);
+    const payload: Record<string, unknown> = isEditMode
+      ? editPayload(startedAt, distanceM.value, avgHr.value, maxHr.value, avgPowerW.value, normPowerW.value)
+      : {
+          sport: form.sport,
+          started_at: startedAt.toISOString(),
+          ended_at: endedAt.toISOString(),
+          duration_seconds: totalDurationSecs,
+          source: 'manual'
+        };
+    if (!isEditMode) {
+      assignOptionalPayloadValue(payload, 'title', form.title.trim() || null, false);
+      assignOptionalPayloadValue(payload, 'distance_m', distanceM.value, false);
+      assignOptionalPayloadValue(payload, 'avg_hr', avgHr.value, false);
+      assignOptionalPayloadValue(payload, 'max_hr', maxHr.value, false);
+      assignOptionalPayloadValue(payload, 'avg_power_w', avgPowerW.value, false);
+      assignOptionalPayloadValue(payload, 'norm_power_w', normPowerW.value, false);
+      assignOptionalPayloadValue(payload, 'rpe', normalizeRpe(form.rpe), false);
+    }
 
     saving = true;
     try {
-      await onSaved(payload);
+      // Edit with nothing changed: nothing to send.
+      if (Object.keys(payload).length > 0) await onSaved(payload);
+      closed = true;
+      dropGuard();
       resetForm();
       onClose();
-    } catch {
-      error = 'Failed to save activity. Please try again.';
+    } catch (e) {
+      error = errorMessage(e, "Couldn't save the activity. Try again.");
     } finally {
       saving = false;
     }
   }
 </script>
 
-<Modal {show} title={modalTitle} onClose={handleClose}>
+<Modal {show} title={modalTitle} onClose={() => void handleClose()}>
   <form novalidate onsubmit={handleSubmit} class="flex flex-col gap-4">
     {#if error}
-      <p class="text-[11px] text-red font-medium">{error}</p>
+      <p class="text-[12px] text-red font-medium">{error}</p>
     {/if}
 
     <div>
-      <label for="act-sport" class="block text-[11px] text-text2 mb-1">Activity Type</label>
+      <label for="act-sport" class="block text-[11px] text-text2 mb-1">Activity type</label>
       <DropdownSelect
         id="act-sport"
         bind:value={form.sport}
@@ -475,13 +593,13 @@
         <DatePicker
           id="act-date"
           bind:value={form.date}
-          max={isEditMode ? undefined : todayStr()}
+          max={todayStr()}
           ariaLabel="Activity date"
           buttonClass="p-2.5 text-sm"
         />
       </div>
       <div>
-        <label for="act-time" class="block text-[11px] text-text2 mb-1">Start Time</label>
+        <label for="act-time" class="block text-[11px] text-text2 mb-1">Start time</label>
         <TimePicker
           id="act-time"
           bind:value={form.startTime}
@@ -504,7 +622,7 @@
             placeholder="0"
             aria-label="Duration hours"
             bind:value={form.durationHrs}
-            class="w-full p-2.5 pr-8 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+            class="w-full p-2.5 pr-8 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
           />
           <span class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-text2 pointer-events-none">hr</span>
         </div>
@@ -517,13 +635,13 @@
             placeholder="0"
             aria-label="Duration minutes"
             bind:value={form.durationMins}
-            class="w-full p-2.5 pr-8 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+            class="w-full p-2.5 pr-8 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
           />
           <span class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-text2 pointer-events-none">min</span>
         </div>
       </div>
       {#if totalDurationSecs > 0 && totalDurationSecs < 60}
-        <p class="text-[10px] text-red mt-1">Minimum duration is 1 minute.</p>
+        <p class="text-[12px] text-red mt-1">Minimum duration is 1 minute.</p>
       {/if}
     </fieldset>
 
@@ -535,49 +653,15 @@
         id="act-title"
         type="text"
         bind:value={form.title}
-        placeholder="e.g. Morning Run"
+        placeholder={titlePlaceholder}
         maxlength={100}
-        class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 outline-none focus:border-blue"
+        class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 outline-none focus:border-blue"
       />
     </div>
 
+    <RpePicker bind:value={form.rpe} optional clearable />
+
     <div class="grid grid-cols-2 gap-3">
-      <div>
-        <label for="act-distance" class="block text-[11px] text-text2 mb-1">
-          Distance ({distanceLabel}) <span class="text-text2 opacity-60">(optional)</span>
-        </label>
-        <input
-          id="act-distance"
-          type="number"
-          min="0"
-          step={distanceStep}
-          inputmode={distanceInputMode}
-          bind:value={form.distanceRaw}
-          placeholder={distancePlaceholder}
-          class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
-        />
-        {#if isSwimSport(form.sport)}
-          <div class="mt-2 flex justify-end">
-            <DropdownSelect
-              id="act-distance-unit"
-              bind:value={swimDistanceUnit}
-              ariaLabel="Swim distance unit"
-              options={units === 'imperial'
-                ? [
-                    { value: 'yd', label: 'Yards' },
-                    { value: 'mi', label: 'Miles' }
-                  ]
-                : [
-                    { value: 'm', label: 'Meters' },
-                    { value: 'km', label: 'Kilometers' }
-                  ]}
-              align="right"
-              buttonClass="px-2 py-1 text-[11px] font-semibold rounded-full bg-glass border border-border/70 hover:border-blue/60 focus:border-blue/80 transition-colors"
-              popoverClass="w-[132px]"
-            />
-          </div>
-        {/if}
-      </div>
       <div>
         <label for="act-hr" class="block text-[11px] text-text2 mb-1">
           Avg HR (bpm) <span class="text-text2 opacity-60">(optional)</span>
@@ -589,21 +673,7 @@
           max="220"
           bind:value={form.avgHr}
           placeholder="--"
-          class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
-        />
-      </div>
-      <div>
-        <label for="act-avg-watts" class="block text-[11px] text-text2 mb-1">
-          Average Watts <span class="text-text2 opacity-60">(optional)</span>
-        </label>
-        <input
-          id="act-avg-watts"
-          type="number"
-          min="1"
-          max="2000"
-          bind:value={form.avgPowerW}
-          placeholder="--"
-          class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
         />
       </div>
       <div>
@@ -617,31 +687,85 @@
           max="240"
           bind:value={form.maxHr}
           placeholder="--"
-          class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
         />
       </div>
-      <div>
-        <label for="act-norm-power" class="block text-[11px] text-text2 mb-1">
-          Normalized Power <span class="text-text2 opacity-60">(optional)</span>
-        </label>
-        <input
-          id="act-norm-power"
-          type="number"
-          min="1"
-          max="2000"
-          bind:value={form.normPowerW}
-          placeholder="--"
-          class="w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
-        />
-      </div>
+      {#if showDistance}
+        <div>
+          <label for="act-distance" class="block text-[11px] text-text2 mb-1">
+            Distance ({distanceLabel}) <span class="text-text2 opacity-60">(optional)</span>
+          </label>
+          <input
+            id="act-distance"
+            type="number"
+            min="0"
+            step={distanceStep}
+            inputmode={distanceInputMode}
+            bind:value={form.distanceRaw}
+            placeholder={distancePlaceholder}
+            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          />
+          {#if isSwimSport(form.sport)}
+            <div class="mt-2 flex justify-end">
+              <DropdownSelect
+                id="act-distance-unit"
+                bind:value={swimDistanceUnit}
+                ariaLabel="Swim distance unit"
+                options={units === 'imperial'
+                  ? [
+                      { value: 'yd', label: 'Yards' },
+                      { value: 'mi', label: 'Miles' }
+                    ]
+                  : [
+                      { value: 'm', label: 'Meters' },
+                      { value: 'km', label: 'Kilometers' }
+                    ]}
+                align="right"
+                buttonClass="px-2 py-1 text-[11px] font-medium rounded-full bg-bg3 border border-border hover:border-blue/60 focus:border-blue/80 transition-colors"
+                popoverClass="w-[132px]"
+              />
+            </div>
+          {/if}
+        </div>
+      {/if}
+      {#if showPower}
+        <div>
+          <label for="act-avg-watts" class="block text-[11px] text-text2 mb-1">
+            Average watts <span class="text-text2 opacity-60">(optional)</span>
+          </label>
+          <input
+            id="act-avg-watts"
+            type="number"
+            min="1"
+            max="2000"
+            bind:value={form.avgPowerW}
+            placeholder="--"
+            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          />
+        </div>
+        <div>
+          <label for="act-norm-power" class="block text-[11px] text-text2 mb-1">
+            Normalized power <span class="text-text2 opacity-60">(optional)</span>
+          </label>
+          <input
+            id="act-norm-power"
+            type="number"
+            min="1"
+            max="2000"
+            bind:value={form.normPowerW}
+            placeholder="--"
+            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          />
+        </div>
+      {/if}
     </div>
 
     <button
       type="submit"
       disabled={!canSubmit}
-      class="w-full py-3 bg-blue text-bg0 text-sm font-semibold rounded-xl hover:bg-blue/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-1"
+      class="w-full py-3 bg-blue text-bg0 text-sm font-medium rounded-xl hover:bg-blue/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed mt-1"
     >
-      {saving ? (isEditMode ? 'Saving Changes…' : 'Logging Activity…') : submitText}
+      {saving ? (isEditMode ? 'Saving changes…' : 'Logging activity…') : submitText}
     </button>
   </form>
 </Modal>

@@ -4,6 +4,7 @@ Shared workout query/format helpers for coach tools and routers.
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -11,6 +12,7 @@ from supabase import Client
 
 from app.models.biometrics import DailyBiometrics
 from app.models.workout import WorkoutPayload
+from app.services.day_strain import workout_row_strain_fields
 from app.services.hr_zones import get_athlete_zones
 from app.services.processing import (
     fetch_rows_newest_first,
@@ -32,9 +34,10 @@ from app.services.time_utils import (
 WORKOUT_LIST_COLUMNS = (
     "id, athlete_id, source, sport, title, started_at, ended_at, duration_seconds, "
     "distance_m, avg_hr, max_hr, avg_power_w, norm_power_w, avg_pace_sec_km, tss, "
-    "strain_score, strava_activity_id, strava_streams_fetched, intervals_source, "
+    "strain_score, strain_load_cv, strain_load_nm, rpe, rpe_source, "
+    "strava_activity_id, strava_streams_fetched, intervals_source, "
     "hr_zone_0_pct, hr_zone_1_pct, hr_zone_2_pct, hr_zone_3_pct, hr_zone_4_pct, "
-    "hr_zone_5_pct, elevation_gain_m, primary_source, source_ids"
+    "hr_zone_5_pct, elevation_gain_m, primary_source, source_ids, duplicate_of"
 )
 
 LIST_WORKOUTS_MAX = 25
@@ -155,6 +158,7 @@ def _compact_list_row(row: dict[str, Any]) -> dict[str, Any]:
         "distance_km": round(float(dist_m) / 1000.0, 2) if dist_m is not None else None,
         "tss": row.get("tss"),
         "strain_score": row.get("strain_score"),
+        "rpe": row.get("rpe"),
         "avg_hr": row.get("avg_hr"),
         "avg_power_w": row.get("avg_power_w"),
         "source": row.get("primary_source") or row.get("source"),
@@ -163,11 +167,16 @@ def _compact_list_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def recent_workouts_teaser(db: Client, athlete_id: str, limit: int = 2) -> list[dict[str, Any]]:
     """Compact last-N completed workouts for system context (id, sport, date, tss)."""
+    from app.services.plan_matching import local_day
+
     rows = query_workouts(db, athlete_id, limit=limit)
+    # The athlete's own day, not the UTC one: an evening run in UTC-5 is still that day.
+    offset = fetch_athlete_timezone_offset_min(db, athlete_id) if rows else 0
     teaser: list[dict[str, Any]] = []
     for row in rows:
         started = row.get("started_at")
-        local_date = str(started)[:10] if started else None
+        day = local_day(started, offset) if started else None
+        local_date = day.isoformat() if day else (str(started)[:10] if started else None)
         teaser.append(
             {
                 "id": row.get("id"),
@@ -194,6 +203,11 @@ def format_workout_summary(row: dict[str, Any], *, lap_count: int | None = None)
         "source": row.get("primary_source") or row.get("source"),
         "tss": row.get("tss"),
         "strain_score": row.get("strain_score"),
+        # Session RPE (1-10) the athlete logged, and who set it: compare felt effort with HR / power.
+        "rpe": row.get("rpe"),
+        "rpe_source": row.get("rpe_source"),
+        "strain_load_cv": row.get("strain_load_cv"),
+        "strain_load_nm": row.get("strain_load_nm"),
         "norm_power_w": row.get("norm_power_w"),
         "avg_hr": row.get("avg_hr"),
         "max_hr": row.get("max_hr"),
@@ -248,7 +262,9 @@ def query_workouts(
         q = q.eq("sport", normalize_coach_sport(sport))
 
     res = q.order("started_at", desc=True).limit(limit).execute()
-    return list(res.data or [])
+    # A piece of another source's recording (duplicate_of set) is already inside that workout:
+    # listing or summing it would count the same effort twice.
+    return [r for r in (res.data or []) if not r.get("duplicate_of")]
 
 
 def fetch_workout_by_id(db: Client, athlete_id: str, workout_id: str) -> dict[str, Any] | None:
@@ -414,6 +430,48 @@ def fetch_athlete_ftp(db: Client, athlete_id: str) -> int | None:
     except Exception:
         return None
 
+def parse_coach_rpe(value: Any) -> float | None:
+    """A session RPE the athlete told the coach: 1-10, one decimal; None if not given."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError("rpe must be a number from 1 to 10")
+    try:
+        rpe = float(value)
+    except (TypeError, ValueError) as e:
+        raise ValueError("rpe must be a number from 1 to 10") from e
+    if not 1.0 <= rpe <= 10.0:
+        raise ValueError("rpe must be between 1 and 10")
+    return round(rpe, 1)
+
+
+def parse_coach_number(
+    value: Any, name: str, lo: float, hi: float = math.inf, *, integer: bool = False
+) -> float | int | None:
+    """A workout number from the coach's tool call: finite and in [lo, hi]; None if not given.
+    The model's arguments are untrusted (a NaN or negative TSS would pollute the PMC)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a number")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"{name} must be a number") from e
+    if not math.isfinite(num) or not lo <= num <= hi:
+        bound = f"between {lo:g} and {hi:g}" if math.isfinite(hi) else f"at least {lo:g}"
+        raise ValueError(f"{name} must be {bound}")
+    return int(round(num)) if integer else num
+
+
+# Ranges for coach-supplied workout numbers.
+COACH_TSS_RANGE = (0, 1000)
+COACH_HR_RANGE = (20, 250)
+COACH_POWER_RANGE = (0, 2500)
+COACH_DURATION_MIN_RANGE = (1, 1440)
+COACH_PACE_SEC_KM_RANGE = (60, 3600)
+
+
 def build_log_workout_payload(
     db: Client,
     athlete_id: str,
@@ -425,7 +483,7 @@ def build_log_workout_payload(
 
     try:
         duration_minutes = int(args.get("duration_minutes", 0))
-    except (TypeError, ValueError) as e:
+    except (TypeError, ValueError, OverflowError) as e:
         raise ValueError("duration_minutes must be an integer") from e
     if duration_minutes < 1 or duration_minutes > 720:
         raise ValueError("duration_minutes must be between 1 and 720")
@@ -446,17 +504,23 @@ def build_log_workout_payload(
     avg_power = args.get("avg_power_w")
     norm_power = args.get("norm_power_w")
     if avg_power is not None:
-        avg_power = int(avg_power)
-        if avg_power < 1 or avg_power > 2000:
+        avg_power = parse_coach_number(avg_power, "avg_power_w", -math.inf, integer=True)
+        if avg_power is None or avg_power < 1 or avg_power > 2000:
             raise ValueError("avg_power_w out of range")
     if norm_power is not None:
-        norm_power = int(norm_power)
+        norm_power = parse_coach_number(norm_power, "norm_power_w", *COACH_POWER_RANGE, integer=True)
     elif avg_power is not None and sport == "bike":
         norm_power = avg_power
 
     title = str(args.get("title") or "").strip()
     if not title:
         title = f"{sport.title()} — {duration_minutes}m"
+    rpe = parse_coach_rpe(args.get("rpe"))
+    avg_hr = parse_coach_number(args.get("avg_hr"), "avg_hr", *COACH_HR_RANGE, integer=True)
+    max_hr = parse_coach_number(args.get("max_hr"), "max_hr", *COACH_HR_RANGE, integer=True)
+    distance_m = parse_coach_number(args.get("distance_m"), "distance_m", 0)
+    avg_pace = parse_coach_number(args.get("avg_pace_sec_km"), "avg_pace_sec_km", *COACH_PACE_SEC_KM_RANGE, integer=True)
+    tss = parse_coach_number(args.get("tss"), "tss", *COACH_TSS_RANGE)
 
     return WorkoutPayload(
         source="manual",
@@ -466,13 +530,15 @@ def build_log_workout_payload(
         duration_seconds=duration_seconds,
         average_power=avg_power,
         normalized_power=norm_power,
-        average_hr=int(args["avg_hr"]) if args.get("avg_hr") is not None else None,
-        max_hr=int(args["max_hr"]) if args.get("max_hr") is not None else None,
-        distance_m=float(args["distance_m"]) if args.get("distance_m") is not None else None,
-        avg_pace_sec_km=int(args["avg_pace_sec_km"]) if args.get("avg_pace_sec_km") is not None else None,
-        tss=float(args["tss"]) if args.get("tss") is not None else None,
+        average_hr=avg_hr,
+        max_hr=max_hr,
+        distance_m=distance_m,
+        avg_pace_sec_km=avg_pace,
+        tss=tss,
         title=title,
         ftp_at_time=fetch_athlete_ftp(db, athlete_id),
+        rpe=rpe,
+        rpe_source="coach" if rpe is not None else None,
     )
 
 
@@ -580,22 +646,31 @@ def _workout_patch_from_args(
         t = str(args["title"]).strip()
         update["title"] = t or None
 
-    for arg_key, col in (
-        ("avg_power_w", "avg_power_w"),
-        ("norm_power_w", "norm_power_w"),
-        ("avg_hr", "avg_hr"),
-        ("max_hr", "max_hr"),
-        ("distance_m", "distance_m"),
-        ("tss", "tss"),
+    for arg_key, lo, hi, integer in (
+        ("avg_power_w", *COACH_POWER_RANGE, True),
+        ("norm_power_w", *COACH_POWER_RANGE, True),
+        ("avg_hr", *COACH_HR_RANGE, True),
+        ("max_hr", *COACH_HR_RANGE, True),
+        ("distance_m", 0, math.inf, False),
+        ("tss", *COACH_TSS_RANGE, False),
     ):
-        if args.get(arg_key) is not None:
-            update[col] = args[arg_key]
+        value = parse_coach_number(args.get(arg_key), arg_key, lo, hi, integer=integer)
+        if value is not None:
+            update[arg_key] = value
+
+    rpe = parse_coach_rpe(args.get("rpe"))
+    if rpe is not None:
+        update["rpe"] = rpe
+        update["rpe_source"] = "coach"
 
     start = _parse_dt(existing.get("started_at"))
     duration = _duration_secs(existing)
 
-    if args.get("duration_minutes") is not None:
-        duration = int(args["duration_minutes"]) * 60
+    minutes = parse_coach_number(
+        args.get("duration_minutes"), "duration_minutes", *COACH_DURATION_MIN_RANGE, integer=True
+    )
+    if minutes is not None:
+        duration = minutes * 60
         update["duration_seconds"] = duration
 
     if args.get("on_date"):
@@ -629,11 +704,34 @@ def update_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> di
     if not row:
         return {"error": "workout_not_found"}
 
-    update_data = _workout_patch_from_args(db, athlete_id, row, args)
+    try:
+        update_data = _workout_patch_from_args(db, athlete_id, row, args)
+    except ValueError as e:
+        return {"error": str(e)}
     if not update_data:
         return {"error": "no_fields_to_update"}
+    # Strain (server-computed) follows the edited sport / duration / RPE.
+    update_data.update(workout_row_strain_fields({**row, **update_data}))
+    # TSS follows an edited duration / power (unless the coach set TSS itself).
+    from app.services.workout_tss import recomputed_tss_for_edit
+
+    new_tss = recomputed_tss_for_edit(db, athlete_id, row, update_data)
+    if new_tss is not None:
+        update_data["tss"] = new_tss
 
     workout_id = str(row["id"])
+    # Recorded like an edit in the app, so a provider re-sync doesn't undo the coach's change
+    # (processing._drop_user_edited_fields). RPE has its own rule (rpe_source).
+    try:
+        prev = (
+            db.table("workouts").select("user_edited_fields")
+            .eq("id", workout_id).eq("athlete_id", athlete_id).limit(1).execute()
+        )
+        edited = set(((prev.data or [{}])[0] or {}).get("user_edited_fields") or [])
+    except Exception:  # noqa: BLE001
+        edited = set()
+    edited |= set(update_data) - {"rpe", "rpe_source"}
+    update_data["user_edited_fields"] = sorted(edited)
     try:
         db.table("workouts").update(update_data).eq("id", workout_id).eq("athlete_id", athlete_id).execute()
         recalculate_tss_history(athlete_id, db)
@@ -694,7 +792,7 @@ def get_athlete_zones_payload(db: Client, athlete_id: str) -> dict[str, Any]:
             .maybe_single()
             .execute()
         )
-        athlete = res.data or {}
+        athlete = (res.data if res else None) or {}
     except Exception as e:
         return {"error": f"athlete_query_failed: {e}"}
 
@@ -762,14 +860,76 @@ def resolve_plan_row(
     return rows[0] if rows else None
 
 
+# The coach edits and deletes only sessions still to do: a done session is history, and its
+# link to the recorded workout must stay as the athlete left it.
+_EDITABLE_PLAN_STATUSES = ("planned", "modified")
+
+
+def _plan_status(row: dict[str, Any]) -> str:
+    return str(row.get("status") or "planned").strip().lower()
+
+
+def resolve_editable_plan(
+    db: Client,
+    athlete_id: str,
+    args: dict[str, Any],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """(row, None) for the one planned / modified session the args name, else (None, error).
+    By date (and sport) with several matches it returns the candidates instead of guessing
+    (it used to take the day's first row, done or not)."""
+    if args.get("plan_id"):
+        row = resolve_plan_row(db, athlete_id, args)
+        if not row:
+            return None, {"error": "plan_not_found"}
+        rows = [row]
+    else:
+        on_date_raw = args.get("on_date") or args.get("date")
+        if not on_date_raw:
+            return None, {"error": "plan_not_found"}
+        on_date = parse_coach_date(str(on_date_raw))
+        rows = query_planned_workouts(db, athlete_id, on_date, on_date)
+        if args.get("sport"):
+            sport = normalize_coach_sport(str(args["sport"]))
+            rows = [r for r in rows if r.get("sport") == sport]
+        if not rows:
+            return None, {"error": "plan_not_found"}
+    editable = [r for r in rows if _plan_status(r) in _EDITABLE_PLAN_STATUSES]
+    if not editable:
+        r = rows[0]
+        return None, {
+            "error": "plan_not_editable",
+            "detail": (
+                f"'{r.get('title') or 'This session'}' on {str(r.get('planned_date') or '')[:10]} is "
+                f"{_plan_status(r)}, so it is history and can't be changed or deleted here. Only sessions "
+                "still to do (planned / modified) can."
+            ),
+        }
+    if len(editable) > 1:
+        return None, {
+            "error": "ambiguous_plan",
+            "detail": "Several sessions match. Call again with the plan_id of the one you mean.",
+            "candidates": [
+                {k: r.get(k) for k in ("id", "planned_date", "sport", "title", "status")} for r in editable
+            ],
+        }
+    return editable[0], None
+
+
 def update_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> dict[str, Any]:
-    row = resolve_plan_row(db, athlete_id, args)
-    if not row:
-        return {"error": "plan_not_found"}
+    row, err = resolve_editable_plan(db, athlete_id, args)
+    if err or not row:
+        return err or {"error": "plan_not_found"}
 
     update: dict[str, Any] = {}
     if args.get("new_date"):
         update["planned_date"] = parse_coach_date(str(args["new_date"])).isoformat()
+        wid = row.get("completed_workout_id")
+        if wid and update["planned_date"] != str(row.get("planned_date") or "")[:10]:
+            # A moved session no longer matches the workout it was linked to: unlink it, and keep
+            # auto-match from linking that one again (as the app's PUT /training-plans does).
+            update["completed_workout_id"] = None
+            update["link_source"] = None
+            update["dismissed_workout_ids"] = list(dict.fromkeys([*(row.get("dismissed_workout_ids") or []), wid]))
     if args.get("duration_minutes") is not None:
         update["duration_min"] = int(args["duration_minutes"])
     if args.get("sport"):
@@ -810,11 +970,15 @@ def update_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any
             from app.services.coach_tools import with_prescription_table
 
             update["description"] = with_prescription_table(row.get("description"), update["structure"])
+        from app.services.planned_tss_rates import gym_rate_for
+
+        sport = update.get("sport", row.get("sport"))
         update["duration_min"], update["target_tss"] = consistent_plan_fields(
             structure,
             update.get("duration_min", row.get("duration_min")),
             update.get("primary_zone", row.get("primary_zone")),
-            update.get("sport", row.get("sport")),
+            sport,
+            gym_rate_for(db, athlete_id, sport),
         )
 
     plan_id = str(row["id"])
@@ -834,9 +998,9 @@ def update_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any
 
 
 def delete_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> dict[str, Any]:
-    row = resolve_plan_row(db, athlete_id, args)
-    if not row:
-        return {"error": "plan_not_found"}
+    row, err = resolve_editable_plan(db, athlete_id, args)
+    if err or not row:
+        return err or {"error": "plan_not_found"}
 
     plan_id = str(row["id"])
     try:
@@ -878,14 +1042,35 @@ def _period_bounds(db: Client, athlete_id: str, period: str) -> tuple[date, date
     raise ValueError("period must be 'week' or 'month'")
 
 
-def _compact_plan_row(row: dict[str, Any]) -> dict[str, Any]:
+def plan_row_length_and_tss(db: Any, athlete_id: str, row: dict[str, Any]) -> tuple[int, int]:
+    """(duration_min, target_tss) as the app shows them (training_plans._to_workout_row): from
+    the blocks, not the stored columns, which older rows can have out of step with them."""
+    from app.services.coach_tools import consistent_plan_fields
+    from app.services.planned_tss_rates import gym_rate_for
+
+    sport = normalize_coach_sport(str(row.get("sport") or ""))
+    try:
+        return consistent_plan_fields(
+            row.get("structure") or [], row.get("duration_min"), row.get("primary_zone"), sport,
+            gym_rate_for(db, athlete_id, sport),
+        )
+    except Exception:
+        return int(row.get("duration_min") or 0), int(row.get("target_tss") or 0)
+
+
+def _compact_plan_row(row: dict[str, Any], db: Any = None, athlete_id: str | None = None) -> dict[str, Any]:
+    duration, tss = (
+        plan_row_length_and_tss(db, athlete_id, row)
+        if db is not None and athlete_id
+        else (row.get("duration_min"), row.get("target_tss"))
+    )
     return {
         "id": row.get("id"),
         "planned_date": row.get("planned_date"),
         "sport": row.get("sport"),
         "title": row.get("title"),
-        "duration_min": row.get("duration_min"),
-        "target_tss": row.get("target_tss"),
+        "duration_min": duration,
+        "target_tss": tss,
         "primary_zone": row.get("primary_zone"),
         "status": row.get("status"),
         # The blocks, so the coach can change a session's length by editing them.
@@ -908,7 +1093,7 @@ def list_planned_workouts_compact(db: Client, athlete_id: str, args: dict[str, A
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
         "count": len(rows),
-        "plans": [_compact_plan_row(r) for r in rows],
+        "plans": [_compact_plan_row(r, db, athlete_id) for r in rows],
     }
 
 

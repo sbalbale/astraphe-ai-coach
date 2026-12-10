@@ -5,6 +5,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 import re
 from typing import Any, Dict, Optional
+from uuid import UUID
 
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -78,10 +79,25 @@ async def _release_regen(flight_key: str) -> None:
         await r.eval(_RELEASE_LUA, 1, f"regen:{flight_key}", token)  # only our own lock
     except Exception as exc:
         logger.warning("regen lock release failed (expires on its TTL): %s", exc)
+# Bumping a version regenerates that kind's cached text (it is part of the fingerprint).
 _ANALYSIS_PROMPT_POLICY_VERSION: dict[str, str] = {
-    "strain": "2026-05-25-strain-scale-v2",
-    "dashboard_summary": "2026-05-26-no-salutation-v1",
+    "strain": "2026-12-10-plain-words-v3",
+    "dashboard_summary": "2026-12-10-plain-words-v2",
+    "recovery": "2026-12-10-plain-words-v1",
+    "sleep": "2026-12-10-plain-words-v1",
+    "training_load": "2026-12-10-plain-words-v1",
+    "workout": "2026-12-10-plain-words-v1",
+    "time_in_zones": "2026-12-10-plain-words-v1",
 }
+
+# Every analysis is read in the app, next to the same numbers: name them as the app does and
+# round them the same way ("strain_score of 51", "TSB of 6.09" read as a data dump).
+_PLAIN_WORDS_RULES = (
+    "- Name metrics in plain words, as the app shows them: strain, recovery, sleep score, HRV, resting HR, "
+    "fitness (CTL), fatigue (ATL), form (TSB), TSS. Never write a JSON key or anything with an underscore.\n"
+    "- Round numbers as the app does: scores, heart rates, HRV and TSS as whole numbers; CTL, ATL and TSB "
+    "to one decimal with a sign on TSB (e.g. form +6.1).\n"
+)
 _TIME_OF_DAY_GREETING_RE = re.compile(r"^\s*good\s+(morning|afternoon|evening)\b[\s,!.:-]*", re.IGNORECASE)
 
 
@@ -276,7 +292,17 @@ def _resolve_current_recovery_state(
     if effective:
         wake_s = _row_wake_epoch_s(effective, offset)
         if wake_s is not None:
-            age_hours = max(0.0, (datetime.now(timezone.utc).timestamp() - wake_s) / 3600.0)
+            # Age as of the selected day, not as of now: a past day's own row (a night from
+            # last week) is that day's data, not stale data, and was shown as "missing".
+            now_s = datetime.now(timezone.utc).timestamp()
+            day_end_s = (
+                datetime.fromisoformat(f"{(day + timedelta(days=1)).isoformat()}T00:00:00")
+                .replace(tzinfo=timezone.utc)
+                .timestamp()
+                - offset * 60
+            )
+            ref_s = min(now_s, day_end_s)
+            age_hours = max(0.0, (ref_s - wake_s) / 3600.0)
             is_stale = age_hours > _STALE_AFTER_HOURS
 
     source_date = str(effective.get("date") or "")[:10] if effective else None
@@ -593,6 +619,10 @@ def _load_zones_context(db: Client, athlete_id: str, window_start: str, window_e
 
 
 def _prompt(analysis_type: str, context: Dict[str, Any]) -> str:
+    return _base_prompt(analysis_type, context).replace("Rules:\n", "Rules:\n" + _PLAIN_WORDS_RULES, 1)
+
+
+def _base_prompt(analysis_type: str, context: Dict[str, Any]) -> str:
     # Tight output rules: 1–2 sentences, no lists, cite at least one metric from context.
     # We embed JSON so the model can quote exact numbers.
     if analysis_type == "strain":
@@ -663,6 +693,15 @@ def _prompt(analysis_type: str, context: Dict[str, Any]) -> str:
         f"AnalysisType: {analysis_type}\n"
         f"ContextJSON: {context}\n"
     )
+
+
+def _day_label(day: Any) -> str:
+    """'Mon 7 Dec' for an ISO day, as the app names days; 'the selected day' without one."""
+    try:
+        d = date.fromisoformat(str(day)[:10])
+    except Exception:
+        return "the selected day"
+    return f"{d:%a} {d.day} {d:%b}"
 
 
 def _n(v: Any) -> Optional[float]:
@@ -1002,17 +1041,20 @@ def _fallback_content(analysis_type: str, context: Dict[str, Any]) -> str:
         return f"Your recovery is moderate ({s}); keep training controlled and scale intensity based on how you feel."
 
     if analysis_type == "sleep":
-        if sleep_score is None and biom.get("sleep_duration_min") is None:
-            return "Sleep insight isn't available yet because today's sleep score/duration data is missing."
+        # Only the selected night's own sleep: a row carried forward from an earlier day
+        # describes a different night.
+        dur = _n(biom.get("sleep_duration_min"))
+        if biom.get("carried_forward") or (sleep_score is None and not dur):
+            return f"Sleep insight is unavailable right now because {_day_label(ctx.get('day'))}'s sleep hasn't synced. Try again later."
         parts: list[str] = []
         if sleep_score is not None and sleep_base is not None:
             parts.append(f"sleep score {round(sleep_score)} vs {round(sleep_base)}")
         elif sleep_score is not None:
             parts.append(f"sleep score {round(sleep_score)}")
-        dur = _n(biom.get("sleep_duration_min"))
-        if dur is not None:
-            parts.append(f"{round(dur)} min asleep")
-        s = ", ".join(parts) if parts else "today's sleep signals"
+        if dur:
+            mins = int(round(dur))
+            parts.append(f"{mins // 60}h {mins % 60}m asleep")
+        s = ", ".join(parts) if parts else "the night's sleep signals"
         if sleep_score is not None and sleep_score < 34:
             return f"Your sleep quality looks poor ({s}); keep intensity low today and target an earlier bedtime."
         if sleep_score is not None and sleep_score >= 67:
@@ -1066,11 +1108,22 @@ def _get_or_compute(
 ) -> Dict[str, Any]:
     fp = _analysis_fingerprint(analysis_type, context)
     cached = get_cached_analysis(db, athlete_id, analysis_type, scope_key)
+    premium = has_premium_access(tier)
     if analysis_cache_is_valid(cached, fp):
-        return {"content": cached.get("content"), "fingerprint": fp, "cached": True}
+        if premium or (cached or {}).get("model") == "fallback":
+            return {"content": cached.get("content"), "fingerprint": fp, "cached": True}
+        # AI text cached while the account had premium (e.g. during a trial): a free
+        # account gets the rule-based text. The cached analysis is kept for an upgrade.
+        return {
+            "content": _fallback_content(analysis_type, context),
+            "fingerprint": fp,
+            "cached": False,
+            "note": "tier_not_eligible",
+            "model": "fallback",
+        }
 
     # Only trial/premium get Gemini-generated narrative analysis.
-    if not has_premium_access(tier):
+    if not premium:
         fb = _fallback_content(analysis_type, context)
         upsert_analysis(
             db=db,
@@ -1261,6 +1314,9 @@ async def dashboard_summary_analysis(
 
     cached = await asyncio.to_thread(get_cached_analysis, db, athlete_id, "dashboard_summary", scope_key)
     flight_key = f"{athlete_id}:{scope_key}"
+    # A free account never sees AI text cached while it had premium (e.g. a trial).
+    if cached and not has_premium_access(tier) and cached.get("model") != "fallback":
+        cached = None
     if cached and cached.get("content"):
         stale = cached.get("fingerprint") != fp or is_retryable_failed_analysis(cached.get("model"))
         if stale and has_premium_access(tier) and await _claim_regen(flight_key):
@@ -1305,12 +1361,13 @@ async def dashboard_summary_analysis(
 
 @router.get("/workout/{workout_id}")
 async def workout_analysis(
-    workout_id: str,
+    workout_id: UUID,
     athlete_id: str = Depends(get_current_athlete),
     tier: str = Depends(get_current_user_tier),
     model_name: str = Depends(get_current_gemini_analysis_model),
     db: Client = Depends(get_user_db),
 ):
+    workout_id = str(workout_id)  # a non-UUID id is a 422, not a 500
     res = (
         await asyncio.to_thread(
             db.table("workouts")

@@ -1,7 +1,8 @@
 # Build from the REPO ROOT, not this directory — this image needs both backend/app and
 # mcp-server/astraphe_mcp (see docs/MCP_SERVER.md's reuse strategy):
 #   docker build -f mcp-server/Dockerfile -t astraphe-mcp .
-FROM python:3.12-slim
+# Pinned by digest, same base as backend/Dockerfile; bump both together.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 WORKDIR /app
 

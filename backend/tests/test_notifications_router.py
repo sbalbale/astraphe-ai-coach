@@ -13,6 +13,9 @@ class _TokenQuery:
     def __init__(self, recorder: dict):
         self._recorder = recorder
 
+    def select(self, *_a, **_k):
+        return self
+
     def upsert(self, payload, **kwargs):
         self._recorder["upsert_payload"] = payload
         self._recorder["upsert_kwargs"] = kwargs
@@ -26,12 +29,12 @@ class _TokenQuery:
         return self
 
     def execute(self):
-        return MagicMock(data=[])
+        return MagicMock(data=self._recorder.get("rows", []))
 
 
 class _TokenDb:
-    def __init__(self):
-        self.recorder: dict = {}
+    def __init__(self, rows=None):
+        self.recorder: dict = {"rows": rows or []}
 
     def table(self, name: str):
         assert name == "push_tokens"
@@ -124,7 +127,7 @@ def test_send_test_notification_is_throttled(monkeypatch):
 def test_send_test_notification_calls_push_service(monkeypatch):
     monkeypatch.setattr(settings, "APP_ENV", "production")
     _production_encryption_key(monkeypatch)
-    _override(_TokenDb())
+    _override(_TokenDb(rows=[{"platform": "ios"}, {"platform": "web"}]))
 
     with patch("app.services.coach_notifications.claim", return_value="log-1"), patch(
         "app.services.push.send_push_to_athlete", return_value=2
@@ -136,7 +139,8 @@ def test_send_test_notification_calls_push_service(monkeypatch):
             app.dependency_overrides = {}
 
     assert res.status_code == 200
-    assert res.json() == {"status": "sent", "delivered_to": 2}
+    # Generic: no per-endpoint delivery count (it was an oracle for probing hosts).
+    assert res.json() == {"status": "sent"}
     mock_send.assert_called_once()
     _, kwargs = mock_send.call_args
     assert kwargs["athlete_id"] == "athlete-1"
@@ -150,3 +154,89 @@ def _production_encryption_key(monkeypatch):
 
     monkeypatch.setattr(settings, "OAUTH_TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode())
     token_crypto._fernet.cache_clear()
+
+
+def test_send_test_notification_result_does_not_depend_on_delivery():
+    """Whether the push service accepted the push is not reported back."""
+    _override(_TokenDb(rows=[{"platform": "web"}]))
+    with patch("app.services.coach_notifications.claim", return_value="log-1"), patch(
+        "app.services.push.send_push_to_athlete", return_value=0
+    ):
+        try:
+            with TestClient(app) as client:
+                res = client.post("/v1/notifications/test")
+        finally:
+            app.dependency_overrides = {}
+    assert res.status_code == 200
+    assert res.json() == {"status": "sent"}
+
+
+def test_send_test_notification_no_devices():
+    _override(_TokenDb(rows=[]))
+    with patch("app.services.coach_notifications.claim", return_value="log-1"), patch(
+        "app.services.push.send_push_to_athlete"
+    ) as mock_send:
+        try:
+            with TestClient(app) as client:
+                res = client.post("/v1/notifications/test")
+        finally:
+            app.dependency_overrides = {}
+    assert res.json() == {"status": "no_devices"}
+    mock_send.assert_not_called()
+
+
+def _web_token(endpoint: str) -> str:
+    import json
+
+    return json.dumps({"endpoint": endpoint, "keys": {"p256dh": "BPk", "auth": "au"}})
+
+
+def test_register_web_token_rejects_non_push_service_endpoints():
+    for endpoint in (
+        "http://127.0.0.1:18999/internal-only/ssrf",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://attacker.example/redirector",
+        "http://fcm.googleapis.com/fcm/send/abc",
+    ):
+        db = _TokenDb()
+        _override(db)
+        try:
+            with TestClient(app) as client:
+                res = client.post(
+                    "/v1/notifications/token", json={"token": _web_token(endpoint), "platform": "web"}
+                )
+        finally:
+            app.dependency_overrides = {}
+        assert res.status_code == 422, endpoint
+        assert "upsert_payload" not in db.recorder
+
+
+def test_register_web_token_rejects_non_json_and_missing_keys():
+    for token in ("not-json", '{"endpoint":"https://fcm.googleapis.com/fcm/send/abc"}'):
+        _override(_TokenDb())
+        try:
+            with TestClient(app) as client:
+                res = client.post("/v1/notifications/token", json={"token": token, "platform": "web"})
+        finally:
+            app.dependency_overrides = {}
+        assert res.status_code == 422
+
+
+def test_register_web_token_accepts_browser_push_services():
+    for endpoint in (
+        "https://fcm.googleapis.com/fcm/send/abc",
+        "https://updates.push.services.mozilla.com/wpush/v2/abc",
+        "https://web.push.apple.com/QGx",
+        "https://wns2-par02p.notify.windows.com/w/?token=abc",
+    ):
+        db = _TokenDb()
+        _override(db)
+        try:
+            with TestClient(app) as client:
+                res = client.post(
+                    "/v1/notifications/token", json={"token": _web_token(endpoint), "platform": "web"}
+                )
+        finally:
+            app.dependency_overrides = {}
+        assert res.status_code == 200, endpoint
+        assert db.recorder["upsert_payload"]["platform"] == "web"

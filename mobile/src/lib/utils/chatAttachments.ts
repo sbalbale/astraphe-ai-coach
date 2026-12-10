@@ -35,7 +35,7 @@ export function documentBadge(nameOrKind: string): string {
   if (ext === 'docx' || ext === 'doc') return 'DOC';
   if (ext === 'xlsx' || ext === 'xls') return 'XLS';
   if (ext === 'csv') return 'CSV';
-  return 'FILE';
+  return 'File';
 }
 
 /**

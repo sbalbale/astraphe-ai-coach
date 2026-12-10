@@ -23,6 +23,7 @@
     lthr,
     period = $bindable<ZonePeriod>('week'),
     offset = $bindable(0),
+    minWeekOffset = -Infinity,
     today
   }: {
     workouts: Record<string, unknown>[];
@@ -31,10 +32,13 @@
     lthr: number;
     period?: ZonePeriod;
     offset?: number;
+    /** Oldest week the Week view can page back to (the trend charts' range). */
+    minWeekOffset?: number;
     today: Date;
   } = $props();
 
   const atNow = $derived(offset === 0);
+  const atOldest = $derived(period === 'week' && offset <= minWeekOffset);
   const win = $derived(zoneWindow(period, offset, today));
   const anchor = $derived(hrZoneAnchorLabel(athleteStore.profile as any) ?? (lthr ? `LTHR ${lthr}` : null));
   // Load older workouts when this view reaches back past what's loaded (the store starts with
@@ -57,15 +61,15 @@
     }
     if (atNow) return 'This week';
     if (offset === -1) return 'Last week';
-    return weekRange(win.start, win.end, false);
+    return weekRange(win.start, win.end);
   });
   const sub = $derived.by(() => {
-    if (period === 'month') return atNow ? 'THIS MONTH · SO FAR' : String(win.start.getFullYear());
-    const r = weekRange(win.start, win.end, true);
-    return atNow ? `${r} · SO FAR` : r;
+    if (period === 'month') return atNow ? 'This month · so far' : String(win.start.getFullYear());
+    const r = weekRange(win.start, win.end);
+    return atNow ? `${r} · so far` : r;
   });
-  function weekRange(s: Date, e: Date, upper: boolean): string {
-    const m = (d: Date) => (upper ? MON(d).toUpperCase() : MON(d));
+  function weekRange(s: Date, e: Date): string {
+    const m = MON;
     return `${s.getDate()}${s.getMonth() !== e.getMonth() ? ` ${m(s)}` : ''}–${e.getDate()} ${m(e)}`;
   }
 
@@ -92,15 +96,15 @@
   const insight = $derived(splitInsight(pcts, total));
 
   const seg = (on: boolean) =>
-    `h-[30px] px-3 border-0 rounded-lg text-[12px] font-medium cursor-pointer ${on ? 'bg-border text-text0' : 'bg-transparent text-text2'}`;
+    `h-8 px-3 border-0 rounded-lg text-[12px] font-medium cursor-pointer ${on ? 'bg-border text-text0' : 'bg-transparent text-text2'}`;
 </script>
 
-<section aria-label="Time in zones" class="min-h-0 bg-bg2 border border-border rounded-[24px] px-5 py-[18px] flex flex-col gap-3.5">
+<section aria-label="Time in zones" class="min-h-0 bg-bg2 border border-border rounded-[24px] px-5 py-5 flex flex-col gap-3.5">
   <div class="flex justify-between items-center">
     <h2 class="m-0 font-display font-normal text-[26px]">Time in zones</h2>
     <!-- Time in zone is heart-rate time (from each workout's HR zones); the HR / Power toggle
          that sat here only relabelled the ranges in watts, so the period toggle takes its place. -->
-    <div role="tablist" aria-label="Period" class="flex gap-0.5 p-[3px] rounded-[10px] bg-bg1 border border-border">
+    <div role="tablist" aria-label="Period" class="flex gap-0.5 p-1 rounded-[10px] bg-bg1 border border-border">
       <button type="button" role="tab" aria-selected={period === 'week'} class={seg(period === 'week')} onclick={() => { period = 'week'; offset = 0; }}>Week</button>
       <button type="button" role="tab" aria-selected={period === 'month'} class={seg(period === 'month')} onclick={() => { period = 'month'; offset = 0; }}>Month</button>
     </div>
@@ -109,20 +113,20 @@
   <div class="flex items-start justify-between gap-3">
     <div class="flex flex-col gap-0.5 min-w-0">
       <span class="font-display text-[30px] leading-[1.1]">{title}</span>
-      <span class="font-mono text-[11px] tracking-[0.1em] text-text2">{sub}</span>
+      <span class="font-mono text-[11px] text-text2">{sub}</span>
     </div>
     <div class="flex items-center gap-2 shrink-0">
-      <button type="button" aria-label="Previous period" class="w-[34px] h-[34px] rounded-[10px] border border-border bg-bg1 text-text1 flex items-center justify-center cursor-pointer" onclick={() => (offset -= 1)}>
+      <button type="button" aria-label="Previous period" disabled={atOldest} class="w-9 h-9 rounded-[10px] border border-border bg-bg1 flex items-center justify-center {atOldest ? 'text-text3/50 cursor-default' : 'text-text1 cursor-pointer'}" onclick={() => { if (!atOldest) offset -= 1; }}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
       </button>
-      <button type="button" aria-label="Next period" disabled={atNow} class="w-[34px] h-[34px] rounded-[10px] border border-border bg-bg1 flex items-center justify-center {atNow ? 'text-text3/50 cursor-default' : 'text-text1 cursor-pointer'}" onclick={() => { if (!atNow) offset += 1; }}>
+      <button type="button" aria-label="Next period" disabled={atNow} class="w-9 h-9 rounded-[10px] border border-border bg-bg1 flex items-center justify-center {atNow ? 'text-text3/50 cursor-default' : 'text-text1 cursor-pointer'}" onclick={() => { if (!atNow) offset += 1; }}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
       </button>
-      <button type="button" disabled={atNow} class="h-[34px] px-3 rounded-[10px] text-[12px] font-semibold {atNow ? 'bg-transparent border border-border text-text3 cursor-default' : 'bg-blue border-0 text-on-accent cursor-pointer'}" onclick={() => (offset = 0)}>{period === 'month' ? 'This month' : 'This week'}</button>
+      <button type="button" disabled={atNow} class="h-9 px-3 rounded-[10px] text-[12px] font-medium {atNow ? 'bg-transparent border border-border text-text3 cursor-default' : 'bg-blue border-0 text-on-accent cursor-pointer'}" onclick={() => (offset = 0)}>{period === 'month' ? 'This month' : 'This week'}</button>
     </div>
   </div>
 
-  <div aria-hidden="true" class="flex gap-[3px] h-3">
+  <div aria-hidden="true" class="flex gap-1 h-3">
     {#if total > 0}
       <!-- Only zones with recorded time; widths are the real share of time. -->
       {#each rows.filter((r) => r.secs > 0) as z (z.zone)}<span class="block h-3 rounded-[3px] min-w-[3px]" style="flex: {z.secs} 1 0; background: {z.color}"></span>{/each}
@@ -133,9 +137,9 @@
 
   <ul class="list-none m-0 p-0 flex flex-col">
     {#each rows as z (z.zone)}
-      <li class="grid grid-cols-[12px_1fr_auto_44px_58px] gap-2.5 items-center py-[11px] border-t border-rail-border text-[13px]">
+      <li class="grid grid-cols-[12px_1fr_auto_44px_56px] gap-2.5 items-center py-3 border-t border-rail-border text-[13px]">
         <span aria-hidden="true" class="w-2.5 h-2.5 rounded-[3px]" style="background: {z.color}"></span>
-        <span><strong class="font-semibold">Z{z.zone}</strong> {z.name}</span>
+        <span><strong class="font-medium">Z{z.zone}</strong> {z.name}</span>
         <span class="font-mono text-[11px] text-text2">{z.range}</span>
         <span class="text-right font-mono text-[12px] text-text1">{z.pct}%</span>
         <span class="text-right font-mono text-[12px]">{z.time}</span>
@@ -144,7 +148,7 @@
   </ul>
 
   <div class="mt-auto flex gap-3 items-start px-3.5 py-3 rounded-[14px] bg-bg1 border border-dashed border-popover-border">
-    <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">SPLIT</span>
+    <span class="font-mono text-[11px] text-text2 pt-0.5">Tip</span>
     <span class="text-[13px] leading-[1.45] text-text1">{insight}</span>
   </div>
   <a

@@ -26,7 +26,7 @@
   } = $props();
 
   const base =
-    'inline-flex items-center justify-center gap-2 font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue';
+    'inline-flex items-center justify-center gap-2 font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue';
   const sizes = { lg: 'h-14 px-6 rounded-[18px] text-[16px]', sm: 'h-9 px-4 rounded-xl text-[14px]' };
   const variants = {
     primary: 'bg-blue text-on-accent hover:bg-blue/90 border border-transparent',

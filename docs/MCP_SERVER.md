@@ -102,9 +102,10 @@ Concretely:
   you're specifically testing the DCR flow itself. The MCP server advertises DCR only
   when its own `MCP_ALLOW_DYNAMIC_CLIENT_REGISTRATION` is true (default `false`), so
   production sets both.
-- `mcp-server/astraphe_mcp/auth/token_verifier.py` validates bearer tokens the same way
-  every other Astraphe request does: `db.auth.get_user(token)` (delegates verification to
-  Supabase Auth itself — nothing here manually decodes a JWT).
+- `mcp-server/astraphe_mcp/auth/token_verifier.py` validates bearer tokens in two steps
+  (see [Token verification](#token-verification)): first locally against Supabase Auth's
+  published signing keys, then with `db.auth.get_user(token)` so revoked sessions stop
+  working before the token expires.
 - `mcp-server/astraphe_mcp/db.py` applies the caller's own token to a per-call Supabase
   client (`db.postgrest.auth(token)`) before any tool touches the database — the exact
   pattern `backend/app/dependencies.py:get_user_db()` uses. RLS enforces per-athlete
@@ -165,6 +166,31 @@ This exists specifically because Dynamic Client Registration is on: with self-re
 client, so a per-athlete request budget is the remaining backstop against a runaway or
 malicious client hammering the database through someone's own account.
 
+### Token verification
+
+`AstrapheTokenVerifier.verify_token()` accepts a bearer only if both steps pass:
+
+1. **Local check, no GoTrue call.** The JWT must be signed with an asymmetric key (ES256
+   or RS256) published at `{SUPABASE_URL}/auth/v1/.well-known/jwks.json`, unexpired
+   (10 s clock skew), `aud` and `role` `authenticated`, with a `sub` and a non-empty
+   top-level `client_id` claim (only tokens the OAuth server issues have one, so an app
+   session can't be replayed here). HS256 and `alg: none` are never accepted: the MCP
+   server doesn't hold the JWT secret, and GoTrue's OAuth server needs an asymmetric key
+   anyway (see [Self-hosting](#self-hosting)). The key set is cached for an hour; an
+   unknown `kid` triggers at most one refetch a minute, so made-up kids can't turn into a
+   JWKS request each. If the JWKS can't be fetched, verification fails closed.
+2. **GoTrue.** `auth.get_user(token)`, which confirms the session is still live, and the
+   returned user id must equal the token's `sub`.
+
+Before either step, requests that carry a bearer are limited per client IP
+(`MCP_IP_RATE_LIMIT_RPM`, default 600 a minute, in `astraphe_mcp/asgi.py`'s
+`BearerIPRateLimit`; same Cloudflare-aware IP rule as the backend). Over the limit the
+answer is `429` with `Retry-After`, not `401`, because a `401` would push Claude into
+re-authorizing. The limit is generous on purpose: claude.ai connectors call from
+Anthropic's egress range (`160.79.104.0/21`), so every Astraphe user connected through
+Claude shares a handful of IPs. Requests without a bearer (discovery, the first `401`)
+aren't counted.
+
 ### Transport
 
 Streamable HTTP only (`astraphe_mcp/asgi.py` — `mcp.streamable_http_app()`), the current
@@ -178,6 +204,159 @@ infer what public hostname the server will actually be reached as. `asgi.py` bui
 avoid this; if you change how this server is exposed (a different domain, a path prefix,
 etc.), make sure `MCP_RESOURCE_URL` still matches exactly, or every request 421s with
 "Invalid Host header" despite auth working fine.
+
+## Hardening
+
+### The problem: an OAuth client token can change the account
+
+A token Supabase's OAuth server issues to a connected app is an ordinary user JWT
+(`role: authenticated`, `aud: authenticated`) plus a `client_id` claim. Astraphe's own
+surfaces respect that claim: the backend API rejects these tokens, and the
+`no_oauth_client_*` RLS policies block PostgREST writes. **GoTrue's own endpoints don't.**
+Verified on local GoTrue v2.188.1: with an OAuth client token,
+
+- `PUT /auth/v1/user {"password": ...}` returns 200, and the new password logs in. That
+  is full account takeover, and it survives revoking the connection.
+- `PUT /auth/v1/user {"data"|"email": ...}` returns 200.
+- `POST /auth/v1/logout?scope=global` signs the user out everywhere.
+- `/factors*` (MFA), `/user/identities*` (link a login), `/reauthenticate` and
+  `/oauth/authorizations/*/consent` (approve another client) are all reachable.
+
+With dynamic client registration on, anyone can register a client named "Claude" with
+their own redirect URI and send a user an authorize link, so this needs one consent click.
+
+### Fix 1 (the real fix): block OAuth client tokens at Kong
+
+[`infrastructure/supabase-kong/oauth-client-guard.yml`](../infrastructure/supabase-kong/oauth-client-guard.yml)
+is a `post-function` plugin entry for the self-hosted Supabase `kong.yml`. On the GoTrue
+routes, a request whose bearer (the `Authorization` header, or the `apikey` header) is a
+JWT with a `client_id` claim may only do:
+
+| Allowed | Why |
+|---|---|
+| `GET`/`HEAD /auth/v1/user` | The MCP server's token check (`auth.get_user`) |
+| `GET`/`HEAD /auth/v1/oauth/userinfo` | OIDC userinfo |
+| `OPTIONS` on anything | CORS preflight |
+
+Everything else gets `403 oauth_client_forbidden` before GoTrue sees it: `PUT`/`PATCH
+/user`, `/user/*`, `/factors*`, `/logout`, `/reauthenticate`, `/admin*`, consent, and any
+endpoint GoTrue adds later. It's an allowlist, so paths are compared raw and exactly:
+`/auth/v1/%75ser`, `/auth/v1//user` and `/auth/v1/user/` are denied, not let through.
+App sessions (no `client_id`) and the anon/service keys aren't affected.
+
+Why `post-function`: it's already in the production `KONG_PLUGINS`
+(`request-transformer,cors,key-auth,acl,basic-auth,request-termination,ip-restriction,post-function`),
+so no Kong change beyond the config. `pre-function` isn't needed: in Kong 2.8 the
+`access` phase of `post-function` runs last among the access handlers (priority -1000)
+but still before the request is proxied, so `kong.response.exit(403)` stops it. The Lua
+uses only `ngx.decode_base64` and string patterns, which the default sandbox
+(`untrusted_lua = sandbox`) allows; it doesn't `require` anything. It doesn't verify the
+signature: GoTrue verifies every token it receives, so a forged token without
+`client_id` that slips past the guard is rejected there.
+
+**Tested locally** against Kong 2.8.1 (the image Supabase ships) with the production
+plugin list, fronting the local GoTrue, using a real OAuth client token and a real app
+session: all 15 blocked cases returned 403 from Kong (password, metadata, `PATCH`,
+encoded, trailing-slash and double-slash paths, identity linking, factor enrol/delete,
+reauthenticate, global logout, admin, the token in `apikey` only, lowercase `bearer`),
+the original password still logged in, the app session could still `GET`/`PUT /user` and
+log out, and the MCP verifier still accepted the OAuth token through the guarded Kong.
+To repeat it without touching your running stack, start a second Kong on a spare port on
+the Supabase docker network with a config whose `auth-v1` service points at your local
+`auth` container and carries the guard:
+
+```bash
+docker run -d --rm --name kong-guard-test \
+  --network supabase_network_<project> -p 127.0.0.1:55399:8000 \
+  -v "$PWD/kong-test:/cfg:ro" \
+  -e KONG_DATABASE=off -e KONG_DECLARATIVE_CONFIG=/cfg/kong.yml \
+  -e KONG_PLUGINS=request-transformer,cors,key-auth,acl,basic-auth,request-termination,ip-restriction,post-function \
+  public.ecr.aws/supabase/kong:2.8.1
+# then, with an OAuth client token (mint one with the admin OAuth client API + consent):
+curl -i -X PUT http://127.0.0.1:55399/auth/v1/user -H "Authorization: Bearer $OAUTH_TOKEN" \
+  -H 'content-type: application/json' -d '{"data":{"x":1}}'   # expect 403
+curl -i http://127.0.0.1:55399/auth/v1/user -H "Authorization: Bearer $OAUTH_TOKEN"   # expect 200
+docker rm -f kong-guard-test
+```
+
+If Supabase Auth is ever reachable without Kong (a second ingress, a NodePort, another
+gateway route straight to `auth:9999`), the guard doesn't cover that path: close it or
+put the same rule there.
+
+### Fix 2: turn off dynamic client registration
+
+Set `GOTRUE_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION=false` (the self-hosted env form of
+`[auth.oauth_server] allow_dynamic_registration`) and register the Claude client by hand
+with the admin API in [Self-hosting](#self-hosting) step 4: `client_type` public
+(`token_endpoint_auth_method: none`), redirect URI `https://claude.ai/api/mcp/auth_callback`.
+
+Does Claude need DCR? No, but it's the default. Claude's
+[connector auth docs](https://claude.com/docs/connectors/building/authentication) list
+three ways for Claude to identify itself: Anthropic's Client ID Metadata Document (CIMD,
+used only if the authorization server advertises `client_id_metadata_document_supported`,
+which GoTrue doesn't), DCR, or a client the user registered and enters in the custom
+connector dialog ("Your own OAuth client"; the secret can stay blank for a public
+client). The trade-offs of turning DCR off:
+
+- Each person who adds the connector has to paste the Astraphe client ID into Claude's
+  dialog. Put it in [Connecting a client](#connecting-a-client).
+- Claude Code uses a loopback redirect on a random port (`http://localhost:<port>/callback`),
+  and GoTrue matches redirect URIs exactly, so Claude Code needs its own client with
+  fixed ports registered and a fixed callback port on the Claude Code side.
+- It only stops attackers *minting* clients. It doesn't stop a client that's already
+  registered (including the real Claude one) from using GoTrue's account endpoints,
+  and existing DCR-registered clients stay valid until deleted. Fix 1 is still needed.
+
+### Fix 3: secure password change
+
+Set `GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION=true` (config.toml
+`secure_password_change`). On its own it doesn't close this: GoTrue only asks for
+reauthentication when the session is older than about 24 hours, and an OAuth session is
+new at consent. It's still worth having.
+
+### Production checklist
+
+Production Kong and GoTrue are configured outside this repo, so these are manual steps.
+
+1. **Back up** the current Kong declarative config (`kong.yml` in the Supabase deploy:
+   docker volume `volumes/api/kong.yml`, or the ConfigMap it's mounted from).
+2. **Confirm the plugin list** includes `post-function`:
+   `docker exec <kong> printenv KONG_PLUGINS` (or the Deployment env). If the config
+   sets `KONG_UNTRUSTED_LUA` to `off`, set it to `sandbox` (the default).
+3. **Add the guard**: paste the plugin entry from
+   `infrastructure/supabase-kong/oauth-client-guard.yml` into the `plugins:` list of the
+   `auth-v1` service (route `/auth/v1/`), and of any other service you added that proxies
+   to GoTrue (for example separate open routes for `/auth/v1/oauth/*`). Don't put it on
+   `rest-v1`/`storage-v1`; RLS handles those.
+4. **Validate** before reloading: `docker exec <kong> kong config parse /path/to/kong.yml`
+   (or `kong config parse` against the new ConfigMap in a throwaway Kong 2.8.1 container).
+5. **Reload**: `docker exec <kong> kong reload` (or restart the Kong container/pod).
+6. **Verify** with your own account:
+   - Mobile app sign-in, profile edits and password change still work (app sessions are
+     unaffected).
+   - Connect Claude to `https://mcp.astrapheai.com/mcp`, run a tool: works.
+   - With that connection's access token (Claude doesn't show it; use a test client from
+     the admin API + consent instead), `PUT /auth/v1/user` with `{"data":{"probe":1}}`
+     returns 403 `oauth_client_forbidden` and `GET /auth/v1/user` returns 200.
+   - `kong` logs show `oauth-client-guard: blocked PUT /auth/v1/user`.
+7. **Check nothing bypasses Kong** to GoTrue: no Ingress, Service of type
+   NodePort/LoadBalancer, or Cloudflare tunnel route that reaches `auth:9999` directly.
+8. **Decide on DCR.** To turn it off: set
+   `GOTRUE_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION=false` on GoTrue, restart it, register
+   the Claude client (Self-hosting step 4, redirect `https://claude.ai/api/mcp/auth_callback`),
+   publish its client ID in [Connecting a client](#connecting-a-client), and delete
+   clients you don't recognise (`GET`/`DELETE /auth/v1/admin/oauth/clients`). Leave
+   `MCP_ALLOW_DYNAMIC_CLIENT_REGISTRATION` false on the MCP server either way: it only
+   controls the MCP SDK's own registration endpoint, which this server doesn't use.
+9. Set `GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION=true` on GoTrue.
+10. **Before deploying the MCP server change** (local token verification), confirm
+    production signs user tokens with an asymmetric key: `GET {SUPABASE_URL}/auth/v1/.well-known/jwks.json`
+    must list an EC or RSA key, and the header of a token from the app (or Claude) must
+    say `"alg":"ES256"` (or RS256) with a `kid` in that list. If it says HS256, finish the
+    asymmetric key setup in [Self-hosting](#self-hosting) step 1 first, or every MCP
+    request will be refused. Also check the MCP server's `SUPABASE_URL` can reach
+    `/auth/v1/.well-known/jwks.json` (it's an open route in Supabase's `kong.yml`).
+11. Optionally tune `MCP_IP_RATE_LIMIT_RPM` on the MCP Deployment (default 600).
 
 ## Self-hosting
 

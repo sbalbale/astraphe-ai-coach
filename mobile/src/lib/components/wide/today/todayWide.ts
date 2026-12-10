@@ -1,6 +1,9 @@
 /** Pure helpers for the wide (tablet / desktop) Today layout. */
 import type { Interval, Workout, WorkoutZone } from '$lib/types/training';
 import { powerBand } from '$lib/utils/powerBand';
+import { readinessLabel } from '$lib/readiness';
+import { compareWorkouts } from '$lib/utils/sessionOrder';
+import { sessionIntervals } from '$lib/utils/sessionIntervals';
 
 const ZONE_NUMBER: Record<WorkoutZone, number> = {
   Recovery: 1,
@@ -21,13 +24,13 @@ export const ZONE_RANGE_LABEL: Record<WorkoutZone, string> = {
 };
 
 const SPORT_LABEL: Record<Workout['sport'], string> = {
-  run: 'RUN',
-  bike: 'BIKE',
-  swim: 'SWIM',
-  row: 'ROW',
-  strength: 'STRENGTH',
-  mobility: 'MOBILITY',
-  other: 'WORKOUT'
+  run: 'Run',
+  bike: 'Bike',
+  swim: 'Swim',
+  row: 'Row',
+  strength: 'Strength',
+  mobility: 'Mobility',
+  other: 'Workout'
 };
 
 
@@ -36,7 +39,7 @@ export function zoneNumber(zone: WorkoutZone | undefined | null): number {
 }
 
 export function sportLabel(sport: Workout['sport'] | undefined): string {
-  return sport ? (SPORT_LABEL[sport] ?? 'WORKOUT') : 'WORKOUT';
+  return sport ? (SPORT_LABEL[sport] ?? 'Workout') : 'Workout';
 }
 
 /** `pct` is the bar height as % of the chart; `zone` 0 = no target (neutral colour). */
@@ -68,14 +71,14 @@ function barFor(i: Interval): { pct: number; zone: number } {
 
 /** One block per interval, drawn exactly like the Plan session sheet: width ∝ duration,
  * height ∝ %FTP (or HR zone), coloured by zone. */
-export function profileBars(w: Pick<Workout, 'structure' | 'duration_minutes' | 'primary_zone'> | null): ProfileBar[] {
+export function profileBars(w: (Pick<Workout, 'structure' | 'duration_minutes' | 'primary_zone'> & { sport?: string }) | null): ProfileBar[] {
   if (!w) return [];
-  const steps = w.structure ?? [];
+  const steps = sessionIntervals(w);
   if (steps.length > 0) {
     return steps.map((i) => ({ grow: Math.max(i.duration_minutes || 0, 1), name: i.name || '', ...barFor(i) }));
   }
   if (w.duration_minutes > 0) {
-    const zone = zoneNumber(w.primary_zone);
+    const zone = w.sport === 'strength' || w.sport === 'mobility' ? 0 : zoneNumber(w.primary_zone);
     return [{ grow: w.duration_minutes, name: '', pct: pctOfChart(zone > 0 ? 14 + zone * 12 : 20), zone }];
   }
   return [];
@@ -115,40 +118,51 @@ export function sessionTarget(w: Pick<Workout, 'sport' | 'structure' | 'primary_
   return label ? `${label} HR` : '—';
 }
 
-/** "412 TSS · 9H 5M PLANNED" for the week strip header. */
+/** "412 TSS · 9h 5m planned" for the week strip header. */
 export function weekSummary(workouts: Pick<Workout, 'projected_tss' | 'duration_minutes'>[]): string {
   const tss = workouts.reduce((a, w) => a + (Number(w.projected_tss) || 0), 0);
-  const mins = workouts.reduce((a, w) => a + (Number(w.duration_minutes) || 0), 0);
-  return `${Math.round(tss)} TSS · ${Math.floor(mins / 60)}H ${Math.round(mins % 60)}M PLANNED`;
+  const mins = Math.max(0, Math.round(workouts.reduce((a, w) => a + (Number(w.duration_minutes) || 0), 0)));
+  return `${Math.round(tss)} TSS · ${Math.floor(mins / 60)}h ${mins % 60}m planned`;
+}
+
+type Movable = Pick<Workout, 'id' | 'date' | 'completed'>;
+
+/** Same rule as /plan (planWide isMovable): not done yet, and not on a past day. */
+export function canMoveSession(w: Pick<Workout, 'date' | 'completed'>, todayIso: string): boolean {
+  return !w.completed && w.date >= todayIso;
+}
+
+/** The session on `targetIso` that a move of `source` there would swap with (null: plain move). */
+export function swapPartner<T extends Movable>(source: Movable, targetIso: string, week: T[], todayIso: string): T | null {
+  return week.find((w) => w.date === targetIso && w.id !== source.id && canMoveSession(w, todayIso)) ?? null;
 }
 
 /**
  * Date changes for moving `source` to `targetIso`: a plain move, or a swap when the
- * target day has a session (its first session takes the source's day).
+ * target day has a movable session (it takes the source's day). The same rules as dragging
+ * on /plan: nothing moves when the source is done or in the past, or the target is past.
  */
-export function moveChanges(
-  source: Pick<Workout, 'id' | 'date'>,
-  targetIso: string,
-  week: Pick<Workout, 'id' | 'date' | 'completed'>[]
-): { id: string; date: string }[] {
+export function moveChanges(source: Movable, targetIso: string, week: Movable[], todayIso: string): { id: string; date: string }[] {
   if (!targetIso || targetIso === source.date) return [];
-  const other = week.find((w) => w.date === targetIso && w.id !== source.id && !w.completed);
+  if (!canMoveSession(source, todayIso) || targetIso < todayIso) return [];
+  const other = swapPartner(source, targetIso, week, todayIso);
   const out = [{ id: source.id, date: targetIso }];
   if (other) out.push({ id: other.id, date: source.date });
   return out;
 }
 
-/** Readiness status line (same thresholds as the phone card). */
+/** Readiness status line: the shared label from $lib/readiness, plus a tone. */
 export function readinessStatus(score: number | null): { label: string; tone: 'green' | 'amber' | 'red' | 'muted' } {
-  if (score === null) return { label: 'No data', tone: 'muted' };
-  if (score >= 67) return { label: 'Good to train', tone: 'green' };
-  if (score >= 34) return { label: 'Train as planned', tone: 'amber' };
-  return { label: 'Recovery day', tone: 'red' };
+  const label = readinessLabel(score);
+  if (score === null) return { label, tone: 'muted' };
+  if (score >= 67) return { label, tone: 'green' };
+  if (score >= 34) return { label, tone: 'amber' };
+  return { label, tone: 'red' };
 }
 
 /** A day's sessions, hardest first (the first is the day's key session). */
-export function daySessions<T extends Pick<Workout, 'date' | 'projected_tss' | 'duration_minutes'>>(workouts: T[], iso: string): T[] {
-  return workouts
-    .filter((w) => w.date === iso)
-    .sort((a, b) => (Number(b.projected_tss) || 0) - (Number(a.projected_tss) || 0) || (b.duration_minutes || 0) - (a.duration_minutes || 0));
+export function daySessions<
+  T extends Pick<Workout, 'date' | 'projected_tss' | 'duration_minutes'> & Partial<Pick<Workout, 'title' | 'id'>>
+>(workouts: T[], iso: string): T[] {
+  return workouts.filter((w) => w.date === iso).sort(compareWorkouts);
 }

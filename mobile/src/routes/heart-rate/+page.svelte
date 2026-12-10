@@ -8,9 +8,9 @@
 
   $effect(() => {
     const releaseHeader = claimPageHeader();
-    pageHeader.eyebrow = 'HEART RATE';
+    pageHeader.eyebrow = 'Heart rate';
     pageHeader.wideTitle = 'Heart rate';
-    pageHeader.wideEyebrow = `BODY · ${sourceLabel || 'ALL-DAY HEART RATE'}`;
+    pageHeader.wideEyebrow = `Body · ${sourceLabel || 'All-day heart rate'}`;
     return releaseHeader;
   });
 </script>

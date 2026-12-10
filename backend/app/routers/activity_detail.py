@@ -140,7 +140,7 @@ async def _fetch_athlete_zone_defs(db, athlete_id: str) -> tuple[dict, list]:
         .maybe_single()
         .execute
     )
-    athlete = athlete_res.data or {}
+    athlete = (athlete_res.data if athlete_res else None) or {}
     zones = get_athlete_zones(athlete)
     return athlete, zones
 

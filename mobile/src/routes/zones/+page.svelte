@@ -10,7 +10,9 @@
   import { workoutDurationSecs } from '$lib/utils/workoutDuration';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import DashedNote from '$lib/components/ui/DashedNote.svelte';
-  import { goto } from '$app/navigation';
+  import { goto, replaceState } from '$app/navigation';
+  import { page } from '$app/state';
+  import { authStore } from '$lib/stores/authStore.svelte';
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import MonthNavigator from '$lib/components/MonthNavigator.svelte';
@@ -32,11 +34,16 @@
     startOfWeek,
     subDays
   } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
 
   let sport = $state('all');
 
   type WindowMode = 'week' | 'month';
-  let windowMode = $state<WindowMode>('week');
+  // The period lives in the URL (?week=YYYY-MM-DD or ?month=YYYY-MM), so a reload keeps it.
+  const initialParams = untrack(() => page.url.searchParams);
+  const urlWeek = /^\d{4}-\d{2}-\d{2}$/.test(initialParams.get('week') ?? '') ? initialParams.get('week')! : null;
+  const urlMonth = /^\d{4}-\d{2}$/.test(initialParams.get('month') ?? '') ? initialParams.get('month')! : null;
+  let windowMode = $state<WindowMode>(urlMonth && !urlWeek ? 'month' : 'week');
 
   const pad2 = (n: number) => String(n).padStart(2, '0');
   const toDateInputValue = (d: Date) =>
@@ -53,8 +60,8 @@
   };
 
   // Default to "today" in local time for inputs.
-  let selectedDay = $state(toDateInputValue(new Date()));
-  let selectedMonth = $state(toMonthInputValue(new Date()));
+  let selectedDay = $state(urlWeek ?? (urlMonth ? `${urlMonth}-01` : toDateInputValue(new Date())));
+  let selectedMonth = $state(urlMonth ?? (urlWeek ? urlWeek.slice(0, 7) : toMonthInputValue(new Date())));
   let dayPickerValue = $state('');
   let monthPickerValue = $state('');
 
@@ -72,8 +79,8 @@
   });
 
   /** Local calendar caps for navigation and pickers (ISO strings compare lexicographically). */
-  const todayDayMax = $derived(toDateInputValue(new Date()));
-  const todayMonthMax = $derived(toMonthInputValue(new Date()));
+  const todayDayMax = $derived(toDateInputValue(currentDay.date));
+  const todayMonthMax = $derived(toMonthInputValue(currentDay.date));
 
   $effect(() => {
     if (selectedDay > todayDayMax) selectedDay = todayDayMax;
@@ -185,18 +192,28 @@
     const cached = zonesAnalysisMemo.get(scopeKey);
     if (cached !== undefined) {
       zonesAnalysisText = cached;
+      zonesAnalysisLoading = false;
       return;
     }
 
     zonesAnalysisText = null;
     const requestKey = `zones-analysis:${scopeKey}`;
     activeZonesAnalysisKey = requestKey;
+    // Coach analysis is premium; free accounts get the local summary (zoneSummary).
+    if (!authStore.premium) {
+      zonesAnalysisLoading = false;
+      return;
+    }
+    zonesAnalysisLoading = true;
 
-    (async () => {
+    // Each request may be an LLM generation: wait until the period settles, so paging past
+    // five weeks asks once, for the week you land on (the cleanup cancels the skipped ones).
+    const timer = setTimeout(async () => {
       try {
-        zonesAnalysisLoading = true;
         const windowStartStr = format(windowStart, 'yyyy-MM-dd');
-        const windowEndStr = format(windowEnd, 'yyyy-MM-dd');
+        // The backend rejects days after tomorrow (422), so the current week / month ends today.
+        const now = new Date();
+        const windowEndStr = format(windowEnd > now ? now : windowEnd, 'yyyy-MM-dd');
         const res = await api.get<{ analysis: { content: string } }>(
           `/v1/analysis/time-in-zones?window_start=${windowStartStr}&window_end=${windowEndStr}&sport=${sport}`
         );
@@ -211,7 +228,8 @@
       } finally {
         if (activeZonesAnalysisKey === requestKey) zonesAnalysisLoading = false;
       }
-    })();
+    }, 450);
+    return () => clearTimeout(timer);
   });
 
   // Memoize distribution calculation
@@ -293,11 +311,44 @@
         return { zone: z.zone, name: z.name, color: z.color, hr, watts, secs, time: fmtDuration(secs), pct: total > 0 ? Math.round((secs / total) * 100) : 0 };
       });
   });
+  const zoneMaxPct = $derived(Math.max(...zoneRows.map((r) => Number(r.pct) || 0), 1));
   const zoneSummary = $derived.by(() => {
     const total = zoneSeconds.reduce((a, b) => a + b, 0);
     if (total === 0) return "Log a few heart-rate workouts and your zone split will show up here.";
     // Same wording and thresholds as desktop (percentages from the same rounding).
     return splitInsight(percentages(zoneSeconds), total);
+  });
+
+  /** Week ⇄ Month keeps the period in view: the week's month, or a week of that month. */
+  function switchMode(next: WindowMode) {
+    if (next === windowMode) return;
+    if (next === 'month') {
+      selectedMonth = selectedDay.slice(0, 7);
+    } else if (selectedDay.slice(0, 7) !== selectedMonth) {
+      // The month's last week (or this week, for the current month).
+      const last = toDateInputValue(endOfMonth(new Date(`${selectedMonth}-01T12:00:00`)));
+      selectedDay = last > todayDayMax ? todayDayMax : last;
+    }
+    windowMode = next;
+  }
+
+  // Keep the period in the URL (replaced, not pushed: paging weeks adds no Back steps).
+  $effect(() => {
+    const key = windowMode === 'week' ? 'week' : 'month';
+    const value = windowMode === 'week' ? selectedDay : selectedMonth;
+    untrack(() => {
+      if (viewport.wide) return;
+      const url = new URL(page.url);
+      if (url.searchParams.get(key) === value && !url.searchParams.has(key === 'week' ? 'month' : 'week')) return;
+      url.searchParams.delete('week');
+      url.searchParams.delete('month');
+      url.searchParams.set(key, value);
+      try {
+        replaceState(url, page.state);
+      } catch {
+        /* router not started yet */
+      }
+    });
   });
 
   // Wide layouts show zones on the combined Trends & zones page.
@@ -310,7 +361,7 @@
     pageHeader.eyebrow = 'Heart rate & power';
     pageHeader.segments = [{ value: 'week', label: 'Week' }, { value: 'month', label: 'Month' }];
     pageHeader.segment = windowMode;
-    pageHeader.onSegment = (v) => (windowMode = v as WindowMode);
+    pageHeader.onSegment = (v) => switchMode(v as WindowMode);
     return releaseHeader;
   });
 </script>
@@ -319,20 +370,33 @@
   {#if athleteStore.loading && !athleteStore.initialLoadDone}
     <div class="flex-1 flex flex-col items-center justify-center py-20 opacity-40">
       <div class="w-6 h-6 border-2 border-blue border-t-transparent rounded-full animate-spin mb-4"></div>
-      <p class="text-[10px] font-mono tracking-widest uppercase">Syncing Biometrics...</p>
+      <p class="text-[11px] font-mono">Syncing…</p>
     </div>
   {:else if !hasProfile || !hasZoneDefinitions}
-    <EmptyStateCard
-      icon="gauge"
-      tone="blue"
-      eyebrow="Not set up"
-      title="Set your thresholds"
-      message="Zones need your max or lactate-threshold heart rate, plus FTP for power zones. Not sure? Your coach can estimate them from your recent rides."
-      actionLabel="Estimate from my rides"
-      onAction={() => goto(`/chat?prompt=${encodeURIComponent('Estimate my max heart rate, threshold heart rate and FTP from my last 6 weeks of rides.')}`)}
-      secondaryLabel="Enter them myself"
-      onSecondary={() => goto('/profile/training-settings')}
-    />
+    {#if authStore.premium}
+      <EmptyStateCard
+        icon="gauge"
+        tone="blue"
+        eyebrow="Not set up"
+        title="Set your thresholds"
+        message="Zones need your max or lactate-threshold heart rate, plus FTP for power zones. Not sure? Your coach can estimate them from your recent rides."
+        actionLabel="Estimate from my rides"
+        onAction={() => goto(`/chat?prompt=${encodeURIComponent('Estimate my max heart rate, threshold heart rate and FTP from my last 6 weeks of rides.')}`)}
+        secondaryLabel="Enter them myself"
+        onSecondary={() => goto('/profile/training-settings')}
+      />
+    {:else}
+      <!-- Free: no coach to ask, so entering them is the way in. -->
+      <EmptyStateCard
+        icon="gauge"
+        tone="blue"
+        eyebrow="Not set up"
+        title="Set your thresholds"
+        message="Zones need your max or lactate-threshold heart rate, plus FTP for power zones. Not sure? Start with your max heart rate from a recent hard effort."
+        actionLabel="Enter them myself"
+        onAction={() => goto('/profile/training-settings')}
+      />
+    {/if}
     <DashedNote>
       <div class="flex flex-col gap-3.5 py-1" aria-hidden="true">
         {#each [1, 2, 3, 4, 5] as zn (zn)}
@@ -345,7 +409,7 @@
     </DashedNote>
   {:else}
     <!-- Distribution -->
-    <section aria-label="Distribution" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-3">
+    <section aria-label="Distribution" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3">
       {#if windowMode === 'month'}
         <MonthNavigator bind:value={selectedMonth} max={todayMonthMax} subtitle="This month · so far" />
       {:else}
@@ -354,26 +418,27 @@
       {#if zoneRows.every((z) => z.secs === 0)}
         <p class="m-0 text-[13px] text-text2">No heart-rate zone data for this period yet.</p>
       {/if}
+      <!-- Bars scale to the biggest zone (pct × 1.8 drew every zone ≥56% full width). -->
       {#each zoneRows as z (z.zone)}
         <div class="flex items-center gap-2.5">
-          <span class="w-[26px] font-mono text-xs text-text1">Z{z.zone}</span>
+          <span class="w-7 font-mono text-xs text-text1">Z{z.zone}</span>
           <div aria-hidden="true" class="flex-1 h-2.5 rounded-[5px] bg-bg3 overflow-hidden">
-            <div class="h-2.5 rounded-[5px]" style="width: {Math.max(z.pct * 1.8, z.secs > 0 ? 4 : 0)}%; background: {z.color}"></div>
+            <div class="h-2.5 rounded-[5px]" style="width: {z.secs > 0 ? Math.max((z.pct / zoneMaxPct) * 100, 4) : 0}%; background: {z.color}"></div>
           </div>
           <span class="w-12 text-right font-mono text-xs">{z.time}</span>
-          <span class="w-[34px] text-right font-mono text-xs text-text2">{z.pct}%</span>
+          <span class="w-9 text-right font-mono text-xs text-text2">{z.pct}%</span>
         </div>
       {/each}
     </section>
 
     <!-- Definitions -->
-    <section aria-label="Zone definitions" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col">
+    <section aria-label="Zone definitions" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col">
       <div class="flex justify-between items-baseline pb-2">
         <h2 class="m-0 font-display font-normal text-[22px]">Your zones</h2>
-        <span class="font-mono text-[11px] text-text2">{#if zoneAnchor}{zoneAnchor}{/if}{#if zoneAnchor && ftp} · {/if}{#if ftp}FTP {ftp}{/if}</span>
+        <span class="font-mono text-[11px] text-text2">{[zoneAnchor, ftp ? `FTP ${ftp}` : null].filter(Boolean).join(' · ')}</span>
       </div>
       {#each zoneRows as z (z.zone)}
-        <div class="grid grid-cols-[14px_1fr_auto_auto] gap-2.5 items-center py-[9px] border-t border-border text-[13px]">
+        <div class="grid grid-cols-[14px_1fr_auto_auto] gap-2.5 items-center py-2 border-t border-border text-[13px]">
           <span aria-hidden="true" class="w-2.5 h-2.5 rounded-[3px]" style="background: {z.color}"></span>
           <span>{z.name}</span>
           <span class="font-mono text-xs text-text1">{z.hr}</span>
@@ -383,7 +448,7 @@
     </section>
 
     <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-border">
-      <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">ZONES</span>
+      <span class="font-mono text-[11px] text-blue pt-0.5">Tip</span>
       <span class="text-[13px] leading-[1.45] text-text1">
         {#if zonesAnalysisLoading && zonesAnalysisText === null}Analyzing…{:else}
           {zonesAnalysisText ?? zoneSummary}

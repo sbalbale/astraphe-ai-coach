@@ -28,6 +28,42 @@ PLAUSIBLE_PEAK = (120, 230)
 # the same rule each time a day syncs).
 RHR_WINDOW_DAYS = 42
 MIN_RHR_READINGS = 3
+# A resting HR reading counts only inside this range and within RHR_MAX_DEVIATION of the
+# median of the window's readings: a watch not worn overnight reports daytime HR (129, 94)
+# as "resting", which set one athlete's profile resting HR to 100.
+RHR_PLAUSIBLE = (30, 100)
+RHR_MAX_DEVIATION = 25
+
+
+def _in_rhr_range(value: Any) -> float | None:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if RHR_PLAUSIBLE[0] <= v <= RHR_PLAUSIBLE[1] else None
+
+
+def _median(values: list[float]) -> float:
+    s = sorted(values)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+def plausible_rhr_values(values: list[Any]) -> list[float]:
+    """The readings (in order) inside RHR_PLAUSIBLE and within RHR_MAX_DEVIATION of their median."""
+    vals = [v for v in (_in_rhr_range(x) for x in values) if v is not None]
+    if not vals:
+        return []
+    med = _median(vals)
+    return [v for v in vals if abs(v - med) <= RHR_MAX_DEVIATION]
+
+
+def rhr_is_plausible(value: Any, reference: list[float]) -> bool:
+    """A new reading against the window's plausible readings (``reference``)."""
+    v = _in_rhr_range(value)
+    if v is None:
+        return False
+    return not reference or abs(v - _median(list(reference))) <= RHR_MAX_DEVIATION
 
 
 def refresh_measured_resting_hr(db: Any, athlete_id: str, today: date | None = None) -> int | None:
@@ -46,7 +82,7 @@ def refresh_measured_resting_hr(db: Any, athlete_id: str, today: date | None = N
         .gte("date", (today - timedelta(days=RHR_WINDOW_DAYS)).isoformat())
         .lte("date", today.isoformat()).order("date").execute()
     )
-    vals = [int(r["resting_hr"]) for r in ((res.data if res else None) or []) if r.get("resting_hr")]
+    vals = plausible_rhr_values([r.get("resting_hr") for r in ((res.data if res else None) or [])])
     if len(vals) < MIN_RHR_READINGS:
         return None
     rhr = int(round(calculate_rhr_baseline(vals)))

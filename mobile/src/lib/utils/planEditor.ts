@@ -1,7 +1,8 @@
 /**
  * Manual editing of a planned session: the form draft, block helpers, and turning the draft
- * back into a Workout to save. TSS is estimated here (the API stores what it is sent) with the
- * coach's numbers: hours × IF² × 100, IF per zone (or the block's %FTP).
+ * back into a Workout to save. TSS is a live preview here (the API recomputes it on save) with
+ * the coach's numbers: hours × IF² × 100, IF per zone (or the block's %FTP); strength and
+ * mobility at the athlete's TSS per hour.
  */
 import type { Interval, Workout, WorkoutZone } from '$lib/types/training';
 
@@ -27,6 +28,21 @@ export const ZONES: { value: WorkoutZone; label: string; z: number }[] = [
 
 /** Same intensity factors as the coach (backend coach_tools.ZONE_IF), by zone 1-5. */
 const ZONE_IF = [0, 0.55, 0.7, 0.85, 0.97, 1.1];
+/**
+ * Strength / mobility TSS per hour when the athlete's own isn't known (backend
+ * planned_tss_rates.DEFAULT_GYM_TSS_PER_HOUR). TSS is heart-rate only and lifting sits mostly
+ * below zone 1, so the backend plans these from the athlete's history (profile
+ * `gym_tss_per_hour`, median of their recent sessions) and this is the fallback.
+ */
+export const DEFAULT_GYM_TSS_PER_HOUR = 14;
+
+/** The athlete's TSS per hour for strength / mobility (GET /v1/athlete/profile `gym_tss_per_hour`). */
+export type GymRates = Partial<Record<'strength' | 'mobility', number>> | null | undefined;
+
+function gymRate(sport: Sport, rates: GymRates): number {
+  const r = Number(rates?.[sport as 'strength' | 'mobility']);
+  return Number.isFinite(r) && r >= 0 ? r : DEFAULT_GYM_TSS_PER_HOUR;
+}
 const MAX_MINUTES = 600;
 
 export type DraftBlock = {
@@ -36,8 +52,8 @@ export type DraftBlock = {
   /** Length in minutes (decimals for seconds: 1:30 = 1.5). */
   duration: number;
   zone: number;
-  /** Optional %FTP target; '' when none. */
-  ftp: number | '';
+  /** Optional %FTP target; '' or null when none (a cleared number input binds null). */
+  ftp: number | '' | null;
   /** Fields of the original block this editor doesn't show (description, sub_intervals…), kept on save. */
   rest: Record<string, unknown>;
 };
@@ -61,6 +77,14 @@ export const hasBlocks = (sport: Sport) => sport !== 'strength' && sport !== 'mo
 
 export function blockMinutes(b: Pick<DraftBlock, 'duration'>): number {
   return Math.max(0, Number(b.duration) || 0);
+}
+
+/** The block's %FTP target, or null when it has none (empty field: '' or null). */
+export function blockFtp(b: Pick<DraftBlock, 'ftp'>): number | null {
+  const v = b.ftp;
+  if (v === '' || v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
 }
 
 export function newBlock(name: string, minutes: number, zone: number, ftp: number | '' = ''): DraftBlock {
@@ -94,9 +118,15 @@ export function timeDigitsToMinutes(digits: string): number {
   return Number(d.slice(0, 2)) * 60 + Number(d.slice(2, 4)) + Number(d.slice(4)) / 60;
 }
 
-/** Minutes as the digits a field starts from (formatMinSec without colons): 1.5 → "130", 90 → "9000". */
+/**
+ * Minutes as the digits a field starts from: m:ss under an hour, h:mm:ss from an hour, so they
+ * read back the same through timeDigitsToMinutes: 1.5 → "130", 90 → "13000", 105 → "14500".
+ */
 export function minutesToTimeDigits(minutes: number): string {
-  return timeDigits(formatMinSec(minutes));
+  const total = Math.round(Math.max(0, Number(minutes) || 0) * 60);
+  const h = Math.floor(total / 3600);
+  const mm = Math.floor((total % 3600) / 60);
+  return timeDigits(String(h * 10000 + mm * 100 + (total % 60)));
 }
 
 /**
@@ -177,17 +207,18 @@ export function draftMinutes(d: Draft): number {
   return Math.max(0, Number(d.hours) || 0) * 60 + Math.max(0, Number(d.mins) || 0);
 }
 
-export function estimateTss(d: Draft): number {
+export function estimateTss(d: Draft, gymRates?: GymRates): number {
   const fallback = ZONES.find((z) => z.value === d.zone)?.z ?? 2;
   if (hasBlocks(d.sport) && d.blocks.length) {
     const tss = d.blocks.reduce((a, b) => {
-      const f = b.ftp === '' ? 0 : Number(b.ftp);
+      const f = blockFtp(b) ?? 0;
       const intensity = f > 0 ? f / 100 : ZONE_IF[b.zone >= 1 && b.zone <= 5 ? b.zone : fallback];
       return a + (blockMinutes(b) / 60) * intensity * intensity * 100;
     }, 0);
     return Math.round(tss);
   }
-  const intensity = hasBlocks(d.sport) ? ZONE_IF[fallback] : ZONE_IF[1];
+  if (!hasBlocks(d.sport)) return Math.round((draftMinutes(d) / 60) * gymRate(d.sport, gymRates));
+  const intensity = ZONE_IF[fallback];
   return Math.round((draftMinutes(d) / 60) * intensity * intensity * 100);
 }
 
@@ -202,14 +233,25 @@ export function draftErrors(d: Draft): string[] {
   if (hasBlocks(d.sport)) {
     d.blocks.forEach((b, i) => {
       if (blockMinutes(b) <= 0) out.push(`Block ${i + 1} needs a length.`);
-      if (b.ftp !== '' && (Number(b.ftp) <= 0 || Number(b.ftp) > 300)) out.push(`Block ${i + 1}: %FTP must be between 1 and 300.`);
+      const ftp = blockFtp(b);
+      if (ftp !== null && (ftp <= 0 || ftp > 300)) out.push(`Block ${i + 1}: %FTP must be between 1 and 300.`);
     });
   }
   return out;
 }
 
+/**
+ * Same rule as Move, drag and Today: a session can't be planned or moved into the past.
+ * A session that already sits on a past day may keep its date (only its other fields change).
+ */
+export function pastDateError(date: string, originalDate: string | undefined, todayIso: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date >= todayIso) return null;
+  if (originalDate && date === originalDate) return null;
+  return 'Pick today or a later day.';
+}
+
 /** The draft as the Workout to save (TSS re-estimated; untouched block fields kept). */
-export function fromDraft(d: Draft, original: Workout): Workout {
+export function fromDraft(d: Draft, original: Workout, gymRates?: GymRates): Workout {
   const total = draftMinutes(d);
   let structure: Interval[];
   let zone = d.zone;
@@ -226,7 +268,8 @@ export function fromDraft(d: Draft, original: Workout): Workout {
       };
       if (b.zone >= 1 && b.zone <= 5) out.target_hr_zone = b.zone;
       else delete out.target_hr_zone;
-      if (b.ftp !== '' && Number(b.ftp) > 0) out.target_power_percent_ftp = Math.round(Number(b.ftp));
+      const ftp = blockFtp(b);
+      if (ftp !== null && ftp > 0) out.target_power_percent_ftp = Math.round(ftp);
       else delete out.target_power_percent_ftp;
       return out;
     });
@@ -238,7 +281,7 @@ export function fromDraft(d: Draft, original: Workout): Workout {
     sport: d.sport,
     primary_zone: zone,
     duration_minutes: Math.round(total),
-    projected_tss: Math.min(2000, estimateTss({ ...d, zone })),
+    projected_tss: Math.min(2000, estimateTss({ ...d, zone }, gymRates)),
     description: d.notes,
     structure
   };

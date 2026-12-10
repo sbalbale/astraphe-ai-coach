@@ -3,18 +3,29 @@ from __future__ import annotations
 import json
 
 from datetime import date
+from datetime import date as _Date
 from uuid import UUID
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
-from app.dependencies import get_current_athlete, get_user_db
+from app.dependencies import get_current_athlete, get_current_user_tier, get_user_db
 from app.services import plan_matching
 from app.services.coach_tools import consistent_plan_fields
+from app.services.planned_tss_rates import gym_rate_for
+from app.services.tiers import has_premium_access
 
 
-router = APIRouter(prefix="/v1/training-plans", tags=["Training Plans"])
+async def require_plan_premium(tier: str = Depends(get_current_user_tier)) -> None:
+    """Training plans are premium: every route here, reads included, is 403 for free accounts
+    and expired trials (an expired trial's effective tier is already free)."""
+    if not has_premium_access(tier):
+        raise HTTPException(status_code=403, detail="Premium membership required for Training Plan.")
+
+
+# Applied to the whole router, so a new route can't be left open by accident.
+router = APIRouter(prefix="/v1/training-plans", tags=["Training Plans"], dependencies=[Depends(require_plan_premium)])
 
 # Canonical values match mobile Workout.sport (see mobile/src/lib/types/training.ts).
 _CANONICAL_SPORTS = frozenset(
@@ -57,7 +68,7 @@ class IntervalPayload(BaseModel):
 
 class WorkoutPayload(BaseModel):
     id: Optional[str] = None
-    date: str  # ISO YYYY-MM-DD
+    date: _Date  # YYYY-MM-DD (a bad day is a 422, not a 500 from the database)
     title: str
     sport: str
     primary_zone: str
@@ -85,9 +96,10 @@ def _plain_description(raw: Any) -> str:
     return text
 
 
-def _to_workout_row(row: dict[str, Any]) -> dict[str, Any]:
+def _to_workout_row(row: dict[str, Any], db: Any = None, athlete_id: Optional[str] = None) -> dict[str, Any]:
     """
-    Map `training_plans` DB rows to the strict mobile Workout shape.
+    Map `training_plans` DB rows to the strict mobile Workout shape. With `db` and
+    `athlete_id`, strength / mobility TSS uses the athlete's own TSS per hour (cached).
     """
     planned_date = row.get("planned_date")
     d = planned_date if isinstance(planned_date, str) else ""
@@ -101,15 +113,17 @@ def _to_workout_row(row: dict[str, Any]) -> dict[str, Any]:
     # (Older rows can say 90' with one 60' block. This used to scale the stored TSS by
     # 60/90, but that TSS already came from the 60' block, so the same session showed 33
     # on one day and 49 on another.)
+    sport = _normalize_plan_sport(row.get("sport"))
     duration, tss = consistent_plan_fields(
-        row.get("structure") or [], row.get("duration_min"), row.get("primary_zone"), row.get("sport")
+        row.get("structure") or [], row.get("duration_min"), row.get("primary_zone"), sport,
+        gym_rate_for(db, athlete_id or "", sport),
     )
 
     return {
         "id": row.get("id"),
         "date": d,
         "title": row.get("title") or "",
-        "sport": _normalize_plan_sport(row.get("sport")),
+        "sport": sport,
         "primary_zone": row.get("primary_zone") or "Endurance",
         "duration_minutes": duration,
         "projected_tss": tss,
@@ -125,7 +139,7 @@ def _to_workout_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def _with_linked_workouts(db, athlete_id: str, rows: list[dict]) -> list[dict]:
     """Attach a short summary of each linked workout (one query for the whole list)."""
-    out = [_to_workout_row(r) for r in rows]
+    out = [_to_workout_row(r, db, athlete_id) for r in rows]
     ids = [o["completed_workout_id"] for o in out if o.get("completed_workout_id")]
     if ids:
         try:
@@ -176,14 +190,17 @@ def create_training_plan(
     blocks = [i.model_dump() for i in payload.structure]
     # Length and TSS are computed here (the app's projected_tss is ignored), so a session
     # always shows the same TSS for the same blocks.
-    duration, tss = consistent_plan_fields(blocks, payload.duration_minutes, payload.primary_zone, payload.sport)
+    duration, tss = consistent_plan_fields(
+        blocks, payload.duration_minutes, payload.primary_zone, payload.sport,
+        gym_rate_for(db, athlete_id, payload.sport),
+    )
     try:
         ins = (
             db.table("training_plans")
             .insert(
                 {
                     "athlete_id": athlete_id,
-                    "planned_date": payload.date,
+                    "planned_date": payload.date.isoformat(),
                     "sport": payload.sport,
                     "title": payload.title,
                     "description": payload.description,
@@ -198,7 +215,7 @@ def create_training_plan(
             .execute()
         )
         row = (ins.data or [{}])[0]
-        return _to_workout_row(row)
+        return _to_workout_row(row, db, athlete_id)
     except Exception as e:
         print(f"[training_plans] Failed to create training plan: {e!r}")
         raise HTTPException(status_code=500, detail="Failed to create training plan")
@@ -206,7 +223,7 @@ def create_training_plan(
 
 @router.put("/{training_plan_id}")
 def update_training_plan(
-    training_plan_id: str,
+    training_plan_id: UUID,
     payload: WorkoutPayload,
     athlete_id: str = Depends(get_current_athlete),
     db=Depends(get_user_db),
@@ -215,11 +232,15 @@ def update_training_plan(
     Update a planned workout (training_plans row). Marking it not done also unlinks the
     recorded workout (and keeps auto-match from relinking that one).
     """
+    training_plan_id = str(training_plan_id)
     blocks = [i.model_dump() for i in payload.structure]
-    duration, tss = consistent_plan_fields(blocks, payload.duration_minutes, payload.primary_zone, payload.sport)
+    duration, tss = consistent_plan_fields(
+        blocks, payload.duration_minutes, payload.primary_zone, payload.sport,
+        gym_rate_for(db, athlete_id, payload.sport),
+    )
     try:
         update: dict[str, Any] = {
-            "planned_date": payload.date,
+            "planned_date": payload.date.isoformat(),
             "sport": payload.sport,
             "title": payload.title,
             "description": payload.description,
@@ -263,13 +284,14 @@ def update_training_plan(
 
 @router.delete("/{training_plan_id}")
 def delete_training_plan(
-    training_plan_id: str,
+    training_plan_id: UUID,
     athlete_id: str = Depends(get_current_athlete),
     db=Depends(get_user_db),
 ):
     """
     Delete one planned workout (training_plans row) belonging to this athlete.
     """
+    training_plan_id = str(training_plan_id)
     try:
         res = (
             db.table("training_plans")
@@ -386,7 +408,7 @@ def unlink_workout(
     the session was done by hand before."""
     try:
         row = plan_matching.unlink(db, athlete_id, str(training_plan_id), dismiss=dismiss, done=done)
-        return _to_workout_row(row)
+        return _to_workout_row(row, db, athlete_id)
     except Exception as e:
         _link_error(e)
 
@@ -401,6 +423,6 @@ def dismiss_suggestion(
     """"Not this one": stop suggesting (and auto-matching) this workout for the session."""
     try:
         row = plan_matching.dismiss(db, athlete_id, str(training_plan_id), str(payload.workout_id))
-        return _to_workout_row(row)
+        return _to_workout_row(row, db, athlete_id)
     except Exception as e:
         _link_error(e)

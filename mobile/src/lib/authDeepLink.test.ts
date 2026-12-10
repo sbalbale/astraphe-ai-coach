@@ -6,7 +6,7 @@ const authMock = vi.hoisted(() => ({
 }));
 vi.mock('$lib/supabase', () => ({ supabase: { auth: authMock } }));
 
-import { authLinkTarget, sessionFromAuthLink } from './authDeepLink';
+import { authLinkForwardPath, authLinkTarget, sessionFromAuthLink } from './authDeepLink';
 
 beforeEach(() => {
   authMock.exchangeCodeForSession.mockReset().mockResolvedValue({ error: null });
@@ -26,10 +26,18 @@ describe('auth deep links', () => {
     expect(authMock.exchangeCodeForSession).toHaveBeenCalledWith('abc');
   });
 
-  it('still accepts fragment tokens from emails sent before PKCE', async () => {
-    const url = new URL('astraphe://auth/reset-password#access_token=AT&refresh_token=RT&type=recovery');
-    await expect(sessionFromAuthLink(url)).resolves.toBe(true);
-    expect(authMock.setSession).toHaveBeenCalledWith({ access_token: 'AT', refresh_token: 'RT' });
+  it('never signs in from fragment tokens or a token_hash (login CSRF)', async () => {
+    const frag = new URL('astraphe://auth/callback#access_token=AT&refresh_token=RT&type=signup');
+    await expect(sessionFromAuthLink(frag)).resolves.toBe(false);
+    await expect(sessionFromAuthLink(new URL('astraphe://auth/callback?token_hash=h&type=magiclink'))).resolves.toBe(false);
+    expect(authMock.setSession).not.toHaveBeenCalled();
+  });
+
+  it('forwards non-PKCE links to the auth screen with their query and fragment', () => {
+    const frag = new URL('astraphe://auth/callback#access_token=AT&refresh_token=RT&type=signup');
+    expect(authLinkForwardPath(frag, '/auth/callback')).toBe('/auth/callback#access_token=AT&refresh_token=RT&type=signup');
+    const th = new URL('astraphe://auth/reset-password?token_hash=h&type=recovery');
+    expect(authLinkForwardPath(th, '/auth/reset-password')).toBe('/auth/reset-password?token_hash=h&type=recovery');
   });
 
   it('reports links without credentials', async () => {

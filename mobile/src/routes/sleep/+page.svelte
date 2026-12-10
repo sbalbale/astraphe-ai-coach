@@ -2,13 +2,17 @@
   import { SvelteMap } from 'svelte/reactivity';
 
   const sleepAnalysisMemo = new SvelteMap<string, string | null>();
+  /** The sleep insight request per night while it's out (one request however often the effect runs). */
+  const sleepAnalysisInFlight = new Map<string, Promise<string | null>>();
 </script>
 
 <script lang="ts">
   import Card from "$lib/components/Card.svelte";
   import Tag from "$lib/components/Tag.svelte";
   import EmptyStateCard from "$lib/components/ui/EmptyStateCard.svelte";
-  import { goto } from "$app/navigation";
+  import { afterNavigate, goto, replaceState } from "$app/navigation";
+  import { liveUrl, parseDayParam, startDay, withDayParam } from "$lib/utils/dayParam";
+  import { sharedRequest } from "$lib/utils/sharedRequest";
   import {
     boundedScoreCssColor,
     sleepDebtCssColor,
@@ -19,8 +23,9 @@
   import { athleteStore } from "$lib/stores/athleteStore.svelte";
   import { api } from "$lib/api";
   import { addDays, format, parseISO, subDays } from "date-fns";
+  import { today as currentDay } from "$lib/stores/today";
   import { calculateSleepScore, currentRecoveryState } from "$lib/utils/biometrics";
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { stageMinutes } from "$lib/utils/sleepStages";
   import { sleepNeedParts, tonightSleepNeed } from "$lib/utils/sleepNeed";
   import SleepNeedCard from "$lib/components/SleepNeedCard.svelte";
@@ -61,11 +66,12 @@
 
   // Rolling 7-day window (cannot go into the future).
   // Source of truth for the picker is a YYYY-MM-DD string.
-  let endPickerValue = $state(bodyDate.value ?? "");
+  // Opens on the URL's ?day= (so reload / Back keep the pick), else the Body tabs' shared day.
+  let endPickerValue = $state(startDay(liveUrl($page.url), bodyDate.value));
   let nightIndex = $state(6); // most recent on the right
 
-  const today = $derived(new Date());
-  const todayStr = $derived(format(today, "yyyy-MM-dd"));
+  const today = $derived(currentDay.date);
+  const todayStr = $derived(currentDay.str);
 
   $effect(() => {
     if (!endPickerValue) {
@@ -91,7 +97,7 @@
   });
 
   const windowEnd = $derived(clampedEndDay);
-  const rangeLabel = $derived(`${format(windowStart, "MMM d")} – ${format(windowEnd, "MMM d, yyyy")}`);
+  const rangeLabel = $derived(`${format(windowStart, "d MMM")} – ${format(windowEnd, "d MMM yyyy")}`);
   const canGoForward = $derived(format(windowEnd, "yyyy-MM-dd") !== todayStr);
   /** The day picked in the 7-day strip; the header shows it. */
   const selectedDayStr = $derived(format(addDays(windowStart, nightIndex), 'yyyy-MM-dd'));
@@ -192,8 +198,8 @@
       );
 
       const isToday = displayDateStr === todayStr;
-      const dateLabel = isToday ? "Today" : format(d, "MMM d");
-      const shortLabel = format(d, "MMM d");
+      const dateLabel = isToday ? "Today" : format(d, "d MMM");
+      const shortLabel = format(d, "d MMM");
       const dow = format(d, "EE");
       const dayLabel = dow === "Thu" ? "Th" : dow.charAt(0);
       if (!b || (!b.sleep_score && !b.sleep_duration_min)) {
@@ -207,14 +213,12 @@
         } satisfies NightMissing;
       }
 
-      const h = Math.floor((b.sleep_duration_min || 0) / 60);
-      const m = Math.round((b.sleep_duration_min || 0) % 60);
+      // Never show negative sleep, whatever a row holds (a bad awake share once stored -42 min).
+      const asleepMin = Math.max(0, Number(b.sleep_duration_min) || 0);
 
       const bedtime = b.sleep_bedtime ? new Date(b.sleep_bedtime) : null;
       const wakeup = b.sleep_wakeup ? new Date(b.sleep_wakeup) : null;
       const timeInBedMin = b.sleep_in_bed_min || (bedtime && wakeup ? Math.round((wakeup.getTime() - bedtime.getTime()) / 60000) : 0);
-      const inBedH = Math.floor(timeInBedMin / 60);
-      const inBedM = timeInBedMin % 60;
 
       const stagesAvailable =
         metricPresent(b.sleep_deep_pct) ||
@@ -228,9 +232,9 @@
         day: dayLabel,
         rawDate: displayDateStr,
         score: Number(b.sleep_score) > 0 ? Number(b.sleep_score) : null,
-        duration: b.sleep_duration_min ? `${h}h ${m}m` : "0h 0m",
-        durationRaw: b.sleep_duration_min || 0,
-        inBed: timeInBedMin > 0 ? `${inBedH}h ${inBedM}m` : "0h 0m",
+        duration: formatHoursMinutesFromMinutes(asleepMin),
+        durationRaw: asleepMin,
+        inBed: formatHoursMinutesFromMinutes(timeInBedMin),
         inBedRaw: timeInBedMin,
         quality: sleepQuality(b.sleep_score),
         bedtime: bedtime
@@ -271,9 +275,9 @@
             ...p,
             label: p.is_nap ? "Nap" : "Main Sleep",
             timeRange: `${pStart.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: (athleteStore.profile as any)?.time_format !== '24h' })} – ${pEnd.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: (athleteStore.profile as any)?.time_format !== '24h' })}`,
-            duration: `${Math.floor(pSleepMins / 60)}h ${pSleepMins % 60}m`,
+            duration: formatHoursMinutesFromMinutes(pSleepMins),
             durationRaw: pSleepMins,
-            inBed: `${Math.floor(pInBedMin / 60)}h ${pInBedMin % 60}m`,
+            inBed: formatHoursMinutesFromMinutes(pInBedMin),
             inBedRaw: pInBedMin,
             awakeMins: pAwakeMins,
             deep: p.deep_pct || 0,
@@ -289,7 +293,7 @@
       const aggInBed = res.periods.filter((p: any) => !p.is_nap).reduce((sum: number, p: any) => sum + p.inBedRaw, 0);
       if (aggInBed > res.inBedRaw) {
         res.inBedRaw = aggInBed;
-        res.inBed = `${Math.floor(aggInBed / 60)}h ${aggInBed % 60}m`;
+        res.inBed = formatHoursMinutesFromMinutes(aggInBed);
       }
 
       // Keep `awakeMins` consistent for the "whole night" row too.
@@ -361,23 +365,45 @@
   );
   const getSleepColor = (score: number) => boundedScoreCssColor(score);
 
-  // Allow deep-linking to a specific day, e.g. /sleep?day=2026-04-22
-  let lastAppliedDay = $state<string | null>(null);
-  onMount(() => {
-    const unsub = page.subscribe(($p) => {
-      const day = $p.url.searchParams.get("day");
-      if (!day || day === lastAppliedDay) return;
-      lastAppliedDay = day;
-      endPickerValue = day;
-      nightIndex = 6;
-    });
-    return unsub;
+  // Deep links (/sleep?day=2026-04-22) and the URL follow the picked day. An invalid or
+  // future ?day= means today. Only real navigations: the shallow URL changes below (and
+  // the picker closing, which briefly steps back to the URL under it) must not move the day.
+  afterNavigate((nav) => {
+    const to = nav.to ? liveUrl(nav.to.url) : null;
+    if (!to?.searchParams.has("day")) return;
+    const day = parseDayParam(to.searchParams.get("day")) ?? format(new Date(), "yyyy-MM-dd");
+    if (day === untrack(() => selectedDayStr)) return;
+    endPickerValue = day;
+    nightIndex = 6;
+  });
+  // Write the picked day to ?day= in place (no history entry); today drops it.
+  $effect(() => {
+    const next = withDayParam(liveUrl(untrack(() => $page.url)), selectedDayStr, todayStr);
+    if (!next) return;
+    try {
+      replaceState(next, untrack(() => $page.state));
+    } catch {
+      // router not started yet: the URL catches up on the next pick
+    }
   });
 
   let addSleepOpen = $state(false);
-  // Deep link from Today's "Log sleep myself": /sleep?log=1 opens the form once.
+  // Deep link from Today's "Log sleep myself": /sleep?log=1 opens the form once. The flag
+  // comes off the URL as the form opens, so closing it (or a reload) doesn't bring it back.
   onMount(() => {
-    if ($page.url.searchParams.get('log') === '1') addSleepOpen = true;
+    if ($page.url.searchParams.get('log') !== '1') return;
+    const clean = new URL($page.url);
+    clean.searchParams.delete('log');
+    // Open only once the URL is settled: the form's own history entry must sit on top of it.
+    void tick().then(async () => {
+      try {
+        replaceState(clean, {});
+      } catch {
+        // Router not started yet: a replacing navigation does the same.
+        await goto(clean.pathname + clean.search, { replaceState: true, keepFocus: true, noScroll: true });
+      }
+      addSleepOpen = true;
+    });
   });
 
   /** "Sun → Mon" for the night ending on the given wake day. */
@@ -451,10 +477,12 @@
     (async () => {
       try {
         analysisLoading = true;
-        const res = await api.get<{ analysis: { content: string } }>(`/v1/analysis/sleep?day=${scopeKey}`);
-        const content = typeof res?.analysis?.content === "string" ? res.analysis.content.trim() : "";
+        const next = await sharedRequest(sleepAnalysisInFlight, scopeKey, async () => {
+          const res = await api.get<{ analysis: { content: string } }>(`/v1/analysis/sleep?day=${scopeKey}`);
+          const content = typeof res?.analysis?.content === "string" ? res.analysis.content.trim() : "";
+          return content || null;
+        });
         if (activeAnalysisKey !== requestKey) return;
-        const next = content || null;
         sleepAnalysisMemo.set(scopeKey, next);
         analysisText = next;
       } catch {
@@ -482,10 +510,11 @@
   show={addSleepOpen}
   onClose={() => (addSleepOpen = false)}
   onSaved={handleSleepSaved}
+  night={n?.rawDate ? format(subDays(parseISO(n.rawDate), 1), 'yyyy-MM-dd') : undefined}
 />
 
 {#if viewport.wide && !showConnectPrompt && hasData}
-  <div class="flex-1 flex flex-col gap-[22px]">
+  <div class="flex-1 flex flex-col gap-6">
     <BodyScoreTabs active="sleep" day={n?.rawDate ?? todayStr} />
     <SleepWide
       night={nightData}
@@ -545,7 +574,7 @@
       <div class="flex items-baseline justify-between mb-5">
         <h2 class="m-0 font-display font-normal text-[28px] text-text0">Last 7 nights</h2>
         {#if avgSleepMin7d !== null}
-          <span class="font-mono text-[12px] tracking-[0.12em] text-text2">AVG {Math.floor(avgSleepMin7d / 60)}H {avgSleepMin7d % 60}M</span>
+          <span class="font-mono text-[12px] text-text2">Avg {formatHoursMinutesFromMinutes(avgSleepMin7d)}</span>
         {/if}
       </div>
       <div class="flex items-end gap-2 h-[120px]">
@@ -554,7 +583,7 @@
           <button
             type="button"
             class="flex-1 h-full flex items-end bg-transparent border-0 p-0 cursor-pointer"
-            aria-label="{night.label}: {mins > 0 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : 'no sleep recorded'}"
+            aria-label="{night.label}: {mins > 0 ? formatHoursMinutesFromMinutes(mins) : 'no sleep recorded'}"
             aria-pressed={i === nightIndex}
             onclick={() => (nightIndex = i)}
           >
@@ -575,7 +604,7 @@
   {:else}
     {@const effPct = nightData.inBedRaw > 0 ? Math.round((nightData.durationRaw / nightData.inBedRaw) * 100) : null}
     <!-- Score -->
-    <section aria-label="Sleep score" class="bg-bg2 border border-border rounded-[24px] px-5 py-[18px] flex gap-[18px] items-center">
+    <section aria-label="Sleep score" class="bg-bg2 border border-border rounded-[24px] px-5 py-5 flex gap-4 items-center">
       <div class="relative w-[112px] h-[112px] shrink-0">
         <svg width="112" height="112" viewBox="0 0 112 112" aria-hidden="true" class="block -rotate-90">
           <circle cx="56" cy="56" r="48" fill="none" stroke="var(--border)" stroke-width="8"></circle>
@@ -596,12 +625,12 @@
     {/if}
 
     <!-- Stages -->
-    <section aria-label="Sleep stages" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-3">
+    <section aria-label="Sleep stages" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3">
       <div class="flex justify-between items-center">
         <h2 class="m-0 font-display font-normal text-[22px]">Stages</h2>
         <div class="flex items-center gap-3">
           <span class="font-mono text-[11px] text-text2">{nightData.bedtime} → {nightData.wakeup}</span>
-          <button type="button" class="h-11 px-3.5 rounded-[14px] border border-border bg-transparent text-text0 text-[13px] font-medium cursor-pointer" onclick={() => (addSleepOpen = true)}>+ Log</button>
+          <button type="button" data-log-sleep class="h-11 px-3.5 rounded-[14px] border border-border bg-transparent text-text0 text-[13px] font-medium cursor-pointer" onclick={() => (addSleepOpen = true)}>+ Log</button>
         </div>
       </div>
       {#if nightData.stagesAvailable}
@@ -615,7 +644,7 @@
             {/each}
           </svg>
         {:else}
-        <div aria-hidden="true" class="flex gap-[3px] h-2.5">
+        <div aria-hidden="true" class="flex gap-1 h-2.5">
           {#each [['deep', nightData.deep], ['rem', nightData.rem], ['light', nightData.light], ['awake', nightData.awake]] as [k, v] (k)}
             <span class="rounded-[3px]" style="flex: {Math.max(Number(v), 1)} 1 0; background: {stageColors[k as string]}"></span>
           {/each}
@@ -628,7 +657,7 @@
             { key: 'deep', name: 'Deep', pct: nightData.deep, mins: stageMins.deep },
             { key: 'rem', name: 'REM', pct: nightData.rem, mins: stageMins.rem }
           ] as s (s.key)}
-            <div class="flex flex-col gap-[3px]">
+            <div class="flex flex-col gap-1">
               <span class="flex items-center gap-1.5 text-[11px] text-text2"><span aria-hidden="true" class="w-2 h-2 rounded-[2px]" style="background: {stageColors[s.key]}"></span>{s.name}</span>
               <span class="text-[15px] font-medium">{formatHoursMinutesFromMinutes(s.mins)}</span>
               <span class="font-mono text-[11px] text-text2">{Math.round(s.pct)}%</span>
@@ -643,7 +672,7 @@
     {#if naps.length}
       <TotalSleepCard nightMin={nightData.durationRaw} {napMin} napCount={naps.length} />
       <section aria-label="Naps" class="flex flex-col gap-2">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-text2">{naps.length > 1 ? 'NAPS' : 'NAP'}</span>
+        <span class="font-mono text-[11px] text-text2">{naps.length > 1 ? 'Naps' : 'Nap'}</span>
         {#each naps as nap (nap?.id ?? nap?.started_at)}
           <div class="flex items-center justify-between px-4 py-3 rounded-[18px] bg-bg1 border border-border">
             <span class="font-mono text-[12px] text-text2">{nap.timeRange}</span>
@@ -654,7 +683,7 @@
     {/if}
 
     <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-border">
-      <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">TIP</span>
+      <span class="font-mono text-[11px] text-blue pt-0.5">Tip</span>
       <span class="text-[13px] leading-[1.45] text-text1">
         {#if analysisLoading && analysisText === null}Analyzing…{:else}
           {analysisText ??

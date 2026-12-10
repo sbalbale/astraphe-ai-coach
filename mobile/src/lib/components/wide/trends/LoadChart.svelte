@@ -53,21 +53,21 @@
   const sel = $derived(weeks[selected]);
   const weekLabel = (w: WeekBucket) => (w.current ? 'This week' : `Week of ${format(w.start, 'd MMM')}`);
   const readout = $derived.by(() => {
-    if (!sel || sel.ctl == null) return sel ? `${sel.current ? 'THIS WEEK' : `WK OF ${format(sel.start, 'd MMM')}`} · NO LOAD DATA`.toUpperCase() : '';
+    if (!sel || sel.ctl == null) return sel ? `${sel.current ? 'This week' : `Wk of ${format(sel.start, 'd MMM')}`} · no load data` : '';
     const form = sel.ctl - (sel.atl ?? sel.ctl);
-    const head = sel.current ? 'TODAY' : `WK OF ${format(sel.start, 'd MMM').toUpperCase()}`;
-    return `${head} · FITNESS ${sel.ctl.toFixed(1)} · FATIGUE ${(sel.atl ?? 0).toFixed(1)} · FORM ${form >= 0 ? '+' : ''}${form.toFixed(1)}`;
+    const head = sel.current ? 'Today' : `Wk of ${format(sel.start, 'd MMM')}`;
+    return `${head} · fitness ${sel.ctl.toFixed(1)} · fatigue ${(sel.atl ?? 0).toFixed(1)} · form ${form >= 0 ? '+' : ''}${form.toFixed(1)}`;
   });
   const pctX = $derived(((xAt(selected) / W) * 100).toFixed(2));
-  const span = $derived(weeks.length ? `${format(weeks[0].start, 'd MMM').toUpperCase()} → NOW` : '');
+  const span = $derived(weeks.length ? `${format(weeks[0].start, 'd MMM')} → now` : '');
 </script>
 
-<section aria-label="Training load" class="bg-bg2 border border-border rounded-[24px] px-5 pt-[18px] pb-3.5 flex flex-col gap-2.5">
+<section aria-label="Training load" class="bg-bg2 border border-border rounded-[24px] px-5 pt-5 pb-3.5 flex flex-col gap-2.5">
   <div class="flex justify-between items-baseline gap-3">
     <h2 class="m-0 font-display font-normal text-[26px]">Training load</h2>
     <span aria-live="polite" class="font-mono text-[11px] text-text1 truncate">{readout}</span>
   </div>
-  <div class="relative h-[210px]">
+  <div class="relative h-52">
     <svg width="100%" height={H} viewBox="0 0 {W} {H}" preserveAspectRatio="none" role="img" aria-label="Fitness and fatigue by week, with form bars" class="block">
       {#each [40, 90, 140] as gy (gy)}<line x1="0" y1={gy} x2={W} y2={gy} class="stroke-bg3"></line>{/each}
       <line x1="0" y1={BASE} x2={W} y2={BASE} class="stroke-popover-border"></line>
@@ -97,7 +97,7 @@
       <span aria-hidden="true" class="absolute w-2.5 h-2.5 rounded-full -ml-[5px] -mt-[5px] pointer-events-none bg-text2 shadow-[0_0_0_3px_theme(colors.bg2)]" style="left: {pctX}%; top: {((yL(sel.atl ?? sel.ctl) / H) * 100).toFixed(2)}%"></span>
     {/if}
   </div>
-  <div class="flex gap-[18px] text-[11px] text-text2">
+  <div class="flex gap-4 text-[11px] text-text2">
     <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-3.5 h-0.5 bg-chartCtl"></span>Fitness (42d)</span>
     <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-3.5 border-t-2 border-dashed border-chartAtl"></span>Fatigue (7d)</span>
     <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-2 h-2 rounded-sm bg-green opacity-60"></span>Form</span>

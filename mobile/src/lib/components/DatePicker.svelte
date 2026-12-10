@@ -1,6 +1,8 @@
 <script lang="ts">
   import { WEEKDAY_LETTERS } from '$lib/utils/week';
   import { WEEK_STARTS_ON } from '$lib/utils/week';
+  import { anchoredPopover, popoverEscape, type PopoverAlign } from '$lib/actions/anchoredPopover';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
   import {
     addDays,
     addMonths,
@@ -8,6 +10,7 @@
     endOfWeek,
     format,
     isAfter,
+    isBefore,
     isSameDay,
     isSameMonth,
     parseISO,
@@ -20,6 +23,7 @@
   let {
     id,
     value = $bindable(),
+    min,
     max,
     disabled = false,
     placeholder = 'Select date',
@@ -28,10 +32,13 @@
     ariaLabel,
     label = '',
     hideChevron = false,
-    marked = []
+    marked = [],
+    align = 'left'
   }: {
     id?: string;
     value: string; // YYYY-MM-DD
+    /** Earliest pickable day (YYYY-MM-DD); earlier days are disabled. */
+    min?: string;
     max?: string; // YYYY-MM-DD
     disabled?: boolean;
     placeholder?: string;
@@ -43,6 +50,8 @@
     hideChevron?: boolean;
     /** Days (yyyy-MM-dd) that have data; shown with a dot and a "Has data" legend. */
     marked?: string[];
+    /** Which edge of the trigger the calendar lines up with. */
+    align?: PopoverAlign;
   } = $props();
 
   const todayIso = format(new Date(), 'yyyy-MM-dd');
@@ -61,6 +70,12 @@
   const maxDate = $derived.by(() => {
     if (!max) return null;
     const d = new Date(max + 'T00:00:00');
+    return Number.isNaN(d.getTime()) ? null : d;
+  });
+
+  const minDate = $derived.by(() => {
+    if (!min) return null;
+    const d = new Date(min + 'T00:00:00');
     return Number.isNaN(d.getTime()) ? null : d;
   });
 
@@ -84,6 +99,7 @@
     if (disabled) return false;
     // Compare calendar days: 'now' (with a time) must not count as after a max of today.
     if (maxDate && isAfter(startOfDay(d), maxDate)) return false;
+    if (minDate && isBefore(startOfDay(d), minDate)) return false;
     return true;
   };
 
@@ -103,8 +119,11 @@
     open = false;
   }
 
+  // Back closes the calendar first (then an enclosing modal, then the page).
+  useHistoryOverlay(() => open, close);
+
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && open) { // closed: let Esc reach the enclosing dialog
       e.stopPropagation();
       close();
     }
@@ -121,23 +140,19 @@
       close();
     };
 
-    const onDocKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-
+    const offEscape = popoverEscape(close);
     document.addEventListener('pointerdown', onDocPointerDown, { capture: true });
-    document.addEventListener('keydown', onDocKey, { capture: true });
     return () => {
       document.removeEventListener('pointerdown', onDocPointerDown, { capture: true } as any);
-      document.removeEventListener('keydown', onDocKey, { capture: true } as any);
+      offEscape();
     };
   });
 
   const baseButton =
-    'w-full flex items-center justify-between gap-2 bg-glass2 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
+    'w-full flex items-center justify-between gap-2 bg-bg3 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
 
   const displayLabel = $derived(
-    selectedDate ? format(selectedDate, 'MMM d, yyyy') : placeholder
+    selectedDate ? format(selectedDate, 'EEE d MMM yyyy') : placeholder
   );
 
   const dow = WEEKDAY_LETTERS;
@@ -153,8 +168,16 @@
         : startOfMonth(addMonths(viewMonth, 1)) > maxDate)
   );
 
-  const yearMin = 1900;
-  const yearMax = $derived((maxDate ?? new Date()).getFullYear());
+  const prevDisabled = $derived(
+    !!minDate &&
+      (yearMode
+        ? viewMonth.getFullYear() - 1 < minDate.getFullYear()
+        : endOfMonth(subMonths(viewMonth, 1)) < minDate)
+  );
+
+  const yearMin = $derived(minDate ? minDate.getFullYear() : 1900);
+  // With only a minimum (future dates, e.g. moving a planned session) offer a few years ahead.
+  const yearMax = $derived(maxDate ? maxDate.getFullYear() : new Date().getFullYear() + (minDate ? 2 : 0));
   const years = $derived.by(() => {
     const ys: number[] = [];
     for (let y = yearMax; y >= yearMin; y--) ys.push(y);
@@ -198,8 +221,9 @@
   {#if open}
     <div
       bind:this={popoverEl}
+      use:anchoredPopover={{ anchor: anchorEl, align }}
       class={
-        'absolute left-0 top-[calc(100%+8px)] w-[300px] max-w-[calc(100vw-32px)] rounded-[20px] border border-border bg-bg2 shadow-[0_16px_40px_rgba(0,0,0,0.5)] p-3.5 z-50 ' +
+        'w-[300px] max-w-[calc(100vw-16px)] rounded-[20px] border border-popover-border bg-popover shadow-[0_16px_40px_rgba(0,0,0,0.5)] p-4 z-[70] ' +
         popoverClass
       }
       role="dialog"
@@ -208,8 +232,9 @@
       <div class="flex items-center justify-between mb-2">
         <button
           type="button"
-          class="w-9 h-9 rounded-lg border-0 bg-transparent text-text1 flex items-center justify-center cursor-pointer"
+          class="w-9 h-9 rounded-lg border-0 bg-transparent flex items-center justify-center {prevDisabled ? 'text-text2/40 cursor-not-allowed' : 'text-text1 cursor-pointer'}"
           aria-label={yearMode ? 'Previous year' : 'Previous month'}
+          disabled={prevDisabled}
           onclick={() => (viewMonth = yearMode ? subMonths(viewMonth, 12) : subMonths(viewMonth, 1))}
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
@@ -217,7 +242,7 @@
 
         <button
           type="button"
-          class="h-9 px-2 rounded-lg border-0 bg-transparent text-[15px] font-semibold text-text0 cursor-pointer"
+          class="h-9 px-2 rounded-lg border-0 bg-transparent text-[15px] font-medium text-text0 cursor-pointer"
           aria-label="Select year"
           onclick={() => (yearMode = !yearMode)}
         >
@@ -240,7 +265,7 @@
           {#each years as y (y)}
             <button
               type="button"
-              class="h-11 rounded-xl border text-sm font-medium cursor-pointer {y === viewMonth.getFullYear() ? 'bg-blue text-[#0B1420] border-blue' : 'bg-bg1 text-text0 border-border'}"
+              class="h-11 rounded-xl border text-sm font-medium cursor-pointer {y === viewMonth.getFullYear() ? 'bg-blue text-on-accent border-blue' : 'bg-bg1 text-text0 border-border'}"
               onclick={() => setYear(y)}
             >
               {y}
@@ -250,7 +275,7 @@
       {:else}
         <div class="grid grid-cols-7 pb-1">
           {#each dow as d, i (i)}
-            <div class="text-[10px] text-text2 font-mono tracking-[0.08em] text-center py-1">{d}</div>
+            <div class="text-[11px] text-text2 font-mono text-center py-1">{d}</div>
           {/each}
         </div>
 
@@ -264,7 +289,7 @@
             <button
               type="button"
               class="relative h-10 rounded-xl text-sm font-medium border {isSelected
-                ? 'bg-blue text-[#0B1420] border-blue font-semibold'
+                ? 'bg-blue text-on-accent border-blue'
                 : isToday
                   ? 'bg-transparent border-blue/70 text-text0'
                   : 'bg-transparent border-transparent'} {isSelected
@@ -281,7 +306,7 @@
             >
               {format(d, 'd')}
               {#if markedSet.has(iso)}
-                <span aria-hidden="true" class="absolute left-1/2 bottom-1 h-1 w-1 -translate-x-1/2 rounded-full {isSelected ? 'bg-[#0B1420]' : 'bg-text2'}"></span>
+                <span aria-hidden="true" class="absolute left-1/2 bottom-1 h-1 w-1 -translate-x-1/2 rounded-full {isSelected ? 'bg-on-accent' : 'bg-text2'}"></span>
               {/if}
             </button>
           {/each}

@@ -5,24 +5,32 @@
    * `wide` moves the cards, goal and weigh-in list into a 340 px column.
    */
   import { addDays, format, parseISO } from 'date-fns';
-  import { api } from '$lib/api';
+  import { today as currentDay } from '$lib/stores/today';
+  import { api, errorMessage } from '$lib/api';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import type { WeightPayload } from '$lib/types/weight';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { cachedWeight, storeWeight } from '$lib/stores/bodyCache';
+  import { bodyCacheGeneration, cachedWeight, storeWeight } from '$lib/stores/bodyCache';
   import { normalizeUnits } from '$lib/utils/units';
+  import { MediaQuery } from 'svelte/reactivity';
   import {
     RANGES,
     coachLine,
+    convertDraft,
     daysToGoal,
     fromUnit,
     gridValues,
+    parseWeightInput,
     r1,
     ratePerWeek,
     smooth,
     sourceLabel,
     tickOffsets,
     toUnit,
+    typedIn,
     withOffsets,
+    type TypedWeight,
     type Entry,
     type Metric,
     type WeightUnit
@@ -39,20 +47,43 @@
   let hover = $state<Entry | null>(null);
   let logOpen = $state(false);
   let draft = $state<string | null>(null);
+  /** The weigh-in and goal values as typed (and their unit): unit switches convert from these. */
+  let draftTyped: TypedWeight | null = null;
+  let goalTyped: TypedWeight | null = null;
+  /** A mouse or trackpad (hover to read), not a touch screen. */
+  const finePointer = new MediaQuery('(hover: hover) and (pointer: fine)', true);
   let logDay = $state<0 | -1>(0);
   let goalOpen = $state(false);
   let goalDraft = $state('');
   let showAll = $state(false);
   let toast = $state<{ text: string; undo: () => Promise<void> } | null>(null);
   let busy = $state(false);
+  /** Failed writes, shown next to what was tried (log form, goal form, weigh-in list). */
+  let logError = $state<string | null>(null);
+  let goalError = $state<string | null>(null);
+  let listError = $state<string | null>(null);
 
+  /** getWeight resolves null only when the request failed (an athlete with no weigh-ins
+   *  still gets a payload with empty entries), so null is an error, not "no data". */
+  let loadFailed = $state(false);
+  let retrying = $state(false);
   async function load() {
+    const gen = bodyCacheGeneration();
     const res = await api.getWeight();
     if (res) {
       data = res;
-      storeWeight(res);
+      storeWeight(res, gen);
     }
+    loadFailed = !res;
     loading = false;
+  }
+  async function retryLoad() {
+    retrying = true;
+    try {
+      await load();
+    } finally {
+      retrying = false;
+    }
   }
   $effect(() => {
     void load();
@@ -63,7 +94,7 @@
   );
   const K = (kg: number) => toUnit(kg, u);
 
-  const today = $derived(data?.today ?? format(new Date(), 'yyyy-MM-dd'));
+  const today = $derived(data?.today ?? currentDay.str);
   const entries = $derived(withOffsets(data?.entries ?? [], today));
   const hasEntries = $derived(entries.length > 0);
   const tr = $derived(smooth(entries.map((e) => ({ o: e.o, v: e.weight_kg })), -365));
@@ -86,6 +117,8 @@
   const projDays = $derived(!isFat && now != null ? daysToGoal(now, goal, perWk) : 0);
   const xEnd = $derived(projDays && range <= 90 ? Math.min(projDays, Math.round(range * 0.35)) : 0);
   const inR = $derived(entries.filter((e) => e.o >= from && (!isFat || e.body_fat_pct != null)));
+  /** The readout and its hint only show when a chart is drawn. */
+  const hasChart = $derived(!(loading && !data) && inR.length > 0);
 
   const scale = $derived.by(() => {
     // The trend counts too: carried in from before the range, it can sit outside the dots.
@@ -140,7 +173,7 @@
   const ticks = $derived(
     tickOffsets(range).map((o) => ({
       o,
-      label: o === 0 ? 'TODAY' : format(dayDate(o), 'd MMM').toUpperCase(),
+      label: o === 0 ? 'Today' : format(dayDate(o), 'd MMM'),
       shift: o === 0 && !xEnd ? '-100%' : o === -range ? '0' : '-50%'
     }))
   );
@@ -148,7 +181,7 @@
 
   const readout = $derived.by(() => {
     const e = hover;
-    if (!e) return isFat ? 'Body fat · smoothed' : 'Tap or drag across the chart to read a day';
+    if (!e) return isFat ? 'Body fat · smoothed' : (finePointer.current ? 'Hover over the chart to read a day' : 'Tap or drag across the chart to read a day');
     const when = format(dayDate(e.o), 'EEE d MMM');
     const val = isFat
       ? `${r1(e.body_fat_pct as number)}%`
@@ -235,14 +268,34 @@
   );
 
   // ---- actions ----
+  /** "Save 72.4 kg" for a valid weight; just "Save" while the input is empty or invalid. */
+  const saveLabel = $derived.by(() => {
+    const p = parseWeightInput(draftVal, u);
+    return 'value' in p ? `Save ${draftVal.trim()} ${u}` : 'Save';
+  });
   const draftVal = $derived(draft ?? (latest ? r1(K(latest.weight_kg)) : u === 'kg' ? '75.0' : '165.0'));
   function step(d: number) {
     const v = parseFloat(draftVal);
-    if (Number.isFinite(v)) draft = r1(v + d);
+    if (Number.isFinite(v)) {
+      draft = r1(v + d);
+      draftTyped = { raw: draft, unit: u };
+    }
+    logError = null;
+  }
+  /** Switching units converts what's typed (the log and goal forms) instead of dropping it. */
+  function setUnit(id: WeightUnit) {
+    if (id === u) return;
+    draft = draftTyped ? typedIn(draftTyped, id) : convertDraft(draft, u, id);
+    if (goalOpen) goalDraft = (goalTyped ? typedIn(goalTyped, id) : convertDraft(goalDraft, u, id)) ?? '';
+    logError = null;
+    goalError = null;
+    unit = id;
   }
   function openLog() {
     logOpen = !logOpen;
+    logError = null;
     draft = null;
+    draftTyped = null;
     fatDraft = null;
     logDay = 0;
   }
@@ -254,15 +307,27 @@
 
   async function saveLog(ev: SubmitEvent) {
     ev.preventDefault();
-    const v = parseFloat(draftVal);
-    if (!(v > 0) || busy || fatInvalid) return;
+    if (busy || fatInvalid) return;
+    const parsed = parseWeightInput(draftVal, u);
+    if ('error' in parsed) {
+      logError = parsed.error;
+      return;
+    }
+    const v = parsed.value;
     busy = true;
+    logError = null;
     const day = format(dayDate(logDay), 'yyyy-MM-dd');
     const body: Record<string, unknown> = { weight_kg: Math.round(fromUnit(v, u) * 100) / 100, date: day };
     if (fatVal !== null) body.body_fat_pct = Math.round(fatVal * 10) / 10;
-    const res = await api.weightRequest('POST', '', body);
-    busy = false;
-    if (!res) return;
+    let res: Record<string, unknown>;
+    try {
+      res = await api.weightRequest('POST', '', body, "Couldn't save the weigh-in. Try again.");
+    } catch (e) {
+      logError = errorMessage(e, "Couldn't save the weigh-in. Try again.");
+      return;
+    } finally {
+      busy = false;
+    }
     const id = (res as { weigh_in?: { id?: string } }).weigh_in?.id;
     logOpen = false;
     toast = {
@@ -277,14 +342,20 @@
   async function remove(e: Entry) {
     if (busy) return;
     busy = true;
-    const ok = await api.weightRequest('DELETE', `/${e.id}`);
-    busy = false;
-    if (!ok) return;
+    listError = null;
+    try {
+      await api.weightRequest('DELETE', `/${e.id}`);
+    } catch (err) {
+      listError = errorMessage(err, "Couldn't delete the weigh-in. Try again.");
+      return;
+    } finally {
+      busy = false;
+    }
     hover = null;
     toast = {
-      text: `Deleted ${r1(K(e.weight_kg))} ${u} from ${format(dayDate(e.o), 'EEE d MMM')}.`,
+      text: `Deleted ${r1(K(e.weight_kg))} ${u} from ${format(dayDate(e.o), 'EEE d MMM')}`,
       undo: async () => {
-        await api.weightRequest('POST', `/${e.id}/restore`);
+        await api.weightRequest('POST', `/${e.id}/restore`, undefined, "Couldn't restore the weigh-in. Try again.");
       }
     };
     await load();
@@ -294,32 +365,47 @@
     const t = toast;
     if (!t) return;
     toast = null;
-    await t.undo();
+    listError = null;
+    try {
+      await t.undo();
+    } catch (e) {
+      listError = errorMessage(e, "Couldn't undo that. Try again.");
+    }
     await load();
   }
 
   function toggleGoal() {
     goalOpen = !goalOpen;
+    goalError = null;
     goalDraft = goal != null ? r1(K(goal)) : now != null ? r1(K(now) - (u === 'kg' ? 1.5 : 3)) : '';
+    goalTyped = null;
   }
   async function saveGoal(ev: SubmitEvent) {
     ev.preventDefault();
-    const v = parseFloat(goalDraft);
-    if (!(v > 0)) return;
-    if (await api.weightRequest('PUT', '/goal', { goal_weight_kg: Math.round(fromUnit(v, u) * 100) / 100 })) {
-      goalOpen = false;
-      await load();
+    const parsed = parseWeightInput(goalDraft, u);
+    if ('error' in parsed) {
+      goalError = parsed.error.replace('a weight', 'a goal weight').replace('Weight should', 'A goal should');
+      return;
     }
+    await putGoal(Math.round(fromUnit(parsed.value, u) * 100) / 100);
   }
   async function clearGoal() {
-    if (await api.weightRequest('PUT', '/goal', { goal_weight_kg: null })) {
-      goalOpen = false;
-      await load();
+    await putGoal(null);
+  }
+  async function putGoal(kg: number | null) {
+    goalError = null;
+    try {
+      await api.weightRequest('PUT', '/goal', { goal_weight_kg: kg }, "Couldn't save your goal. Try again.");
+    } catch (e) {
+      goalError = errorMessage(e, "Couldn't save your goal. Try again.");
+      return;
     }
+    goalOpen = false;
+    await load();
   }
 
   const seg = (on: boolean) =>
-    `h-[30px] px-2.5 border-0 rounded-lg text-[12px] font-medium cursor-pointer ${on ? 'bg-border text-text0' : 'bg-transparent text-text2'}`;
+    `h-7 px-2.5 border-0 rounded-lg text-[12px] font-medium cursor-pointer ${on ? 'bg-border text-text0' : 'bg-transparent text-text2'}`;
   const chartH = $derived(wide ? 320 : 200);
   const headVal = $derived(isFat ? (fatNow != null ? r1(fatNow) : '—') : now != null ? r1(K(now)) : '—');
   const chg = $derived.by(() => {
@@ -343,7 +429,7 @@
 {#snippet sideCol()}
   <dl class="m-0 grid grid-cols-2 gap-2">
     {#each cards as c (c.k)}
-      <div class="px-3.5 py-3 rounded-2xl bg-bg2 border border-border flex flex-col-reverse gap-[3px]">
+      <div class="px-3.5 py-3 rounded-2xl bg-bg2 border border-border flex flex-col-reverse gap-1">
         <dt class="text-[11px] text-text2">{c.k}</dt>
         <dd class="m-0 flex flex-col gap-0.5">
           <span class="text-[19px] font-medium" style="color: {c.c}">{c.v}</span>
@@ -360,7 +446,7 @@
         type="button"
         onclick={toggleGoal}
         aria-expanded={goalOpen}
-        class="h-[34px] px-3 rounded-[10px] border border-popover-border bg-transparent text-text0 text-[12px] font-medium cursor-pointer"
+        class="h-8 px-3 rounded-[10px] border border-popover-border bg-transparent text-text0 text-[12px] font-medium cursor-pointer"
       >{goal != null ? 'Edit' : 'Set a goal'}</button>
     </div>
     <span class="text-[13px] leading-[1.5] text-text1">{goalText}</span>
@@ -369,30 +455,34 @@
         <label for="goal-weight" class="sr-only">Goal weight</label>
         <input
           id="goal-weight"
-          type="number"
-          step="0.5"
+          type="text"
           inputmode="decimal"
+          autocomplete="off"
           bind:value={goalDraft}
+          oninput={() => { goalError = null; goalTyped = { raw: goalDraft, unit: u }; }}
+          aria-invalid={!!goalError}
           class="flex-1 min-w-0 h-11 px-3 rounded-xl border border-popover-border bg-bg1 text-text0 text-[16px] font-medium outline-none"
         />
         <span class="text-[13px] text-text2">{u}</span>
-        <button type="submit" class="h-11 px-3.5 rounded-xl border-0 bg-blue text-on-accent text-[13px] font-semibold cursor-pointer">Save</button>
+        <button type="submit" class="h-11 px-3.5 rounded-xl border-0 bg-blue text-on-accent text-[13px] font-medium cursor-pointer">Save</button>
         {#if goal != null}
           <button type="button" onclick={clearGoal} class="h-11 px-3 rounded-xl border border-popover-border bg-transparent text-text1 text-[13px] font-medium cursor-pointer">Clear</button>
         {/if}
       </form>
+      {#if goalError}<p role="alert" class="m-0 text-[12px] text-red">{goalError}</p>{/if}
     {/if}
   </section>
 
   <section aria-label="Weigh-ins" class="flex flex-col gap-1">
     <div class="flex justify-between items-baseline px-1 pt-1 pb-0.5">
-      <span class="font-mono text-[11px] tracking-[0.14em] text-text2">WEIGH-INS</span>
+      <span class="font-mono text-[11px] text-text2">Weigh-ins</span>
       <span class="text-[11px] text-text3">{entries.length} in the last year</span>
     </div>
+    {#if listError}<p role="alert" class="m-0 px-1 text-[12px] text-red">{listError}</p>{/if}
     {#if toast}
       <div role="status" class="flex items-center gap-2.5 py-2 pr-2 pl-3 rounded-xl bg-accent-surface border border-accent-surface-border text-[13px]">
         <span class="flex-1">{toast.text}</span>
-        <button type="button" onclick={undo} class="h-8 px-2.5 border-0 bg-transparent text-blue text-[13px] font-semibold cursor-pointer">Undo</button>
+        <button type="button" onclick={undo} class="h-8 px-2.5 border-0 bg-transparent text-blue text-[13px] font-medium cursor-pointer">Undo</button>
       </div>
     {/if}
     {#each rows as r (r.e.id)}
@@ -422,26 +512,30 @@
   </section>
 {/snippet}
 
-<div class={wide ? 'grid grid-cols-[minmax(0,1fr)_340px] gap-5 items-start' : 'flex flex-col gap-3'}>
+{#if loadFailed && !data}
+  <LoadErrorCard title="Couldn't load your weigh-ins" compact={!wide} {retrying} onretry={retryLoad} />
+{:else}
+<!-- Side column only from 1024 px: on a portrait tablet it squeezed the chart narrower than the cards. -->
+<div class={wide ? 'grid grid-cols-1 min-[1024px]:grid-cols-[minmax(0,1fr)_340px] gap-5 items-start' : 'flex flex-col gap-3'}>
   <div class="flex flex-col gap-3 min-w-0">
     <!-- Headline -->
     <section aria-label="Current weight" class="flex justify-between items-end gap-3 px-1">
       <div class="flex flex-col gap-1">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-text2">{isFat ? 'BODY FAT · SMOOTHED' : 'TREND WEIGHT · TODAY'}</span>
-        <span class="font-display leading-none {wide ? 'text-[64px]' : 'text-[52px]'}">{headVal}<span class="text-[18px] text-text2"> {isFat ? '%' : u}</span></span>
+        <span class="font-mono text-[11px] text-text2">{isFat ? 'Body fat · smoothed' : 'Trend weight · today'}</span>
+        <span class="font-display leading-none {wide ? 'text-[64px]' : 'text-[52px]'}">{headVal}<span class="text-[18px] text-text2">{isFat ? '%' : ` ${u}`}</span></span>
         <span class="text-[13px]" style="color: {chg == null ? 'var(--text2)' : chg <= 0 ? 'var(--green)' : 'var(--amber)'}">{chgText}</span>
       </div>
       <div class="flex flex-col items-end gap-2">
-        <div role="radiogroup" aria-label="Units" class="flex gap-0.5 p-[3px] rounded-[10px] bg-bg2 border border-border">
+        <div role="radiogroup" aria-label="Units" class="flex gap-0.5 p-1 rounded-[10px] bg-bg2 border border-border">
           {#each ['lb', 'kg'] as const as id (id)}
-            <button type="button" role="radio" aria-checked={u === id} onclick={() => { unit = id; draft = null; }} class={seg(u === id)}>{id}</button>
+            <button type="button" role="radio" aria-checked={u === id} onclick={() => setUnit(id)} class={seg(u === id)}>{id}</button>
           {/each}
         </div>
         <button
           type="button"
           onclick={openLog}
           aria-expanded={logOpen}
-          class="h-10 px-3.5 rounded-xl border-0 bg-blue text-on-accent text-[13px] font-semibold cursor-pointer"
+          class="h-10 px-3.5 rounded-xl border-0 bg-blue text-on-accent text-[13px] font-medium cursor-pointer whitespace-nowrap"
         >+ Log weight</button>
       </div>
     </section>
@@ -449,19 +543,21 @@
     {#if logOpen}
       <form onsubmit={saveLog} class="flex flex-col gap-3 p-4 rounded-[20px] bg-accent-surface border border-accent-surface-border">
         <div class="flex justify-between items-center">
-          <span class="text-[15px] font-semibold">Log a weigh-in</span>
-          <button type="button" aria-label="Close" onclick={() => (logOpen = false)} class="w-9 h-9 rounded-full border-0 bg-border text-text0 cursor-pointer">×</button>
+          <span class="text-[15px] font-medium">Log a weigh-in</span>
+          <button type="button" aria-label="Close" onclick={() => (logOpen = false)} class="w-9 h-9 rounded-full border-0 bg-border text-text0 cursor-pointer flex items-center justify-center"><UiIcon name="close" size={16} /></button>
         </div>
         <div class="flex items-center gap-2">
           <button type="button" aria-label="Decrease" onclick={() => step(-0.1)} class="w-12 h-[52px] rounded-[14px] border border-accent-surface-border bg-transparent text-text0 text-[20px] cursor-pointer">−</button>
           <label for="weigh-in-value" class="sr-only">Weight in {u}</label>
           <input
             id="weigh-in-value"
-            type="number"
-            step="0.1"
+            type="text"
             inputmode="decimal"
+            autocomplete="off"
             value={draftVal}
-            oninput={(e) => (draft = (e.currentTarget as HTMLInputElement).value)}
+            oninput={(e) => { draft = (e.currentTarget as HTMLInputElement).value; draftTyped = { raw: draft, unit: u }; logError = null; }}
+            aria-invalid={!!logError}
+            aria-describedby={logError ? 'weigh-in-error' : undefined}
             class="flex-1 min-w-0 h-[52px] px-3 rounded-[14px] border border-accent-surface-border bg-bg0 text-text0 text-[24px] font-medium text-center outline-none"
           />
           <button type="button" aria-label="Increase" onclick={() => step(0.1)} class="w-12 h-[52px] rounded-[14px] border border-accent-surface-border bg-transparent text-text0 text-[20px] cursor-pointer">+</button>
@@ -490,30 +586,31 @@
               role="radio"
               aria-checked={logDay === o}
               onclick={() => (logDay = o)}
-              class="flex-1 h-10 rounded-[11px] text-[13px] font-medium cursor-pointer border {logDay === o ? 'bg-bg0 border-blue text-text0' : 'bg-transparent border-accent-surface-border text-text1'}"
+              class="flex-1 h-10 rounded-xl text-[13px] font-medium cursor-pointer border {logDay === o ? 'bg-bg0 border-blue text-text0' : 'bg-transparent border-accent-surface-border text-text1'}"
             >{label}</button>
           {/each}
         </div>
         <span class="text-[12px] text-text1">Garmin weigh-ins (an Index scale, or entered in Garmin Connect) sync on their own. Log here for any other scale. Morning, after the bathroom, before eating is most consistent.</span>
-        <button type="submit" disabled={busy || fatInvalid} class="h-[46px] rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-semibold cursor-pointer disabled:opacity-60">Save {draftVal} {u}</button>
+        {#if logError}<p id="weigh-in-error" role="alert" class="m-0 text-[12px] text-red">{logError}</p>{/if}
+        <button type="submit" disabled={busy || fatInvalid} class="h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-medium cursor-pointer disabled:opacity-60">{saveLabel}</button>
       </form>
     {/if}
 
     <!-- Chart -->
     <section aria-label="Weight chart" class="bg-bg2 border border-border rounded-[24px] pt-3.5 px-3.5 pb-3 flex flex-col gap-2.5">
       <div class="flex justify-between items-center gap-2 flex-wrap">
-        <div role="tablist" aria-label="Metric" class="flex gap-0.5 p-[3px] rounded-[10px] bg-bg1 border border-border">
+        <div role="tablist" aria-label="Metric" class="flex gap-0.5 p-1 rounded-[10px] bg-bg1 border border-border">
           {#each [['weight', 'Weight'], ['fat', 'Body fat']] as const as [id, label] (id)}
             <button type="button" role="tab" aria-selected={metric === id} onclick={() => { metric = id; hover = null; }} class={seg(metric === id)}>{label}</button>
           {/each}
         </div>
-        <div role="tablist" aria-label="Range" class="flex gap-0.5 p-[3px] rounded-[10px] bg-bg1 border border-border">
+        <div role="tablist" aria-label="Range" class="flex gap-0.5 p-1 rounded-[10px] bg-bg1 border border-border">
           {#each RANGES as r (r.days)}
             <button type="button" role="tab" aria-selected={range === r.days} onclick={() => { range = r.days; hover = null; }} class={seg(range === r.days)}>{r.label}</button>
           {/each}
         </div>
       </div>
-      <span aria-live="polite" class="font-mono text-[11px] {hover ? 'text-text0' : 'text-text2'}">{readout}</span>
+      <span aria-live="polite" class="font-mono text-[11px] {hover ? 'text-text0' : 'text-text2'} {hasChart ? '' : 'hidden'}">{hasChart ? readout : ''}</span>
       {#if loading && !data}
         <div class="rounded-2xl bg-bg1 animate-pulse" style="height: {chartH}px" aria-label="Loading weight"></div>
       {:else if !inR.length}
@@ -549,7 +646,7 @@
             {/each}
           </div>
           {#if showGoal && goal != null}
-            <span aria-hidden="true" class="absolute right-1 -translate-y-[120%] font-mono text-[9px] text-green" style="top: {(Y(K(goal)) / 2).toFixed(1)}%">GOAL {r1(K(goal))}</span>
+            <span aria-hidden="true" class="absolute right-1 -translate-y-[120%] font-mono text-[9px] text-green" style="top: {(Y(K(goal)) / 2).toFixed(1)}%">Goal {r1(K(goal))}</span>
           {/if}
           {#if hover}
             {@const hv = isFat ? (hover.body_fat_pct ?? 0) : K(hover.weight_kg)}
@@ -571,7 +668,7 @@
           {#each ticks as t (t.o)}
             <span class="absolute top-0 whitespace-nowrap" style="left: {(X(t.o) / 10).toFixed(2)}%; transform: translateX({t.shift})">{t.label}</span>
           {/each}
-          {#if xEnd}<span class="absolute top-0 right-0 text-blue">PROJECTED</span>{/if}
+          {#if xEnd}<span class="absolute top-0 right-0 text-blue">Projected</span>{/if}
         </div>
         <div class="flex gap-3.5 flex-wrap text-[11px] text-text2">
           <span class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-text1"></span>Weigh-in</span>
@@ -583,8 +680,8 @@
     </section>
 
     <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-popover-border">
-      <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">COACH</span>
-      <span class="text-[13px] leading-[1.5] text-[#CFCCC4]">{coach}</span>
+      <span class="font-mono text-[11px] text-blue pt-0.5">Coach</span>
+      <span class="text-[13px] leading-[1.5] text-text1">{coach}</span>
     </div>
 
     {#if !wide}{@render sideCol()}{/if}
@@ -594,3 +691,4 @@
     <div class="flex flex-col gap-3 min-w-0">{@render sideCol()}</div>
   {/if}
 </div>
+{/if}

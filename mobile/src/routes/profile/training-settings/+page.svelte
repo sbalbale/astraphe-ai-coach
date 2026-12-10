@@ -1,9 +1,13 @@
 <script lang="ts">
+  const SAVE_FALLBACK = "Couldn't save your changes. Try again.";
+  import { errorMessage, readableDetail } from '$lib/apiError';
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import SelectMenu from '$lib/components/SelectMenu.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { convertPace, isValidPace, normalizeUnits, type Units } from '$lib/utils/units';
   import { onMount } from 'svelte';
+  import { useUnsavedChanges } from '$lib/unsavedChanges';
+  import { trainingSettingsPatch, validateTrainingAnchors, type FieldErrors, type TrainingSettingsForm } from '$lib/utils/profileValidation';
 
   // Empty until the athlete sets them: invented values (280 W / 185 bpm / 5:00) used to
   // be saved as real anchors on any save, then drove zones, plan targets and W/kg.
@@ -36,6 +40,23 @@
   let saved = $state(false);
   let saveError = $state<string | null>(null);
 
+  /** Field messages show after the first Save and then follow the edits. */
+  let attempted = $state(false);
+  function findErrors(): FieldErrors {
+    const e = validateTrainingAnchors({ ftp, lthr: thresholdHR, maxHr: maxHR, restingHr: restingHR });
+    if (pace.trim() && !isValidPace(pace)) e.pace = 'Use minutes:seconds, like 5:00';
+    return e;
+  }
+  const errors = $derived<FieldErrors>(attempted ? findErrors() : {});
+
+  /** Form values as last loaded or saved; anything else is an unsaved change. */
+  let cleanSig = $state('');
+  function formSig(): string {
+    return JSON.stringify([sport, units, timeFormat, hrZoneMethod, maxHR, restingHR, thresholdHR, ftp, pace.trim()]);
+  }
+  const unsaved = $derived(initialized && formSig() !== cleanSig);
+  useUnsavedChanges(() => unsaved);
+
   const hrZoneMethodOptions: { value: string; label: string }[] = [
     { value: 'lthr', label: '5 zones from LTHR (Coggan)' },
     { value: 'hrr', label: '5 zones from HR reserve (Karvonen)' },
@@ -62,20 +83,34 @@
     }
 
     if (initialized) return;
-    maxHR = Number(athleteStore.profile?.max_hr) > 0 ? Number(athleteStore.profile?.max_hr) : null;
-    syncRestingFromProfile();
+    syncAnchorsFromProfile();
     const hm = (athleteStore.profile as { hr_zone_method?: string })?.hr_zone_method;
     if (hm === 'hrr' || hm === 'max_hr' || hm === 'lthr') {
       hrZoneMethod = hm;
     }
-    thresholdHR = athleteStore.profile?.threshold_hr ?? null;
-    ftp = Number(athleteStore.profile?.ftp_watts) > 0 ? Number(athleteStore.profile?.ftp_watts) : null;
-    pace = athleteStore.profile?.threshold_pace || '';
     sport = coerceSportFocus(String(athleteStore.profile?.sport_focus?.[0] || 'run'));
     units = normalizeUnits((athleteStore.profile as any)?.measurement_units);
     timeFormat = (athleteStore.profile as any)?.time_format || '12h';
+    cleanSig = formSig();
+    baseline = currentForm();
     initialized = true;
   });
+
+  /** The form as last loaded or saved: what a save compares against. */
+  let baseline = $state<TrainingSettingsForm | null>(null);
+  function currentForm(): TrainingSettingsForm {
+    return { sport, units, timeFormat, hrZoneMethod, maxHR, thresholdHR, ftp, pace, restingHR, restingMeasured };
+  }
+
+  /** Anchors as stored (a cleared max / threshold HR may come back as the app's estimate). */
+  function syncAnchorsFromProfile() {
+    const p = athleteStore.profile;
+    maxHR = Number(p?.max_hr) > 0 ? Number(p?.max_hr) : null;
+    thresholdHR = Number(p?.threshold_hr) > 0 ? Number(p?.threshold_hr) : null;
+    ftp = Number(p?.ftp_watts) > 0 ? Number(p?.ftp_watts) : null;
+    pace = p?.threshold_pace || '';
+    syncRestingFromProfile();
+  }
 
 
   /** Resting HR as stored, and whether it follows the wearable ('measured') or was entered. */
@@ -92,10 +127,19 @@
 
   async function useMeasuredResting() {
     usingMeasured = true;
-    const ok = await athleteStore.updateProfile({ resting_hr_source: 'measured' });
-    if (ok) await athleteStore.refreshProfile();
-    usingMeasured = false;
-    if (ok) syncRestingFromProfile();
+    saveError = null;
+    try {
+      await athleteStore.updateProfile({ resting_hr_source: 'measured' });
+      await athleteStore.refreshProfile();
+      const wasUnsaved = unsaved;
+      syncRestingFromProfile();
+      if (!wasUnsaved) cleanSig = formSig();
+      if (baseline) baseline = { ...baseline, restingHR, restingMeasured };
+    } catch (e) {
+      saveError = readableDetail(errorMessage(e, SAVE_FALLBACK)) ?? SAVE_FALLBACK;
+    } finally {
+      usingMeasured = false;
+    }
   }
 
   function setUnits(next: Units) {
@@ -106,60 +150,47 @@
 
   async function handleSave(e: Event) {
     e.preventDefault();
-    saving = true;
     saved = false;
     saveError = null;
-    const updates: Record<string, unknown> = {
-      sport_focus: [sport.toLowerCase()],
-      measurement_units: units,
-      time_format: timeFormat,
-      hr_zone_method: hrZoneMethod
-    };
-
-    // Only send anchors the athlete has actually set.
-    if (maxHR != null && Number(maxHR) > 0) updates.max_hr = Number(maxHR);
-    if (ftp != null && Number(ftp) > 0) updates.ftp_watts = Number(ftp);
-    if (pace.trim()) {
-      if (!isValidPace(pace)) {
-        saving = false;
-        saveError = 'Threshold pace should look like 5:00.';
+    attempted = true;
+    const found = findErrors();
+    if (Object.keys(found).length) {
+      document.getElementById(Object.keys(found)[0])?.focus();
+      return;
+    }
+    // Only what changed; an emptied anchor is sent as null (see trainingSettingsPatch).
+    const updates = baseline ? trainingSettingsPatch(baseline, currentForm()) : {};
+    if (Object.keys(updates).length > 0) {
+      saving = true;
+      try {
+        await athleteStore.updateProfile(updates);
+      } catch (e) {
+        saveError = readableDetail(errorMessage(e, SAVE_FALLBACK)) ?? SAVE_FALLBACK;
         return;
+      } finally {
+        saving = false;
       }
-      updates.threshold_pace = pace.trim();
+      syncAnchorsFromProfile();
     }
-
-    // Only when changed: sending it marks it as entered by the athlete, which stops it
-    // following the wearable's measured value.
-    if (restingHR != null && restingHR > 0 && restingHR !== savedRestingHR) {
-      updates.resting_hr = restingHR;
-    }
-
-    if (thresholdHR != null && thresholdHR > 0) {
-      updates.threshold_hr = thresholdHR;
-    }
-
-    const success = await athleteStore.updateProfile(updates);
-    saving = false;
-    if (success) {
-      syncRestingFromProfile();
-      saved = true;
-      window.setTimeout(() => {
-        saved = false;
-      }, 2500);
-    } else {
-      saveError = athleteStore.lastProfileSaveError ?? 'Failed to save changes. Please try again.';
-    }
+    cleanSig = formSig();
+    baseline = currentForm();
+    saved = true;
+    window.setTimeout(() => {
+      saved = false;
+    }, 2500);
   }
 
   const anchorInput =
-    'w-[88px] h-11 px-3 rounded-xl border border-border bg-bg0 text-right font-mono text-[15px] text-text0 outline-none focus:border-blue';
+    'w-[88px] h-11 px-3 rounded-xl border border-border bg-bg0 text-right font-mono text-[15px] text-text0 outline-none focus:border-blue aria-[invalid=true]:border-red';
 </script>
 
-<form onsubmit={handleSave} class="flex flex-col gap-4 pb-6">
+<svelte:head><title>Training settings · Astraphe</title></svelte:head>
+
+<form onsubmit={handleSave} novalidate class="flex flex-col gap-4 pb-6">
   <SubpageHeader title="Training settings" />
 
   <div class="flex flex-col gap-2">
-    <label for="sport" class="font-mono text-[11px] tracking-[0.14em] text-text2">MAIN SPORT</label>
+    <label for="sport" class="font-mono text-[11px] text-text2">Main sport</label>
     <SelectMenu
       id="sport"
       bind:value={sport}
@@ -169,7 +200,7 @@
     />
   </div>
 
-  <section aria-label="Performance anchors" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-1 flex flex-col">
+  <section aria-label="Performance anchors" class="bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col">
     {#each [
       { id: 'ftp', label: 'Cycling FTP', unit: 'W' },
       { id: 'lthr', label: 'Lactate threshold HR', unit: 'bpm' },
@@ -177,14 +208,14 @@
       { id: 'restinghr', label: 'Resting HR', unit: 'bpm' },
       { id: 'pace', label: 'Threshold pace', unit: units === 'metric' ? '/km' : '/mi' }
     ] as row, i (row.id)}
-      <div class="flex items-center gap-3 py-2.5 {i ? 'border-t border-border' : ''}">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 {i ? 'border-t border-border' : ''}">
         <label for={row.id} class="flex-1 text-[15px]">{row.label}</label>
         {#if row.id === 'ftp'}
-          <input id="ftp" type="number" inputmode="numeric" placeholder="—" bind:value={ftp} class={anchorInput} />
+          <input id="ftp" type="number" inputmode="numeric" min="50" max="600" placeholder="—" aria-invalid={!!errors.ftp} aria-describedby={errors.ftp ? 'ftp-error' : undefined} bind:value={ftp} class={anchorInput} />
         {:else if row.id === 'lthr'}
-          <input id="lthr" type="number" inputmode="numeric" min="100" max="220" step="1" bind:value={thresholdHR} class={anchorInput} />
+          <input id="lthr" type="number" inputmode="numeric" min="100" max="220" step="1" placeholder="—" aria-invalid={!!errors.lthr} aria-describedby={errors.lthr ? 'lthr-error' : undefined} bind:value={thresholdHR} class={anchorInput} />
         {:else if row.id === 'maxhr'}
-          <input id="maxhr" type="number" inputmode="numeric" placeholder="—" bind:value={maxHR} class={anchorInput} />
+          <input id="maxhr" type="number" inputmode="numeric" min="120" max="230" placeholder="—" aria-invalid={!!errors.maxhr} aria-describedby={errors.maxhr ? 'maxhr-error' : undefined} bind:value={maxHR} class={anchorInput} />
         {:else if row.id === 'restinghr'}
           <input
             id="restinghr"
@@ -193,6 +224,8 @@
             min="30"
             max="120"
             placeholder="—"
+            aria-invalid={!!errors.restinghr}
+            aria-describedby={errors.restinghr ? 'restinghr-error' : undefined}
             value={restingHR ?? ''}
             oninput={(e) => {
               const v = e.currentTarget.value;
@@ -201,9 +234,10 @@
             class={anchorInput}
           />
         {:else}
-          <input id="pace" type="text" inputmode="numeric" placeholder="5:00" bind:value={pace} class={anchorInput} />
+          <input id="pace" type="text" inputmode="numeric" placeholder="5:00" aria-invalid={!!errors.pace} aria-describedby={errors.pace ? 'pace-error' : undefined} bind:value={pace} class={anchorInput} />
         {/if}
         <span class="w-9 text-[13px] text-text2">{row.unit}</span>
+        {#if errors[row.id]}<p id="{row.id}-error" class="m-0 w-full text-right text-[13px] text-red">{errors[row.id]}</p>{/if}
       </div>
     {/each}
   </section>
@@ -224,9 +258,12 @@
       Resting HR fills in from your wearable once a few days have synced.
     {/if}
   </p>
+  <p class="m-0 -mt-2 px-1 text-xs leading-[1.45] text-text2">
+    To clear a value, empty it and save. Max and threshold HR then go back to the app's estimate.
+  </p>
 
   <div class="flex flex-col gap-2">
-    <label for="hrzone-method" class="font-mono text-[11px] tracking-[0.14em] text-text2">HEART-RATE ZONES</label>
+    <label for="hrzone-method" class="font-mono text-[11px] text-text2">Heart-rate zones</label>
     <SelectMenu
       id="hrzone-method"
       bind:value={hrZoneMethod}
@@ -239,7 +276,7 @@
 
   <div class="grid grid-cols-2 gap-3">
     <div class="flex flex-col gap-2">
-      <span class="font-mono text-[11px] tracking-[0.14em] text-text2">UNITS</span>
+      <span class="font-mono text-[11px] text-text2">Units</span>
       <div role="radiogroup" aria-label="Units" class="grid grid-cols-2 gap-0.5 p-1 rounded-[14px] bg-bg2 border border-border">
         {#each [['metric', 'Metric'], ['imperial', 'Imperial']] as [v, l] (v)}
           <button type="button" role="radio" aria-checked={units === v} class="h-10 rounded-[10px] border-0 text-[13px] font-medium cursor-pointer {units === v ? 'bg-bg3 text-text0' : 'bg-transparent text-text2'}" onclick={() => setUnits(v as Units)}>{l}</button>
@@ -247,7 +284,7 @@
       </div>
     </div>
     <div class="flex flex-col gap-2">
-      <span class="font-mono text-[11px] tracking-[0.14em] text-text2">TIME</span>
+      <span class="font-mono text-[11px] text-text2">Time</span>
       <div role="radiogroup" aria-label="Time format" class="grid grid-cols-2 gap-0.5 p-1 rounded-[14px] bg-bg2 border border-border">
         {#each [['12h', '12h'], ['24h', '24h']] as [v, l] (v)}
           <button type="button" role="radio" aria-checked={timeFormat === v} class="h-10 rounded-[10px] border-0 text-[13px] font-medium cursor-pointer {timeFormat === v ? 'bg-bg3 text-text0' : 'bg-transparent text-text2'}" onclick={() => (timeFormat = v)}>{l}</button>
@@ -257,13 +294,13 @@
   </div>
 
   {#if saved}
-    <p class="m-0 px-4 py-3 rounded-[14px] bg-teal-dim border border-teal/30 text-[13px] text-teal">Saved.</p>
+    <p class="m-0 px-4 py-3 rounded-[14px] bg-teal-dim border border-teal/30 text-[13px] text-teal">Saved</p>
   {/if}
   {#if saveError}
     <p class="m-0 px-4 py-3 rounded-[14px] bg-red-dim border border-red/30 text-[13px] text-red">{saveError}</p>
   {/if}
 
-  <button type="submit" disabled={saving} class="mt-2 h-14 rounded-[16px] border-0 bg-blue text-[#0B1420] text-base font-semibold cursor-pointer disabled:opacity-50">
+  <button type="submit" disabled={saving} class="mt-2 h-14 rounded-[16px] border-0 bg-blue text-[#0B1420] text-base font-medium cursor-pointer disabled:opacity-50">
     {saving ? 'Saving…' : 'Save changes'}
   </button>
 </form>

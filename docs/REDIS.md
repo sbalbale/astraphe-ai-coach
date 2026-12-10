@@ -73,13 +73,14 @@ Production Redis runs with `--maxmemory 256mb --maxmemory-policy volatile-lru`: 
 Start Redis from the repository root (`docker-compose.yml`, `redis:7-alpine` with AOF persistence):
 
 ```bash
+echo "REDIS_PASSWORD=$(openssl rand -hex 24)" >> .env   # once, in the repo root
 docker compose up -d redis
 ```
 
 Add this to `backend/.env`:
 
 ```env
-REDIS_URL=redis://127.0.0.1:6379
+REDIS_URL=redis://:<REDIS_PASSWORD>@127.0.0.1:6379
 ```
 
 Stop Redis:

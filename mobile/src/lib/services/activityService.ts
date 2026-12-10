@@ -1,4 +1,9 @@
 import { getAuthHeaders } from '$lib/apiAuth';
+import { fetchWithRetry } from '$lib/fetchRetry';
+import { sharedRequest } from '$lib/utils/sharedRequest';
+
+/** A GET answered 429 is retried once after a short wait. */
+const fetch = fetchWithRetry;
 
 const VITE_API_URL = import.meta.env.VITE_API_URL;
 const API_URL = VITE_API_URL && VITE_API_URL !== 'undefined' ? VITE_API_URL : 'http://localhost:8000';
@@ -97,8 +102,17 @@ export interface ActivityDetail {
   zones: ActivityZones | null;
 }
 
-/** Single request: streams, laps, intervals, zones (one time_series read server-side). */
-export async function getActivityDetail(workoutId: string): Promise<ActivityDetail> {
+const detailInFlight = new Map<string, Promise<ActivityDetail>>();
+
+/**
+ * Single request: streams, laps, intervals, zones (one time_series read server-side). Callers
+ * asking for the same workout while a request is out (the detail view and the preloader) share it.
+ */
+export function getActivityDetail(workoutId: string): Promise<ActivityDetail> {
+  return sharedRequest(detailInFlight, workoutId, () => fetchActivityDetail(workoutId));
+}
+
+async function fetchActivityDetail(workoutId: string): Promise<ActivityDetail> {
   const headers = await getAuthHeaders();
   const res = await fetch(`${API_URL}/v1/activities/${workoutId}/detail`, { headers });
   if (!res.ok) throw new Error(await parseApiError(res, 'Failed to load workout detail'));

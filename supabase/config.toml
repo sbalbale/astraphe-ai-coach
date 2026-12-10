@@ -172,7 +172,7 @@ enable_anonymous_sign_ins = false
 # Allow/disallow testing manual linking of accounts
 enable_manual_linking = false
 # Passwords shorter than this value will be rejected as weak. Minimum 6, recommended 8 or more.
-minimum_password_length = 6
+minimum_password_length = 8
 # Passwords that do not meet the following requirements will be rejected as weak. Supported values
 # are: `letters_digits`, `lower_upper_letters_digits`, `lower_upper_letters_digits_symbols`
 password_requirements = ""
@@ -218,7 +218,7 @@ double_confirm_changes = true
 # If enabled, users need to confirm their email address before signing in.
 enable_confirmations = true
 # If enabled, users will need to reauthenticate or have logged in recently to change their password.
-secure_password_change = false
+secure_password_change = true
 # Controls the minimum amount of time that must pass before sending another signup confirmation or password reset email.
 max_frequency = "1s"
 # Number of characters used in the email OTP.
@@ -248,6 +248,19 @@ content_path = "./supabase/templates/confirm.html"
 [auth.email.template.recovery]
 subject = "Reset your Astraphe password"
 content_path = "./supabase/templates/recovery.html"
+
+[auth.email.template.email_change]
+subject = "Confirm your new Astraphe email"
+content_path = "./supabase/templates/email_change.html"
+
+# Sign-in code (signInWithOtp). The app uses it for "Email me a code instead" when deleting
+# an account without a password.
+[auth.email.template.magic_link]
+subject = "Your Astraphe code"
+content_path = "./supabase/templates/magic_link.html"
+
+# Production uses the same files: the Firebase deploy publishes them under /auth-email/ and
+# GoTrue loads them by URL (subjects above, applied by scripts/apply-auth-email-templates.sh).
 
 # Uncomment to customize notification email template
 # [auth.email.notification.password_changed]

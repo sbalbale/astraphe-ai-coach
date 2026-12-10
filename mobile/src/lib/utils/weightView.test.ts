@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   coachLine,
+  convertDraft,
+  typedIn,
+  parseWeightInput,
   daysToGoal,
   gridValues,
   ratePerWeek,
@@ -108,5 +111,48 @@ describe('smooth after the last reading', () => {
     const t = smooth([{ o: -10, v: 80 }], -20);
     expect(t.get(-5)).toBe(80);
     expect(t.get(0)).toBe(80);
+  });
+});
+
+describe('parseWeightInput', () => {
+  it('accepts plain decimals inside the range', () => {
+    expect(parseWeightInput('72.4', 'kg')).toEqual({ value: 72.4 });
+    expect(parseWeightInput('72,4', 'kg')).toEqual({ value: 72.4 });
+    expect(parseWeightInput(' 160 ', 'lb')).toEqual({ value: 160 });
+    expect(parseWeightInput(20, 'kg')).toEqual({ value: 20 });
+    expect(parseWeightInput('660', 'lb')).toEqual({ value: 660 });
+  });
+  it('rejects empty, zero, negative, exponent and out-of-range input with a message', () => {
+    for (const [raw, u] of [['', 'kg'], [null, 'kg'], ['0', 'kg'], ['-5', 'kg'], ['1e3', 'lb'], ['9999', 'lb'], ['19.9', 'kg'], ['301', 'kg'], ['44', 'lb'], ['abc', 'kg']] as const) {
+      const r = parseWeightInput(raw, u);
+      expect('error' in r, String(raw)).toBe(true);
+    }
+    expect(parseWeightInput('9999', 'lb')).toEqual({ error: 'Weight should be between 45 and 660 lb.' });
+  });
+});
+
+describe('convertDraft', () => {
+  it('carries a typed value across a unit switch', () => {
+    expect(convertDraft('100', 'kg', 'lb')).toBe('220.5');
+    expect(convertDraft('165.0', 'lb', 'kg')).toBe('74.8');
+    expect(convertDraft(null, 'kg', 'lb')).toBeNull();
+    expect(convertDraft('72', 'kg', 'kg')).toBe('72');
+    expect(convertDraft('1e3', 'kg', 'lb')).toBeNull();
+  });
+});
+
+describe('typedIn', () => {
+  it('round-trips a typed value without drift', () => {
+    const typed = { raw: '165.4', unit: 'lb' as const };
+    const kg = typedIn(typed, 'kg');
+    expect(kg).toBe('75.0');
+    expect(typedIn(typed, 'lb')).toBe('165.4');
+    // Many switches still come back to the original text.
+    for (let i = 0; i < 5; i++) expect(typedIn(typed, i % 2 ? 'lb' : 'kg')).toBe(i % 2 ? '165.4' : '75.0');
+  });
+  it('is null with nothing typed, or when the text is not a number', () => {
+    expect(typedIn(null, 'kg')).toBeNull();
+    expect(typedIn({ raw: 'abc', unit: 'kg' }, 'lb')).toBeNull();
+    expect(typedIn({ raw: 'abc', unit: 'kg' }, 'kg')).toBe('abc');
   });
 });

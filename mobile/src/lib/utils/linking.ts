@@ -44,17 +44,17 @@ export function dayShort(iso: string): string {
 }
 
 const SPORT_BADGE: Record<string, string> = {
-  bike: 'BIKE',
-  run: 'RUN',
-  row: 'ROW',
-  swim: 'SWIM',
-  strength: 'GYM',
-  mobility: 'MOB'
+  bike: 'Bike',
+  run: 'Run',
+  row: 'Row',
+  swim: 'Swim',
+  strength: 'Gym',
+  mobility: 'Mob'
 };
 
-/** Short uppercase badge for a sport (BIKE, RUN, ROW, GYM…). */
+/** Short badge for a sport (Bike, Run, Row, Gym…). */
 export function sportBadge(sport: string | null | undefined): string {
-  return SPORT_BADGE[(sport ?? '').toLowerCase()] ?? 'WKT';
+  return SPORT_BADGE[(sport ?? '').toLowerCase()] ?? 'Other';
 }
 
 const SPORT_WORD: Record<string, string> = { bike: 'ride', run: 'run', row: 'row', swim: 'swim', strength: 'gym session', mobility: 'mobility session' };
@@ -109,7 +109,7 @@ export function suggestionWhy(fit: { auto_ok: boolean; day_offset: number; reaso
 }
 
 export function linkSourceLabel(source: LinkSource | null | undefined): string {
-  return source === 'auto' ? 'AUTO-MATCHED' : 'LINKED BY YOU';
+  return source === 'auto' ? 'Auto-matched' : 'Linked by you';
 }
 
 export function unlinkText(source: LinkSource | null | undefined): string {
@@ -127,7 +127,7 @@ export function pickerSports(candidates: Pick<WorkoutCandidate, 'sport'>[]): { i
   return [{ id: 'all', label: 'All' }, ...present.map((s) => ({ id: s, label: label[s] }))];
 }
 
-/** Filter by search text and sport, then group: SAME DAY, WITHIN 2 DAYS. */
+/** Filter by search text and sport, then group: Same day, Within 2 days. */
 export function groupCandidates(
   candidates: WorkoutCandidate[],
   query: string,
@@ -140,15 +140,15 @@ export function groupCandidates(
   const groups: { name: string; rows: WorkoutCandidate[] }[] = [];
   const same = hit.filter((c) => c.fit.day_offset === 0);
   const near = hit.filter((c) => c.fit.day_offset !== 0);
-  if (same.length) groups.push({ name: 'SAME DAY', rows: same });
-  if (near.length) groups.push({ name: 'WITHIN 2 DAYS', rows: near });
+  if (same.length) groups.push({ name: 'Same day', rows: same });
+  if (near.length) groups.push({ name: 'Within 2 days', rows: near });
   return groups;
 }
 
-/** Tag on a picker row: LINKED HERE, or the other session it completes (ON MON 2 NOV). */
+/** Tag on a picker row: Linked here, or the other session it completes (On Mon 2 Nov). */
 export function candidateTag(c: Pick<WorkoutCandidate, 'linked_here' | 'linked_to'>): string | null {
-  if (c.linked_here) return 'LINKED HERE';
-  if (c.linked_to) return `ON ${dayShort(c.linked_to.date).toUpperCase()}`;
+  if (c.linked_here) return 'Linked here';
+  if (c.linked_to) return `On ${dayShort(c.linked_to.date)}`;
   return null;
 }
 
@@ -174,7 +174,7 @@ export function pendingConfirm(
     lines.push(`Planned ${sportWord(planSport)}, recorded ${sportWord(c.sport)}. Its TSS still counts toward the week.`);
   }
   return {
-    kicker: elsewhere && otherSport ? 'MOVE LINK · DIFFERENT SPORT' : elsewhere ? 'MOVE LINK' : 'DIFFERENT SPORT',
+    kicker: elsewhere && otherSport ? 'Move link · different sport' : elsewhere ? 'Move link' : 'Different sport',
     text: lines.join(' '),
     cta: elsewhere ? 'Move link here' : 'Link anyway',
     move: elsewhere

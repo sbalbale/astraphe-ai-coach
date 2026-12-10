@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // vi.mock() factories are hoisted above all top-level code, so any variables they
 // reference must be created via vi.hoisted() to avoid a temporal-dead-zone error.
-const authStoreMock = vi.hoisted(() => ({ user: { id: 'ath-1' } as { id: string } | null }));
+const authStoreMock = vi.hoisted(() => ({ user: { id: 'ath-1' } as { id: string } | null, premium: true }));
 vi.mock('./authStore.svelte', () => ({ authStore: authStoreMock }));
 
 const apiMock = vi.hoisted(() => ({
@@ -23,6 +23,7 @@ const apiMock = vi.hoisted(() => ({
 vi.mock('../api', () => ({ api: apiMock }));
 
 import { athleteStore } from './athleteStore.svelte';
+import { ApiError } from '../apiError';
 
 const CACHE_KEY = 'astraphe:athlete-cache:v2';
 
@@ -51,6 +52,7 @@ function resolveAllTier2(overrides: Partial<Record<keyof typeof apiMock, unknown
 beforeEach(() => {
   localStorage.clear();
   authStoreMock.user = { id: 'ath-1' };
+  authStoreMock.premium = true;
   Object.values(apiMock).forEach((fn) => fn.mockReset());
   // Safety net: fetchAll()'s fire-and-forget timezone-sync call hits this even when
   // a test's profile mock matches the current offset (e.g. background-refresh races),
@@ -111,6 +113,16 @@ describe('fetchAll (full fetch path)', () => {
     await vi.waitFor(() => expect(athleteStore.metrics).toEqual({ ctl_trend: [] }));
     expect(athleteStore.readiness).toBe(80);
     expect(athleteStore.plan).toEqual({ plan: [] });
+  });
+
+  it('skips the premium-only legacy plan request for free accounts', async () => {
+    authStoreMock.premium = false;
+    resolveAllTier1();
+    resolveAllTier2();
+    await athleteStore.fetchAll();
+    await vi.waitFor(() => expect(athleteStore.metrics).toEqual({ ctl_trend: [] }));
+    expect(apiMock.getPlan).not.toHaveBeenCalled();
+    expect(athleteStore.plan).toBeNull();
   });
 
   it('is a no-op re-entrant call while already loading', async () => {
@@ -267,39 +279,34 @@ describe('loadMoreBiometrics', () => {
 });
 
 describe('updateProfile', () => {
-  it('records the error and returns false on failure', async () => {
+  it('throws the server message on failure', async () => {
     apiMock.patchAthleteProfile.mockResolvedValue({ ok: false, error: 'Invalid FTP' });
-    const result = await athleteStore.updateProfile({ ftp_watts: -1 });
-    expect(result).toBe(false);
-    expect(athleteStore.lastProfileSaveError).toBe('Invalid FTP');
+    await expect(athleteStore.updateProfile({ ftp_watts: -1 })).rejects.toThrow('Invalid FTP');
   });
 
   it('refetches the profile and persists cache on success', async () => {
     apiMock.patchAthleteProfile.mockResolvedValue({ ok: true, data: { status: 'success' } });
     apiMock.getAthleteProfile.mockResolvedValue({ id: 'ath-1', display_name: 'Sean' });
-    const result = await athleteStore.updateProfile({ display_name: 'Sean' });
-    expect(result).toBe(true);
+    await expect(athleteStore.updateProfile({ display_name: 'Sean' })).resolves.toBeUndefined();
     expect(athleteStore.profile).toEqual({ id: 'ath-1', display_name: 'Sean' });
   });
 
-  it('returns false when the save succeeds but the server reports non-success status', async () => {
+  it('throws when the save succeeds but the server reports non-success status', async () => {
     apiMock.patchAthleteProfile.mockResolvedValue({ ok: true, data: { status: 'pending' } });
-    const result = await athleteStore.updateProfile({});
-    expect(result).toBe(false);
-    expect(athleteStore.lastProfileSaveError).toContain('Failed to save');
+    await expect(athleteStore.updateProfile({})).rejects.toBeInstanceOf(ApiError);
   });
 });
 
 describe('deleteAccount', () => {
-  it('true on success status', async () => {
+  it('resolves on success status', async () => {
     apiMock.deleteAthleteAccount.mockResolvedValue({ status: 'success' });
-    expect(await athleteStore.deleteAccount()).toBe(true);
+    await expect(athleteStore.deleteAccount()).resolves.toBeUndefined();
   });
-  it('false otherwise', async () => {
-    apiMock.deleteAthleteAccount.mockResolvedValue(null);
-    // `res && res.status === 'success'` short-circuits to the falsy `res` itself (null),
-    // not a coerced boolean -- assert falsy rather than strict `false`.
-    expect(await athleteStore.deleteAccount()).toBeFalsy();
+  it('throws otherwise', async () => {
+    apiMock.deleteAthleteAccount.mockRejectedValue(new ApiError('Server says no', 500));
+    await expect(athleteStore.deleteAccount()).rejects.toThrow('Server says no');
+    apiMock.deleteAthleteAccount.mockResolvedValue({ status: 'error' });
+    await expect(athleteStore.deleteAccount()).rejects.toBeInstanceOf(ApiError);
   });
 });
 
@@ -307,16 +314,14 @@ describe('deleteWorkout', () => {
   it('removes the workout locally and persists cache on success', async () => {
     athleteStore.workouts = [{ id: 'w1' }, { id: 'w2' }];
     apiMock.deleteWorkout.mockResolvedValue({ status: 'success' });
-    const result = await athleteStore.deleteWorkout('w1');
-    expect(result).toBe(true);
+    await athleteStore.deleteWorkout('w1');
     expect(athleteStore.workouts.map((w: any) => w.id)).toEqual(['w2']);
   });
 
-  it('returns false without mutating state on failure', async () => {
+  it('throws without mutating state on failure', async () => {
     athleteStore.workouts = [{ id: 'w1' }];
-    apiMock.deleteWorkout.mockResolvedValue(null);
-    const result = await athleteStore.deleteWorkout('w1');
-    expect(result).toBe(false);
+    apiMock.deleteWorkout.mockRejectedValue(new ApiError("Couldn't delete the workout. Try again.", 500));
+    await expect(athleteStore.deleteWorkout('w1')).rejects.toThrow("Couldn't delete");
     expect(athleteStore.workouts).toHaveLength(1);
   });
 });
@@ -326,14 +331,13 @@ describe('addWorkout / updateWorkout / addSleep', () => {
     apiMock.post.mockResolvedValue({ id: 'new' });
     resolveAllTier1();
     resolveAllTier2();
-    const result = await athleteStore.addWorkout({ sport: 'run' });
-    expect(result).toBe(true);
+    await expect(athleteStore.addWorkout({ sport: 'run' })).resolves.toBeUndefined();
+    expect(apiMock.getAthleteState).toHaveBeenCalled();
   });
 
-  it('addWorkout returns false without refetching when the post fails', async () => {
-    apiMock.post.mockResolvedValue(null);
-    const result = await athleteStore.addWorkout({ sport: 'run' });
-    expect(result).toBe(false);
+  it('addWorkout throws without refetching when the post fails', async () => {
+    apiMock.post.mockRejectedValue(new ApiError('Duration is required', 422));
+    await expect(athleteStore.addWorkout({ sport: 'run' })).rejects.toThrow('Duration is required');
     expect(apiMock.getAthleteState).not.toHaveBeenCalled();
   });
 
@@ -353,24 +357,23 @@ describe('addWorkout / updateWorkout / addSleep', () => {
     expect(result).toBe(true);
   });
 
-  it('updateWorkout returns false on failure', async () => {
+  it('updateWorkout throws on failure', async () => {
     apiMock.updateWorkout.mockResolvedValue({ status: 'error' });
-    const result = await athleteStore.updateWorkout('w1', {});
-    expect(result).toBe(false);
+    await expect(athleteStore.updateWorkout('w1', {})).rejects.toBeInstanceOf(ApiError);
+    apiMock.updateWorkout.mockRejectedValue(new ApiError('Bad date', 422));
+    await expect(athleteStore.updateWorkout('w1', {})).rejects.toThrow('Bad date');
   });
 
   it('addSleep posts and refetches on success', async () => {
     apiMock.post.mockResolvedValue({ ok: true });
     resolveAllTier1();
     resolveAllTier2();
-    const result = await athleteStore.addSleep({ date: '2026-05-20' });
-    expect(result).toBe(true);
+    await expect(athleteStore.addSleep({ date: '2026-05-20' })).resolves.toBeUndefined();
   });
 
-  it('addSleep returns false when the post fails', async () => {
-    apiMock.post.mockResolvedValue(null);
-    const result = await athleteStore.addSleep({});
-    expect(result).toBe(false);
+  it('addSleep throws when the post fails', async () => {
+    apiMock.post.mockRejectedValue(new ApiError("Couldn't save your sleep. Try again.", 500));
+    await expect(athleteStore.addSleep({})).rejects.toThrow("Couldn't save your sleep");
   });
 });
 
@@ -378,15 +381,15 @@ describe('unlinkIntegration', () => {
   it('refreshes sync status on success', async () => {
     apiMock.unlinkIntegration.mockResolvedValue({ status: 'success' });
     apiMock.getSyncStatus.mockResolvedValue({ integrations: { strava: { connected: false } } });
-    const result = await athleteStore.unlinkIntegration('strava');
-    expect(result).toBe(true);
+    await expect(athleteStore.unlinkIntegration('strava')).resolves.toBeUndefined();
     expect(athleteStore.syncStatus).toEqual({ integrations: { strava: { connected: false } } });
   });
 
-  it('returns false on failure', async () => {
-    apiMock.unlinkIntegration.mockResolvedValue(null);
-    const result = await athleteStore.unlinkIntegration('strava');
-    expect(result).toBe(false);
+  it('throws on failure', async () => {
+    apiMock.unlinkIntegration.mockRejectedValue(new ApiError("Couldn't disconnect. Try again.", 500));
+    await expect(athleteStore.unlinkIntegration('strava')).rejects.toThrow("Couldn't disconnect");
+    apiMock.unlinkIntegration.mockResolvedValue({ status: 'error' });
+    await expect(athleteStore.unlinkIntegration('strava')).rejects.toBeInstanceOf(ApiError);
   });
 });
 
@@ -415,7 +418,7 @@ describe('updateProfile weight', () => {
     apiMock.getAthleteProfile.mockResolvedValue({ id: 'ath-1', weight_kg: 83.91 });
     apiMock.getBiometricsPage.mockResolvedValue({ series: [{ date: '2026-11-02', weight_kg: 83.91 }] });
     apiMock.getBiometricsPage.mockClear();
-    await expect(athleteStore.updateProfile({ weight_kg: 83.91 })).resolves.toBe(true);
+    await expect(athleteStore.updateProfile({ weight_kg: 83.91 })).resolves.toBeUndefined();
     expect(apiMock.getBiometricsPage).toHaveBeenCalledTimes(1);
     expect(athleteStore.biometrics.series[0].weight_kg).toBe(83.91);
   });

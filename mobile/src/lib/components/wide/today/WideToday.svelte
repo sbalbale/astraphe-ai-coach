@@ -6,13 +6,18 @@
    * Portrait: session, week, then readiness and coach side by side.
    */
   import { addDays, format, startOfWeek } from 'date-fns';
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
+  import { isPremiumRequired } from '$lib/apiError';
+  import { authStore } from '$lib/stores/authStore.svelte';
+  import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
   import type { Workout } from '$lib/types/training';
   import TodaySessionCard from './TodaySessionCard.svelte';
   import TodayWeekStrip from './TodayWeekStrip.svelte';
   import TodayReadinessCard from './TodayReadinessCard.svelte';
   import TodayCoachCard from './TodayCoachCard.svelte';
   import { daySessions, moveChanges } from './todayWide';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
+  import RpePromptCard from '$lib/components/workout/RpePromptCard.svelte';
 
   let {
     todayIso,
@@ -21,6 +26,7 @@
     provisional = false,
     readiness,
     coachNote,
+    premium,
     onPlanChanged
   }: {
     todayIso: string;
@@ -37,6 +43,8 @@
       notes: string[];
     } | null;
     coachNote: string;
+    /** Premium or trial: free accounts see no plan here (no request, no week strip, no Move). */
+    premium: boolean;
     /** After a move, so the page can refresh anything else showing the plan. */
     onPlanChanged?: () => void;
   } = $props();
@@ -48,16 +56,41 @@
 
   let week = $state<Workout[]>([]);
   let reloadTick = $state(0);
+  /** The week's plan request failed: show Retry, not a week of rest days. */
+  let weekFailed = $state(false);
+  /** The first answer (rows or failure) is in: until then show a placeholder, not "Rest day". */
+  let weekLoaded = $state(false);
   $effect(() => {
     const from = startIso;
     const to = endIso;
     void reloadTick;
+    if (!premium) {
+      week = [];
+      weekFailed = false;
+      weekLoaded = true;
+      return;
+    }
     let cancelled = false;
-    api.getWorkouts(from, to).then(
+    api.getWorkoutsOrThrow(from, to).then(
       (rows) => {
-        if (!cancelled) week = rows;
+        if (cancelled) return;
+        week = rows;
+        weekFailed = false;
+        weekLoaded = true;
       },
-      () => {}
+      (e) => {
+        if (cancelled) return;
+        weekLoaded = true;
+        if (isPremiumRequired(e)) {
+          // No plan access after all: no error card; the tier refresh shows the premium note.
+          week = [];
+          weekFailed = false;
+          void authStore.refreshUser({ token: true });
+          return;
+        }
+        console.warn('[Today] week plan failed:', e);
+        weekFailed = true;
+      }
     );
     return () => {
       cancelled = true;
@@ -89,19 +122,26 @@
     saving = true;
     error = null;
     try {
+      const done: Workout[] = [];
       let ok = true;
-      for (const c of changes) {
-        const current = week.find((w) => w.id === c.id);
-        if (!current) {
-          ok = false;
-          continue;
+      try {
+        for (const c of changes) {
+          const current = week.find((w) => w.id === c.id);
+          if (!current) throw new Error('unknown session');
+          await api.saveWorkout({ ...current, date: c.date });
+          done.push(current);
         }
-        const saved = await api.saveWorkout({ ...current, date: c.date });
-        if (!saved) ok = false;
+      } catch (e) {
+        ok = false;
+        error = errorMessage(e, "Couldn't update the plan. Try again.");
+        // The account lost premium (trial ended, downgraded): refresh the tier so the
+        // premium note replaces the plan.
+        if (isPremiumRequired(e)) void authStore.refreshUser({ token: true });
+        // Put back what already saved, so a half-done swap never leaves two sessions on one day.
+        for (const w of done.reverse()) await api.saveWorkout(w).catch(() => {});
       }
       reloadTick++;
       onPlanChanged?.();
-      if (!ok) error = "Couldn't update the plan. Try again.";
       return ok;
     } finally {
       saving = false;
@@ -110,7 +150,7 @@
 
   async function move(w: Workout, targetIso: string) {
     activeId = w.id;
-    const changes = moveChanges(w, targetIso, week);
+    const changes = moveChanges(w, targetIso, week, todayIso);
     if (!changes.length) return;
     const other = changes[1] ? week.find((x) => x.id === changes[1].id) : null;
     const before = changes.map((c) => ({ id: c.id, date: week.find((x) => x.id === c.id)?.date ?? c.date }));
@@ -157,17 +197,33 @@
 {/snippet}
 
 {#snippet session()}
-  {#if sessions.length === 0}
+  {#if premium && error && !sessions.some((w) => w.id === activeId)}
+    <!-- The session the failed move was for isn't on this day (any more): say it here. -->
+    <p role="alert" class="m-0 px-1 text-[13px] text-red">{error}</p>
+  {/if}
+  {#if !premium}
+    <PremiumNote feature="plan" />
+  {:else if !weekLoaded}
+    <div aria-busy="true" aria-label="Loading today's session" class="h-[340px] rounded-[28px] bg-bg2 animate-pulse"></div>
+  {:else if weekFailed}
+    <LoadErrorCard title="Couldn't load this week's plan" onretry={() => reloadTick++} />
+  {:else if sessions.length === 0}
     {@render card(null)}
   {:else}
     {#each sessions as w (w.id)}
       {@render card(w)}
     {/each}
   {/if}
+  <RpePromptCard {todayIso} />
 {/snippet}
 
 {#snippet weekStrip()}
-  <TodayWeekStrip {days} {byIso} selectedIso={selectedIso || todayIso} {todayIso} onSelect={(iso) => (selectedIso = iso)} />
+  {#if premium && weekLoaded && !weekFailed}
+  <TodayWeekStrip {days} {byIso} selectedIso={selectedIso || todayIso} {todayIso} onSelect={(iso) => {
+    selectedIso = iso;
+    error = null;
+  }} />
+  {/if}
 {/snippet}
 
 {#if landscape}
@@ -180,21 +236,21 @@
       {#if readiness}
         <TodayReadinessCard {...readiness} />
       {/if}
-      <div class="flex-1 min-h-[320px] flex">
-        <TodayCoachCard note={coachNote} fill />
+      <div class="flex-1 min-h-[320px] min-w-0 flex">
+        <TodayCoachCard note={coachNote} {premium} fill />
       </div>
     </div>
   </div>
 {:else}
-  <div class="flex flex-col gap-[22px]">
+  <div class="flex flex-col gap-6">
     {@render session()}
     {@render weekStrip()}
     <div class="grid grid-cols-2 gap-5 items-stretch">
       {#if readiness}
         <TodayReadinessCard {...readiness} vertical />
       {/if}
-      <div class="h-[420px] flex {readiness ? '' : 'col-span-2'}">
-        <TodayCoachCard note={coachNote} fill />
+      <div class="h-[420px] min-w-0 flex {readiness ? '' : 'col-span-2'}">
+        <TodayCoachCard note={coachNote} {premium} fill />
       </div>
     </div>
   </div>

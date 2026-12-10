@@ -6,6 +6,8 @@ import { addDays, endOfMonth, endOfWeek, format, startOfMonth, startOfWeek } fro
 import type { Interval, Workout, WorkoutZone } from '$lib/types/training';
 import { WEEK_STARTS_ON } from '$lib/utils/week';
 import { powerBand } from '$lib/utils/powerBand';
+import { compareHardestFirst } from '$lib/utils/sessionOrder';
+import { sessionIntervals } from '$lib/utils/sessionIntervals';
 
 export type WideStep = { name: string; minutes: number; zone: number; target?: string };
 export type WideBar = { minutes: number; pct: number; hard: boolean };
@@ -58,10 +60,10 @@ export function fmtDur(min: number): string {
   return `${Math.floor(m / 60)}h${rest ? String(rest).padStart(2, '0') : ''}`;
 }
 
-/** "14H 20M" for summary lines. */
+/** "14h 20m" for summary lines. */
 export function fmtHoursMinutes(min: number): string {
   const m = Math.max(0, Math.round(min));
-  return `${Math.floor(m / 60)}H ${m % 60}M`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
 function stepTarget(i: Interval, ftp: number): string | undefined {
@@ -76,7 +78,7 @@ function stepTarget(i: Interval, ftp: number): string | undefined {
 }
 
 export function toWideSession(w: Workout, ftp = 0): WideSession {
-  const intervals = (w.structure ?? []).filter(Boolean);
+  const intervals = sessionIntervals(w);
   const steps: WideStep[] = intervals.map((i) => ({
     name: i.name || 'Step',
     minutes: Math.max(0, Number(i.duration_minutes) || 0),
@@ -114,7 +116,9 @@ export function toWideSession(w: Workout, ftp = 0): WideSession {
 export function groupByIso(sessions: WideSession[]): Record<string, WideSession[]> {
   const out: Record<string, WideSession[]> = {};
   for (const s of sessions) (out[s.isoDate] ??= []).push(s);
-  for (const k of Object.keys(out)) out[k].sort((a, b) => a.title.localeCompare(b.title));
+  // Hardest first, as Today and the phone Plan order a day.
+  const rank = (s: WideSession) => ({ tss: s.tss, minutes: s.durationMin, title: s.title, id: s.id });
+  for (const k of Object.keys(out)) out[k].sort((a, b) => compareHardestFirst(rank(a), rank(b)));
   return out;
 }
 
@@ -171,6 +175,26 @@ export function planDrop(
     ];
   }
   return [{ id: from.id, date: toIso }];
+}
+
+/**
+ * Hint under a "Move to" day, naming the session that `planDrop` would swap with (titles as
+ * written, not lower-cased). A day with more than one session says how many stay put.
+ */
+export function moveHint(
+  from: WideSession,
+  toIso: string,
+  byIso: Record<string, WideSession[]>,
+  todayIso: string
+): string {
+  const others = (byIso[toIso] ?? []).filter((s) => s.id !== from.id);
+  if (others.length === 0) return 'Currently rest';
+  const swap = others.find((s) => isMovable(s, todayIso));
+  if (swap) {
+    const stay = others.length - 1;
+    return stay > 0 ? `Swaps with ${swap.title} (${stay} more stays)` : `Swaps with ${swap.title}`;
+  }
+  return others.length === 1 ? `Joins ${others[0].title}` : `Joins ${others.length} sessions`;
 }
 
 /** Undo for a set of changes: every moved session back to the date it had before. */

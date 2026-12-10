@@ -18,7 +18,7 @@ from app.services import whoop
 from app.services import strava as strava_service
 from app.services import intervals_icu as intervals_icu_service
 from app.services.strava import backfill_historical_data as strava_backfill
-from app.services.whoop_backfill import backfill_biometrics_only, backfill_historical_data
+from app.services.whoop_backfill import backfill_biometrics_only, backfill_historical_data, map_whoop_sport
 from app.config import settings
 from datetime import date, datetime, timedelta, timezone
 from app.services.token_refresh import token_expires_at
@@ -33,7 +33,14 @@ from app.services.processing import (
 )
 from app.services.ai_coach import invalidate_context_cache
 from app.services.token_crypto import decrypt_oauth_row, encrypt_oauth_fields
-from app.services.oauth_state import OAuthStateError, consume_nonce, sign_state, verify_state
+from app.services.oauth_state import (
+    OAuthStateError,
+    consume_nonce,
+    sign_state,
+    stash_pending_link,
+    take_pending_link,
+    verify_state,
+)
 from fastapi import status
 from typing import Optional, Tuple
 
@@ -187,13 +194,31 @@ def build_strava_oauth_authorize_url(athlete_id: str, web_return: str | None = N
     return f"https://www.strava.com/oauth/authorize?{urllib.parse.urlencode(params)}"
 
 
+def _with_query(url: str, params: dict[str, str]) -> str:
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}{urllib.parse.urlencode(params)}"
+
+
+def _oauth_return_response(provider: str, result: str, web_return: str | None):
+    """
+    Send the browser back to the app with the one-time result code; the app finishes
+    the link with ``POST /oauth/<provider>/complete``. Web: the allowlisted page it
+    came from. Native: the app's deep link, via a landing page.
+    """
+    params = {"provider": provider, "result": result}
+    if safe_url := _safe_web_return(web_return):
+        return RedirectResponse(url=_with_query(safe_url, params))
+    deep_link = _with_query(f"{settings.MOBILE_DEEP_LINK_SCHEME}://connected", params)
+    return _oauth_connected_success_response(deep_link, provider)
+
+
 def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResponse:
     """In-app browser landing page after OAuth — same UX as WHOOP, themed per provider."""
     themes = {
         "whoop": {
-            "page_title": "ASTRAPHE • WHOOP Connected",
-            "headline": "WHOOP connected",
-            "body": "Your WHOOP account is now linked to ASTRAPHE. You can safely return to the app.",
+            "page_title": "ASTRAPHE • WHOOP approved",
+            "headline": "WHOOP approved",
+            "body": "Return to ASTRAPHE to finish linking your WHOOP account.",
             "grad1": "rgba(124, 58, 237, 0.35)",
             "grad2": "rgba(34, 211, 238, 0.22)",
             "brand_a": "#7C3AED",
@@ -202,9 +227,9 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
             "btn_shadow": "rgba(124, 58, 237, 0.22)",
         },
         "strava": {
-            "page_title": "ASTRAPHE • Strava Connected",
-            "headline": "Strava connected",
-            "body": "Your Strava account is now linked to ASTRAPHE. Recent activities will sync in the background—you can return to the app whenever you're ready.",
+            "page_title": "ASTRAPHE • Strava approved",
+            "headline": "Strava approved",
+            "body": "Return to ASTRAPHE to finish linking your Strava account. Recent activities sync once it's linked.",
             "grad1": "rgba(252, 76, 2, 0.42)",
             "grad2": "rgba(255, 140, 90, 0.20)",
             "brand_a": "#FC4C02",
@@ -363,13 +388,11 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
 
         <div class="actions">
           <a class="btn primary" href="{escape(deep_link, quote=True)}">Open ASTRAPHE</a>
-          <button class="btn secondary" type="button" id="copyBtn">Copy link</button>
         </div>
 
         <div class="tiny">
-          If your browser didn’t open the app automatically, use the button above. Link:
-          <br />
-          <code id="dl">{escape(deep_link)}</code>
+          If the app didn’t open automatically, use the button above. Don’t share this page’s link:
+          it finishes the connection for whoever opens it while signed in.
         </div>
       </div>
     </div>
@@ -380,17 +403,6 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
       setTimeout(() => {{
         try {{ window.location.href = deepLink; }} catch (e) {{}}
       }}, 50);
-
-      const copyBtn = document.getElementById("copyBtn");
-      copyBtn?.addEventListener("click", async () => {{
-        try {{
-          await navigator.clipboard.writeText(deepLink);
-          copyBtn.textContent = "Copied";
-          setTimeout(() => (copyBtn.textContent = "Copy link"), 1200);
-        }} catch (e) {{
-          window.prompt("Copy this link:", deepLink);
-        }}
-      }});
     </script>
   </body>
 </html>""",
@@ -610,7 +622,7 @@ async def _whoop_sync_whoop_body_measurements(
                 .execute
             )
         )
-        row = existing.data or {}
+        row = (existing.data if existing else None) or {}
         have_height = _coerce_float(row.get("height_cm")) is not None
 
         token = access_token
@@ -1203,8 +1215,12 @@ async def strava_webhook(
     # Strava doesn't sign payloads, and owner/activity ids are public, so the
     # subscription id (only Strava and we know it) is the check that the event is
     # really from our subscription. Without it anyone could forge a `delete`.
+    # Fail closed: with no subscription id configured, no event can be verified.
     expected_sub = int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0)
-    if expected_sub and _webhook_int(payload.get("subscription_id")) != expected_sub:
+    if not expected_sub:
+        print("[strava.webhook] STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset — dropping event")
+        return Response(status_code=200)
+    if _webhook_int(payload.get("subscription_id")) != expected_sub:
         print("[strava.webhook] subscription_id mismatch — dropping")
         return Response(status_code=200)
 
@@ -1225,7 +1241,9 @@ async def strava_webhook(
         )
         raise HTTPException(status_code=500, detail="Database lookup failed")
 
-    if not owner_token.data:
+    # maybe_single() returns None (not a response with data=None) when no row matches: an
+    # unknown or disconnected owner was an AttributeError -> 500, and Strava kept retrying.
+    if not owner_token or not owner_token.data:
         print(f"[strava.webhook] unknown owner strava_id={owner_strava_id} — dropping")
         return Response(status_code=200)
 
@@ -1268,67 +1286,41 @@ async def whoop_oauth_authorize(
 @router.get("/oauth/whoop/callback")
 async def whoop_oauth_callback(
     code: str,
-    background_tasks: BackgroundTasks,
     state: str = None,
-    db = Depends(get_admin_db),
 ):
-    """Step 2: WHOOP redirects back here with a code."""
+    """
+    Step 2: WHOOP redirects back here with a code. Exchanges it, then parks the tokens
+    until the athlete who started the flow confirms from the app (see
+    ``POST /oauth/whoop/complete``): nothing is linked here.
+    """
     redirect_url = get_clean_redirect_url()
-    # Verify the state before spending the code: a forged or replayed state never
-    # gets to attach tokens to an athlete.
+    # Verify the state before spending the code.
     athlete_id, web_return = await _athlete_from_oauth_state(state, "whoop")
     try:
-        print(f"[whoop.oauth.callback] Exchanging code for tokens... redirect_uri={redirect_url}")
         token_data = await whoop.exchange_oauth_code(code, redirect_url)
         access_token = token_data.get("access_token")
-        print(f"[whoop.oauth.callback] Token exchange SUCCESS")
+        if not access_token:
+            raise RuntimeError("WHOOP token exchange returned no access token")
 
-        # Fetch WHOOP user_id so webhook lookups can find this token record.
+        # WHOOP user_id so webhook lookups can find this token record.
         whoop_user_id = None
         try:
             profile = await whoop.fetch_profile(access_token)
             whoop_user_id = profile.get("user_id")
-            print(f"[whoop.oauth.callback] WHOOP user_id={whoop_user_id}")
         except Exception as e:
             print(f"[whoop.oauth.callback] Could not fetch WHOOP profile: {e}")
 
-        # Save tokens first (lightweight)
-        print(f"[whoop.oauth.callback] Saving tokens to DB for athlete {athlete_id}...")
-        initial_expires = token_expires_at(token_data)
-        _upsert: dict = {
-            "athlete_id": athlete_id,
-            "provider": "whoop",
-            "access_token": access_token,
-            "refresh_token": token_data.get("refresh_token"),
-            "external_user_id": str(whoop_user_id) if whoop_user_id is not None else None,
-        }
-        if initial_expires:
-            _upsert["expires_at"] = initial_expires
-        # on_conflict: without it PostgREST conflicts on the `id` PK (absent here), so a
-        # reconnect hit UNIQUE(athlete_id, provider) and always failed.
-        await asyncio.to_thread(db.table("oauth_tokens").upsert(encrypt_oauth_fields(_upsert), on_conflict="athlete_id,provider").execute)
-        print(f"[whoop.oauth.callback] Token persistence SUCCESS")
-
-        # Everything else in background.
-        # NOTE: FastAPI only injects BackgroundTasks reliably when it is an explicit dependency.
-        # When this handler is called without an injected instance (e.g. mis-configured signature),
-        # fall back to running the backfill asynchronously in-process so we still populate data.
-        print(f"[whoop.oauth.callback] Scheduling background backfill task (90d)...")
-        # Prefer FastAPI BackgroundTasks (keeps work tied to the request lifecycle on Cloud Run).
-        if background_tasks is not None:
-            background_tasks.add_task(backfill_historical_data, athlete_id, access_token, None, 90)
-        else:
-            spawn_background(backfill_historical_data(athlete_id, access_token, None, 90))
-        print(f"[whoop.oauth.callback] Backfill scheduled")
-        
-        print(f"[whoop.oauth.callback] Sending HTML response...")
-        
-        
-        deep_link = f"{settings.MOBILE_DEEP_LINK_SCHEME}://connected?provider=whoop&status=success"
-        if safe_url := _safe_web_return(web_return):
-            return RedirectResponse(url=f"{safe_url}?provider=whoop&status=success")
-        return _oauth_connected_success_response(deep_link, "whoop")
-
+        result = await stash_pending_link(
+            athlete_id,
+            "whoop",
+            {
+                "access_token": access_token,
+                "refresh_token": token_data.get("refresh_token"),
+                "expires_at": token_expires_at(token_data),
+                "external_user_id": str(whoop_user_id) if whoop_user_id is not None else None,
+            },
+        )
+        return _oauth_return_response("whoop", result, web_return)
     except Exception as e:
         print(f"[whoop.oauth.callback] ERROR: {repr(e)}")
         return {"status": "error", "message": "WHOOP connection failed. Please try again."}
@@ -1352,18 +1344,19 @@ async def strava_oauth_authorize(
 @router.get("/oauth/strava/callback")
 async def strava_oauth_callback(
     code: str,
-    background_tasks: BackgroundTasks,
     state: str | None = None,
-    db=Depends(get_admin_db),
 ):
-    """Exchange code for tokens, store, and kick off backfill."""
+    """
+    Exchange the code, then park the tokens until the athlete who started the flow
+    confirms from the app (``POST /oauth/strava/complete``): nothing is linked here.
+    """
     callback_url = get_clean_strava_redirect_url()
     athlete_id, web_return = await _athlete_from_oauth_state(state, "strava")
     try:
         token_data = await strava_service.exchange_oauth_code(code, callback_url)
         access_token = token_data.get("access_token")
-        refresh_token = token_data.get("refresh_token")
-        expires_iso = strava_service.strava_oauth_expires_at_iso(token_data)
+        if not access_token:
+            raise HTTPException(status_code=400, detail="Token exchange failed")
 
         strava_athlete = token_data.get("athlete") or {}
         strava_athlete_id = strava_athlete.get("id") if isinstance(strava_athlete, dict) else None
@@ -1375,63 +1368,146 @@ async def strava_oauth_callback(
             except (TypeError, ValueError):
                 strava_athlete_id = None
 
-        if not access_token:
-            raise HTTPException(status_code=400, detail="Token exchange failed")
-
-        token_row: dict = {
-            "athlete_id": athlete_id,
-            "provider": "strava",
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "external_user_id": str(strava_athlete_id) if strava_athlete_id is not None else None,
-        }
-        if expires_iso is not None:
-            token_row["expires_at"] = expires_iso
-
-        await asyncio.to_thread(
-            db.table("oauth_tokens").upsert(
-                encrypt_oauth_fields(token_row),
-                on_conflict="athlete_id,provider",
-            ).execute
+        result = await stash_pending_link(
+            athlete_id,
+            "strava",
+            {
+                "access_token": access_token,
+                "refresh_token": token_data.get("refresh_token"),
+                "expires_at": strava_service.strava_oauth_expires_at_iso(token_data),
+                "strava_athlete_id": strava_athlete_id,
+            },
         )
-
-        if strava_athlete_id is not None:
-            await asyncio.to_thread(
-                db.table("athletes").update({"strava_athlete_id": strava_athlete_id}).eq(
-                    "id", athlete_id
-                ).execute
-            )
-            await invalidate_athlete_caches(athlete_id, profile=True)
-
-        if strava_athlete_id is not None:
-            if background_tasks is not None:
-                background_tasks.add_task(
-                    strava_backfill,
-                    athlete_id,
-                    strava_athlete_id,
-                    access_token,
-                    db,
-                    90,
-                )
-            else:
-                spawn_background(
-                    strava_backfill(athlete_id, strava_athlete_id, access_token, db, 90)
-                )
-        else:
-            print(
-                f"[strava.oauth.callback] Strava athlete id unresolved; "
-                f"tokens saved, skipping backfill athlete_id={athlete_id}"
-            )
-
-        deep_link = f"{settings.MOBILE_DEEP_LINK_SCHEME}://connected?provider=strava&status=success"
-        if safe_url := _safe_web_return(web_return):
-            return RedirectResponse(url=f"{safe_url}?provider=strava&status=success")
-        return _oauth_connected_success_response(deep_link, "strava")
+        return _oauth_return_response("strava", result, web_return)
     except HTTPException:
         raise
     except Exception as e:
         print(f"[strava.oauth.callback] ERROR: {repr(e)}")
         return {"status": "error", "message": "Strava connection failed. Please try again."}
+
+
+class OAuthCompletePayload(BaseModel):
+    result: str = Field(..., min_length=8, max_length=128)
+
+
+def _is_unique_violation(exc: Exception) -> bool:
+    text = str(exc)
+    return "23505" in text or "duplicate key" in text
+
+
+async def _link_whoop(athlete_id: str, data: dict, db, background_tasks: BackgroundTasks) -> None:
+    access_token = data["access_token"]
+    row: dict = {
+        "athlete_id": athlete_id,
+        "provider": "whoop",
+        "access_token": access_token,
+        "refresh_token": data.get("refresh_token"),
+        "external_user_id": data.get("external_user_id"),
+    }
+    if data.get("expires_at"):
+        row["expires_at"] = data["expires_at"]
+    # on_conflict: without it PostgREST conflicts on the `id` PK (absent here), so a
+    # reconnect hit UNIQUE(athlete_id, provider) and always failed.
+    await asyncio.to_thread(
+        db.table("oauth_tokens").upsert(encrypt_oauth_fields(row), on_conflict="athlete_id,provider").execute
+    )
+    background_tasks.add_task(backfill_historical_data, athlete_id, access_token, None, 90)
+
+
+async def _link_strava(athlete_id: str, data: dict, db, background_tasks: BackgroundTasks) -> None:
+    access_token = data["access_token"]
+    strava_athlete_id = data.get("strava_athlete_id")
+    row: dict = {
+        "athlete_id": athlete_id,
+        "provider": "strava",
+        "access_token": access_token,
+        "refresh_token": data.get("refresh_token"),
+        "external_user_id": str(strava_athlete_id) if strava_athlete_id is not None else None,
+    }
+    if data.get("expires_at") is not None:
+        row["expires_at"] = data["expires_at"]
+    # The athlete row first: its UNIQUE(strava_athlete_id) is what refuses a Strava account
+    # already linked elsewhere, and saving the token first left it half-linked (token row
+    # kept, 409 returned).
+    previous_strava_id = None
+    if strava_athlete_id is not None:
+        prev_res = await asyncio.to_thread(
+            db.table("athletes").select("strava_athlete_id").eq("id", athlete_id).maybe_single().execute
+        )
+        previous_strava_id = ((prev_res.data if prev_res else None) or {}).get("strava_athlete_id")
+        await asyncio.to_thread(
+            db.table("athletes").update({"strava_athlete_id": strava_athlete_id}).eq("id", athlete_id).execute
+        )
+    try:
+        await asyncio.to_thread(
+            db.table("oauth_tokens").upsert(encrypt_oauth_fields(row), on_conflict="athlete_id,provider").execute
+        )
+    except Exception:
+        if strava_athlete_id is not None:
+            try:
+                await asyncio.to_thread(
+                    db.table("athletes")
+                    .update({"strava_athlete_id": previous_strava_id})
+                    .eq("id", athlete_id)
+                    .execute
+                )
+            except Exception as e:  # noqa: BLE001
+                print(f"[strava.oauth.complete] couldn't restore strava_athlete_id athlete_id={athlete_id}: {e!r}")
+        raise
+    if strava_athlete_id is None:
+        print(
+            f"[strava.oauth.complete] Strava athlete id unresolved; "
+            f"tokens saved, skipping backfill athlete_id={athlete_id}"
+        )
+        return
+    await invalidate_athlete_caches(athlete_id, profile=True)
+    background_tasks.add_task(strava_backfill, athlete_id, strava_athlete_id, access_token, db, 90)
+
+
+@router.post(
+    "/oauth/{provider}/complete",
+    dependencies=[Depends(action_rate_limit("oauth_complete", 20, 3600, "Too many attempts. Try again later."))],
+)
+async def oauth_complete(
+    provider: str,
+    payload: OAuthCompletePayload,
+    background_tasks: BackgroundTasks,
+    athlete_id: str = Depends(get_current_athlete),
+    db=Depends(get_admin_db),
+):
+    """
+    Step 3 (signed in): link the provider account parked by the callback, only when
+    the caller is the athlete who started the connect. Binds the OAuth flow to the
+    initiating user, so a consent link sent to someone else can't attach their
+    provider account to the sender's athlete.
+    """
+    if provider not in ("whoop", "strava"):
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        pending = await take_pending_link(payload.result, provider)
+    except OAuthStateError as exc:
+        print(f"[{provider}.oauth.complete] rejected result code: {exc}")
+        raise HTTPException(status_code=400, detail="This connection has expired. Please connect again.")
+    if pending.athlete_id != athlete_id:
+        # Single use: the code is gone now, so the athlete who started it can't use it either.
+        print(f"[{provider}.oauth.complete] athlete mismatch; not linking")
+        raise HTTPException(
+            status_code=403,
+            detail="This connection was started from a different account. Connect again from this account.",
+        )
+    try:
+        if provider == "whoop":
+            await _link_whoop(athlete_id, pending.data, db, background_tasks)
+        else:
+            await _link_strava(athlete_id, pending.data, db, background_tasks)
+    except Exception as exc:
+        print(f"[{provider}.oauth.complete] ERROR: {exc!r}")
+        if _is_unique_violation(exc):
+            raise HTTPException(
+                status_code=409, detail="That account is already linked to another ASTRAPHE account."
+            )
+        raise HTTPException(status_code=500, detail="Couldn't finish connecting. Please try again.")
+    return {"status": "success", "provider": provider}
 
 
 @router.post("/intervals-icu/connect")
@@ -1499,6 +1575,28 @@ async def get_sync_status(athlete_id: str = Depends(get_current_athlete), db=Dep
         }
     }
 
+async def _deauthorize_strava(db, athlete_id: str) -> bool:
+    """Best effort: revoke Astraphe's Strava grant for this athlete (as account deletion
+    does). Never raises; the unlink goes ahead either way."""
+    try:
+        import httpx
+
+        from app.services.account_deletion import STRAVA_DEAUTHORIZE_URL
+
+        from app.services.strava import get_valid_token
+
+        # Refreshed first: an expired access token gets a 401 and the grant would stay.
+        token = await get_valid_token(athlete_id, db)
+        if not token:
+            return False
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(STRAVA_DEAUTHORIZE_URL, data={"access_token": token})
+        return resp.status_code < 300
+    except Exception as e:  # noqa: BLE001
+        print(f"[strava.unlink] deauthorize failed athlete_id={athlete_id}: {e!r}")
+        return False
+
+
 @router.delete("/{provider}")
 async def unlink_integration(
     provider: str,
@@ -1512,11 +1610,21 @@ async def unlink_integration(
     if not prov:
         raise HTTPException(status_code=400, detail="Missing provider")
 
+    if prov == "strava":
+        # Tell Strava to drop the grant too (else it keeps sending this athlete's webhooks).
+        await _deauthorize_strava(db, athlete_id)
+
     # Delete tokens owned by this athlete for the provider, then verify in parallel
     # whether any remain (helps clients update UI deterministically).
     await asyncio.to_thread(
         db.table("oauth_tokens").delete().eq("athlete_id", athlete_id).eq("provider", prov).execute
     )
+    if prov == "strava":
+        # Frees the Strava account to be linked again (UNIQUE strava_athlete_id).
+        await asyncio.to_thread(
+            db.table("athletes").update({"strava_athlete_id": None}).eq("id", athlete_id).execute
+        )
+        await invalidate_athlete_caches(athlete_id, profile=True)
     remaining = await asyncio.to_thread(
         db.table("oauth_tokens")
         .select("id")
@@ -1747,48 +1855,6 @@ def map_garmin_sport(garmin_type: str) -> str:
     }
     return mapping.get(garmin_type, "other")
 
-def map_whoop_sport(sport: object) -> str:
-    """Maps WHOOP sports to internal enums."""
-    # If we get the sport_name string, map it first.
-    if isinstance(sport, str):
-        s = sport.strip().lower()
-        if s in ("weightlifting", "weightlifting_msk", "powerlifting", "weight lifting", "strength training", "strength_training", "gym", "strength"):
-            return "strength"
-        if s in ("running", "run"):
-            return "run"
-        if s in ("cycling", "bike", "biking"):
-            return "bike"
-        if s in ("swimming", "swim"):
-            return "swim"
-        if s in ("rowing", "row"):
-            return "row"
-        if s in (
-            "yoga",
-            "mobility",
-            "stretching",
-            "stretch",
-            "pilates",
-            "barre",
-            "tai chi",
-            "tai_chi",
-            "meditation",
-        ):
-            return "mobility"
-        # If it's a numeric string, fall through to id mapping.
-        if s.isdigit():
-            sport = int(s)
-        else:
-            return "other"
-
-    # Sport id mapping
-    if isinstance(sport, int):
-        mapping = {
-            1: "run",
-            8: "bike",
-            66: "strength",   # WHOOP strength/weightlifting
-            70: "swim",
-            44: "mobility",   # Yoga (WHOOP sport id)
-        }
-        return mapping.get(sport, "other")
-
-    return "other"
+# WHOOP sport mapping: one function (app.services.whoop_backfill.map_whoop_sport) for the
+# webhook above and the backfill, which used to label spin / indoor cycling / peloton /
+# treadmill / erg sessions differently. Imported at the top as map_whoop_sport.

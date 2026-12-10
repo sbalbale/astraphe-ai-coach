@@ -5,6 +5,9 @@ name: Clean up Firebase Hosting preview channels
 # later preview failed with "channel quota reached" (HTTP 429).
 #  - pull_request closed: delete that PR's channel right away.
 #  - workflow_dispatch / weekly schedule: sweep channels for any PR that isn't open.
+# Previews live in the separate preview project (docs/DEPLOYMENT.md "PR previews"), so this
+# uses the preview-only service account. Never the production one: on pull_request it runs
+# the PR's own checkout of the cleanup script. Skipped until FIREBASE_PREVIEW_PROJECT is set.
 
 on:
   pull_request:
@@ -28,21 +31,21 @@ concurrency:
 
 jobs:
   delete_closed_pr_channel:
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FIREBASE_PREVIEW_PROJECT != '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Delete preview channel
         working-directory: mobile
         env:
-          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_ASTRAPHEAI }}
-          FIREBASE_PROJECT: astrapheai
-          FIREBASE_SITE: astrapheai
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_PREVIEW }}
+          FIREBASE_PROJECT: ${{ vars.FIREBASE_PREVIEW_PROJECT }}
+          FIREBASE_SITE: ${{ vars.FIREBASE_PREVIEW_SITE || vars.FIREBASE_PREVIEW_PROJECT }}
           FIREBASE_CHANNEL_ID: pr-${{ github.event.pull_request.number }}
         run: node scripts/cleanup-firebase-preview-channels.mjs
 
   sweep_stale_channels:
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request' && vars.FIREBASE_PREVIEW_PROJECT != '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -59,9 +62,9 @@ jobs:
       - name: Delete channels for PRs that aren't open
         working-directory: mobile
         env:
-          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_ASTRAPHEAI }}
-          FIREBASE_PROJECT: astrapheai
-          FIREBASE_SITE: astrapheai
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_PREVIEW }}
+          FIREBASE_PROJECT: ${{ vars.FIREBASE_PREVIEW_PROJECT }}
+          FIREBASE_SITE: ${{ vars.FIREBASE_PREVIEW_SITE || vars.FIREBASE_PREVIEW_PROJECT }}
           KEEP_PR_NUMBERS: ${{ steps.open.outputs.numbers }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: node scripts/cleanup-firebase-preview-channels.mjs

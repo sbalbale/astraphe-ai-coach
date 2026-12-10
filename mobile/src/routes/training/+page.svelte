@@ -6,20 +6,26 @@
 </script>
 
 <script lang="ts">
+  import Spinner from '$lib/components/ui/Spinner.svelte';
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import ManualWorkoutDetail from '$lib/components/workout/ManualWorkoutDetail.svelte';
-  import { isManualWorkout } from '$lib/utils/manualWorkout';
+  import { isManualWorkout, workoutEffort } from '$lib/utils/manualWorkout';
+  import { formatRpe } from '$lib/utils/rpe';
   import { confirm } from '$lib/confirm';
   import WeekNavigator from '$lib/components/WeekNavigator.svelte';
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
-  import { hasPremiumAccess } from '$lib/utils/tier';
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
+  import { notice } from '$lib/notice.svelte';
   import { goto } from '$app/navigation';
+  import { backTo, previousEntryPath } from '$lib/nav';
   import { resolve } from '$app/paths';
   import { page } from '$app/stores';
   import { endOfWeek, format, startOfWeek } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { workoutStrainContribution } from '$lib/utils/bodyWide';
   import { untrack } from 'svelte';
   import {
@@ -46,17 +52,19 @@
     clearWorkoutDetailFromCache,
     preloadWorkoutDetail,
   } from '$lib/stores/workoutDetailCache';
-  import { formatElevationMeters, formatWorkoutDistance, normalizeUnits } from '$lib/utils/units';
+  import { formatElevationMeters, normalizeUnits, weekDistanceParts } from '$lib/utils/units';
   import { supportsPaceChart } from '$lib/utils/paceChart';
   import { intervalsToSplits, lapsToSplits } from '$lib/utils/lapSplits';
   import StreamCharts from '$lib/components/workout/StreamCharts.svelte';
   import GpsTrace from '$lib/components/workout/GpsTrace.svelte';
   import LapStrip from '$lib/components/workout/LapStrip.svelte';
   import DataSources from '$lib/components/workout/DataSources.svelte';
+  import SplitsTable from '$lib/components/workout/SplitsTable.svelte';
   import WorkoutPlanPanel from '$lib/components/linking/WorkoutPlanPanel.svelte';
   import AddActivityModal from '$lib/components/AddActivityModal.svelte';
   import WideTrainingList from '$lib/components/wide/training/WideTrainingList.svelte';
   import WideWorkoutDetail from '$lib/components/wide/training/WideWorkoutDetail.svelte';
+  import WorkoutEffort from '$lib/components/workout/WorkoutEffort.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import {
     activityMeta as formatActivityMeta,
@@ -67,11 +75,13 @@
     getHrZonePctsTopDown,
     getWorkoutLabel,
     hasAnyHrZone,
-    sportGlyph,
-    splitDistance as formatSplitDistance,
-    splitPace,
-    splitSpeed as formatSplitSpeed,
-    splitTime,
+    sportIcon,
+    recordingFeatures,
+    distanceTile,
+    durationTile,
+    durationTileLabel,
+    streamEndSecs,
+    freeAnalysisText,
     weekEyebrow,
     formatHoursMinutes,
   } from '$lib/utils/trainingFormat';
@@ -80,10 +90,13 @@
   // Deep link from other tabs' empty states: /training?log=1 opens the log form once.
   $effect(() => {
     if ($page.url.searchParams.get('log') !== '1') return;
-    addActivityOpen = true;
     const url = new URL($page.url);
     url.searchParams.delete('log');
-    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    // Through the router (not the raw history API), so SvelteKit and the history map agree.
+    // Open the form once the URL is clean: its Back entry must sit above the replaced one.
+    void goto(url.pathname + url.search + url.hash, { replaceState: true, keepFocus: true, noScroll: true }).then(() => {
+      addActivityOpen = true;
+    });
   });
   let editActivityOpen = $state(false);
   let editingWorkout = $state<any>(null);
@@ -100,8 +113,8 @@
     const workoutId = editingWorkout?.id ?? selectedWorkout?.id;
     if (!workoutId) throw new Error('No workout selected');
 
+    // Throws ApiError on failure; AddActivityModal shows it and stays open.
     const result = await athleteStore.updateWorkout(workoutId, payload);
-    if (!result) throw new Error('Failed to update workout');
 
     if (typeof result === 'object') {
       const updated = { ...selectedWorkout, ...result };
@@ -115,6 +128,16 @@
       selectedWorkout = match;
       editingWorkout = match;
     }
+  }
+
+  /** Effort row: PATCH the session RPE (null clears it); the server recomputes strain, the refresh brings the day's back. */
+  async function saveSelectedRpe(rpe: number | null) {
+    const workoutId = selectedWorkout?.id;
+    if (!workoutId) throw new Error('No workout selected');
+    const result = await athleteStore.updateWorkout(workoutId, { rpe });
+    const match = (athleteStore.workouts || []).find((w) => String(w?.id) === String(workoutId));
+    if (String(selectedWorkout?.id) !== String(workoutId)) return;
+    selectedWorkout = typeof result === 'object' ? { ...selectedWorkout, ...(match ?? {}), ...result } : (match ?? { ...selectedWorkout, rpe });
   }
 
   let metric = $state('history');
@@ -166,6 +189,8 @@
   let detailLoading = $state(false);
   let detailHydrating = $state(false);
   let detailError = $state<string | null>(null);
+  /** The detail request failed with nothing cached: Charts / Laps show Retry, not "no laps". */
+  let detailLoadFailed = $state(false);
   let detailRepulling = $state(false);
   let detailReloadEpoch = $state(0);
   let lastRepullWorkoutId = $state<string | null>(null);
@@ -220,21 +245,24 @@
 
   const detailSplits = $derived.by(() => {
     const w = selectedWorkout;
-    if (!w) return { splits: [], source: 'laps' as string };
+    if (!w) return { splits: [], source: 'laps' as string, fromLaps: false };
     const sport = w.sport ?? '';
     if (sport === 'row' && (detailIntervals?.intervals?.length ?? 0) > 0) {
       return {
         splits: intervalsToSplits(detailIntervals!.intervals),
         source: detailIntervals?.source ?? 'laps',
+        fromLaps: false,
       };
     }
     if (detailLaps.length >= 2) {
       return {
-        splits: lapsToSplits(detailLaps, sport, measurementUnits),
+        // Lap numbers shown 1-based: Garmin's lap_index starts at 0, Strava's at 1.
+        splits: lapsToSplits(detailLaps, sport, measurementUnits).map((s, i) => ({ ...s, split_number: i + 1 })),
         source: 'laps',
+        fromLaps: true,
       };
     }
-    return { splits: [], source: 'laps' };
+    return { splits: [], source: 'laps', fromLaps: false };
   });
 
 
@@ -277,19 +305,26 @@
       return;
     }
     // Push the detail on top of the list, so Back (incl. Android's) returns to the list.
-    openedFromList = true;
     goto(target, { keepFocus: true, noScroll: true });
   }
 
-  // True when this page pushed the detail entry itself (vs. arriving on a deep link).
-  let openedFromList = false;
+  /**
+   * True when the history entry before this one is the training list (no workout open). Read
+   * from the layout's history map, not component state, so it survives a remount (e.g. after
+   * detail → Plan → Back).
+   */
+  function previousIsTrainingList(): boolean {
+    const prev = previousEntryPath();
+    if (!prev) return false;
+    const u = new URL(prev, 'http://x');
+    return u.pathname === '/training' && !u.searchParams.has('workout_id') && !u.searchParams.has('log');
+  }
 
   function closeWorkout() {
     if ($page.url.searchParams.has('workout_id')) {
-      if (openedFromList && typeof history !== 'undefined' && history.length > 1) {
-        // Pop the entry we pushed: closing then Back no longer reopens the workout.
-        openedFromList = false;
-        history.back();
+      if (previousIsTrainingList()) {
+        // Pop back to the list entry: closing then Back no longer reopens the workout.
+        backTo('/training');
       } else {
         goto(resolve('/training'), { keepFocus: true, noScroll: true, replaceState: true });
       }
@@ -329,6 +364,53 @@
 
   const workoutIdFromUrl = $derived($page.url.searchParams.get('workout_id'));
 
+  /**
+   * A deep link to a workout older than the loaded pages: 'loading' while older pages are
+   * fetched, 'missing' when it isn't among the athlete's workouts at all.
+   */
+  let deepLinkMissingId = $state<string | null>(null);
+  let deepLinkResolvingId: string | null = null;
+  /**
+   * The last workout a deep link resolved to. The store's background refresh swaps its list
+   * back to the newest 200, which would otherwise drop an older deep-linked workout again.
+   */
+  let deepLinkedWorkout: any = null;
+
+  const findLoadedWorkout = (id: string) =>
+    (athleteStore.workouts || []).find((w) => String(w?.id) === String(id)) ??
+    (deepLinkedWorkout && String(deepLinkedWorkout.id) === String(id) ? deepLinkedWorkout : undefined);
+
+  /** Page back through older workouts until `id` turns up or history runs out. */
+  async function resolveDeepLink(id: string) {
+    if (deepLinkResolvingId === id) return;
+    deepLinkResolvingId = id;
+    try {
+      let stalls = 0;
+      for (let i = 0; i < 40 && !findLoadedWorkout(id) && !athleteStore.workoutsComplete; i++) {
+        const before = athleteStore.workouts?.length ?? 0;
+        // May first join a load already in flight for a nearer day, hence one free retry.
+        await athleteStore.ensureWorkoutsFrom('0000-01-01');
+        // No progress twice running (network error): stop rather than spin.
+        if ((athleteStore.workouts?.length ?? 0) === before) {
+          if (++stalls >= 2) break;
+        } else stalls = 0;
+      }
+    } finally {
+      if (deepLinkResolvingId === id) deepLinkResolvingId = null;
+    }
+    const hit = findLoadedWorkout(id);
+    if (hit) {
+      deepLinkedWorkout = hit;
+      // The list may have been swapped while paging: re-run the sync with the hit.
+      if (workoutIdFromUrl === id && String(selectedWorkout?.id) !== id) {
+        weekPickerValue = format(new Date(hit.started_at), 'yyyy-MM-dd');
+        selectedWorkout = hit;
+      }
+    } else if (workoutIdFromUrl === id) {
+      deepLinkMissingId = id;
+    }
+  }
+
   /** Keep detail view in sync with ?workout_id= (deep links, Training tab, browser back). */
   $effect(() => {
     const id = workoutIdFromUrl;
@@ -338,13 +420,42 @@
     }
     if (!hasWorkouts) return;
 
-    const match = (athleteStore.workouts || []).find((w) => String(w?.id) === String(id));
-    if (!match) return;
+    // The wide layout opened this one by itself, and it has since gone from the list (deleted,
+    // maybe on another device): not a link the user followed, so drop it and let the
+    // auto-pick choose again instead of showing "Workout not found".
+    if (id === autoPickedId && !(athleteStore.workouts || []).some((w) => String(w?.id) === id)) {
+      selectedWorkout = null;
+      untrack(() => {
+        autoPickedId = null;
+        if (deepLinkedWorkout && String(deepLinkedWorkout.id) === id) deepLinkedWorkout = null;
+        goto(resolve('/training'), { keepFocus: true, noScroll: true, replaceState: true });
+      });
+      return;
+    }
+
+    const match = findLoadedWorkout(id);
+    if (!match) {
+      // Never leave another workout on screen under this id.
+      selectedWorkout = null;
+      untrack(() => {
+        if (deepLinkMissingId !== id) void resolveDeepLink(id);
+      });
+      return;
+    }
+    deepLinkedWorkout = match;
 
     metric = 'history';
     weekPickerValue = format(new Date(match.started_at), 'yyyy-MM-dd');
     selectedWorkout = match;
   });
+
+  const deepLinkStatus = $derived<'idle' | 'loading' | 'missing'>(
+    !workoutIdFromUrl || String(selectedWorkout?.id) === String(workoutIdFromUrl)
+      ? 'idle'
+      : deepLinkMissingId === workoutIdFromUrl
+        ? 'missing'
+        : 'loading'
+  );
 
   const weekWorkouts = $derived.by(() => {
     const start = selectedWeekStart.getTime();
@@ -411,7 +522,9 @@
   });
 
   async function deleteSelectedWorkout() {
-    if (!selectedWorkout?.id) return;
+    // Captured now: Back while the confirm is open closes the detail (selectedWorkout → null).
+    const target = selectedWorkout;
+    if (!target?.id) return;
     const ok = await confirm({
       title: 'Delete workout?',
       message: 'Delete this workout? This cannot be undone.',
@@ -421,12 +534,14 @@
     });
     if (!ok) return;
     try {
-      await athleteStore.deleteWorkout(selectedWorkout.id);
-      closeWorkout();
+      await athleteStore.deleteWorkout(target.id);
     } catch (e) {
-      console.error(e);
-      alert('Failed to delete workout');
+      // Still there: keep the detail open and say so.
+      notice.error(errorMessage(e, "Couldn't delete the workout. Try again."));
+      return;
     }
+    deepLinkedWorkout = null;
+    if (selectedWorkout?.id === target.id) closeWorkout();
   }
 
   function openEditActivity() {
@@ -441,7 +556,7 @@
   }
 
   async function loadWorkoutAnalysis(workoutId: string) {
-    if (!hasPremiumAccess(authStore.tier)) return;
+    if (!authStore.premium) return;
 
     if (workoutAnalysisMemo.has(workoutId)) {
       workoutAnalysisText = workoutAnalysisMemo.get(workoutId) ?? null;
@@ -450,8 +565,7 @@
 
     workoutAnalysisLoading = true;
     try {
-      const res = await api.get(`/v1/analysis/workout/${workoutId}`);
-      const content = typeof res?.analysis?.content === 'string' ? res.analysis.content.trim() : null;
+      const content = await api.getWorkoutAnalysis(workoutId);
       workoutAnalysisMemo.set(workoutId, content);
       if (selectedWorkout?.id === workoutId) workoutAnalysisText = workoutAnalysisMemo.get(workoutId) ?? null;
     } finally {
@@ -493,6 +607,7 @@
     void detailReloadEpoch;
 
     detailError = null;
+    detailLoadFailed = false;
     detailLoading = false;
     detailHydrating = false;
 
@@ -566,7 +681,9 @@
           zones: detail.zones,
         });
       } catch (e: unknown) {
-        if (!cancelled) detailError = e instanceof Error ? e.message : 'Failed to load workout details';
+        console.warn('[Training] Workout detail failed to load.', e);
+        // With cached streams/laps on screen, a failed refresh changes nothing visible.
+        if (!cancelled && !detailStreams && !detailLaps.length) detailLoadFailed = true;
       } finally {
         if (!cancelled) {
           detailLoading = false;
@@ -584,7 +701,7 @@
   // costing an LLM generation per view. Removed.)
 
   // --- Design view: Log (this week + activities) ---
-  const isCurrentWeek = $derived(format(selectedWeekStart, "yyyy-MM-dd") === format(startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON }), "yyyy-MM-dd"));
+  const isCurrentWeek = $derived(format(selectedWeekStart, "yyyy-MM-dd") === format(startOfWeek(currentDay.date, { weekStartsOn: WEEK_STARTS_ON }), "yyyy-MM-dd"));
   const weekRangeLabel = $derived(
     format(selectedWeekStart, "MMM") === format(selectedWeekEnd, "MMM")
       ? `${format(selectedWeekStart, "d")} – ${format(selectedWeekEnd, "d MMM")}`
@@ -593,19 +710,17 @@
   // Calculated by the backend (calculate_weekly_tss_target) and stored on the athlete.
   const weeklyTarget = $derived(Number((athleteStore.profile as any)?.weekly_tss_target) || 0);
   const weekTotals = $derived.by(() => {
-    let tss = 0, secs = 0, meters = 0;
+    let tss = 0, secs = 0;
     for (const w of weekWorkouts as any[]) {
       tss += Number(w?.tss) || 0;
       secs += getDurationSecs(w);
-      meters += Number(w?.distance_m) || 0;
     }
-    const imperial = measurementUnits === "imperial";
-    const dist = imperial ? meters / 1609.344 : meters / 1000;
+    const dist = weekDistanceParts(weekWorkouts as any[], measurementUnits);
     return {
       tss: Math.round(tss),
       time: formatHoursMinutes(secs),
-      distance: dist >= 100 ? String(Math.round(dist)) : String(Math.round(dist * 10) / 10),
-      distanceUnit: imperial ? "mi" : "km"
+      distance: dist.value,
+      distanceUnit: dist.unit
     };
   });
   const activityMeta = (w: any) => formatActivityMeta(w, measurementUnits);
@@ -622,7 +737,9 @@
 
   // --- Wide (tablet / desktop): master–detail ---
   const wideLayout = $derived(viewport.wide && hasWorkouts);
-  const wideListClass = $derived(viewport.width < 1100 ? 'w-[300px]' : 'w-[360px]');
+  // Tablet: just wide enough for a two-month week range ("29 Nov – 5 Dec") in the navigator.
+  const wideListClass = $derived(viewport.width < 1100 ? 'w-[324px]' : 'w-[360px]');
+  const wideListNarrow = $derived(viewport.width < 1100);
   /** Detail pane width: two card columns once it's wide enough (design: 2 × 350 px). */
   const wideTwoColumn = $derived(
     viewport.width - (viewport.railCollapsed ? 76 : 248) - (viewport.width < 1100 ? 300 : 360) >= 700
@@ -632,24 +749,36 @@
   const wideWeekWorkouts = $derived(newestFirst(weekWorkouts));
   /** The detail only shows a workout from the week in the list (design). */
   const wideSelected = $derived(
-    selectedWorkout && weekWorkouts.some((w: any) => String(w?.id) === String(selectedWorkout.id)) ? selectedWorkout : null
+    selectedWorkout &&
+      (weekWorkouts.some((w: any) => String(w?.id) === String(selectedWorkout.id)) ||
+        // A deep-linked older workout the store's list no longer holds.
+        (String(selectedWorkout.id) === String(workoutIdFromUrl) &&
+          !(athleteStore.workouts || []).some((w: any) => String(w?.id) === String(selectedWorkout.id))))
+      ? selectedWorkout
+      : null
   );
   let wideAutoPicked = false;
+  /** The workout the wide layout opened on its own (not a deep link or a click). */
+  let autoPickedId: string | null = null;
+  function autoPick(w: any) {
+    if (w?.id) autoPickedId = String(w.id);
+    openWorkout(w);
+  }
   $effect(() => {
     if (!wideLayout || wideSelected) return;
     const all = athleteStore.workouts || [];
-    // A deep link that is still resolving (?workout_id= matches a loaded workout).
-    if (workoutIdFromUrl && !selectedWorkout && all.some((w: any) => String(w?.id) === String(workoutIdFromUrl))) return;
+    // A deep link that is still resolving (or wasn't found): never swap in another workout.
+    if (workoutIdFromUrl && String(selectedWorkout?.id) !== String(workoutIdFromUrl)) return;
     const first = wideWeekWorkouts[0];
     if (first) {
-      openWorkout(first);
+      autoPick(first);
       return;
     }
     // First visit with nothing this week: jump to the most recent workout.
     if (!workoutIdFromUrl && !wideAutoPicked) {
       wideAutoPicked = true;
       const latest = newestFirst(all)[0];
-      if (latest) openWorkout(latest);
+      if (latest) autoPick(latest);
     }
   });
 
@@ -665,10 +794,16 @@
   // --- Workout detail (design) ---
   let detailTab = $state('overview');
   let showAllSplits = $state(false);
-  $effect(() => { void selectedWorkout?.id; detailTab = 'overview'; showAllSplits = false; });
-  // Splits table cells (units live in the column, not the cell).
-  const splitDistance = (meters: number) => formatSplitDistance(meters, measurementUnits);
-  const splitSpeed = (r: any) => formatSplitSpeed(r, measurementUnits);
+  /** Selected lap (strip or splits row): kept across tab switches, reset with the workout. */
+  let selectedLap = $state<number | null>(null);
+  let lapsSection = $state<HTMLElement | null>(null);
+  $effect(() => { void selectedWorkout?.id; detailTab = 'overview'; showAllSplits = false; selectedLap = null; });
+  // A splits row picked below a long table: bring the lap strip and its detail into view.
+  function showPickedLap(i: number | null) {
+    if (i == null || !lapsSection) return;
+    const r = lapsSection.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > window.innerHeight) lapsSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
 </script>
 
 {#if addActivityOpen}
@@ -704,6 +839,7 @@
       {loadInsight}
       units={measurementUnits}
       widthClass={wideListClass}
+      narrow={wideListNarrow}
       onSelect={openWorkout}
       onIntent={onWorkoutCardIntent}
       onLog={() => (addActivityOpen = true)}
@@ -713,9 +849,15 @@
         <ManualWorkoutDetail
           workout={sel}
           sportLabel={getWorkoutLabel(sel.sport)}
+          units={measurementUnits}
           onEdit={openEditActivity}
           onDelete={deleteSelectedWorkout}
-        />
+          onRpeSave={saveSelectedRpe}
+        >
+          {#if authStore.premium}
+            <WorkoutPlanPanel workoutId={String(sel.id)} />
+          {/if}
+        </ManualWorkoutDetail>
       </div>
     {:else if sel}
       <WideWorkoutDetail
@@ -723,6 +865,7 @@
         streams={detailStreams}
         laps={detailLaps}
         splits={detailSplits.splits}
+        splitsFromLaps={detailSplits.fromLaps}
         zoneDefs={mergedHrZoneDefs}
         units={measurementUnits}
         use24h={(athleteStore.profile as any)?.time_format === '24h'}
@@ -731,9 +874,11 @@
         loading={detailLoading}
         hydrating={detailHydrating}
         error={detailError}
+        loadFailed={detailLoadFailed}
+        onRetry={() => (detailReloadEpoch += 1)}
         missingPaceStream={detailMissingPaceStream}
         analysis={{
-          premium: hasPremiumAccess(authStore.tier),
+          premium: authStore.premium,
           loading: workoutAnalysisLoading,
           text: workoutAnalysisMemo.get(String(sel.id)) ?? null
         }}
@@ -741,8 +886,18 @@
         repulling={detailRepulling}
         onEdit={openEditActivity}
         onDelete={deleteSelectedWorkout}
+        onRpeSave={saveSelectedRpe}
         onRepull={() => repullWorkoutData()}
       />
+    {:else if deepLinkStatus === 'loading'}
+      <div class="flex-1 min-w-0 h-full flex items-center justify-center gap-2 text-text2 text-[14px]">
+        <Spinner size={16} label="Opening workout" />Opening workout…
+      </div>
+    {:else if deepLinkStatus === 'missing'}
+      <div class="flex-1 min-w-0 h-full flex flex-col items-center justify-center gap-2 text-text2 text-[14px]">
+        <span class="font-display text-[28px] text-text0">Workout not found</span>
+        <span>It may have been deleted. Pick one from the list.</span>
+      </div>
     {:else if wideWeekWorkouts.length === 0}
       <div class="flex-1 min-w-0 h-full flex flex-col items-center justify-center gap-2 text-text2 text-[14px]">
         <span class="font-display text-[28px] text-text0">No activity selected</span>
@@ -782,14 +937,23 @@
     {#if metric === 'history'}
       {#if selectedWorkout}
         {#if isManualWorkout(selectedWorkout)}
-          <!-- Logged by hand: no streams, map, laps or HR (design: empty states, page 9) -->
+          <!-- Logged by hand: no streams, map, laps or HR (design: empty states, page 9).
+               16 px down, as the map view's buttons sit 16 px into the hero. -->
+          <div class="pt-4">
           <ManualWorkoutDetail
             workout={selectedWorkout}
             sportLabel={getWorkoutLabel(selectedWorkout.sport)}
+            units={measurementUnits}
             onBack={closeWorkout}
             onEdit={openEditActivity}
             onDelete={deleteSelectedWorkout}
-          />
+            onRpeSave={saveSelectedRpe}
+          >
+            {#if authStore.premium}
+              <WorkoutPlanPanel workoutId={String(selectedWorkout.id)} />
+            {/if}
+          </ManualWorkoutDetail>
+          </div>
         {:else}
         <!-- Detailed Workout View (map hero + tabs) -->
         {@const sel = selectedWorkout}
@@ -815,7 +979,7 @@
                 zones={mergedHrZoneDefs}
               />
             {:else if selHero}
-              <div class="h-[150px] bg-bg1 animate-pulse"></div>
+              <div class="h-[152px] bg-bg1 animate-pulse"></div>
             {/if}
             <div class="absolute left-4 right-4 top-4 z-10 flex justify-between pointer-events-none">
               <button type="button" aria-label="Back to training" class="pointer-events-auto w-11 h-11 rounded-full bg-bg0/85 border border-border text-text0 flex items-center justify-center cursor-pointer" onclick={closeWorkout}>
@@ -836,28 +1000,30 @@
           <div class="relative px-5 pb-10 bg-bg0 flex flex-col gap-3.5 {selHero ? '-mt-6 pt-5 rounded-t-[28px] border-t border-border' : 'pt-1'}">
             <header class="flex justify-between items-start gap-3">
               <div class="flex flex-col gap-1.5 min-w-0">
-                <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">{getWorkoutLabel(sel.sport)} · {format(new Date(sel.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'EEE d MMM · HH:mm' : 'EEE d MMM · h:mm a')}</span>
+                <span class="font-mono text-[11px] text-blue">{getWorkoutLabel(sel.sport)} · {format(new Date(sel.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'EEE d MMM · HH:mm' : 'EEE d MMM · h:mm a')}</span>
                 <h1 class="m-0 font-display font-normal text-[32px] leading-[1.05]">{sel.title || (getWorkoutLabel(sel.sport) + ' Session')}</h1>
               </div>
-              <span class="shrink-0 flex gap-3 pt-[18px]">
-                <span class="flex flex-col items-center"><span class="font-display text-[28px] leading-none">{selStrain ?? '--'}</span><span class="font-mono text-[9px] text-text2">STRAIN</span></span>
-                <span class="flex flex-col items-center"><span class="font-display text-[28px] leading-none">{selTss ?? '--'}</span><span class="font-mono text-[9px] text-text2">TSS</span></span>
+              <span class="shrink-0 flex gap-3 pt-5">
+                <span class="flex flex-col items-center"><span class="font-display text-[28px] leading-none">{selStrain ?? '--'}</span><span class="font-mono text-[11px] text-text2">Strain</span></span>
+                <span class="flex flex-col items-center"><span class="font-display text-[28px] leading-none">{selTss ?? '--'}</span><span class="font-mono text-[11px] text-text2">TSS</span></span>
               </span>
             </header>
 
             <dl class="m-0 grid grid-cols-4 gap-1.5">
               {#each [
-                { k: 'Duration', v: `${Math.floor(selSecs / 3600)}:${String(Math.floor((selSecs % 3600) / 60)).padStart(2, '0')} h` },
-                { k: 'Distance', v: formatWorkoutDistance(sel.distance_m, measurementUnits, sel.sport) },
+                { k: durationTileLabel(sel, streamEndSecs(detailStreams)), ...durationTile(selSecs) },
+                { k: 'Distance', ...distanceTile(sel.distance_m, measurementUnits, sel.sport) },
                 { k: 'Avg HR', v: sel.avg_hr ? String(sel.avg_hr) : '--' },
                 { k: 'Avg W', v: formatAvgPower(sel) }
               ] as stat (stat.k)}
                 <div class="p-2.5 rounded-[14px] bg-bg2 flex flex-col-reverse gap-0.5">
-                  <dt class="text-[10px] text-text2">{stat.k}</dt>
-                  <dd class="m-0 text-[15px] font-medium truncate">{stat.v}</dd>
+                  <dt class="text-[11px] text-text2">{stat.k}</dt>
+                  <dd class="m-0 text-[15px] font-medium truncate">{stat.v}{#if 'unit' in stat && stat.unit}<span class="ml-0.5 text-[11px] font-normal text-text2">{stat.unit}</span>{/if}</dd>
                 </div>
               {/each}
             </dl>
+
+            <WorkoutEffort workout={sel} onSave={saveSelectedRpe} />
 
             <div role="tablist" aria-label="Workout sections" class="grid grid-cols-4 gap-0.5 p-1 rounded-[14px] bg-bg2 border border-border">
               {#each [['overview', 'Overview'], ['charts', 'Charts'], ['laps', 'Laps'], ['data', 'Data']] as [id, label] (id)}
@@ -872,24 +1038,25 @@
             </div>
 
             {#if detailTab === 'overview'}
-              {#if selectedWorkout?.id}
+              {#if selectedWorkout?.id && authStore.premium}
                 <WorkoutPlanPanel workoutId={String(selectedWorkout.id)} streams={detailStreams} zones={mergedHrZoneDefs} />
               {/if}
-              {#if hasPremiumAccess(authStore.tier)}
+              {#if authStore.premium}
                 <section aria-label="Coach analysis" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg1 border border-dashed border-border">
-                  <span class="font-mono text-[10px] tracking-[0.12em] text-blue">COACH ANALYSIS</span>
+                  <span class="font-mono text-[11px] text-blue">Coach analysis</span>
                   {#if workoutAnalysisLoading && !workoutAnalysisMemo.has(selectedWorkout.id)}
-                    <p class="m-0 text-sm text-text2 animate-pulse">Analyzing workout…</p>
+                    <p class="m-0 flex items-center gap-2 text-sm text-text2"><Spinner size={16} label="Analyzing workout" />Analyzing workout…</p>
                   {:else}
-                    <p class="m-0 text-sm leading-[1.5] text-text1">{workoutAnalysisMemo.get(selectedWorkout.id) ?? 'Insight unavailable.'}</p>
+                    <p class="m-0 text-sm leading-[1.5] text-text1">{workoutAnalysisMemo.get(selectedWorkout.id) ?? 'Insight unavailable'}</p>
                   {/if}
                 </section>
               {:else}
                 <section aria-label="Analysis" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg1 border border-dashed border-border">
-                  <span class="font-mono text-[10px] tracking-[0.12em] text-blue">ANALYSIS</span>
+                  <span class="font-mono text-[11px] text-blue">Analysis</span>
                   <p class="m-0 text-sm leading-[1.5] text-text1">
-                    This session added {Math.round(selectedWorkout.tss || 0)} TSS to your acute load. {selectedWorkout.tss > 80 ? 'Make recovery a priority tonight.' : 'A good aerobic contribution.'}
+                    {freeAnalysisText(selectedWorkout)}
                   </p>
+                  <p class="m-0 text-[12px] text-text2">Coach analysis is a premium feature. <a href="/upgrade" class="text-blue underline-offset-2 hover:underline">Upgrade to premium</a></p>
                 </section>
               {/if}
 
@@ -906,14 +1073,14 @@
                 {/each}
               </dl>
 
-              <section aria-label="Heart-rate zones" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-3">
+              <section aria-label="Heart-rate zones" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3">
                 <div class="flex justify-between items-baseline">
                   <h2 class="m-0 font-display font-normal text-[22px]">Heart-rate zones</h2>
                   {#if hrZoneAnchorLabel(athleteStore.profile)}<span class="font-mono text-[11px] text-text2">{hrZoneAnchorLabel(athleteStore.profile)}</span>{/if}
                 </div>
                 {#if hasAnyHrZone(sel)}
                   {@const zp = getHrZonePcts(sel)}
-                  <div aria-hidden="true" class="flex gap-[3px] h-2.5">
+                  <div aria-hidden="true" class="flex gap-1 h-2.5">
                     {#each zp as p, i (i)}
                       {#if (p ?? 0) > 0}<span class="rounded-[3px]" style="flex: {p} 1 0; min-width: 4px; background: var(--zone-{i + 1})"></span>{/if}
                     {/each}
@@ -925,7 +1092,7 @@
                       {@const zn = canonicalHrZoneShortName(zone) || zDef?.name}
                       <div class="grid grid-cols-[14px_1fr_auto_auto_auto] items-center gap-2.5 py-3 border-t border-border text-[15px]">
                         <span aria-hidden="true" class="h-2.5 w-2.5 rounded-[3px]" style="background: {HR_ZONE_HEX[zone]}"></span>
-                        <span class="min-w-0 truncate"><span class="font-semibold">Z{zone}</span>{#if zn}<span class="ml-1.5 text-text1">{zn}</span>{/if}</span>
+                        <span class="min-w-0 truncate"><span class="font-medium">Z{zone}</span>{#if zn}<span class="ml-1.5 text-text1">{zn}</span>{/if}</span>
                         <span class="font-mono text-xs text-text2">{formatZoneBpmRange(zDef)}</span>
                         <span class="w-9 text-right font-mono text-[13px] text-text1 tabular-nums">{pct == null ? '--' : `${Math.round(pct)}%`}</span>
                         <span class="w-12 text-right font-mono text-[13px] tabular-nums">{pct == null ? '--' : formatMMSS((selSecs * pct) / 100)}</span>
@@ -933,7 +1100,7 @@
                     {/each}
                   </div>
                 {:else}
-                  <p class="m-0 text-[13px] text-text2">No zone data for this workout.</p>
+                  <p class="m-0 text-[13px] text-text2">No zone data for this workout</p>
                 {/if}
               </section>
             {/if}
@@ -941,17 +1108,19 @@
             {#if detailTab === 'charts'}
               {#if detailLoading || (detailHydrating && !detailStreams)}
                 <div class="rounded-[24px] bg-bg2 animate-pulse" style="height: 220px;"></div>
+              {:else if detailLoadFailed && !detailStreams}
+                <LoadErrorCard title="Couldn't load the charts" compact onretry={() => (detailReloadEpoch += 1)} />
               {:else if detailError}
-                <p class="m-0 text-[11px] text-red font-mono">{detailError}</p>
+                <p class="m-0 text-[13px] text-red">{detailError}</p>
               {:else if detailStreams}
                 {#if detailMissingPaceStream}
                   <p class="m-0 text-[13px] text-text2 leading-relaxed px-1">Pace stream unavailable for this activity (heart rate is still shown). Try refreshing imported data if streams were imported incorrectly.</p>
                 {/if}
-                <section aria-label="Power and heart rate" class="bg-bg2 border border-border rounded-[24px] p-[18px] min-h-[260px]">
-                  <StreamCharts streams={detailStreams} laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} />
+                <section aria-label="Power and heart rate" class="bg-bg2 border border-border rounded-[24px] p-5 min-h-[260px]">
+                  <StreamCharts streams={detailStreams} laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} avgHr={sel.avg_hr} maxHr={sel.max_hr} movingSecs={selSecs} />
                 </section>
               {:else}
-                <p class="m-0 text-[13px] text-text2 px-1">No stream data stored for this workout.{#if showRepullDataButton} Use “Repull data” on the Data tab to fetch it.{/if}</p>
+                <p class="m-0 text-[13px] text-text2 px-1">No stream data stored for this workout.{showRepullDataButton ? ' Use “Repull data” on the Data tab to fetch it.' : ''}</p>
               {/if}
             {/if}
 
@@ -960,51 +1129,33 @@
                 <div class="rounded-[24px] bg-bg2 animate-pulse" style="height: 160px;"></div>
               {:else if detailLaps.length >= 2 || showSplitsTable}
                 {#if detailLaps.length >= 2}
-                  <section aria-label="Laps" class="bg-bg2 border border-border rounded-[24px] p-[18px]">
-                    <LapStrip laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} />
+                  <section aria-label="Laps" bind:this={lapsSection} class="bg-bg2 border border-border rounded-[24px] p-5 scroll-mt-4">
+                    <LapStrip laps={detailLaps} sport={sel.sport} zones={mergedHrZoneDefs} measurementUnits={measurementUnits} bind:selectedLap />
                   </section>
                 {/if}
                 {#if showSplitsTable}
-                {@const usePace = sel.sport === 'row' || sel.sport === 'run'}
-                {@const showWatts = detailSplits.splits.some((r) => Number(r.average_watts) > 0)}
-                  <section aria-label="Splits" class="bg-bg2 border border-border rounded-[24px] p-[18px] flex flex-col gap-3">
+                  <section aria-label="Splits" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3">
                     <h2 class="m-0 font-display font-normal text-[22px]">Splits</h2>
-                    <div class="w-full overflow-x-auto">
-                      <table class="w-full border-collapse text-[13px]">
-                        <thead>
-                          <tr class="text-right font-mono text-[10px] tracking-[0.06em] text-text2">
-                            <th scope="col" class="py-1.5 text-left font-normal">LAP</th>
-                            <th scope="col" class="font-normal">TIME</th>
-                            <th scope="col" class="font-normal">DIST</th>
-                            <th scope="col" class="font-normal">{usePace ? 'PACE' : 'SPEED'}</th>
-                            <th scope="col" class="font-normal">HR</th>
-                            {#if showWatts}<th scope="col" class="font-normal">WATTS</th>{/if}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {#each detailSplits.splits as r (r.split_number)}
-                            <tr class="border-t border-border text-right font-mono text-xs tabular-nums">
-                              <th scope="row" class="py-[9px] text-left font-sans font-medium">{r.split_number}</th>
-                              <td>{splitTime(r.elapsed_time)}</td>
-                              <td>{splitDistance(r.distance)}</td>
-                              <td>{usePace ? splitPace(r.pace_seconds) : splitSpeed(r)}</td>
-                              <td class="text-text1">{r.average_heartrate ? Math.round(r.average_heartrate) : '—'}</td>
-                              {#if showWatts}<td>{Number(r.average_watts) > 0 ? Math.round(Number(r.average_watts)) : '—'}</td>{/if}
-                            </tr>
-                          {/each}
-                        </tbody>
-                      </table>
-                    </div>
+                    <SplitsTable
+                      splits={detailSplits.splits}
+                      sport={sel.sport}
+                      units={measurementUnits}
+                      selectable={detailSplits.fromLaps && detailLaps.length === detailSplits.splits.length}
+                      bind:selected={selectedLap}
+                      onselect={showPickedLap}
+                    />
                   </section>
                 {/if}
+              {:else if detailLoadFailed}
+                <LoadErrorCard title="Couldn't load laps and splits" compact onretry={() => (detailReloadEpoch += 1)} />
               {:else}
                 <p class="m-0 text-[13px] text-text2 px-1">No laps or splits recorded for this workout.</p>
               {/if}
             {/if}
 
             {#if detailTab === 'data'}
-              <section aria-label="Data sources" class="bg-bg2 border border-border rounded-[24px] p-[18px] flex flex-col gap-4">
-                <DataSources workout={selectedWorkout} />
+              <section aria-label="Data sources" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-4">
+                <DataSources workout={selectedWorkout} features={detailLoading || detailHydrating ? null : recordingFeatures(detailStreams, detailLaps.length)} loadFailed={detailLoadFailed && !detailStreams} onRetry={() => (detailReloadEpoch += 1)} />
                 {#if hasActivityDetailSource(sel)}
                   {#if sel.strava_activity_id && sel.strava_streams_fetched === false && !detailHydrating && !detailStreams}
                     <p class="m-0 text-[13px] text-text2 leading-relaxed">Strava is linked, but stream data has not been imported for this workout yet. Reconnect Strava or run the Strava backfill script to load charts and GPS.</p>
@@ -1023,15 +1174,27 @@
           </div>
         </div>
         {/if}
+      {:else if deepLinkStatus !== 'idle'}
+        <div class="flex flex-col items-start gap-3 pt-2">
+          <button type="button" aria-label="Back to training" class="w-11 h-11 rounded-full bg-bg1 border border-border text-text0 flex items-center justify-center cursor-pointer" onclick={closeWorkout}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
+          </button>
+          {#if deepLinkStatus === 'loading'}
+            <p class="m-0 flex items-center gap-2 text-sm text-text2"><Spinner size={16} label="Opening workout" />Opening workout…</p>
+          {:else}
+            <h1 class="m-0 font-display font-normal text-[28px]">Workout not found</h1>
+            <p class="m-0 text-sm text-text2">It may have been deleted.</p>
+          {/if}
+        </div>
       {:else}
         <div class="flex flex-col gap-3.5">
           <!-- This week -->
-          <section aria-label="This week" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-3.5">
+          <section aria-label="This week" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3.5">
             <WeekNavigator bind:value={weekPickerValue} max={format(new Date(), 'yyyy-MM-dd')} />
             <div class="grid grid-cols-3 gap-2">
-              <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{weekTotals.tss}{#if weeklyTarget}<span class="text-xs text-text2 font-normal"> / {weeklyTarget}</span>{/if}</span><span class="text-[11px] text-text2">TSS</span></div>
+              <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{weekTotals.tss}{#if weeklyTarget}<span class="text-xs text-text2 font-normal">{` / ${weeklyTarget}`}</span>{/if}</span><span class="text-[11px] text-text2">{weeklyTarget ? 'TSS · target' : 'TSS'}</span></div>
               <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{weekWorkouts.length ? weekTotals.time : '—'}</span><span class="text-[11px] text-text2">Time</span></div>
-              <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{#if weekWorkouts.length}{weekTotals.distance}<span class="text-xs text-text2 font-normal"> {weekTotals.distanceUnit}</span>{:else}—{/if}</span><span class="text-[11px] text-text2">Distance</span></div>
+              <div class="flex flex-col gap-0.5"><span class="text-[22px] font-medium tracking-[-0.02em]">{#if weekWorkouts.length}{weekTotals.distance}<span class="text-xs text-text2 font-normal">{` ${weekTotals.distanceUnit}`}</span>{:else}—{/if}</span><span class="text-[11px] text-text2">Distance</span></div>
             </div>
             {#if weeklyTarget}
               <div aria-hidden="true" class="h-1.5 rounded-[3px] bg-border overflow-hidden"><div class="h-1.5 rounded-[3px] bg-blue" style="width: {Math.min(100, Math.round((weekTotals.tss / weeklyTarget) * 100))}%"></div></div>
@@ -1055,9 +1218,10 @@
 
           <!-- Activities -->
           <section aria-label="Activities" class="flex flex-col gap-2 {weekWorkouts.length === 0 ? 'hidden' : ''}">
-            <span class="font-mono text-[11px] tracking-[0.14em] text-text2">{isCurrentWeek ? 'RECENT ACTIVITIES' : 'ACTIVITIES'}</span>
+            <span class="font-mono text-[11px] text-text2">{isCurrentWeek ? 'Recent activities' : 'Activities'}</span>
             {#each weekWorkouts as w, i (w?.id ?? w?.started_at)}
               {@const tssVal = Number.isFinite(Number(w?.tss)) && Number(w.tss) > 0 ? Math.round(Number(w.tss)) : null}
+              {@const rpe = workoutEffort(w)}
               <button
                 type="button"
                 class="flex items-center gap-3 px-3.5 py-3 rounded-[18px] bg-bg1 border border-border text-left w-full cursor-pointer"
@@ -1065,10 +1229,10 @@
                 onmouseenter={() => w.id && onWorkoutCardIntent(w.id)}
                 ontouchstart={() => w.id && onWorkoutCardIntent(w.id)}
               >
-                <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl flex items-center justify-center font-mono text-[11px] font-medium {i === 0 && isCurrentWeek ? 'bg-blue-dim text-blue' : 'bg-bg3 text-text1'}">{sportGlyph(w.sport)}</span>
+                <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl flex items-center justify-center {i === 0 && isCurrentWeek ? 'bg-blue-dim text-blue' : 'bg-bg3 text-text1'}"><UiIcon name={sportIcon(w.sport)} size={18} /></span>
                 <span class="flex-1 min-w-0 flex flex-col gap-0.5">
                   <span class="text-sm font-medium truncate">{w.title || (getWorkoutLabel(w.sport) + ' Session')}</span>
-                  <span class="text-xs text-text2 truncate">{activityMeta(w)}</span>
+                  <span class="text-xs text-text2 tabular-nums truncate">{[activityMeta(w), rpe != null ? `RPE ${formatRpe(rpe)}` : null].filter(Boolean).join(' · ')}</span>
                 </span>
                 <span class="flex flex-col items-end gap-0.5">
                   <span class="font-mono text-[13px]">{tssVal ?? '—'}</span>
@@ -1080,7 +1244,7 @@
 
           {#if loadInsight}
             <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-border">
-              <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">LOAD</span>
+              <span class="font-mono text-[11px] text-blue pt-0.5">Tip</span>
               <span class="text-[13px] leading-[1.45] text-text1">{loadInsight}</span>
             </div>
           {/if}

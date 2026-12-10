@@ -12,10 +12,20 @@ type Entry<T> = { data: T; at: number };
 const hrDays = new Map<string, Entry<HeartRateDay>>();
 const HR_DAYS_MAX = 30;
 let weight: Entry<WeightPayload> | null = null;
+/**
+ * Bumped by clearBodyCache. A request started before a sign-out / user switch carries the old
+ * value, so its response (the previous account's data) is dropped instead of cached.
+ */
+let generation = 0;
 
 /** Past days barely change (a late sync), today fills in hourly. */
 const PAST_DAY_FRESH_MS = 10 * 60_000;
 const TODAY_FRESH_MS = 60_000;
+
+/** The current cache generation; pass it back to storeWeight with the response it started. */
+export function bodyCacheGeneration(): number {
+  return generation;
+}
 
 export function cachedHeartRateDay(day: string): HeartRateDay | null {
   return hrDays.get(day)?.data ?? null;
@@ -39,12 +49,17 @@ export function loadHeartRateDay(
 ): Promise<HeartRateDay | null> {
   const pending = inflight.get(day);
   if (pending) return pending;
-  const p = fetcher(day)
+  const gen = generation;
+  const p: Promise<HeartRateDay | null> = fetcher(day)
     .then((res) => {
+      // Signed out (or switched account) while this was in flight: not this user's data.
+      if (gen !== generation) return null;
       if (res) storeHeartRateDay(day, res);
       return res;
     })
-    .finally(() => inflight.delete(day));
+    .finally(() => {
+      if (inflight.get(day) === p) inflight.delete(day);
+    });
   inflight.set(day, p);
   return p;
 }
@@ -59,11 +74,15 @@ export function cachedWeight(): WeightPayload | null {
   return weight?.data ?? null;
 }
 
-export function storeWeight(data: WeightPayload): void {
+/** `gen`: bodyCacheGeneration() from when the request started; a stale response isn't kept. */
+export function storeWeight(data: WeightPayload, gen: number = generation): void {
+  if (gen !== generation) return;
   weight = { data, at: Date.now() };
 }
 
 export function clearBodyCache(): void {
+  generation++;
   hrDays.clear();
+  inflight.clear();
   weight = null;
 }

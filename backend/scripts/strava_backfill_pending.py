@@ -69,7 +69,7 @@ async def main() -> None:
             .maybe_single()
             .execute()
         )
-        if not ath.data:
+        if not ath or not ath.data:
             print("  SKIP: no athlete row")
             skipped += 1
             continue

@@ -43,12 +43,12 @@
 <a
   href={resolve('/readiness')}
   aria-label={aria}
-  class="bg-bg2 border border-border rounded-[24px] p-[22px] flex text-text0 no-underline hover:border-popover-border transition-colors {vertical
-    ? 'flex-col gap-[18px] items-stretch h-[420px] box-border'
+  class="bg-bg2 border border-border rounded-[24px] p-6 flex text-text0 no-underline hover:border-popover-border transition-colors {vertical
+    ? 'flex-col gap-4 items-stretch h-[420px] box-border'
     : 'gap-5 items-center'}"
 >
   <span class="flex flex-col gap-0.5 min-w-[104px]">
-    <span class="font-mono text-[11px] tracking-[0.14em] text-text2">READINESS</span>
+    <span class="font-mono text-[11px] text-text2">Readiness</span>
     <span class="font-display text-[68px] leading-none {score === null || stale ? 'text-text2' : 'text-text0'}">{score === null ? '--' : score}</span>
     <span class="text-[13px] {toneClass}">{status.label}</span>
   </span>
@@ -61,14 +61,14 @@
     {/each}
   </span>
   {#if notes.length && vertical}
-    <span class="mt-auto flex flex-col gap-1 font-mono text-[10px] text-text2">
+    <span class="mt-auto flex flex-col gap-1 font-mono text-[11px] text-text2">
       {#each notes as n (n)}<span>{n}</span>{/each}
     </span>
   {/if}
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" class="flex-none text-text3 {vertical ? 'self-end' : ''}"><path d="m9 6 6 6-6 6"></path></svg>
 </a>
 {#if notes.length && !vertical}
-  <p class="-mt-3 m-0 px-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-text2">
+  <p class="-mt-3 m-0 px-1 flex flex-wrap gap-x-3 font-mono text-[11px] text-text2">
     {#each notes as n (n)}<span>{n}</span>{/each}
   </p>
 {/if}

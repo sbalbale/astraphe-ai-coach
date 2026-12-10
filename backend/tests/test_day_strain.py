@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from app.services import day_strain as ds
-from app.services.algorithms import compute_strain_score
+from app.services.algorithms import cardiovascular_load, compute_strain_score, neuromuscular_load, strain_from_loads
 
 T0 = datetime(2026, 11, 8, 5, 0, tzinfo=timezone.utc)
 ZONES = [  # an HRR-style model like the real athlete's: Z1 starts at 0 bpm
@@ -48,7 +48,9 @@ def test_workout_windows_are_not_counted_twice():
     w = _workout(600, 60, hr_zone_2_pct=100)
     r = ds.day_strain([w], s, ZONES, MAX)
     assert r["all_day_minutes"] == 0
-    assert r["strain"] == r["workouts_strain"] == compute_strain_score({1: 0, 2: 60.0, 3: 0, 4: 0, 5: 0})
+    nm = neuromuscular_load("run", 60.0, None, {2: 100})  # RPE estimated from Z2: 3
+    assert r["cv"] == 60.0 and r["nm"] == round(nm, 2)
+    assert r["strain"] == r["workouts_strain"] == strain_from_loads(60.0, nm)
 
 
 def test_workouts_plus_all_day_adds_up_through_one_saturating_curve():
@@ -56,14 +58,27 @@ def test_workouts_plus_all_day_adds_up_through_one_saturating_curve():
     w = _workout(600, 60, hr_zone_2_pct=100)
     r = ds.day_strain([w], s, ZONES, MAX)
     assert r["all_day_minutes"] == 60.0
-    assert r["strain"] == compute_strain_score({1: 0, 2: 60.0, 3: 60.0, 4: 0, 5: 0})
+    cv = cardiovascular_load({2: 60.0, 3: 60.0})
+    assert r["cv"] == round(cv, 2)
+    assert r["strain"] == strain_from_loads(cv, neuromuscular_load("run", 60.0, None, {2: 100}))
     assert r["strain"] > r["workouts_strain"]
 
 
-def test_strength_keeps_its_multiplier_and_no_max_hr_means_workouts_only():
+def test_day_split_sums_to_the_score():
+    s = _series([(600, 70), (60, 150), (60, 165), (720, 70)])
+    lift = {**_workout(900, 45, hr_zone_1_pct=100), "sport": "strength", "rpe": 8}
+    run = _workout(600, 60, hr_zone_2_pct=100)
+    r = ds.day_strain([run, lift], s, ZONES, MAX)
+    cv = cardiovascular_load({1: 45.0, 2: 60.0, 3: 60.0})
+    nm = neuromuscular_load("run", 60.0, None, {2: 100}) + neuromuscular_load("strength", 45.0, 8)
+    assert r["cv"] == round(cv, 2) and r["nm"] == round(nm, 2)
+    assert r["strain"] == strain_from_loads(r["cv"], r["nm"])
+
+
+def test_strength_zones_are_unscaled_and_no_max_hr_means_workouts_only():
     w = {**_workout(0, 30, hr_zone_2_pct=100), "sport": "strength"}
     zm = ds.workout_zone_minutes([w])
-    assert round(zm[2], 1) == 51.0  # 30 min x 1.7
+    assert round(zm[2], 1) == 30.0  # the muscular part is neuromuscular_load's, not a zone scale
     assert ds.day_strain([w], _series([(60, 130)]), ZONES, None)["all_day_minutes"] == 0
 
 

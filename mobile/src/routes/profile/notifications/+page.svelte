@@ -13,6 +13,8 @@
   import TestNotificationCard from '$lib/components/notifications/TestNotificationCard.svelte';
   import { api } from '$lib/api';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import { authStore } from '$lib/stores/authStore.svelte';
+  import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import { requestPushPermission, initPushNotifications, hasWebPushSubscription } from '$lib/services/pushNotifications';
   import { isStandaloneDisplayMode } from '$lib/utils/pwa';
@@ -34,7 +36,8 @@
     toggleChannel,
     toggleType as toggleTypePrefs,
     withType,
-    type PermissionState
+    type PermissionState,
+    type TypeMeta
   } from '$lib/utils/notificationUi';
 
   let prefs = $state<NotificationPrefs>(structuredClone(NOTIFICATION_DEFAULTS));
@@ -54,6 +57,15 @@
   let testStatus = $state<'sent' | 'no_devices' | 'rate_limited' | 'error' | null>(null);
 
   const groups = groupedTypes();
+
+  /** Written by the coach, so premium only: free accounts see these off and locked. */
+  const PREMIUM_TYPES: NotificationTypeId[] = ['debrief', 'reply', 'weekly'];
+  const locked = (id: NotificationTypeId) => !authStore.premium && PREMIUM_TYPES.includes(id);
+  /** Free accounts have no plan, so the morning push carries no session: don't promise one. */
+  const freeMeta = (meta: TypeMeta): TypeMeta =>
+    meta.id === 'ready' && !authStore.premium
+      ? { ...meta, desc: 'Your readiness score, as soon as last night’s sleep syncs.' }
+      : meta;
 
   async function detectPermission() {
     const ua = navigator.userAgent;
@@ -105,11 +117,13 @@
     prefs = next;
     saving = true;
     saveError = null;
-    const ok = await athleteStore.updateProfile({ notification_settings: $state.snapshot(next) });
-    saving = false;
-    if (!ok) {
+    try {
+      await athleteStore.updateProfile({ notification_settings: $state.snapshot(next) });
+    } catch {
       prefs = prev;
       saveError = "Couldn't save that change. Check your connection and try again.";
+    } finally {
+      saving = false;
     }
   }
 
@@ -152,8 +166,10 @@
   const testResult = $derived(testResultMessage(testStatus, device));
 </script>
 
+<svelte:head><title>Notifications · Astraphe</title></svelte:head>
+
 {#snippet sectionLabel(text: string)}
-  <span class="px-1 pt-1.5 font-mono text-[11px] tracking-[0.14em] text-text2">{text}</span>
+  <span class="px-1 pt-1.5 font-mono text-[11px] text-text2">{text}</span>
 {/snippet}
 
 <div class="flex flex-col gap-4 pb-6">
@@ -172,13 +188,16 @@
 
       {#each groups as g (g.name)}
         {@render sectionLabel(g.name)}
+        {#if !authStore.premium && g.rows.some((r) => PREMIUM_TYPES.includes(r.id))}
+          <div class="px-1"><PremiumNote feature="notes" compact /></div>
+        {/if}
         <section aria-label={g.name} class="bg-bg2 border border-border rounded-[24px] px-4 flex flex-col">
           {#each g.rows as meta, i (meta.id)}
             <NotificationTypeRow
-              {meta}
-              prefs={prefs.types[meta.id]}
+              meta={freeMeta(meta)}
+              prefs={locked(meta.id) ? { ...prefs.types[meta.id], on: false } : prefs.types[meta.id]}
               first={i === 0}
-              disabled={!loaded || saving}
+              disabled={!loaded || saving || locked(meta.id)}
               ontoggle={() => toggleType(meta.id)}
               onoption={(v) => setOption(meta.id, v)}
               onchannel={(c) => setChannel(meta.id, c)}
@@ -190,7 +209,7 @@
     </div>
 
     <div class="flex flex-col gap-2.5 min-w-0">
-      {@render sectionLabel('QUIET HOURS')}
+      {@render sectionLabel('Quiet hours')}
       <QuietHoursCard
         on={prefs.quiet.on}
         from={prefs.quiet.from}
@@ -201,7 +220,7 @@
         onchange={(from, to) => save({ ...prefs, quiet: { ...prefs.quiet, from, to } })}
       />
 
-      {@render sectionLabel('CHECK IT WORKS')}
+      {@render sectionLabel('Check it works')}
       <TestNotificationCard enabled={perm === 'granted'} {device} sending={testing} result={testResult} onsend={sendTest} />
 
       <span class="px-1 text-[11px] leading-normal text-text3">We send at most one debrief per workout and nothing during quiet hours. Every notification opens the exact chat, session or page it's about.</span>

@@ -1,14 +1,7 @@
 from app.services.algorithms import (
     calculate_cycling_tss,
-    normalize_rowing_watts,
     compute_hrss_from_zones,
 )
-
-def test_watt_normalization():
-    # Rowing watts must be 12% more costly than cycling
-    rowing_power = 200
-    expected_cycling_equiv = 224.0 # 200 * 1.12
-    assert normalize_rowing_watts(rowing_power) == expected_cycling_equiv
 
 def test_cycling_tss_accuracy():
     # 1 hour at 200W with 250W FTP should be exactly 64.0 TSS

@@ -6,7 +6,9 @@
   import { latestWeightKg } from '$lib/utils/biometrics';
   import { normalizeUnits, kgToLbRoundedHalf, type Units } from '$lib/utils/units';
   import { onMount } from 'svelte';
-  import { enabledNotificationCount } from '$lib/notificationSettings';
+  import { effectiveNotificationPrefs, NOTIFICATION_TYPE_IDS } from '$lib/notificationSettings';
+  import { tierDisplayLabel } from '$lib/utils/tier';
+  import { hasPassword } from '$lib/utils/accountAuth';
 
   // Always show what's in the database, not a cached profile from an earlier session.
   onMount(() => {
@@ -54,28 +56,24 @@
   const connectedCount = $derived(
     Object.values(athleteStore.syncStatus?.integrations || {}).filter((i: any) => i?.connected).length
   );
-  const notificationsOn = $derived(enabledNotificationCount((athleteStore.profile as any)?.notification_settings));
+  // Coach-written notifications are premium only, so they don't count as on for free accounts.
+  const notificationsOn = $derived.by(() => {
+    const p = effectiveNotificationPrefs((athleteStore.profile as any)?.notification_settings);
+    return NOTIFICATION_TYPE_IDS.filter(
+      (id) => p.types[id].on && (authStore.premium || !['debrief', 'reply', 'weekly'].includes(id))
+    ).length;
+  });
 
   const menu = $derived([
     { label: 'Personal info', meta: '', href: '/profile/personal-info' },
+    { label: 'Password', meta: hasPassword(authStore.user) ? '' : 'Not set', href: '/profile/password' },
     { label: 'Training settings', meta: focus[0] ?? '', href: '/profile/training-settings' },
-    { label: 'Connected apps', meta: connectedCount ? `${connectedCount} connected` : 'None', href: '/profile/connections' },
+    { label: 'Connected apps', meta: athleteStore.syncStatus == null ? '' : connectedCount ? `${connectedCount} connected` : 'None', href: '/profile/connections' },
     { label: 'Notifications', meta: notificationsOn ? `${notificationsOn} on` : 'Off', href: '/profile/notifications' },
     { label: 'Privacy', meta: '', href: '/profile/privacy' }
   ]);
 
-  const trialDaysLeft = $derived(
-    authStore.trialEndsAt == null ? null : Math.max(0, Math.ceil((authStore.trialEndsAt - Date.now()) / 86_400_000))
-  );
-  const tierLabel = $derived(
-    authStore.tier === 'premium'
-      ? 'PREMIUM'
-      : authStore.tier === 'trial'
-        ? trialDaysLeft == null
-          ? 'TRIAL'
-          : `TRIAL · ${trialDaysLeft}D LEFT`
-        : 'FREE'
-  );
+  const tierLabel = $derived(tierDisplayLabel(authStore.tier, authStore.trialEndsAt));
 
   async function handleSignOut() {
     try {
@@ -89,21 +87,27 @@
   }
 </script>
 
+<svelte:head><title>Profile · Astraphe</title></svelte:head>
+
 <div class="flex flex-col gap-4 pt-1">
   <button type="button" class="self-start h-11 flex items-center gap-1 border-0 bg-transparent p-0 text-sm text-text1 cursor-pointer" onclick={() => navTo('/dashboard')}>
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>Today
   </button>
 
   <header class="flex items-center gap-4">
-    <span aria-hidden="true" class="w-16 h-16 shrink-0 rounded-full bg-blue-dim border border-blue/30 flex items-center justify-center text-[22px] font-semibold text-blue">{initials}</span>
+    <span aria-hidden="true" class="w-16 h-16 shrink-0 rounded-full bg-blue-dim border border-blue/30 flex items-center justify-center text-[22px] font-medium text-blue">{initials}</span>
     <div class="flex-1 min-w-0 flex flex-col gap-1">
-      <h1 class="m-0 font-display font-normal text-[30px] leading-none truncate">{name}</h1>
+      <h1 class="m-0 font-display font-normal text-[30px] leading-[1.05] [overflow-wrap:anywhere]">{name}</h1>
       {#if subtitle}<span class="text-[13px] text-text2 truncate">{subtitle}</span>{/if}
     </div>
-    <span class="shrink-0 font-mono text-[10px] tracking-[0.12em] px-2 py-1.5 rounded-lg border border-blue/30 text-blue">{tierLabel}</span>
+    <a
+      href="/upgrade"
+      aria-label="Plan: {tierLabel}. {authStore.tier === 'premium' ? 'See what Premium includes' : 'Upgrade to premium'}"
+      class="shrink-0 min-h-8 inline-flex items-center gap-1 font-mono text-[11px] px-2 py-1.5 rounded-lg border border-blue/30 text-blue no-underline hover:bg-blue-dim"
+    >{tierLabel}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></a>
   </header>
 
-  <section aria-label="Physiological profile" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-3">
+  <section aria-label="Physiological profile" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3">
     <div class="flex justify-between items-baseline">
       <h2 class="m-0 font-display font-normal text-[22px]">Physiology</h2>
       <button type="button" class="min-h-8 border-0 bg-transparent p-0 text-xs text-blue cursor-pointer" onclick={() => navTo('/profile/training-settings')}>Edit</button>
@@ -116,7 +120,7 @@
     </dl>
   </section>
 
-  <nav aria-label="Account" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-1 flex flex-col">
+  <nav aria-label="Account" class="bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col">
     {#each menu as item, i (item.href)}
       <button
         type="button"
@@ -131,5 +135,5 @@
   </nav>
 
   <button type="button" class="h-12 rounded-[14px] border border-border bg-transparent text-red text-sm font-medium cursor-pointer" onclick={handleSignOut}>Sign out</button>
-  <span class="self-center font-mono text-[10px] tracking-[0.12em] text-text2/70">ASTRAPHE · OPEN SOURCE</span>
+  <span class="self-center font-mono text-[11px] text-text2/70">Astraphe · open source</span>
 </div>

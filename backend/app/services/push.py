@@ -12,8 +12,77 @@ send functions return False and log a warning rather than raising.
 import json
 import logging
 from typing import Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
+
+# Web push subscriptions name an `endpoint` URL that we POST to, and the browser (so,
+# the user) chooses it. Only the real browser push services are accepted, so a stored
+# subscription can't point the backend at internal hosts (SSRF).
+#   Chrome / Edge-Chromium / Opera / Samsung: fcm.googleapis.com
+#   Firefox: updates.push.services.mozilla.com
+#   Safari (macOS 13+, iOS 16.4+ PWAs): web.push.apple.com
+#   Legacy Edge / Windows: *.notify.windows.com (e.g. wns2-par02p.notify.windows.com)
+_WEB_PUSH_HOSTS: frozenset[str] = frozenset({"fcm.googleapis.com", "web.push.apple.com"})
+_WEB_PUSH_HOST_SUFFIXES: tuple[str, ...] = (
+    ".push.services.mozilla.com",
+    ".notify.windows.com",
+    ".push.apple.com",
+)
+_WEB_PUSH_TIMEOUT_SEC = 10
+
+
+def web_push_endpoint_allowed(endpoint: object) -> bool:
+    """True only for an https URL on a known browser push service, default port, no userinfo."""
+    if not isinstance(endpoint, str) or not endpoint or len(endpoint) > 2048:
+        return False
+    if any(c in endpoint for c in "\\\r\n\t "):
+        return False
+    try:
+        parts = urlsplit(endpoint)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme != "https" or parts.username or parts.password:
+        return False
+    if port not in (None, 443):
+        return False
+    host = (parts.hostname or "").lower().rstrip(".")
+    return host in _WEB_PUSH_HOSTS or any(host.endswith(sfx) for sfx in _WEB_PUSH_HOST_SUFFIXES)
+
+
+def parse_web_subscription(token: str) -> dict | None:
+    """
+    A stored web push token is the browser's PushSubscription JSON. Returns it when it
+    has an allowed endpoint and both encryption keys, else None.
+    """
+    try:
+        sub = json.loads(token)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(sub, dict) or not web_push_endpoint_allowed(sub.get("endpoint")):
+        return None
+    keys = sub.get("keys")
+    if not isinstance(keys, dict):
+        return None
+    if not all(isinstance(keys.get(k), str) and keys.get(k) for k in ("p256dh", "auth")):
+        return None
+    return sub
+
+
+def _no_redirect_session():
+    """A requests session that never follows redirects (a 3xx is a failed push)."""
+    import requests
+
+    class _NoRedirectSession(requests.Session):
+        def request(self, *args, **kwargs):  # type: ignore[override]
+            kwargs["allow_redirects"] = False
+            return super().request(*args, **kwargs)
+
+    session = _NoRedirectSession()
+    session.max_redirects = 0
+    session.trust_env = False  # no proxy / netrc from the environment
+    return session
 
 _firebase_ready = False
 
@@ -70,15 +139,26 @@ def _send_web_push(subscription_json: str, title: str, body: str, data: dict) ->
     if not settings.VAPID_PRIVATE_KEY or not settings.VAPID_PUBLIC_KEY:
         return False
     try:
-        from pywebpush import webpush, WebPushException  # type: ignore
+        from pywebpush import webpush  # type: ignore
 
-        subscription = json.loads(subscription_json)
-        webpush(
-            subscription_info=subscription,
-            data=json.dumps({"title": title, "body": body, "data": data or {}}),
-            vapid_private_key=settings.VAPID_PRIVATE_KEY,
-            vapid_claims={"sub": settings.VAPID_SUBJECT},
-        )
+        # Checked again at send time: rows stored before the allowlist existed, or
+        # written some other way, never reach a non-push-service host.
+        subscription = parse_web_subscription(subscription_json)
+        if subscription is None:
+            logger.warning("Web push skipped: subscription endpoint is not an allowed push service")
+            return False
+        session = _no_redirect_session()
+        try:
+            webpush(
+                subscription_info=subscription,
+                data=json.dumps({"title": title, "body": body, "data": data or {}}),
+                vapid_private_key=settings.VAPID_PRIVATE_KEY,
+                vapid_claims={"sub": settings.VAPID_SUBJECT},
+                timeout=_WEB_PUSH_TIMEOUT_SEC,
+                requests_session=session,
+            )
+        finally:
+            session.close()
         return True
     except Exception as exc:
         logger.warning("Web push failed: %s", exc)
@@ -118,7 +198,7 @@ def send_push_to_athlete(
             from app.services import notification_prefs
             from app.services.time_utils import local_datetime_from_timezone_offset
 
-            profile = profile_res.data or {}
+            profile = (profile_res.data if profile_res else None) or {}
             ns = profile.get("notification_settings") or {}
             if not notification_prefs.legacy_type_enabled(ns, notification_type):
                 return 0
@@ -144,6 +224,13 @@ def send_push_to_athlete(
             if platform in ("ios", "android"):
                 ok = _send_fcm(token, title, body, data or {})
             elif platform == "web":
+                if parse_web_subscription(token) is None:
+                    # Not a browser push service (stored before the allowlist): drop it.
+                    try:
+                        db.table("push_tokens").delete().eq("athlete_id", athlete_id).eq("token", token).execute()
+                    except Exception as exc:
+                        logger.warning("could not remove disallowed web push token: %s", exc)
+                    continue
                 ok = _send_web_push(token, title, body, data or {})
             else:
                 ok = False

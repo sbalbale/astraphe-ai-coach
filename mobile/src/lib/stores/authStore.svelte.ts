@@ -1,11 +1,17 @@
 import { supabase } from '../supabase';
 import { decodeJwtPayload } from '$lib/utils/jwt';
+import { accountGoneReason, type SignedOutNotice } from '$lib/utils/accountAuth';
 import type { User, Session } from '@supabase/supabase-js';
+
+export type { SignedOutNotice };
 
 // The expected Supabase URL for this environment
 const EXPECTED_SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim() ?? '';
+const SUPABASE_ANON_KEY: string = import.meta.env.VITE_SUPABASE_ANON_KEY || import.meta.env.VITE_SUPABASE_KEY || '';
+const VITE_API_URL = import.meta.env.VITE_API_URL;
+const API_URL = VITE_API_URL && VITE_API_URL !== 'undefined' ? VITE_API_URL : 'http://localhost:8000';
 
-import { effectiveTier, trialEndsAtMs, type AccountTier } from '$lib/utils/tier';
+import { effectiveTier, hasPremiumAccess, trialEndsAtMs, type AccountTier } from '$lib/utils/tier';
 
 export type { AccountTier };
 
@@ -26,6 +32,11 @@ class AuthState {
     if (this.tier !== 'trial') return null;
     const meta = this.user?.app_metadata as Record<string, unknown> | undefined;
     return trialEndsAtMs(meta, this.user?.created_at);
+  }
+
+  /** Premium features (plan, coach, AI analysis): premium or an active trial. */
+  get premium(): boolean {
+    return hasPremiumAccess(this.tier);
   }
 
   get tierLabel(): 'FREE' | 'TRIAL' | 'PREMIUM' {
@@ -78,7 +89,69 @@ class AuthState {
     }
   }
 
+  private lastUserRefresh = 0;
+
+  /**
+   * Re-read the user (and so the tier) from the server. Use after a tier change
+   * (trial started, premium approved, a "premium required" 403) or when the tab
+   * becomes visible. `token: true` also refreshes the JWT, but only when its
+   * app_metadata tier no longer matches the server's (the backend reads the tier from the
+   * user record, the JWT copy only matters to code that decodes it).
+   * `minIntervalMs` throttles repeat calls (e.g. on focus).
+   *
+   * Never signs the user out: supabase.auth.refreshSession() drops the session on any
+   * non-retryable error, including a GoTrue 500, so the refresh goes straight to the token
+   * endpoint and the new tokens are only stored (setSession) when it succeeded. Any failure
+   * keeps the current session; the JWT then updates on the next normal refresh.
+   */
+  async refreshUser(opts: { token?: boolean; minIntervalMs?: number } = {}): Promise<void> {
+    if (!this.session) return;
+    const now = Date.now();
+    if (opts.minIntervalMs && now - this.lastUserRefresh < opts.minIntervalMs) return;
+    this.lastUserRefresh = now;
+    await this.hydrateUserFromServer();
+    if (opts.token && this.jwtTierStale()) await this.refreshTokenSafely();
+  }
+
+  /** The session's JWT carries a different tier / trial end than the server's user record. */
+  private jwtTierStale(): boolean {
+    const claims = this.session ? decodeJwtPayload(this.session.access_token) : null;
+    const jwtMeta = ((claims as { app_metadata?: Record<string, unknown> } | null)?.app_metadata ?? {}) as Record<string, unknown>;
+    const userMeta = (this.user?.app_metadata ?? {}) as Record<string, unknown>;
+    return (jwtMeta.tier ?? null) !== (userMeta.tier ?? null) || (jwtMeta.trial_ends_at ?? null) !== (userMeta.trial_ends_at ?? null);
+  }
+
+  private async refreshTokenSafely(): Promise<void> {
+    const refresh = this.session?.refresh_token;
+    const base = EXPECTED_SUPABASE_URL.replace(/\/+$/, '');
+    if (!refresh || !base) return;
+    try {
+      const res = await fetch(`${base}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refresh })
+      });
+      if (!res.ok) {
+        console.warn('[auth] token refresh refused', res.status);
+        return;
+      }
+      const body = (await res.json()) as { access_token?: string; refresh_token?: string };
+      if (!body.access_token || !body.refresh_token) return;
+      const { data, error } = await supabase.auth.setSession({
+        access_token: body.access_token,
+        refresh_token: body.refresh_token
+      });
+      if (!error && data?.session) {
+        this.session = data.session;
+        this.user = data.session.user;
+      }
+    } catch (e) {
+      console.warn('[auth] token refresh failed; keeping the current session', e);
+    }
+  }
+
   private async hydrateUserFromServer() {
+    const token = this.session?.access_token ?? null;
     // `session.user` can be stale for app_metadata; fetch the canonical user object.
     try {
       const result = await Promise.race([
@@ -95,14 +168,36 @@ class AuthState {
       // sign-out (which would bring the old user back with no session) or a switch.
       if (!error && data?.user) {
         if (this.session && this.user?.id === data.user.id) this.user = data.user;
-      } else if (error) console.warn('[auth] hydrateUserFromServer:', error.message);
+      } else if (error) {
+        console.warn('[auth] hydrateUserFromServer:', error.message);
+        // A deleted account or revoked session: supabase-js has already signed this device
+        // out; say why on the sign-in screen.
+        if (accountGoneReason(error)) void this.noteSignedOut(error, token);
+      }
     } catch (e) {
       console.warn('[auth] Failed to hydrate user from server', e);
     }
   }
 
+  /**
+   * A password-recovery link was turned into a session during this page load (PKCE code,
+   * token_hash or a native deep link: supabase-js reports each as PASSWORD_RECOVERY).
+   * The reset-password screen only lets you set a password without the current one when
+   * this is set; being signed in isn't enough. It's recorded here, not on that screen,
+   * because supabase-js exchanges the code while the app starts, before the screen exists.
+   */
+  passwordRecovery = $state(false);
+
+  /** Call once the new password is saved (or the recovery is abandoned). */
+  endPasswordRecovery(): void {
+    this.passwordRecovery = false;
+  }
+
   async init() {
     supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY' && session) this.passwordRecovery = true;
+      else if (event === 'SIGNED_OUT') this.passwordRecovery = false;
+      if (event === 'SIGNED_IN') this.signedOutNotice = null;
       this.session = session;
       this.user = session?.user ?? null;
       if (session && event !== 'USER_UPDATED') {
@@ -143,6 +238,60 @@ class AuthState {
     } finally {
       this.loading = false;
     }
+  }
+
+  private checkingAccount = false;
+
+  /**
+   * The API said the signed-in user's own profile doesn't exist (404) or refused the token
+   * (401). Ask Supabase Auth whether the user is still there: when the account was deleted
+   * (on another device) or its sessions were revoked, sign this device out and leave a
+   * message for the sign-in screen, instead of showing empty "not set up" screens until
+   * the token expires. Any other answer (network, a valid user) changes nothing.
+   * Returns true when it signed out.
+   */
+  async handleMissingAccount(status?: number): Promise<boolean> {
+    if (!this.session || this.checkingAccount) return false;
+    this.checkingAccount = true;
+    const token = this.session.access_token;
+    try {
+      const { data, error } = await supabase.auth.getUser();
+      if (!error && data?.user) return false;
+      if (!accountGoneReason(error)) return false;
+      if (this.session) await this.signOut();
+      if (status === 404) this.signedOutNotice = 'account_gone';
+      else await this.noteSignedOut(error, token);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.checkingAccount = false;
+    }
+  }
+
+  /**
+   * Why this device was signed out behind the user's back, for the sign-in screen: the
+   * account was deleted (on another device) or its sessions were revoked. Cleared when
+   * the user signs in again.
+   */
+  signedOutNotice = $state<SignedOutNotice | null>(null);
+
+  /**
+   * GoTrue answers both a deleted account and a revoked session with "session not found",
+   * so ask the API with the old token: a 404 for the profile means the account is gone.
+   */
+  private async noteSignedOut(error: { code?: string; message?: string } | null, token: string | null): Promise<void> {
+    let reason = accountGoneReason(error);
+    if (!reason) return;
+    if (reason === 'session_ended' && token) {
+      try {
+        const res = await fetch(`${API_URL}/v1/athlete/profile`, { headers: { Authorization: `Bearer ${token}` } });
+        if (res.status === 404) reason = 'account_gone';
+      } catch {
+        // offline: keep the plainer message
+      }
+    }
+    if (!this.user) this.signedOutNotice = reason;
   }
 
   private parseJwt(token: string): Record<string, unknown> | null {

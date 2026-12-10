@@ -3,6 +3,9 @@
 </script>
 
 <script lang="ts">
+  import { anchoredPopover, popoverEscape } from '$lib/actions/anchoredPopover';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
+
   let {
     id,
     value = $bindable(),
@@ -41,6 +44,9 @@
     }
   }
 
+  // Back closes the open list instead of leaving the page.
+  useHistoryOverlay(() => open, () => close());
+
   function close() {
     open = false;
   }
@@ -53,7 +59,7 @@
   }
 
   function onButtonKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && open) { // closed: let Esc reach the enclosing dialog
       e.stopPropagation();
       close();
     }
@@ -64,7 +70,7 @@
   }
 
   function onListKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && open) { // closed: let Esc reach the enclosing dialog
       e.stopPropagation();
       close();
       return;
@@ -94,19 +100,16 @@
       if (popoverEl?.contains(t)) return;
       close();
     };
-    const onDocKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
+    const offEscape = popoverEscape(close);
     document.addEventListener('pointerdown', onDocPointerDown, { capture: true });
-    document.addEventListener('keydown', onDocKey, { capture: true });
     return () => {
       document.removeEventListener('pointerdown', onDocPointerDown, { capture: true } as any);
-      document.removeEventListener('keydown', onDocKey, { capture: true } as any);
+      offEscape();
     };
   });
 
   const baseButton =
-    'w-full flex items-center justify-between gap-2 bg-glass2 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
+    'w-full flex items-center justify-between gap-2 bg-bg3 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
 </script>
 
 <div class="relative inline-block w-full">
@@ -135,8 +138,9 @@
   {#if open}
     <div
       bind:this={popoverEl}
+      use:anchoredPopover={{ anchor: anchorEl, matchWidth: 'exact' }}
       class={
-        'absolute left-0 top-[calc(100%+8px)] w-full rounded-xl border border-border bg-[rgba(15,15,20,0.92)] backdrop-blur-xl shadow-[0_10px_30px_rgba(0,0,0,0.35)] p-1.5 z-50 max-h-64 overflow-auto ' +
+        'rounded-xl border border-popover-border bg-popover shadow-[0_8px_24px_rgba(0,0,0,0.35)] p-1.5 z-[70] max-h-64 ' +
         popoverClass
       }
       role="listbox"
@@ -150,8 +154,8 @@
         aria-selected={opt.value === value}
         class={[
           'w-full text-left px-2.5 py-2 rounded-lg text-[12px] transition-colors',
-          i === activeIndex ? 'bg-glass2' : 'bg-transparent hover:bg-glass2',
-          opt.value === value ? 'text-text0 font-semibold' : 'text-text1'
+          i === activeIndex ? 'bg-border' : 'bg-transparent hover:bg-border',
+          opt.value === value ? 'text-text0 font-medium' : 'text-text1'
         ].join(' ')}
         onclick={() => selectAt(i)}
         onmouseenter={() => (activeIndex = i)}

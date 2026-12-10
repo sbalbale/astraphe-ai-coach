@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import {
   chooseSendFormat,
   extractText,
+  inboundMeta,
   normalizeNumber,
   senderNumber,
 } from "./lib.mjs";
@@ -92,13 +93,20 @@ async function postToBackend(body) {
 }
 
 async function handleInbound(space, message) {
+  // Only 1:1 iMessage chats from the allowed handle; groups and SMS/RCS are dropped
+  // (see senderNumber in lib.mjs).
   const sender = senderNumber(space, message);
   if (!sender || (allowed && sender !== allowed)) return;
   const text = extractText(message.content).trim();
   if (!text) return; // reactions, read receipts, media-only
   const messageId = message.id || `${sender}:${message.timestamp || Date.now()}`;
 
-  const accepted = await postToBackend({ message_id: String(messageId), sender, text });
+  const accepted = await postToBackend({
+    message_id: String(messageId),
+    sender,
+    text,
+    ...inboundMeta(space, message),
+  });
   if (!accepted) return;
   try {
     await message.read?.();

@@ -66,7 +66,7 @@ describe('cadence helpers', () => {
     expect(cadenceUnitLabel('bike')).toBe('rpm');
   });
   it('chart title differs for rowing', () => {
-    expect(cadenceChartTitle('row')).toBe('Stroke Rate');
+    expect(cadenceChartTitle('row')).toBe('Stroke rate');
     expect(cadenceChartTitle('bike')).toBe('Cadence');
   });
   it('column header includes unit', () => {

@@ -25,6 +25,16 @@ bridge holds the stream. Run **exactly one** bridge replica per Photon project.
   that texts instead of pushing, in the athlete's latest conversation. Inbound ids are deduped in
   `messaging_events`; more than `PHOTON_MAX_INBOUND_PER_MINUTE` (default 10, per process) gets a
   "slow down" text instead of a reply.
+- Sender check: only 1:1 iMessage chats are accepted (`photon-bridge/lib.mjs` `senderNumber`).
+  The sender is the other party of the chat guid (`any;-;+1555...` or `iMessage;-;+1555...`),
+  never `space.phone`, which in spectrum-ts is the Photon line itself. Group chats (`;+;`
+  guids or `space.type` "group"), `SMS;-;`/`RCS;-;` chats, a `message.sender.service` other
+  than "iMessage", and a sender handle that differs from the chat's are all dropped, since
+  SMS caller ID can be spoofed and a group message isn't the owner speaking. The bridge
+  forwards `chat_id`, `chat_type` and `service`, and the backend router drops the message
+  again if they don't describe a 1:1 iMessage chat with the allow-listed number.
+  (`flattenGroups` only splits multi-part content such as text plus a photo; it doesn't
+  touch group chats.)
 - `/new` (or `/new chat`) by text starts a fresh conversation and opens it with the app's own chat-open message (`ai_coach.build_initialization_message`: proactive anomaly warning, else a context-aware greeting), stored as the first coach message so the app shows it too.
 - Post-workout: the text is the coach's post-workout debrief (`services/coach_notifications.post_workout_debrief`),
   spawned from `processing.process_and_save_workout` (unless `skip_tss_recalc`). Garmin triggers it

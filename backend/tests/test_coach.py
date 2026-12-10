@@ -314,7 +314,7 @@ def test_load_conversation_history_sanitizes_persisted_ai_reasoning(fake_db, tes
         }
     ]
 
-    rows = _load_conversation_history(fake_db, test_athlete_id, "fake-conversation-id")
+    rows = _load_conversation_history(fake_db, test_athlete_id, "00000000-0000-4000-8000-0000000000fc")
 
     assert rows[0]["content"] == "That 750m effort is a fantastic baseline, Sean!"
 
@@ -335,7 +335,7 @@ def test_get_conversation_messages_sanitizes_persisted_ai_reasoning(coach_client
         }
     ]
 
-    response = coach_client.get("/v1/coach/conversations/fake-conversation-id/messages")
+    response = coach_client.get("/v1/coach/conversations/00000000-0000-4000-8000-0000000000fc/messages")
 
     assert response.status_code == 200, response.text
     body = response.json()
@@ -391,7 +391,7 @@ def test_coach_api_response(coach_client, test_athlete_id, monkeypatch):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["status"] == "success"
-    assert body["conversation_id"] == "fake-conversation-id"
+    assert body["conversation_id"] == "00000000-0000-4000-8000-0000000000fc"
     assert "reply" in body
     assert body["reply"].startswith("Light spin")
     assert body["sources"] == [

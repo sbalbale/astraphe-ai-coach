@@ -52,7 +52,7 @@ def fetch_athlete_timezone_offset_min(db: Any, athlete_id: str) -> int:
             .maybe_single()
             .execute()
         )
-        row = res.data or {}
+        row = (res.data if res else None) or {}
         return coerce_timezone_offset_min(row.get("timezone_offset_min"))
     except Exception:
         return 0

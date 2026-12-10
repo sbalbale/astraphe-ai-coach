@@ -63,8 +63,8 @@ describe('kg/lb conversions', () => {
 
 describe('formatSegmentDistance', () => {
   it('rowing always uses meters', () => {
-    expect(formatSegmentDistance(500, 'imperial', 'row')).toBe('500m');
-    expect(formatSegmentDistance(500, 'imperial', 'rowing')).toBe('500m');
+    expect(formatSegmentDistance(500, 'imperial', 'row')).toBe('500 m');
+    expect(formatSegmentDistance(500, 'imperial', 'rowing')).toBe('500 m');
   });
   it('null/non-finite returns em dash', () => {
     expect(formatSegmentDistance(null, 'metric', 'run')).toBe('—');
@@ -110,14 +110,29 @@ describe('formatWorkoutDistance', () => {
   it('null/non-finite returns em dash', () => {
     expect(formatWorkoutDistance(null, 'metric')).toBe('—');
   });
+  it('no distance (strength) returns em dash, not 0.00 mi', () => {
+    expect(formatWorkoutDistance(0, 'imperial', 'strength')).toBe('—');
+    expect(formatWorkoutDistance(0, 'metric', 'row')).toBe('—');
+  });
   it('rowing always meters regardless of units', () => {
-    expect(formatWorkoutDistance(500, 'metric', 'rowing')).toBe('500m');
+    expect(formatWorkoutDistance(500, 'metric', 'rowing')).toBe('500 m');
   });
   it('swim imperial under a mile shows yards', () => {
     expect(formatWorkoutDistance(500, 'imperial', 'swim')).toBe('547 yd');
   });
-  it('swim imperial over a mile shows miles', () => {
-    expect(formatWorkoutDistance(2000, 'imperial', 'swimming')).toBe('1.24 mi');
+  it('swim total switches to miles at 1760 yd and km at 1000 m', () => {
+    expect(formatWorkoutDistance(1650 * 0.9144, 'imperial', 'swim')).toBe('1650 yd');
+    expect(formatWorkoutDistance(1759 * 0.9144, 'imperial', 'swim')).toBe('1759 yd');
+    expect(formatWorkoutDistance(1609.344, 'imperial', 'swim')).toBe('1.0 mi');
+    expect(formatWorkoutDistance(1850, 'imperial', 'swimming')).toBe('1.15 mi');
+    expect(formatWorkoutDistance(999, 'metric', 'swim')).toBe('999 m');
+    expect(formatWorkoutDistance(1000, 'metric', 'swim')).toBe('1.0 km');
+    expect(formatWorkoutDistance(1500, 'metric', 'swim')).toBe('1.5 km');
+    expect(formatWorkoutDistance(1850, 'metric', 'swim')).toBe('1.85 km');
+  });
+  it('swim laps stay in yards / metres past a mile', () => {
+    expect(formatSegmentDistance(2000, 'imperial', 'swim')).toBe('2187 yd');
+    expect(formatSegmentDistance(1850, 'metric', 'swim')).toBe('1850 m');
   });
   it('imperial non-swim shows miles', () => {
     expect(formatWorkoutDistance(1609.344, 'imperial', 'run')).toBe('1.00 mi');
@@ -140,9 +155,10 @@ describe('workoutDistanceParts', () => {
   it('swim imperial under a mile returns yards', () => {
     expect(workoutDistanceParts(500, 'imperial', 'swim')).toEqual({ value: '547', unit: 'yd' });
   });
-  it('swim imperial over a mile returns miles', () => {
-    const result = workoutDistanceParts(2000, 'imperial', 'swim');
-    expect(result.unit).toBe('mi');
+  it('swim total returns miles / km from a mile / km', () => {
+    expect(workoutDistanceParts(1850, 'imperial', 'swim')).toEqual({ value: '1.15', unit: 'mi' });
+    expect(workoutDistanceParts(1500, 'metric', 'swim')).toEqual({ value: '1.5', unit: 'km' });
+    expect(workoutDistanceParts(950, 'metric', 'swim')).toEqual({ value: '950', unit: 'm' });
   });
   it('imperial non-swim returns miles', () => {
     expect(workoutDistanceParts(1609.344, 'imperial', 'run')).toEqual({ value: '1.00', unit: 'mi' });
@@ -228,5 +244,28 @@ describe('isValidPace', () => {
   });
   it('rejects anything else', () => {
     for (const p of ['', '5', '5:0', '5:60', 'd:dd', '5:00/km', '123:00']) expect(isValidPace(p)).toBe(false);
+  });
+});
+
+describe('weekDistanceParts', () => {
+  it('reads a swim-only week like a swim', async () => {
+    const { weekDistanceParts } = await import('./units');
+    const ws = [
+      { sport: 'swim', distance_m: 1394 * 0.9144 - 500 },
+      { sport: 'swimming', distance_m: 500 },
+      { sport: 'strength', distance_m: 0 }
+    ];
+    expect(weekDistanceParts(ws, 'imperial')).toEqual({ value: '1394', unit: 'yd' });
+    expect(weekDistanceParts([{ sport: 'swim', distance_m: 950 }], 'metric')).toEqual({ value: '950', unit: 'm' });
+  });
+
+  it('sums a mixed week in km / mi', async () => {
+    const { weekDistanceParts } = await import('./units');
+    const ws = [
+      { sport: 'run', distance_m: 10000 },
+      { sport: 'swim', distance_m: 1500 }
+    ];
+    expect(weekDistanceParts(ws, 'metric')).toEqual({ value: '11.5', unit: 'km' });
+    expect(weekDistanceParts([], 'imperial')).toEqual({ value: '0', unit: 'mi' });
   });
 });

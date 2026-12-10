@@ -62,6 +62,9 @@ class _BiometricsQuery:
     def lte(self, *_a, **_k):
         return self
 
+    def lt(self, column, value):
+        return _BiometricsQuery([r for r in self._rows if str(r.get(column, "")) < str(value)])
+
     def order(self, *_a, **_k):
         return self
 
@@ -201,7 +204,7 @@ def test_get_biometrics_stage_segments_empty_when_none_stored():
     assert res.json()["series"][0]["stage_segments"] == []
 
 
-def test_ingest_daily_biometrics_queues_background_task():
+def test_ingest_daily_biometrics_saves_before_responding():
     _override(_BiometricsDb([]))
     with patch.object(biometrics_router, "process_and_save_biometrics") as mock_process:
         try:
@@ -248,3 +251,44 @@ def test_newest_nights_keep_their_sleep_stage_timeline_past_1000_segments():
     by_date = {r["date"]: r for r in res.json()["series"]}
     assert len(by_date["2026-10-31"]["stage_segments"]) == 48
     assert len(by_date["2026-10-01"]["stage_segments"]) == 48
+
+
+def _window_rows(end: str, days: int) -> list[dict]:
+    from datetime import date as _d, timedelta as _td
+
+    last = _d.fromisoformat(end)
+    return [{"date": (last - _td(days=i)).isoformat(), "hrv_rmssd": 50} for i in range(days)]
+
+
+def test_default_page_reports_older_history_even_with_exactly_one_row_per_day(monkeypatch):
+    """561 days of history, one row a day: the 60-day page holds exactly 60 rows, so
+    'more rows than the limit' was never true and the app never paged past ~60 days."""
+    from datetime import date as _d
+
+    monkeypatch.setattr("app.services.time_utils.athlete_local_date", lambda *_a: _d(2026, 12, 9))
+    rows = _window_rows("2026-12-09", 60) + [{"date": "2026-08-01", "hrv_rmssd": 40}]
+    _override(_BiometricsDb(rows))
+    try:
+        with TestClient(app) as client:
+            res = client.get("/v1/biometrics")
+    finally:
+        app.dependency_overrides = {}
+    page = res.json()["page"]
+    assert page["start_date"] == "2026-10-11"
+    assert page["has_more"] is True
+    # Pages from just after the newest older row, so a gap of empty days doesn't end paging.
+    assert page["next_before"] == "2026-08-02"
+
+
+def test_default_page_has_no_more_when_nothing_older(monkeypatch):
+    from datetime import date as _d
+
+    monkeypatch.setattr("app.services.time_utils.athlete_local_date", lambda *_a: _d(2026, 12, 9))
+    _override(_BiometricsDb(_window_rows("2026-12-09", 30)))
+    try:
+        with TestClient(app) as client:
+            res = client.get("/v1/biometrics")
+    finally:
+        app.dependency_overrides = {}
+    assert res.json()["page"]["has_more"] is False
+    assert res.json()["page"]["next_before"] is None

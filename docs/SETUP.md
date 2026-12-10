@@ -9,7 +9,7 @@ How to run the full stack locally, from a fresh clone to a working app.
 | Supabase API/Auth/Storage | Supabase CLI + Docker | `http://127.0.0.1:54321` |
 | Supabase Studio | Supabase CLI + Docker | `http://127.0.0.1:54323` |
 | Postgres | Supabase CLI + Docker | `127.0.0.1:54322` |
-| Redis (optional) | Docker Compose | `redis://127.0.0.1:6379` |
+| Redis (optional) | Docker Compose | `redis://:<REDIS_PASSWORD>@127.0.0.1:6379` |
 | Backend API | FastAPI/Uvicorn | `http://localhost:8000` |
 | Frontend | SvelteKit/Vite | `http://localhost:5173` |
 
@@ -88,12 +88,36 @@ docker exec -i supabase_db_astraphe-ai-coach psql -U postgres < supabase/seed_ga
 Optional for local dev (the backend falls back to in-process caches and rate limits), but useful for matching production behaviour:
 
 ```bash
+echo "REDIS_PASSWORD=$(openssl rand -hex 24)" >> .env   # once, in the repo root
 docker compose up -d redis
 ```
 
 ```env
-REDIS_URL=redis://127.0.0.1:6379
+REDIS_URL=redis://:<REDIS_PASSWORD>@127.0.0.1:6379
 ```
+
+## Local Email
+
+The local Supabase stack runs Mailpit. Auth emails (signup, password reset, magic link,
+email change) and the backend's own emails land there instead of real inboxes.
+
+Local emails: open http://127.0.0.1:55324
+
+The backend's transactional email (today: the admin notice for a new premium request from
+`/upgrade`) goes through `EMAIL_DELIVERY` in `backend/.env`:
+
+| Value | Behaviour |
+|---|---|
+| `mailpit` | POST to Mailpit's HTTP API at `MAILPIT_URL` (default `http://127.0.0.1:55324`). Sender defaults to `Astraphe <no-reply@astraphe.test>`, admin address to `admin@astraphe.test`. Use this locally. |
+| `resend` | Real email through Resend (`RESEND_API_KEY`), from `RESEND_FROM_EMAIL` to `ADMIN_NOTIFY_EMAIL`. Production. |
+| `off` | Nothing is sent (a log line instead). |
+| unset | `resend` when `RESEND_FROM_EMAIL` is set, otherwise `off`. |
+
+Don't set `RESEND_FROM_EMAIL` or `ADMIN_NOTIFY_EMAIL` in a local `.env`: with a real
+`RESEND_API_KEY` that would send real email.
+
+Premium requests are decided with `scripts/premium_requests.py` (see its docstring):
+`list`, `approve <id>`, `decline <id>`.
 
 ## Backend
 

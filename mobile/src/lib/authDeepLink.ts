@@ -11,22 +11,22 @@ export function authLinkTarget(url: URL): AuthLinkTarget | null {
 }
 
 /**
- * Turn an auth deep link into a session. PKCE links carry ?code= (exchanged with the
- * verifier this app stored); links from emails sent before the switch carry the
- * tokens in the fragment. Returns false if the link held nothing usable.
+ * Turn a PKCE auth deep link (?code=) into a session: the code only works with the
+ * verifier this app stored when it asked for the email. Returns false if the link had
+ * no code or the exchange failed.
+ *
+ * Links that carry their own credentials (?token_hash=, or tokens in the fragment from
+ * non-PKCE emails) are never applied here: anyone can send one, so they go to the auth
+ * screen (authLinkForwardPath), which shows whose account it is first (lib/authLinkGuard).
  */
 export async function sessionFromAuthLink(url: URL): Promise<boolean> {
   const code = url.searchParams.get('code');
-  if (code) {
-    const { error } = await supabase.auth.exchangeCodeForSession(code);
-    return !error;
-  }
-  const hash = new URLSearchParams(url.hash.replace(/^#/, ''));
-  const access_token = hash.get('access_token');
-  const refresh_token = hash.get('refresh_token');
-  if (access_token && refresh_token) {
-    const { error } = await supabase.auth.setSession({ access_token, refresh_token });
-    return !error;
-  }
-  return false;
+  if (!code) return false;
+  const { error } = await supabase.auth.exchangeCodeForSession(code);
+  return !error;
+}
+
+/** The in-app path for an auth link, keeping its query and fragment for the auth screen. */
+export function authLinkForwardPath(url: URL, target: AuthLinkTarget): string {
+  return `${target}${url.search}${url.hash}`;
 }

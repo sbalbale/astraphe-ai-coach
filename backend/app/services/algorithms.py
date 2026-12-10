@@ -22,8 +22,41 @@ ZONE_STRAIN_COEFFICIENTS = {
 # Increase to compress scores downward; decrease to spread them upward.
 STRAIN_SATURATION_CONSTANT = 150.0
 
-# Multiplier to account for central nervous system fatigue in non-aerobic sports
-NEUROMUSCULAR_MULTIPLIER = 1.7
+# Strain = cardiovascular load (HR zone minutes x ZONE_STRAIN_COEFFICIENTS) + neuromuscular load
+# (minutes x session RPE / 10 x NM_WEIGHT[sport]), on the same saturating 0-100 curve. TSS never
+# uses either: it stays plain power / pace / heart-rate stress.
+#
+# Neuromuscular load is Foster's session-RPE (RPE x minutes; Foster et al. 2001, JSCR) scaled per
+# sport. Why sRPE: it is valid in every sport we track (cycling, rowing, swimming - Wallace,
+# Slattery & Coutts 2009 - and resistance training), and it picks up the local muscular fatigue
+# that HR-TRIMP misses; sRPE and TRIMP disagree most in rowing and in strength sessions.
+# Why the sport ranking:
+#   strength  highest: eccentric, high local tension, weakest agreement with heart rate
+#   run       high: ~25% MVC loss after 3 h and about twice cycling's drop in voluntary
+#             activation, from impact and eccentric work (Brownstein et al. 2022, MSSE)
+#   row       high: a 2 km test cuts quadriceps maximal voluntary torque by ~20%; whole-body
+#             and its local fatigue is under-read by heart rate
+#   bike      moderate: concentric, similar MVC loss but mostly contractile, little damage
+#   swim      lowest: non-weight-bearing and concentric, small CK rises
+# No paper publishes per-sport coefficients. These weights are CALIBRATION CONSTANTS ordered by
+# that evidence, set so a 60 min RPE-6 strength session scores what the old 1.7x strength
+# multiplier gave it. Tune them against our data, not against a citation.
+NM_WEIGHT: Dict[str, float] = {
+    "strength": 0.60,
+    "run": 0.35,
+    "row": 0.30,
+    "bike": 0.15,
+    "swim": 0.08,
+    "mobility": 0.05,
+    "other": 0.10,
+}
+
+# Session RPE (CR10) assumed per HR zone when none is logged (the plan sheet's zone -> RPE map).
+ZONE_RPE = {1: 2.0, 2: 3.0, 3: 5.0, 4: 7.0, 5: 9.0}
+# RPE assumed when none is logged and the zones can't say (strength / mobility always use these:
+# heart rate says little about how hard a lift was).
+DEFAULT_RPE: Dict[str, float] = {"strength": 6.0, "mobility": 3.0}
+DEFAULT_RPE_OTHER = 4.0
 
 # Sleep Debt model constants
 DEFAULT_BASELINE_SLEEP_MIN = 480.0  # 8 hours
@@ -107,8 +140,6 @@ def compute_hrss_timeseries(
     # 4. Normalize into the 100-point TSS scale
     hrss = (total_trimp / lthr_trimp_1hr) * 100.0
 
-    if sport == "strength":
-        hrss *= NEUROMUSCULAR_MULTIPLIER
 
     return round(float(hrss), 2)
 
@@ -180,8 +211,6 @@ def compute_hrss_from_zones(
 
     hrss = (total_trimp / lthr_trimp_1hr) * 100.0
 
-    if sport == "strength":
-        hrss *= NEUROMUSCULAR_MULTIPLIER
 
     return round(float(hrss), 2)
 
@@ -251,24 +280,108 @@ def compute_atl(tss_series: np.ndarray, time_constant: int = 7) -> np.ndarray:
 # PROPRIETARY ASTRAPHE SCORES (0-100)
 # ==========================================
 
-def compute_strain_score(zone_minutes: Dict[int, float], sport: str = "other") -> int:
-    """
-    Compute Strain Score (0-100) using exponential saturation scaling.
-    STRAIN_SATURATION_CONSTANT is the characteristic load at which score ≈ 63 (the 1/e point).
-    """
-    raw_strain = sum(
-        minutes * ZONE_STRAIN_COEFFICIENTS.get(zone, 0.0)
-        for zone, minutes in zone_minutes.items()
+def cardiovascular_load(zone_minutes: Dict[int, float]) -> float:
+    """Heart-rate load: zone minutes x ZONE_STRAIN_COEFFICIENTS. No sport factor."""
+    return float(
+        sum(
+            float(minutes or 0.0) * ZONE_STRAIN_COEFFICIENTS.get(int(zone), 0.0)
+            for zone, minutes in zone_minutes.items()
+        )
     )
 
-    if sport == "strength":
-        raw_strain *= NEUROMUSCULAR_MULTIPLIER
 
-    if raw_strain <= 0:
+def estimated_rpe_from_zones(zone_pcts: Optional[Dict[int, Any]]) -> Optional[float]:
+    """Session RPE implied by a zone mix (ZONE_RPE weighted by time share); None without zones."""
+    if not zone_pcts:
+        return None
+    total = 0.0
+    weighted = 0.0
+    for zone, pct in zone_pcts.items():
+        z = int(zone)
+        if z not in ZONE_RPE or pct is None:
+            continue
+        share = max(0.0, float(pct))
+        total += share
+        weighted += share * ZONE_RPE[z]
+    if total <= 0:
+        return None
+    return weighted / total
+
+
+def _sport_key(sport: Optional[str]) -> str:
+    s = (sport or "other").lower()
+    return s if s in NM_WEIGHT else "other"
+
+
+def effective_rpe(
+    sport: Optional[str],
+    rpe: Optional[float] = None,
+    zone_pcts: Optional[Dict[int, Any]] = None,
+) -> float:
+    """The RPE strain uses: the logged one, else a zone estimate (endurance), else a default."""
+    if rpe is not None:
+        try:
+            v = float(rpe)
+        except (TypeError, ValueError):
+            v = 0.0
+        if v > 0:
+            return float(np.clip(v, 1.0, 10.0))
+    key = _sport_key(sport)
+    if key in DEFAULT_RPE:
+        return DEFAULT_RPE[key]
+    est = estimated_rpe_from_zones(zone_pcts)
+    return est if est is not None else DEFAULT_RPE_OTHER
+
+
+def neuromuscular_load(
+    sport: Optional[str],
+    minutes: float,
+    rpe: Optional[float] = None,
+    zone_pcts: Optional[Dict[int, Any]] = None,
+) -> float:
+    """Muscular load: minutes x (session RPE / 10) x NM_WEIGHT[sport]."""
+    m = float(minutes or 0.0)
+    if m <= 0:
+        return 0.0
+    return m * (effective_rpe(sport, rpe, zone_pcts) / 10.0) * NM_WEIGHT[_sport_key(sport)]
+
+
+def strain_from_loads(cv: float, nm: float = 0.0) -> int:
+    """
+    Strain Score (0-100) from cardiovascular + neuromuscular load, exponentially saturated.
+    STRAIN_SATURATION_CONSTANT is the characteristic load at which score ≈ 63 (the 1/e point).
+    """
+    raw = float(cv or 0.0) + float(nm or 0.0)
+    if raw <= 0:
         return 0
-
-    score = 100.0 * (1.0 - math.exp(-raw_strain / STRAIN_SATURATION_CONSTANT))
+    score = 100.0 * (1.0 - math.exp(-raw / STRAIN_SATURATION_CONSTANT))
     return int(round(np.clip(score, 0, 100)))
+
+
+def compute_strain_score(zone_minutes: Dict[int, float]) -> int:
+    """Strain (0-100) from heart-rate zone minutes alone (no neuromuscular part)."""
+    return strain_from_loads(cardiovascular_load(zone_minutes), 0.0)
+
+
+def workout_strain_fields(
+    sport: Optional[str],
+    duration_seconds: Optional[float],
+    zone_pcts: Optional[Dict[int, Any]] = None,
+    rpe: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    One workout's strain columns: strain_load_cv, strain_load_nm, strain_score.
+    ``zone_pcts`` {1..5: percent of the duration} (None / empty: no HR, so cv = 0).
+    """
+    minutes = float(duration_seconds or 0) / 60.0
+    zones = {int(k): v for k, v in (zone_pcts or {}).items() if v is not None}
+    cv = cardiovascular_load({z: (float(p) / 100.0) * minutes for z, p in zones.items()}) if zones else 0.0
+    nm = neuromuscular_load(sport, minutes, rpe, zones or None)
+    return {
+        "strain_load_cv": round(cv, 2),
+        "strain_load_nm": round(nm, 2),
+        "strain_score": strain_from_loads(cv, nm),
+    }
 
 def compute_readiness_score(
     tsb: float,
@@ -566,11 +679,6 @@ def calculate_threshold_hr_est(max_hr: int, resting_hr: int) -> int:
     if not max_hr or not resting_hr: return 0
     hrr = max_hr - resting_hr
     return int(round((hrr * 0.83) + resting_hr))
-
-def normalize_rowing_watts(rowing_watts: float) -> float:
-    """Converts average rowing watts to cycling-equivalent watts (~12% metabolic cost uplift)."""
-    return round(float(rowing_watts) * 1.12, 2)
-
 
 def estimate_max_hr(age_years: int) -> int:
     """Tanaka formula — more accurate than 220-age for trained athletes."""

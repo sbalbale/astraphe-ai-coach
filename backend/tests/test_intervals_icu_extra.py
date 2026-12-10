@@ -291,7 +291,7 @@ def test_update_athlete_hr_anchors_skips_out_of_range_values():
     activity = {"athlete_max_hr": 500, "icu_resting_hr": 10, "lthr": 150}
     update = intervals_icu._update_athlete_hr_anchors_from_activity(db, "athlete-1", activity)
     assert update == {"threshold_hr": 150, "threshold_hr_source": "estimated"}
-    db.table.assert_called_once_with("athletes")
+    assert {c.args for c in db.table.call_args_list} == {("athletes",)}  # read, then update
 
 
 def test_update_athlete_hr_anchors_noop_when_nothing_in_range():
@@ -343,7 +343,8 @@ def test_hr_zone_columns_computes_distribution_and_strain():
     streams = {"heartrate": [150] * 120}  # 2 minutes of data
     out = intervals_icu._hr_zone_columns_from_streams(db, "athlete-1", streams)
     assert "avg_hr" in out
-    assert "strain_score" in out
+    # Strain is scored by _update_workout_hr_zones_from_streams (it knows sport and RPE).
+    assert out["_zone_pcts"] and out["_duration_seconds"] == 120.0
 
 
 def test_update_workout_hr_zones_from_streams_noop_when_no_update():
@@ -496,7 +497,7 @@ def test_save_activity_summary_and_streams_success_with_streams():
 
     assert saved_workout is True
     assert saved_streams is True
-    mock_anchors.assert_called_once()
+    mock_anchors.assert_not_called()  # anchors are set once per backfill, not per activity
     mock_hr_zones.assert_called_once()
 
 

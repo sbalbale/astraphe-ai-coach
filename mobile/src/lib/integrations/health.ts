@@ -1,6 +1,5 @@
 import { Capacitor } from '@capacitor/core';
 import { Health } from '@interval-health/capacitor-health';
-import { api } from '../api';
 
 export class HealthIntegration {
   static isAvailable(): boolean {
@@ -25,41 +24,12 @@ export class HealthIntegration {
     }
   }
 
-  static async syncRecentData() {
-    if (!this.isAvailable()) {
-      console.log('Simulating Health sync on the web.');
-      // Simulate API POST payload for backend
-      await api.post('/v1/biometrics/sync', { status: 'mock_synced' });
-      return;
-    }
-
-    try {
-      const endDate = new Date();
-      const startDate = new Date();
-      startDate.setDate(endDate.getDate() - 7); // Last 7 days
-
-      // Typically you would fetch actual data here using Health.query()
-      // For scaffold:
-      /*
-      const hrv = await Health.query({
-        sampleType: 'heartRateVariabilitySDNN',
-        startDate: startDate.toISOString(),
-        endDate: endDate.toISOString()
-      });
-      */
-      
-      const payload = {
-        synced_at: new Date().toISOString(),
-        device: Capacitor.getPlatform(),
-        data: [] // mock empty array until fully wired
-      };
-
-      await api.post('/v1/biometrics/sync', payload);
-      
-      return payload;
-    } catch (e) {
-      console.error('Failed to sync Health data:', e);
-      throw e;
-    }
+  /**
+   * Nothing to send yet: no HealthKit samples are read here, and the backend has no HealthKit
+   * ingest (there is no /v1/biometrics/sync; posting there always 404'd). Apple Health shows as
+   * "Soon" on Connected apps until this reads real days and posts them to /v1/biometrics/daily.
+   */
+  static async syncRecentData(): Promise<null> {
+    return null;
   }
 }

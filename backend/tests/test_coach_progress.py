@@ -148,10 +148,10 @@ def test_background_reply_records_tool_steps_then_done():
          patch("app.services.push.send_push_to_athlete"):
         _run(
             coach_router._run_coach_response_and_notify(
-                "ath-1", "How was my week?", 40.0, db, "conv-1", "model-x", "model-y", 0
+                "ath-1", "How was my week?", 40.0, db, "00000000-0000-4000-8000-000000000c01", "model-x", "model-y", 0
             )
         )
-    events = _run(coach_progress.read("ath-1", "conv-1"))
+    events = _run(coach_progress.read("ath-1", "00000000-0000-4000-8000-000000000c01"))
     assert [e["status"] for e in events] == ["started", "context_ready", "tool", "thinking", "done"]
     assert events[2]["tool"] == "list_workouts"
 
@@ -162,15 +162,15 @@ def test_background_reply_records_tool_steps_then_done():
 
 
 def test_progress_endpoint_returns_callers_events(coach_client):
-    _run(coach_progress.append(MOCK_ATHLETE_ID, "conv-9", {"status": "tool", "tool": "get_workout_summary"}))
-    res = coach_client.get("/v1/coach/conversations/conv-9/progress")
+    _run(coach_progress.append(MOCK_ATHLETE_ID, "00000000-0000-4000-8000-000000000c09", {"status": "tool", "tool": "get_workout_summary"}))
+    res = coach_client.get("/v1/coach/conversations/00000000-0000-4000-8000-000000000c09/progress")
     assert res.status_code == 200
     events = res.json()["events"]
     assert events[0]["tool"] == "get_workout_summary"
 
 
 def test_progress_endpoint_empty_when_nothing_running(coach_client):
-    res = coach_client.get("/v1/coach/conversations/conv-none/progress")
+    res = coach_client.get("/v1/coach/conversations/00000000-0000-4000-8000-000000000c00/progress")
     assert res.status_code == 200
     assert res.json() == {"events": []}
 
@@ -202,19 +202,19 @@ def test_watching_uses_redis_with_ttl():
 
 
 def test_progress_endpoint_marks_watching_only_when_visible(coach_client):
-    coach_client.get("/v1/coach/conversations/conv-9/progress")
-    assert not _run(coach_progress.is_watching(MOCK_ATHLETE_ID, "conv-9"))
-    coach_client.get("/v1/coach/conversations/conv-9/progress?visible=1")
-    assert _run(coach_progress.is_watching(MOCK_ATHLETE_ID, "conv-9"))
+    coach_client.get("/v1/coach/conversations/00000000-0000-4000-8000-000000000c09/progress")
+    assert not _run(coach_progress.is_watching(MOCK_ATHLETE_ID, "00000000-0000-4000-8000-000000000c09"))
+    coach_client.get("/v1/coach/conversations/00000000-0000-4000-8000-000000000c09/progress?visible=1")
+    assert _run(coach_progress.is_watching(MOCK_ATHLETE_ID, "00000000-0000-4000-8000-000000000c09"))
 
 
 def test_no_reply_push_while_the_chat_is_being_watched():
     """A chat open in a desktop browser used to still buzz the phone."""
     db = MagicMock()
-    _run(coach_progress.mark_watching("ath-1", "conv-1"))
+    _run(coach_progress.mark_watching("ath-1", "00000000-0000-4000-8000-000000000c01"))
     with patch.object(coach_router, "get_coach_response", return_value=("Great ride!", [])),          patch.object(coach_router, "_insert_message"),          patch.object(coach_router, "_load_conversation_history", return_value=[]),          patch.object(coach_router, "_run_memory_extraction", AsyncMock()),          patch.object(coach_router, "_run_conversation_title", AsyncMock()),          patch("app.services.push.send_push_to_athlete") as push:
-        _run(coach_router._run_coach_response_and_notify("ath-1", "hi", 0.0, db, "conv-1", "m", "m2", 0))
+        _run(coach_router._run_coach_response_and_notify("ath-1", "hi", 0.0, db, "00000000-0000-4000-8000-000000000c01", "m", "m2", 0))
         push.assert_not_called()
         # Nobody watching another conversation: that reply still pushes.
-        _run(coach_router._run_coach_response_and_notify("ath-1", "hi", 0.0, db, "conv-2", "m", "m2", 0))
+        _run(coach_router._run_coach_response_and_notify("ath-1", "hi", 0.0, db, "00000000-0000-4000-8000-000000000c02", "m", "m2", 0))
         push.assert_called_once()

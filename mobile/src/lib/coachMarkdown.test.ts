@@ -154,6 +154,53 @@ describe('renderCoachMarkdownToSafeHtml security', () => {
     expect(html).not.toMatch(/position\s*:\s*fixed/i);
   });
 
+  it('never renders images or other media (no zero-click remote loads)', () => {
+    const md =
+      '![chart](https://attacker.example/p.png?d=HRV42)\n\n<img src="https://attacker.example/q.png">' +
+      ' <picture><source srcset="https://a.example/x.png"></picture><video src="https://a.example/v.mp4"></video>' +
+      '<audio src="https://a.example/a.mp3"></audio><iframe src="https://a.example"></iframe>';
+    const html = renderCoachMarkdownToSafeHtml(md);
+    expect(html).not.toMatch(/<(img|picture|source|video|audio|iframe)\b/i);
+    expect(html).not.toMatch(/srcset|q\.png/);
+    // Image markdown becomes a plain link with its alt text.
+    expect(html).toMatch(/<a href="https:\/\/attacker\.example\/p\.png\?d=HRV42"[^>]*>chart<\/a>/);
+    // Unsafe image URLs become text only.
+    expect(renderCoachMarkdownToSafeHtml('![x](javascript:alert(1))')).not.toMatch(/<a|javascript/i);
+  });
+
+  it('drops CSS-escaped overlay styles and utility classes outside math', () => {
+    const html = renderCoachMarkdownToSafeHtml(
+      '<section style="posit\\69 on:fixed;top:0;width:100vw;height:100vh">Session expired</section> ' +
+        '<a style="position/**/:fixed" href="https://e.example">x</a> <span class="fixed inset-0 z-50 katex">y</span>'
+    );
+    expect(html).not.toMatch(/style=/i);
+    expect(html).not.toMatch(/<section/i);
+    expect(html).not.toMatch(/class=/i);
+    expect(html).toContain('Session expired');
+  });
+
+  it('ignores a forged math marker in model text', () => {
+    const html = renderCoachMarkdownToSafeHtml(
+      '<span data-coach-math="guess"><span class="fixed inset-0" style="top:0">x</span></span>'
+    );
+    expect(html).not.toMatch(/style=|class=|data-coach-math/i);
+  });
+
+  it('keeps KaTeX styles and classes for real math', () => {
+    const html = renderCoachMarkdownToSafeHtml('Load is $\\frac{CTL}{ATL}$ and $$\\sqrt{x^2+1}$$');
+    expect(html).toMatch(/class="katex"/);
+    expect(html).toMatch(/style="[^"]*height/);
+    expect(html).not.toMatch(/data-coach-math/);
+  });
+
+  it('rejects protocol-relative links', () => {
+    for (const href of ['//evil.example/login', '/\\evil.example']) {
+      const html = renderCoachMarkdownToSafeHtml(`[sign in](${href}) <a href="${href}">again</a>`);
+      expect(html).not.toMatch(/href=/i);
+    }
+    expect(renderCoachMarkdownToSafeHtml('[plan](/plan)')).toMatch(/href="\/plan"/);
+  });
+
   it('keeps safe external links with rel=noopener', () => {
     const html = renderCoachMarkdownToSafeHtml('[docs](https://example.com)');
     expect(html).toMatch(/href="https:\/\/example\.com"/);

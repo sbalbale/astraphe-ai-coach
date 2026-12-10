@@ -28,3 +28,51 @@ describe('hasPremiumAccess', () => {
     expect(hasPremiumAccess('free')).toBe(false);
   });
 });
+
+import { isTrialEligible, tierDisplayLabel, trialDaysLeft, upgradeAction } from './tier';
+
+describe('trialDaysLeft / tierDisplayLabel', () => {
+  it('rounds up and never goes negative', () => {
+    expect(trialDaysLeft(NOW + 1.2 * 86_400_000, NOW)).toBe(2);
+    expect(trialDaysLeft(NOW - 5000, NOW)).toBe(0);
+    expect(trialDaysLeft(null, NOW)).toBeNull();
+  });
+  it('labels each tier', () => {
+    expect(tierDisplayLabel('premium', null, NOW)).toBe('Premium');
+    expect(tierDisplayLabel('free', null, NOW)).toBe('Free');
+    expect(tierDisplayLabel('trial', NOW + 9 * 86_400_000, NOW)).toBe('Trial · 9d left');
+    expect(tierDisplayLabel('trial', null, NOW)).toBe('Trial');
+  });
+});
+
+describe('isTrialEligible', () => {
+  it('allows a free account with no trial history', () => {
+    expect(isTrialEligible({}, 'free')).toBe(true);
+    expect(isTrialEligible(undefined, 'free')).toBe(true);
+  });
+  it('counts the signup trial and expired trials as used', () => {
+    expect(isTrialEligible({ trial_used: true }, 'free')).toBe(false);
+    expect(isTrialEligible({ tier: 'trial', trial_ends_at: '2026-01-01T00:00:00Z' }, 'free')).toBe(false);
+    expect(isTrialEligible({ tier: 'free', trial_ends_at: '2026-01-01T00:00:00Z' }, 'free')).toBe(false);
+  });
+  it('is never offered to trial or premium accounts', () => {
+    expect(isTrialEligible({}, 'trial')).toBe(false);
+    expect(isTrialEligible({}, 'premium')).toBe(false);
+  });
+});
+
+describe('upgradeAction', () => {
+  const base = { tier: 'free' as const, trial_eligible: false, premium_request: null };
+  it('offers nothing to premium or an active trial', () => {
+    expect(upgradeAction({ ...base, tier: 'premium' })).toBe('none');
+    expect(upgradeAction({ ...base, tier: 'trial', trial_eligible: true })).toBe('none');
+  });
+  it('offers the trial first, then a request', () => {
+    expect(upgradeAction({ ...base, trial_eligible: true })).toBe('start-trial');
+    expect(upgradeAction(base)).toBe('request');
+  });
+  it('shows a pending request, and lets a declined one ask again', () => {
+    expect(upgradeAction({ ...base, premium_request: { status: 'pending' } })).toBe('requested');
+    expect(upgradeAction({ ...base, premium_request: { status: 'declined' } })).toBe('request');
+  });
+});

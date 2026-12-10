@@ -5,6 +5,7 @@ import asyncio
 import json
 
 import numpy as np
+from pydantic import ValidationError
 
 from app.models.athlete import AthleteState, AthleteProfileUpdate
 from app.services.algorithms import compute_z_score
@@ -19,7 +20,16 @@ from app.services.athlete_profile import (
     record_manual_weight_sync,
 )
 from app.services.processing import fetch_rows_newest_first
-from app.dependencies import get_current_athlete, get_current_user_email, get_user_db, get_admin_db, run_supabase_call
+from app.services.planned_tss_rates import gym_rates
+from app.dependencies import (
+    get_current_athlete,
+    get_current_user_email,
+    get_recently_authenticated_user,
+    get_user_db,
+    get_admin_db,
+    run_supabase_call,
+)
+from app.core.cache_invalidation import invalidate_athlete_caches
 from app.core.redis import get_redis
 from app.services.time_utils import athlete_local_date
 
@@ -145,6 +155,28 @@ def _fetch_latest_bio_sync(db, athlete_id: str) -> dict:
 # Moved to app.services.athlete_profile (shared with the coach's update_profile tool).
 _fetch_latest_weight_kg_sync = fetch_latest_weight_kg_sync
 _record_manual_weight_sync = record_manual_weight_sync
+
+
+def _fetch_profile_weight_sync(db, athlete_id: str) -> float | None:
+    """athletes.weight_kg as stored before this update (None when unset)."""
+    res = db.table("athletes").select("weight_kg").eq("id", athlete_id).limit(1).execute()
+    rows = res.data or []
+    raw = rows[0].get("weight_kg") if rows and isinstance(rows[0], dict) else None
+    try:
+        return float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _stored_weight_sync(db, athlete_id: str) -> float | None:
+    """The weight the app shows: the newest reading, else the profile value."""
+    latest = _fetch_latest_weight_kg_sync(db, athlete_id)
+    return latest if latest is not None else _fetch_profile_weight_sync(db, athlete_id)
+
+
+def _weight_differs(previous: float | None, new: float) -> bool:
+    """A real change: more than the column's rounding (0.01 kg) apart, or nothing stored yet."""
+    return previous is None or abs(previous - new) >= 0.05
 
 
 def _fetch_bio_window_sync(db, athlete_id: str) -> list:
@@ -322,6 +354,7 @@ async def get_athlete_profile(
             cached["latest_weight_kg"] = latest_weight_kg
         else:
             cached.pop("latest_weight_kg", None)
+        cached["gym_tss_per_hour"] = await asyncio.to_thread(gym_rates, db, athlete_id)
         return cached
 
     try:
@@ -338,6 +371,9 @@ async def get_athlete_profile(
     if latest_weight_kg is not None:
         result["latest_weight_kg"] = latest_weight_kg
     await _cache_set(f"profile:{athlete_id}", result)
+    # Planned TSS per hour for strength / mobility (the plan editor's live estimate); not in
+    # the profile cache, it has its own (planned_tss_rates).
+    result["gym_tss_per_hour"] = await asyncio.to_thread(gym_rates, db, athlete_id)
     return result
 
 
@@ -345,46 +381,38 @@ def _build_athlete_zones_update(payload: dict) -> dict:
     """
     Map PUT /zones JSON to athletes columns. Never includes `lthr` (GENERATED ALWAYS).
     Client may send `method` (mapped to hr_zone_method) or `lthr` (mapped to threshold_hr).
-    Normalizes hr_zone_method values (e.g. max_hr_percent -> max_hr) for DB CHECK constraint.
+    Values get the profile's bounds (AthleteProfileUpdate) and sources (max / resting /
+    threshold HR entered here are 'manual'), so a bad value is a 422, never stored or a 500.
     """
     if not isinstance(payload, dict):
         return {}
-    out: dict = {}
-    hm, m = payload.get("hr_zone_method"), payload.get("method")
-    if hm is not None:
-        out["hr_zone_method"] = hm
-    elif m is not None:
-        out["hr_zone_method"] = m
+    fields: dict = {}
+    method = payload.get("hr_zone_method")
+    if method is None:
+        method = payload.get("method")
+    if method is not None:
+        fields["hr_zone_method"] = method
     for k in ("max_hr", "resting_hr"):
-        if k in payload and payload[k] is not None:
-            out[k] = payload[k]
-            if k == "resting_hr":
-                out["resting_hr_source"] = "manual"
-    thr_raw = None
-    if "lthr" in payload and payload.get("lthr") is not None:
-        thr_raw = payload["lthr"]
-    elif "threshold_hr" in payload and payload.get("threshold_hr") is not None:
-        thr_raw = payload["threshold_hr"]
-    if thr_raw is not None:
-        try:
-            tv = int(thr_raw)
-            out["threshold_hr"] = tv
-            if tv > 0:
-                out["threshold_hr_source"] = "manual"
-        except (TypeError, ValueError):
-            pass
-    if "hr_zone_method" in out and out["hr_zone_method"] is not None:
-        try:
-            canon = optional_canonical_hr_zone_method(out["hr_zone_method"])
-            if canon is None:
-                out.pop("hr_zone_method", None)
-            else:
-                out["hr_zone_method"] = canon
-        except ValueError:
-            raise HTTPException(
-                status_code=422,
-                detail="hr_zone_method must be lthr, hrr, or max_hr",
-            )
+        if payload.get(k) is not None:
+            fields[k] = payload[k]
+    thr = payload.get("lthr")
+    if thr is None:
+        thr = payload.get("threshold_hr")
+    if thr is not None:
+        fields["threshold_hr"] = thr
+    if not fields:
+        return {}
+    try:
+        validated = AthleteProfileUpdate(**fields).model_dump(exclude_unset=True)
+        out = normalize_profile_update(validated)
+    except ValidationError as e:
+        first = e.errors()[0] if e.errors() else {}
+        loc = ".".join(str(x) for x in first.get("loc", ()))
+        raise HTTPException(status_code=422, detail=f"{loc}: {first.get('msg', 'invalid value')}".strip(": "))
+    except ProfileValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if out.get("hr_zone_method") is None:
+        out.pop("hr_zone_method", None)
     return out
 
 
@@ -405,7 +433,7 @@ async def get_zones(
         .maybe_single()
         .execute
     )
-    athlete = res.data or {}
+    athlete = (res.data if res else None) or {}
     zones = get_athlete_zones(athlete)
     result = {
         "zones": [
@@ -444,8 +472,9 @@ async def update_zones(
     if getattr(update_res, "data", None) == []:
         raise HTTPException(status_code=403, detail="Zones update was not permitted")
     await _cache_del(f"zones:{athlete_id}")
-    await _cache_del(f"profile:{athlete_id}")
     await _increment_zones_version(athlete_id)
+    # Profile cache, coach context and the Body payloads (body_version).
+    await invalidate_athlete_caches(athlete_id, profile=True)
     return {"status": "updated", "fields": list(update.keys())}
 
 
@@ -469,6 +498,19 @@ async def update_athlete_profile(
         update_data = normalize_profile_update(update_data)
     except ProfileValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
+
+    # A weight only counts as a new weigh-in when it differs from the stored one (the newest
+    # reading, else the profile value, read before this update): Personal info used to send
+    # the weight with every save, so a name change added a reading for today.
+    new_weight = update_data.get("weight_kg")
+    weight_changed = False
+    if isinstance(new_weight, (int, float)) and new_weight > 0:
+        try:
+            previous_weight = await asyncio.to_thread(_stored_weight_sync, db, athlete_id)
+        except Exception as e:
+            print(f"[athlete.profile.patch] previous weight lookup failed: {repr(e)}")
+            previous_weight = None
+        weight_changed = _weight_differs(previous_weight, float(new_weight))
 
     # Note: supabase-py/postgrest does not always support chaining `.select()` after `.update()`
     # across versions. We do a follow-up SELECT to return the updated row consistently.
@@ -512,8 +554,7 @@ async def update_athlete_profile(
             # Saved as 'measured'; the next synced day sets the value.
             print(f"[athlete.profile.patch] measured resting HR refresh failed: {repr(e)}")
 
-    new_weight = update_data.get("weight_kg")
-    if isinstance(new_weight, (int, float)) and new_weight > 0:
+    if weight_changed:
         try:
             await asyncio.to_thread(_record_manual_weight_sync, db, athlete_id, float(new_weight))
             await _cache_del(f"state:{athlete_id}")
@@ -531,9 +572,11 @@ async def update_athlete_profile(
             # The profile is saved; history / re-scoring catch up on the next change.
             print(f"[athlete.profile.patch] anchor history update failed: {repr(e)}")
 
-    await _cache_del(f"profile:{athlete_id}")
     await _cache_del(f"zones:{athlete_id}")
     await _increment_zones_version(athlete_id)
+    # Profile cache, coach context and the Body payloads (body_version: the weight screen),
+    # which otherwise showed the old values for up to 10 minutes.
+    await invalidate_athlete_caches(athlete_id, profile=True)
 
     # Sync marketing opt-in/out with Resend whenever privacy_settings.marketing changes.
     new_privacy = update_data.get("privacy_settings") or {}
@@ -546,21 +589,31 @@ async def update_athlete_profile(
         "updated_fields": update_data,
         "profile": athlete_dict_with_hr_zones(fresh.data),
     }
+
+
 @router.delete("")
 async def delete_athlete_account(
     athlete_id: str = Depends(get_current_athlete),
+    auth_user = Depends(get_recently_authenticated_user),
     db = Depends(get_user_db),
     admin_db = Depends(get_admin_db)
 ):
     """
     Permanently delete the account and all its data.
 
+    The token must belong to a session GoTrue still knows (not signed out or revoked)
+    that was signed in within the last 10 minutes; otherwise 401 with
+    REAUTH_REQUIRED_DETAIL and the app asks for the password or an emailed code first.
+
     Order matters: deleting the auth user cascades to the athlete row and everything
-    keyed on it, so it's one step that either happens or doesn't. (Deleting the athlete
-    first left an orphaned login that got 404s whenever the auth delete failed.)
-    WHOOP and Strava grants are revoked first, best effort.
+    keyed on it (every public table, premium_requests and push_tokens included), so it's
+    one step that either happens or doesn't. (Deleting the athlete first left an orphaned
+    login that got 404s whenever the auth delete failed.) WHOOP and Strava grants are
+    revoked first, best effort. After the auth delete, the files the cascade can't reach
+    (activity-streams/{athlete_id}/, coach-uploads/coach/{user_id}/) and every cached key
+    for the athlete are removed, best effort.
     """
-    from app.services.account_deletion import revoke_provider_grants
+    from app.services.account_deletion import clear_account_caches, delete_storage_objects, revoke_provider_grants
 
     res = await asyncio.to_thread(
         db.table("athletes").select("user_id").eq("id", athlete_id).maybe_single().execute
@@ -568,6 +621,9 @@ async def delete_athlete_account(
     if not res or not res.data:
         raise HTTPException(status_code=404, detail="Athlete not found")
     user_id = res.data["user_id"]
+    if user_id != auth_user.id:
+        # get_current_athlete and GoTrue disagree about who this is: refuse.
+        raise HTTPException(status_code=403, detail="Couldn't confirm this account. Sign in again.")
     from app.dependencies import _athlete_ids
 
     _athlete_ids.pop(user_id, None)  # this process's user -> athlete cache
@@ -587,6 +643,7 @@ async def delete_athlete_account(
         await asyncio.to_thread(admin_db.table("athletes").delete().eq("id", athlete_id).execute)
     except Exception as e:
         print(f"[athlete.delete] athlete row cleanup failed athlete_id={athlete_id}: {e!r}")
-    for key in (f"state:{athlete_id}", f"profile:{athlete_id}"):
-        await _cache_del(key)
+    removed = await asyncio.to_thread(delete_storage_objects, admin_db, athlete_id, user_id)
+    print(f"[athlete.delete] storage cleanup athlete_id={athlete_id}: {removed}")
+    await clear_account_caches(athlete_id, user_id)
     return {"status": "success", "message": "Account deleted successfully"}

@@ -107,7 +107,7 @@ describe('stats, path, zones', () => {
     expect(tickMinutes(0, 1440)).toEqual([0, 180, 360, 540, 720, 900, 1080, 1260, 1440]);
     expect(tickMinutes(500, 560)).toEqual([510, 525, 540, 555]);
     expect(formatMins(45)).toBe('45m');
-    expect(formatMins(125)).toBe('2h 05');
+    expect(formatMins(125)).toBe('2h 05m');
   });
 });
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import re
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException
@@ -8,13 +10,37 @@ from pydantic import BaseModel
 from app.dependencies import get_admin_db
 from app.services import messaging, photon
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/v1/messaging", tags=["Messaging"])
+
+# A 1:1 iMessage chat guid (`any;-;+1555...` or `iMessage;-;+1555...`). Group chats use
+# `;+;`; `SMS;-;`/`RCS;-;` chats carry caller ID that Apple doesn't verify.
+_DM_CHAT_ID_RE = re.compile(r"^(?:any|iMessage);-;(\+\d{6,15})$")
 
 
 class PhotonInbound(BaseModel):
     message_id: str
     sender: str  # E.164 number of the person who texted
     text: str
+    # Chat facts from photon-bridge (lib.mjs inboundMeta). Optional so an older bridge
+    # keeps working; when sent, they must describe a 1:1 iMessage chat with `sender`.
+    chat_id: Optional[str] = None
+    chat_type: Optional[str] = None
+    service: Optional[str] = None
+
+
+def _is_direct_imessage(payload: PhotonInbound) -> bool:
+    """The bridge already drops group and SMS chats; this re-checks what it forwarded."""
+    if payload.chat_type is not None and payload.chat_type != "dm":
+        return False
+    if payload.service is not None and payload.service != "iMessage":
+        return False
+    if payload.chat_id is not None:
+        m = _DM_CHAT_ID_RE.match(payload.chat_id)
+        if not m or m.group(1) != photon.normalize_number(payload.sender):
+            return False
+    return True
 
 
 @router.post("/photon/inbound")
@@ -30,6 +56,10 @@ async def photon_inbound(
     """
     if not photon.verify_bridge_token(x_photon_bridge_token):
         raise HTTPException(status_code=401, detail="Invalid bridge token")
+    if not _is_direct_imessage(payload):
+        # 200 so the bridge doesn't retry; nothing about the sender or text is logged.
+        logger.warning("[photon] dropped message that isn't a 1:1 iMessage chat")
+        return {"status": "ignored"}
     background_tasks.add_task(
         messaging.handle_inbound_text,
         get_admin_db(),

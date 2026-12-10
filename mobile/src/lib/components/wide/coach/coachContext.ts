@@ -66,12 +66,12 @@ export function connectedSourcesLabel(integrations: Record<string, { connected?:
   return NAMES.filter(([k]) => integrations?.[k]?.connected).map(([, n]) => n).join(' · ');
 }
 
-/** "85′ · BIKE · 92 TSS" for a planned session. */
+/** "85′ · Bike · 92 TSS" for a planned session. */
 export function sessionMeta(w: { duration_minutes?: number | null; sport?: string | null; projected_tss?: number | null }): string {
   const parts: string[] = [];
   const min = Number(w.duration_minutes);
   if (Number.isFinite(min) && min > 0) parts.push(`${Math.round(min)}′`);
-  if (w.sport) parts.push(w.sport.toUpperCase());
+  if (w.sport) parts.push(w.sport.charAt(0).toUpperCase() + w.sport.slice(1).toLowerCase());
   const tss = Number(w.projected_tss);
   if (Number.isFinite(tss) && tss > 0) parts.push(`${Math.round(tss)} TSS`);
   return parts.join(' · ');

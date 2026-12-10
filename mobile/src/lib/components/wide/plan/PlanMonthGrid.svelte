@@ -35,23 +35,41 @@
     ondrop: (fromId: string, toIso: string) => void;
   } = $props();
 
-  /** Sessions shown per month cell before "+N more". */
-  const MAX_IN_CELL = 3;
+  /** Measured height of each week row (all cells in a row share it). */
+  let rowHeights = $state<number[]>([]);
+
+  /**
+   * How many chips a cell of height `rowH` shows for `count` sessions, so nothing is cut off
+   * mid-chip and anything hidden is counted by "+N more". Heights follow the classes below:
+   * p-2.5 padding and border, the day number, gap-1, and a one-line `sm` chip (bar, title, meta, py-1).
+   */
+  function visibleCount(rowH: number, count: number): number {
+    const PAD = 22; // p-2.5 plus the 1px border
+    const DAY_LABEL = 16;
+    const GAP = 4;
+    const CHIP = 50;
+    const MORE = 16;
+    if (!rowH) return Math.min(count, 1);
+    const avail = rowH - PAD - DAY_LABEL;
+    const fitsAll = Math.floor(avail / (GAP + CHIP));
+    if (count <= fitsAll) return count;
+    return Math.max(0, Math.floor((avail - GAP - MORE) / (GAP + CHIP)));
+  }
 
   function weekLabel(days: Date[]): string {
     const first = format(days[0], 'yyyy-MM-dd');
     const last = format(days[6], 'yyyy-MM-dd');
-    return todayIso >= first && todayIso <= last ? 'THIS WK' : '';
+    return todayIso >= first && todayIso <= last ? 'This wk' : '';
   }
 </script>
 
-<div aria-hidden="true" class="grid grid-cols-[repeat(7,minmax(0,1fr))_64px] gap-1.5 font-mono text-[10px] tracking-[0.1em] text-text2">
+<div aria-hidden="true" class="grid grid-cols-[repeat(7,minmax(0,1fr))_64px] gap-1.5 font-mono text-[11px] text-text2">
   {#each WEEKDAY_SHORT as d (d)}<span>{d}</span>{/each}<span class="text-right">TSS</span>
 </div>
 <div class="flex-1 min-h-0 flex flex-col gap-1.5">
-  {#each weeks as days (days[0].toISOString())}
+  {#each weeks as days, wi (days[0].toISOString())}
     {@const t = totals(days, byIso)}
-    <div class="flex-1 min-h-[88px] grid grid-cols-[repeat(7,minmax(0,1fr))_64px] gap-1.5">
+    <div bind:clientHeight={rowHeights[wi]} class="flex-1 min-h-[88px] grid grid-cols-[repeat(7,minmax(0,1fr))_64px] gap-1.5">
       {#each days as d (d.toISOString())}
         {@const iso = format(d, 'yyyy-MM-dd')}
         {@const items = byIso[iso] ?? []}
@@ -60,11 +78,11 @@
         {@const sel = iso === selectedIso}
         {@const inMonth = isSameMonth(d, viewMonth)}
         {@const dropTarget = dragId !== null && !past}
+        {@const shown = visibleCount(rowHeights[wi] ?? 0, items.length)}
+        <!-- The cell is a drop target and a mouse shortcut for its day button; keyboard users get
+             the day button and each session's own button (no nested interactive roles). -->
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
-          role="button"
-          tabindex="0"
-          aria-pressed={sel}
-          aria-label="{format(d, 'EEE d MMM')}: {items.length ? items.map((s) => s.title).join(', ') : 'rest'}"
           class="h-full min-h-0 p-2.5 gap-1 overflow-hidden rounded-[14px] flex flex-col items-start text-left text-text0 cursor-pointer transition-colors {sel
             ? 'bg-accent-surface border border-blue'
             : today
@@ -73,12 +91,6 @@
                 ? 'bg-bg1 border border-dashed border-text3'
                 : 'bg-bg1 border border-rail-border hover:border-text3'}"
           onclick={() => onpick(iso)}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onpick(iso);
-            }
-          }}
           ondragover={(e) => {
             if (!past && dragId !== null) e.preventDefault();
           }}
@@ -88,8 +100,17 @@
             if (from && !past) ondrop(from, iso);
           }}
         >
-          <span class="font-mono text-[11px] {today ? 'font-bold text-blue' : inMonth ? 'font-medium text-text1' : 'font-medium text-text3'}">{format(d, 'd')}</span>
-          {#each items.slice(0, MAX_IN_CELL) as s (s.id)}
+          <button
+            type="button"
+            aria-pressed={sel}
+            aria-label="{format(d, 'EEE d MMM')}{today ? ', today' : ''}: {items.length ? items.map((s) => s.title).join(', ') : 'rest'}"
+            class="shrink-0 self-stretch p-0 border-0 bg-transparent text-left cursor-pointer rounded-sm font-mono text-[11px] leading-4 font-medium {today ? 'text-blue' : inMonth ? 'text-text1' : 'text-text3'}"
+            onclick={(e) => {
+              e.stopPropagation();
+              onpick(iso);
+            }}
+          >{format(d, 'd')}</button>
+          {#each items.slice(0, shown) as s (s.id)}
             <PlanSessionChip
               {s}
               {todayIso}
@@ -100,14 +121,14 @@
               {ondragend}
             />
           {/each}
-          {#if items.length > MAX_IN_CELL}
-            <span class="font-mono text-[10px] text-text2">+{items.length - MAX_IN_CELL} more</span>
+          {#if items.length > shown}
+            <span class="shrink-0 font-mono text-[11px] leading-4 text-text2">{shown > 0 ? `+${items.length - shown} more` : items.length === 1 ? '1 session' : `${items.length} sessions`}</span>
           {/if}
         </div>
       {/each}
       <span class="flex flex-col items-end justify-center gap-0.5">
         <span class="font-mono text-[13px]">{t.tss}</span>
-        <span class="text-[10px] text-text2">{weekLabel(days)}</span>
+        <span class="text-[11px] text-text2">{weekLabel(days)}</span>
       </span>
     </div>
   {/each}

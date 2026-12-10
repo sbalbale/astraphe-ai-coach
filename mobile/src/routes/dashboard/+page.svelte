@@ -1,56 +1,16 @@
 <script module lang="ts">
-  import { SvelteMap } from 'svelte/reactivity';
-  import { stripLeadingTimeOfDayGreeting } from '$lib/utils/greeting';
-
-  const AI_SUMMARY_CACHE_KEY = 'astraphe:dashboard-ai-summary:v3';
-
-  function _sanitizeAiSummary(content: string) {
-    return stripLeadingTimeOfDayGreeting(content);
-  }
-
-  function _loadAiSummaryCache(): Record<string, string> {
-    if (typeof localStorage === 'undefined') return {};
-    try {
-      const raw = localStorage.getItem(AI_SUMMARY_CACHE_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return {};
-      const out: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'string') {
-          const summary = _sanitizeAiSummary(v);
-          if (summary) out[k] = summary;
-        }
-      }
-      return out;
-    } catch {
-      return {};
-    }
-  }
-
-  function _persistAiSummary(day: string, content: string) {
-    if (typeof localStorage === 'undefined') return;
-    try {
-      const current = _loadAiSummaryCache();
-      const summary = _sanitizeAiSummary(content);
-      if (!summary) return;
-      current[day] = summary;
-      // Keep only the last 14 days to bound size.
-      const keys = Object.keys(current).sort();
-      while (keys.length > 14) delete current[keys.shift()!];
-      localStorage.setItem(AI_SUMMARY_CACHE_KEY, JSON.stringify(current));
-    } catch {
-      // ignore quota errors
-    }
-  }
-
-  const dashboardAiSummaryMemo = new SvelteMap<string, string | null>(
-    Object.entries(_loadAiSummaryCache())
-  );
+  import { readinessLabel } from '$lib/readiness';
 </script>
 
 <script lang="ts">
   import Card from '$lib/components/Card.svelte';
+  import {
+    deleteCachedSummary,
+    getCachedSummary,
+    sanitizeAiSummary,
+    setCachedSummary
+  } from '$lib/stores/dashboardSummaryCache';
+  import { getCacheOwner } from '$lib/stores/cacheOwner';
   import Tag from '$lib/components/Tag.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import DashedNote from '$lib/components/ui/DashedNote.svelte';
@@ -62,7 +22,10 @@
   import WideToday from '$lib/components/wide/today/WideToday.svelte';
   import { daySessions } from '$lib/components/wide/today/todayWide';
   import PhoneSessionCard from '$lib/components/dashboard/PhoneSessionCard.svelte';
-  import { firstName, isProfileComplete } from '$lib/utils/profile';
+  import RpePromptCard from '$lib/components/workout/RpePromptCard.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
+  import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
+  import { isProfileComplete } from '$lib/utils/profile';
   import { addDays } from 'date-fns';
   import CalibrationBadge from '$lib/components/CalibrationBadge.svelte';
   import { onMount, untrack } from 'svelte';
@@ -70,14 +33,14 @@
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { api } from '$lib/api';
+  import { isPremiumRequired } from '$lib/apiError';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { format } from 'date-fns';
   import type { Workout } from '$lib/types/training';
   import { boundedScoreCssColor } from '$lib/colorSystem';
   import { CHART_ATL_STROKE, CHART_CTL_STROKE, formCssColor } from '$lib/scoreColors';
-  import { getTimeOfDayGreeting } from '$lib/utils/greeting';
-  import { currentRecoveryState, firstPositiveFiniteNumber, readinessScoreFromRow } from '$lib/utils/biometrics';
+  import { currentRecoveryState, firstPositiveFiniteNumber, readinessScoreFromRow, recoveryDayLabel } from '$lib/utils/biometrics';
 
   const CTL_IDENTITY_HEX = CHART_CTL_STROKE;
   const ATL_IDENTITY_HEX = CHART_ATL_STROKE;
@@ -85,7 +48,6 @@
   const props = $props();
 
   let greetingNow = $state(new Date());
-  const currentGreeting = $derived(getTimeOfDayGreeting(greetingNow));
 
   onMount(() => {
     athleteStore.fetchAll();
@@ -115,21 +77,52 @@
     athleteStore.days_on_platform > 0 &&
     athleteStore.days_on_platform < 42
   );
+  /** Plans and coach chat are premium (or trial): free accounts get the premium note instead. */
+  const premium = $derived(authStore.premium);
+
   // --- Today's planned sessions (hardest first: the first is the key session) ---
   let plannedWorkouts = $state<Workout[]>([]);
+  /** The first plan answer (rows or failure) is in: until then a placeholder, never "Rest day". */
+  let plannedLoaded = $state(false);
   const todayIso = $derived(format(greetingNow, 'yyyy-MM-dd'));
   /** Bumped when the wide layout moves a session, so today's plan reloads. */
   let planReload = $state(0);
 
+  /** Today's plan request failed: show Retry instead of "Rest day". */
+  let plannedFailed = $state(false);
   $effect(() => {
     const iso = todayIso; // re-fetch when the day rolls over
     void planReload;
+    // Wide draws its own week (WideToday fetches it); this is the phone card's request.
+    if (viewport.wide) return;
+    if (!premium) {
+      // No plan for free accounts, so no /v1/training-plans request either.
+      plannedWorkouts = [];
+      plannedFailed = false;
+      return;
+    }
     let cancelled = false;
-    api.getWorkouts(iso, iso).then(
+    api.getWorkoutsOrThrow(iso, iso).then(
       (rows) => {
-        if (!cancelled) plannedWorkouts = rows;
+        if (cancelled) return;
+        plannedWorkouts = rows;
+        plannedFailed = false;
+        plannedLoaded = true;
       },
-      (e) => console.warn('[Dashboard] planned workouts failed:', e)
+      (e) => {
+        if (cancelled) return;
+        plannedLoaded = true;
+        if (isPremiumRequired(e)) {
+          // No plan access after all (trial ended, downgraded): no Retry card; the tier
+          // refresh swaps the plan card for the premium note.
+          plannedWorkouts = [];
+          plannedFailed = false;
+          void authStore.refreshUser({ token: true });
+          return;
+        }
+        console.warn('[Dashboard] planned workouts failed:', e);
+        plannedFailed = true;
+      }
     );
     return () => {
       cancelled = true;
@@ -147,13 +140,10 @@
   const showConnectPrompt = $derived(athleteStore.syncStatus != null && !isConnected && !hasData);
 
   // --- New account: "Get set up" checklist (design: empty states, page 1) ---
-  const greetingName = $derived(
-    firstName(athleteStore.profile?.display_name, authStore.user?.user_metadata?.full_name)
-  );
   $effect(() => {
-    pageHeader.title = showConnectPrompt ? (greetingName ? `Welcome, ${greetingName}` : 'Welcome') : '';
-    // Wide header (design: "Good morning, Sean" over "MONDAY 2 NOVEMBER"); the welcome title wins.
-    pageHeader.wideTitle = showConnectPrompt ? '' : greetingName ? `${currentGreeting}, ${greetingName}` : currentGreeting;
+    pageHeader.title = showConnectPrompt ? 'Today' : '';
+    // Wide header: "Today" over the date, like the phone header; the setup view keeps the phone title.
+    pageHeader.wideTitle = showConnectPrompt ? '' : 'Today';
     pageHeader.wideEyebrow = format(greetingNow, 'EEEE d MMMM');
     return () => {
       pageHeader.title = '';
@@ -165,7 +155,7 @@
   /** Any planned session in the next four weeks counts as "has a plan". */
   let hasUpcomingPlan = $state(false);
   $effect(() => {
-    if (!showConnectPrompt) return;
+    if (!showConnectPrompt || !premium) return;
     const from = todayIso;
     let cancelled = false;
     api.getWorkouts(from, format(addDays(new Date(from + 'T12:00:00'), 28), 'yyyy-MM-dd')).then(
@@ -179,6 +169,7 @@
     };
   });
 
+  // Free accounts have no plan step (plans are premium): the card shows "x of 2".
   const setupSteps = $derived<SetupStep[]>([
     {
       title: 'Create your profile',
@@ -194,13 +185,17 @@
       actionLabel: 'Connect',
       onAction: () => goto('/profile/connections'),
     },
-    {
-      title: 'Get your first plan',
-      detail: 'Tell your coach your goal — it builds week 1',
-      done: hasUpcomingPlan,
-      actionLabel: 'Start',
-      onAction: () => goto(`/chat?prompt=${encodeURIComponent('Build me a plan for my goal.')}`),
-    },
+    ...(premium
+      ? [
+          {
+            title: 'Get your first plan',
+            detail: 'Tell your coach your goal — it builds week 1',
+            done: hasUpcomingPlan,
+            actionLabel: 'Start',
+            onAction: () => goto(`/chat?prompt=${encodeURIComponent('Build me a plan for my goal.')}`),
+          },
+        ]
+      : []),
   ]);
 
 
@@ -232,11 +227,7 @@
   });
   /** The last readiness we do have, and how to name its day. */
   const previousReadiness = $derived(waitingForSleep ? readinessScoreFromRow(current.row) : null);
-  const previousReadinessDay = $derived.by(() => {
-    if (!current.date) return 'Yesterday';
-    const yesterday = format(addDays(new Date(todayIso + 'T12:00:00'), -1), 'yyyy-MM-dd');
-    return current.date === yesterday ? 'Yesterday' : format(new Date(current.date + 'T12:00:00'), 'EEE d MMM');
-  });
+  const previousReadinessDay = $derived(recoveryDayLabel(current.date, todayIso));
   let checking = $state(false);
   async function checkAgain() {
     checking = true;
@@ -302,20 +293,15 @@
 
     // Read without subscribing: the request below writes this memo, and a subscribed read
     // re-ran the effect and sent the summary request a second time.
-    const cached = untrack(() => dashboardAiSummaryMemo.get(endDay));
-    if (cached !== undefined && cached !== null) {
-      const summary = _sanitizeAiSummary(cached);
+    const cached = untrack(() => getCachedSummary(endDay));
+    if (cached !== undefined) {
+      const summary = sanitizeAiSummary(cached);
       if (summary) {
-        if (summary !== cached) {
-          dashboardAiSummaryMemo.set(endDay, summary);
-          _persistAiSummary(endDay, summary);
-        }
+        if (summary !== cached) setCachedSummary(endDay, summary);
         analysisText = summary;
       } else {
-        dashboardAiSummaryMemo.delete(endDay);
+        deleteCachedSummary(endDay);
       }
-    } else if (cached === null) {
-      dashboardAiSummaryMemo.delete(endDay);
     }
 
     // Fetch once the store has settled: this effect re-runs as `loading` flips, and
@@ -325,21 +311,21 @@
 
     const requestKey = `dashboard-ai-summary:${endDay}`;
     activeAnalysisKey = requestKey;
+    // A summary that arrives after the account changed belongs to the previous user.
+    const owner = getCacheOwner();
 
     (async () => {
       try {
         const res = await api.getDashboardSummary(endDay);
         const content = typeof res?.analysis?.content === 'string'
-          ? _sanitizeAiSummary(res.analysis.content)
+          ? sanitizeAiSummary(res.analysis.content)
           : '';
         const next = content ? content : null;
         const analysis = res?.analysis;
         const isProvisional =
           analysis?.fallback === true || analysis?.stale === true;
-        if (next && !isProvisional) {
-          dashboardAiSummaryMemo.set(endDay, next);
-          _persistAiSummary(endDay, next);
-        }
+        if (getCacheOwner() !== owner) return;
+        if (next && !isProvisional) setCachedSummary(endDay, next);
 
         if (activeAnalysisKey !== requestKey) return;
         if (next) analysisText = next;
@@ -359,7 +345,7 @@
     if (tsb !== null) {
       if (tsb > 10) return `You look fresh today (TSB +${Math.round(tsb)}). Consider a quality session or a performance-focused workout.`;
       if (tsb < -20) return `You’re carrying high fatigue (TSB ${Math.round(tsb)}). Prioritize recovery or keep intensity low today.`;
-      return `Your training balance looks steady (TSB ${tsb > 0 ? '+' : ''}${Math.round(tsb)}). Stay consistent with your planned progression.`;
+      return `Your training balance looks steady (TSB ${tsb > 0 ? '+' : ''}${Math.round(tsb)}). Keep your training consistent.`;
     }
 
     if (ctl !== null && atl !== null) {
@@ -486,7 +472,7 @@
   {#if showConnectPrompt}
     <GetSetUpCard steps={setupSteps} />
 
-    <p class="font-mono text-[12px] tracking-[0.2em] text-text2 uppercase mt-4 mb-1 px-1">Once you're connected</p>
+    <p class="font-mono text-[12px] text-text2 mt-4 mb-1 px-1">Once you're connected</p>
     <DashedNote>
       <div class="flex items-center gap-5">
         <div class="w-[72px] h-[72px] shrink-0 rounded-[22px] border-[6px] border-bg3" aria-hidden="true"></div>
@@ -496,6 +482,7 @@
         </div>
       </div>
     </DashedNote>
+    {#if premium}
     <DashedNote>
       <div class="flex items-center gap-5">
         <div class="w-[72px] h-[48px] shrink-0 flex items-end gap-1.5" aria-hidden="true">
@@ -509,6 +496,7 @@
         </div>
       </div>
     </DashedNote>
+    {/if}
   {:else if !hasData}
     <EmptyStateCard
       icon="refresh"
@@ -528,8 +516,8 @@
       <section aria-label="Readiness" class="bg-bg2 border border-amber/25 rounded-card px-6 py-6">
         <div class="flex gap-6">
           <div class="flex flex-col min-w-[92px]">
-            <span class="font-mono text-[11px] tracking-[0.18em] text-text2">READINESS</span>
-            <span class="block w-8 h-[3px] rounded-full bg-text2/60 mt-8 mb-6" aria-label="No score yet"></span>
+            <span class="font-mono text-[11px] text-text2">Readiness</span>
+            <span class="block w-8 h-1 rounded-full bg-text2/60 mt-8 mb-6" aria-label="No score yet"></span>
             <span class="text-[15px] text-amber">Waiting for sleep</span>
           </div>
           <dl class="m-0 flex-1 grid grid-cols-2 gap-x-3 gap-y-4">
@@ -569,33 +557,43 @@
         provisional={waitingForSleep}
         readiness={waitingForSleep ? null : wideReadiness}
         coachNote={analysisText ?? fallbackSummary}
+        {premium}
         onPlanChanged={() => planReload++}
       />
     {:else}
     <!-- Today's sessions: every one planned, the hardest first -->
-    {#if todaySessions.length > 0}
+    {#if !premium}
+      <PremiumNote feature="plan" />
+    {:else if plannedFailed}
+      <LoadErrorCard title="Couldn't load today's plan" compact onretry={() => planReload++} />
+    {:else if !plannedLoaded}
+      <div aria-busy="true" aria-label="Loading today's session" class="h-[200px] rounded-[24px] bg-bg2 animate-pulse"></div>
+    {:else if todaySessions.length > 0}
       {#each todaySessions as w, i (w.id)}
         <PhoneSessionCard workout={w} {ftp} label={i === 0 ? 'Key session' : 'Also today'} provisional={waitingForSleep} />
       {/each}
     {:else}
       <section aria-label="Key session" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3.5">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-text2">NO SESSION PLANNED</span>
+        <span class="font-mono text-[11px] text-text2">No session planned</span>
         <h2 class="m-0 font-display font-normal text-[34px] leading-[1.05]">Rest day</h2>
         <p class="m-0 text-sm leading-[1.45] text-text1">Nothing on the plan. Ask your coach if you want to add something.</p>
       </section>
     {/if}
+
+    <!-- Rate today's workouts (session RPE), one at a time; hidden when none are left. -->
+    <RpePromptCard {todayIso} />
 
     <!-- Readiness Card -->
     {#if !waitingForSleep}
     <Card class="!bg-bg2 !p-0">
       <a
         href={resolve('/readiness')}
-        class="block w-full text-left px-5 py-[18px] text-text0"
+        class="block w-full text-left px-5 py-5 text-text0"
         aria-label="Readiness details"
       >
-        <div class="flex items-center gap-[18px]">
+        <div class="flex items-center gap-4">
           <div class="flex flex-col gap-0.5 min-w-[92px]">
-            <span class="font-mono text-[11px] tracking-[0.14em] text-text2">READINESS</span>
+            <span class="font-mono text-[11px] text-text2">Readiness</span>
             <span
               class="font-display text-[56px] leading-none"
               style="color: {todayReadiness === null || current.isStale ? 'var(--text2)' : 'var(--text0)'}"
@@ -603,11 +601,11 @@
             {#if todayReadiness === null}
               <span class="text-xs text-text2">No data</span>
             {:else if todayReadiness >= 67}
-              <span class="text-xs text-green">Good to train</span>
+              <span class="text-xs text-green">{readinessLabel(todayReadiness)}</span>
             {:else if todayReadiness >= 34}
-              <span class="text-xs text-amber">Moderate</span>
+              <span class="text-xs text-amber">{readinessLabel(todayReadiness)}</span>
             {:else}
-              <span class="text-xs text-red">Recovery day</span>
+              <span class="text-xs text-red">{readinessLabel(todayReadiness)}</span>
             {/if}
           </div>
           <dl class="m-0 flex-1 grid grid-cols-2 gap-x-3 gap-y-2.5">
@@ -643,13 +641,23 @@
     </Card>
     {/if}
 
-    <!-- AI Summary -->
-    <a href={resolve('/chat')} class="flex items-start gap-3 px-[18px] py-4 rounded-[20px] bg-bg1 border border-dashed border-border">
+    <!-- AI Summary: opens the coach for premium; plain text for free (coach chat is premium). -->
+    <svelte:element
+      this={premium ? 'a' : 'div'}
+      href={premium ? resolve('/chat') : undefined}
+      class="flex items-start gap-3 px-5 py-4 rounded-[20px] bg-bg1 border border-dashed border-border"
+    >
       <span aria-hidden="true" class="shrink-0 w-7 h-7 rounded-full bg-blue-dim text-blue flex items-center justify-center">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 18c3-8 13-8 16 0"></path><path d="M8 18c1.5-4 6.5-4 8 0"></path></svg>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path></svg>
       </span>
-      <span class="text-[13px] leading-[1.45] text-text1">{analysisText ?? fallbackSummary}</span>
-    </a>
+      <div class="min-w-0 flex flex-col gap-2">
+        <span class="text-[13px] leading-[1.45] text-text1">{analysisText ?? fallbackSummary}</span>
+        {#if !premium}
+          <!-- Same hint as the wide coach card, so free accounts can find /upgrade from here. -->
+          <PremiumNote feature="coach" compact />
+        {/if}
+      </div>
+    </svelte:element>
     {/if}
   {/if}
 </div>

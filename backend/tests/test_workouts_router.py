@@ -192,7 +192,7 @@ def test_update_workout_404_when_missing():
     _override(_PatchDb(existing=None))
     try:
         with TestClient(app) as client:
-            res = client.patch("/v1/workouts/missing-id", json={"title": "New title"})
+            res = client.patch("/v1/workouts/22222222-2222-4222-8222-222222222222", json={"title": "New title"})
     finally:
         _teardown()
 
@@ -203,7 +203,7 @@ def test_update_workout_400_when_no_editable_fields():
     _override(_PatchDb(existing={"id": "w1", "started_at": "2026-05-20T10:00:00Z"}))
     try:
         with TestClient(app) as client:
-            res = client.patch("/v1/workouts/w1", json={})
+            res = client.patch("/v1/workouts/11111111-1111-4111-8111-111111111111", json={})
     finally:
         _teardown()
 
@@ -214,7 +214,7 @@ def test_update_workout_400_for_blank_sport():
     _override(_PatchDb(existing={"id": "w1", "started_at": "2026-05-20T10:00:00Z"}))
     try:
         with TestClient(app) as client:
-            res = client.patch("/v1/workouts/w1", json={"sport": ""})
+            res = client.patch("/v1/workouts/11111111-1111-4111-8111-111111111111", json={"sport": ""})
     finally:
         _teardown()
 
@@ -225,7 +225,7 @@ def test_update_workout_400_for_negative_duration():
     _override(_PatchDb(existing={"id": "w1", "started_at": "2026-05-20T10:00:00Z"}))
     try:
         with TestClient(app) as client:
-            res = client.patch("/v1/workouts/w1", json={"duration_seconds": -5})
+            res = client.patch("/v1/workouts/11111111-1111-4111-8111-111111111111", json={"duration_seconds": -5})
     finally:
         _teardown()
 
@@ -237,7 +237,7 @@ def test_update_workout_500_on_unexpected_error():
     with patch.object(workouts_router, "_workout_update_data", side_effect=RuntimeError("boom")):
         try:
             with TestClient(app) as client:
-                res = client.patch("/v1/workouts/w1", json={"title": "x"})
+                res = client.patch("/v1/workouts/11111111-1111-4111-8111-111111111111", json={"title": "x"})
         finally:
             _teardown()
 
@@ -286,7 +286,7 @@ def test_delete_workout_404_when_missing():
     _override(_DeleteDb(exists=False))
     try:
         with TestClient(app) as client:
-            res = client.delete("/v1/workouts/missing-id")
+            res = client.delete("/v1/workouts/22222222-2222-4222-8222-222222222222")
     finally:
         _teardown()
 
@@ -300,12 +300,12 @@ def test_delete_workout_success():
             workouts_router, "_refresh_daily_strain_for_instant_sync"
         ):
             with TestClient(app) as client:
-                res = client.delete("/v1/workouts/w1")
+                res = client.delete("/v1/workouts/11111111-1111-4111-8111-111111111111")
     finally:
         _teardown()
 
     assert res.status_code == 200
-    assert res.json() == {"status": "success", "deleted_id": "w1"}
+    assert res.json() == {"status": "success", "deleted_id": "11111111-1111-4111-8111-111111111111"}
     recalc.assert_called_once()  # the deleted TSS leaves CTL/ATL/TSB
 
 
@@ -317,11 +317,46 @@ def test_delete_workout_500_on_query_error():
     _override(_FailingDb())
     try:
         with TestClient(app) as client:
-            res = client.delete("/v1/workouts/w1")
+            res = client.delete("/v1/workouts/11111111-1111-4111-8111-111111111111")
     finally:
         _teardown()
 
     assert res.status_code == 500
+
+
+def test_delete_someone_elses_workout_is_404_not_500():
+    """maybe_single() yields None (no response object) when RLS/athlete filter hides the row."""
+
+    class _NoRowQuery:
+        def select(self, *_a, **_k):
+            return self
+
+        def eq(self, *_a, **_k):
+            return self
+
+        def maybe_single(self):
+            return self
+
+        def delete(self):
+            raise AssertionError("must not delete")
+
+        def execute(self):
+            return None
+
+    class _Db:
+        def table(self, _name):
+            return _NoRowQuery()
+
+    _override(_Db())
+    try:
+        with TestClient(app) as client:
+            res = client.delete("/v1/workouts/33333333-3333-4333-8333-333333333333")
+            bad = client.delete("/v1/workouts/not-a-uuid")
+    finally:
+        _teardown()
+
+    assert res.status_code == 404
+    assert bad.status_code == 404
 
 
 # ---------------------------------------------------------------------------

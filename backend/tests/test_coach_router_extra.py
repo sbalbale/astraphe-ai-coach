@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from app.dependencies import UserConfig, get_user_config, get_user_db
 from app.main import app
 from app.routers import coach as coach_router
@@ -76,12 +78,12 @@ def test_create_conversation_returns_new_id(coach_client, fake_db, test_athlete_
     res = coach_client.post("/v1/coach/conversations", json={"title": "New chat"})
     assert res.status_code == 200
     body = res.json()
-    assert body["conversation"]["id"] == "fake-conversation-id"
+    assert body["conversation"]["id"] == "00000000-0000-4000-8000-0000000000fc"
     assert body["conversation"]["title"] == "New chat"
 
 
 def test_delete_conversation_success(coach_client, fake_db, test_athlete_id):
-    res = coach_client.delete("/v1/coach/conversations/c1")
+    res = coach_client.delete("/v1/coach/conversations/00000000-0000-0000-0000-0000000000c1")
     assert res.status_code == 200
     assert res.json() == {"status": "success"}
 
@@ -92,27 +94,52 @@ def test_delete_conversation_success(coach_client, fake_db, test_athlete_id):
 
 
 def test_list_memories_returns_rows(coach_client, fake_db, test_athlete_id):
-    with patch("app.services.memory.list_coach_memories", return_value=[{"id": "m1"}]):
+    with patch("app.services.memory.list_coach_memories", return_value=[{"id": "66666666-6666-4666-8666-666666666666"}]):
         res = coach_client.get("/v1/coach/memories")
     assert res.status_code == 200
-    assert res.json()["memories"] == [{"id": "m1"}]
+    assert res.json()["memories"] == [{"id": "66666666-6666-4666-8666-666666666666"}]
 
 
 def test_update_memory_requires_fields(coach_client, fake_db, test_athlete_id):
-    res = coach_client.patch("/v1/coach/memories/m1", json={})
+    res = coach_client.patch("/v1/coach/memories/66666666-6666-4666-8666-666666666666", json={})
     assert res.status_code == 400
 
 
 def test_update_memory_success(coach_client, fake_db, test_athlete_id):
-    fake_db._table_seeds["coach_memories"] = [{"id": "m1", "content": "old"}]
-    res = coach_client.patch("/v1/coach/memories/m1", json={"content": "new fact"})
+    fake_db._table_seeds["coach_memories"] = [{"id": "66666666-6666-4666-8666-666666666666", "content": "old"}]
+    with patch("app.services.memory._extract_embedding", return_value=[0.1, 0.2]) as emb:
+        res = coach_client.patch("/v1/coach/memories/66666666-6666-4666-8666-666666666666", json={"content": "new fact"})
     assert res.status_code == 200
     assert res.json()["status"] == "success"
+    emb.assert_called_once_with("new fact")  # re-embedded: the old vector kept matching the old text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"memory_type": "goal"}, {"content": None}, {"content": "   "}, {"event_date": "soon"}],
+)
+def test_update_memory_rejects_invalid_values_with_422(coach_client, fake_db, test_athlete_id, body):
+    # 'goal' violated coach_memories_memory_type_check and a null content NOT NULL: both were 500s.
+    res = coach_client.patch("/v1/coach/memories/66666666-6666-4666-8666-666666666666", json=body)
+    assert res.status_code == 422
+
+
+def test_update_memory_type_only_does_not_re_embed(coach_client, fake_db, test_athlete_id):
+    fake_db._table_seeds["coach_memories"] = [{"id": "66666666-6666-4666-8666-666666666666", "content": "x"}]
+    with patch("app.services.memory._extract_embedding") as emb:
+        res = coach_client.patch("/v1/coach/memories/66666666-6666-4666-8666-666666666666", json={"memory_type": "race"})
+    assert res.status_code == 200
+    emb.assert_not_called()
+
+
+def test_memory_ids_must_be_uuids(coach_client, fake_db, test_athlete_id):
+    assert coach_client.patch("/v1/coach/memories/m1", json={"memory_type": "note"}).status_code == 422
+    assert coach_client.delete("/v1/coach/memories/m1").status_code == 422
 
 
 def test_delete_memory_success(coach_client, fake_db, test_athlete_id):
-    fake_db._table_seeds["coach_memories"] = [{"id": "m1"}]
-    res = coach_client.delete("/v1/coach/memories/m1")
+    fake_db._table_seeds["coach_memories"] = [{"id": "66666666-6666-4666-8666-666666666666"}]
+    res = coach_client.delete("/v1/coach/memories/66666666-6666-4666-8666-666666666666")
     assert res.status_code == 200
     assert res.json()["status"] == "success"
 
@@ -221,3 +248,17 @@ def test_conversations_endpoint_403_for_non_premium(client, fake_db):
         app.dependency_overrides.pop(get_user_db, None)
 
     assert res.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "method,url",
+    [
+        ("post", "/v1/coach/conversations/not-a-uuid/read"),
+        ("get", "/v1/coach/conversations/not-a-uuid/messages"),
+        ("get", "/v1/coach/conversations/not-a-uuid/progress"),
+        ("delete", "/v1/coach/conversations/not-a-uuid"),
+    ],
+)
+def test_conversation_routes_reject_malformed_ids(coach_client, method, url):
+    # Was a 500 from Postgres' uuid cast.
+    assert getattr(coach_client, method)(url).status_code == 422

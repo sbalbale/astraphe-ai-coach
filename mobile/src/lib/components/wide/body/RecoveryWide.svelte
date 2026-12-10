@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
   /**
    * Wide Body view, Recovery (design: WBody): drivers against the 14-day normal band, and
    * the 7-day recovery trend with a "why" line for the picked day.
@@ -122,17 +123,17 @@
 
   const sel = $derived(days[selected]);
   const readout = $derived(
-    sel ? `${format(parseISO(sel.date), 'EEE d MMM').toUpperCase()} · ${sel.missing ? 'NO SCORE' : `${Math.round(sel.score)}%`}` : ''
+    sel ? `${format(parseISO(sel.date), 'EEE d MMM')} · ${sel.missing ? 'No score' : `${Math.round(sel.score)}%`}` : ''
   );
   const why = $derived(sel ? recoveryWhy(series, sel.date) : null);
 
 </script>
 
 <div class="flex-1 min-h-0 grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-4">
-  <section aria-label="vs your baseline" class="bg-bg2 border border-border rounded-[24px] px-[22px] py-5 flex flex-col">
+  <section aria-label="vs your baseline" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col">
     <div class="flex justify-between items-baseline pb-2.5">
       <h2 class="m-0 font-display font-normal text-[26px]">vs your baseline</h2>
-      <span class="font-mono text-[11px] text-text2">7-DAY</span>
+      <span class="font-mono text-[11px] text-text2">7-day</span>
     </div>
     {#if drivers.length === 0}
       <p class="m-0 py-4 border-t border-rail-border text-[13px] text-text2">
@@ -144,9 +145,10 @@
     {#each drivers as dr (dr.name)}
       <BaselineBar name={dr.name} value={dr.value} delta={dr.delta} z={dr.z} color={dr.color} labelWidth={110} valueWidth={90} size="lg" />
     {/each}
+    <div class="mt-auto pt-3"><AnalysisTip kind="recovery" {day} variant="inset" /></div>
   </section>
 
-  <section aria-label="Recovery, last 7 days" class="bg-bg2 border border-border rounded-[24px] px-[22px] py-5 flex flex-col gap-3.5">
+  <section aria-label="Recovery, last 7 days" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">
     <div class="flex justify-between items-baseline">
       <h2 class="m-0 font-display font-normal text-[26px]">7-day trend</h2>
       <span aria-live="polite" class="font-mono text-[11px] text-text1">{readout}</span>
@@ -171,13 +173,13 @@
               style="height: {Math.max(4, Math.min(100, d.score))}%; background: {boundedScoreCssColor(d.score)}"
             ></span>
           {/if}
-          <span class="font-mono text-[10px] text-text2 text-center uppercase">{format(parseISO(d.date), 'EEE')}</span>
+          <span class="font-mono text-[11px] text-text2 text-center">{format(parseISO(d.date), 'EEE')}</span>
         </button>
       {/each}
     </div>
     {#if why}
       <div class="flex gap-3 items-start px-3.5 py-3 rounded-[14px] bg-bg1 border border-dashed border-popover-border">
-        <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">WHY</span>
+        <span class="font-mono text-[11px] text-text2 pt-0.5">Why</span>
         <span class="text-[13px] leading-[1.45] text-text0/85">{why}</span>
       </div>
     {/if}

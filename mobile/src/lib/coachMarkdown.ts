@@ -232,14 +232,47 @@ export function extractFirstGfmPipeTable(src: string): { tableMarkdown: string |
 
 const coachMd = new Marked();
 
-coachMd.use(
-  markedKatex({
-    throwOnError: false,
-    nonStandard: true
-  })
-);
+/**
+ * Marker on the wrapper around KaTeX output for the current render. A fresh random value
+ * per render, so text from the model can't forge it: only nodes inside it may keep
+ * `style`, and KaTeX class names (`class` elsewhere could pull in app utility classes
+ * such as `fixed inset-0`).
+ */
+const KATEX_MARK_ATTR = 'data-coach-math';
+let katexMark = '';
+
+function newKatexMark(): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const katexExt = markedKatex({
+  throwOnError: false,
+  nonStandard: true
+});
+for (const ext of katexExt.extensions ?? []) {
+  const render = (ext as { renderer?: (token: unknown) => string }).renderer;
+  if (!render) continue;
+  (ext as { renderer: (token: unknown) => string }).renderer = (token: unknown) =>
+    `<span ${KATEX_MARK_ATTR}="${katexMark}">${render(token)}</span>`;
+}
+coachMd.use(katexExt);
+
+function isSafeLinkHref(href: string): boolean {
+  return /^(?:(?:https?|mailto|tel):|\/(?![/\\]))/i.test(href.trim());
+}
 
 const mdRenderer = new coachMd.Renderer();
+// Coach output never loads images (a remote <img> would leak data in its URL with zero
+// clicks). Image markdown becomes a plain link, or just its alt text.
+mdRenderer.image = ({ href, text }: { href: string; text: string }) => {
+  const label = escapeHtmlText(text || href || '');
+  if (!href || !isSafeLinkHref(href)) return label;
+  return `<a href="${escapeHtmlAttr(href)}"${externalLinkTargetAttr()} rel="noopener noreferrer">${label || escapeHtmlText(href)}</a>`;
+};
+// Task lists: plain text marker instead of an <input>.
+mdRenderer.checkbox = ({ checked }: { checked: boolean }) => (checked ? '[x] ' : '[ ] ');
 mdRenderer.link = (...args: unknown[]) => {
   const token = args[0] && typeof args[0] === 'object' ? (args[0] as Record<string, unknown>) : null;
   const href = (token?.href as string | undefined) ?? (args[0] as string);
@@ -332,22 +365,58 @@ const PURIFY_MATH: Parameters<typeof DOMPurify.sanitize>[1] = {
 
 const PURIFY_COACH: Parameters<typeof DOMPurify.sanitize>[1] = {
   ...PURIFY_MATH,
-  ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|\/)/i
+  // No protocol-relative `//host` (or `/\host`, which browsers read the same way).
+  ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|\/(?![/\\]))/i,
+  // Nothing that loads media, embeds a page, takes input, or wraps content in a block the
+  // app doesn't style. Forbidden wrappers keep their text (KEEP_CONTENT).
+  FORBID_TAGS: [
+    'img', 'picture', 'source', 'video', 'audio', 'track', 'iframe', 'frame', 'embed', 'object',
+    'image', 'feImage', 'foreignObject', 'section', 'aside', 'article', 'header', 'footer', 'nav',
+    'main', 'dialog', 'form', 'input', 'button', 'textarea', 'select', 'option', 'style', 'link',
+    'meta', 'base'
+  ],
+  FORBID_ATTR: ['srcset', 'poster', 'background', 'action', 'formaction', 'ping']
 };
 
+/** Classes our own markup adds outside KaTeX (marked's code blocks, the table lift). */
+const SAFE_PLAIN_CLASS_RE = /^(?:language-[\w+#-]+|chat-table-note)$/;
+
 /**
- * KaTeX needs inline `style`, but LLM output must not be able to lay a fixed,
- * full-screen element over the app (phishing) or pull remote resources.
+ * Even inside KaTeX, never a style that can pin content over the app or load something.
+ * (KaTeX itself only emits relative/absolute positioning, sizes, margins and colours.)
  */
-const UNSAFE_STYLE_RE = /position\s*:|z-index|url\s*\(|expression\s*\(|@import|inset\s*:/i;
+const UNSAFE_STYLE_RE = /fixed|sticky|z-index|url\s*\(|expression\s*\(|@import|image-set|\\/i;
+
+let sanitizingCoach = false;
+
+function insideKatexMark(node: Element): boolean {
+  if (!katexMark) return false;
+  const host = node.closest(`[${KATEX_MARK_ATTR}]`);
+  return host?.getAttribute(KATEX_MARK_ATTR) === katexMark;
+}
 
 let hooksInstalled = false;
 function installPurifyHooks() {
   if (hooksInstalled) return;
   hooksInstalled = true;
-  DOMPurify.addHook('uponSanitizeAttribute', (_node, data) => {
-    if (data.attrName === 'style' && UNSAFE_STYLE_RE.test(String(data.attrValue ?? ''))) {
-      data.keepAttr = false;
+  DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
+    if (!sanitizingCoach) return;
+    const name = data.attrName;
+    if (name === 'style') {
+      // Only KaTeX's own markup (inside this render's mark) keeps inline styles.
+      if (!insideKatexMark(node as Element) || UNSAFE_STYLE_RE.test(String(data.attrValue ?? ''))) {
+        data.keepAttr = false;
+      }
+    } else if (name === 'class') {
+      if (insideKatexMark(node as Element)) return;
+      const kept = String(data.attrValue ?? '')
+        .split(/\s+/)
+        .filter((c) => SAFE_PLAIN_CLASS_RE.test(c));
+      if (kept.length) data.attrValue = kept.join(' ');
+      else data.keepAttr = false;
+    } else if (name === KATEX_MARK_ATTR) {
+      // A forged mark from the model text: drop it.
+      if (String(data.attrValue ?? '') !== katexMark) data.keepAttr = false;
     }
   });
   // DOMPurify strips `target` by default, so re-add it to external links here.
@@ -376,7 +445,7 @@ export function htmlTagsToMarkdown(text: string): string {
       .replace(/<(thought|think|thinking)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
       .replace(/<\/?(thought|think|thinking)\b[^>]*>/gi, '')
       .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/?(p|div)\b[^>]*>/gi, '\n\n')
+      .replace(/<\/?(p|div|section|aside|article|header|footer)\b[^>]*>/gi, '\n\n')
       .replace(/<\/?(ul|ol)\b[^>]*>/gi, '\n')
       .replace(/<li\b[^>]*>/gi, '\n* ')
       .replace(/<\/li\s*>/gi, '')
@@ -397,11 +466,20 @@ export function htmlTagsToMarkdown(text: string): string {
  */
 export function renderCoachMarkdownToSafeHtml(text: string): string {
   installPurifyHooks();
-  const wrapped = normalizeTypographyForWrap(htmlTagsToMarkdown(text ?? ''));
-  const structured = normalizeMarkdownBlockStructure(wrapped);
-  const src = normalizeTightInlineDollarMath(structured);
-  const html = coachMd.parse(src, { async: false }) as string;
-  const clean = DOMPurify.sanitize(html, PURIFY_COACH) as string;
-  const lifted = liftTablePostscripts(clean);
-  return normalizeTypographyForWrap(DOMPurify.sanitize(lifted, PURIFY_COACH) as string);
+  const mark = newKatexMark();
+  katexMark = mark;
+  sanitizingCoach = true;
+  try {
+    const wrapped = normalizeTypographyForWrap(htmlTagsToMarkdown(text ?? ''));
+    const structured = normalizeMarkdownBlockStructure(wrapped);
+    const src = normalizeTightInlineDollarMath(structured);
+    const html = coachMd.parse(src, { async: false }) as string;
+    const clean = DOMPurify.sanitize(html, PURIFY_COACH) as string;
+    const lifted = liftTablePostscripts(clean);
+    const out = DOMPurify.sanitize(lifted, PURIFY_COACH) as string;
+    return normalizeTypographyForWrap(out.replaceAll(` ${KATEX_MARK_ATTR}="${mark}"`, ''));
+  } finally {
+    sanitizingCoach = false;
+    katexMark = '';
+  }
 }

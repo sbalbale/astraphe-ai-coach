@@ -24,6 +24,13 @@ def register_token(
     """Register or refresh a push token for the current athlete's device."""
     if not payload.token or len(payload.token) > 8192:
         raise HTTPException(status_code=422, detail="Invalid token")
+    if payload.platform == "web":
+        from app.services.push import parse_web_subscription
+
+        # The subscription's endpoint is a URL the backend POSTs to: only real browser
+        # push services (https, allowlisted host) are accepted.
+        if parse_web_subscription(payload.token) is None:
+            raise HTTPException(status_code=422, detail="Invalid web push subscription")
 
     db.table("push_tokens").upsert(
         {
@@ -64,14 +71,19 @@ async def send_test_notification(
 
     if not claim(athlete_id, "test", str(int(time.time() // 30))):
         raise HTTPException(status_code=429, detail="A test was just sent. Try again in a few seconds.")
-    sent = send_push_to_athlete(
+    devices = db.table("push_tokens").select("platform").eq("athlete_id", athlete_id).execute().data or []
+    if not devices:
+        return {"status": "no_devices"}
+    send_push_to_athlete(
         athlete_id=athlete_id,
         title="Test notification",
         body="Notifications are working. Tap to open settings.",
         db=db,
         data={"url": "/profile/notifications", "type": "test"},
     )
-    return {"status": "sent" if sent else "no_devices", "delivered_to": sent}
+    # Generic on purpose: per-endpoint delivery results were an oracle for probing
+    # hosts through a crafted web push endpoint. The device itself shows whether it arrived.
+    return {"status": "sent"}
 
 
 @router.get("/devices")

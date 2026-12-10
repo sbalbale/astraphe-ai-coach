@@ -59,10 +59,16 @@
   {ondragend}
 >
   <span aria-hidden="true" class="block w-full h-[3px] rounded-sm shrink-0" style="background: {zoneColor(s.zone)}; opacity: {past ? 0.4 : 1}"></span>
-  <span class="w-full font-medium leading-[1.25] line-clamp-2 {size === 'md' ? 'text-[13px]' : 'text-[12px]'} {past && !s.completed ? 'text-text2' : 'text-text0'}">{s.title}</span>
-  <span class="w-full flex justify-between gap-1 font-mono {size === 'md' ? 'text-[11px]' : 'text-[10px]'} text-text2">
-    <span class="truncate">{fmtDur(s.durationMin)}{s.tss ? ` · ${s.tss}` : ''}</span>
-    {#if mark}<PlanDayMark {mark} size={size === 'md' ? 14 : 12} />{/if}
+  <!-- Month cells (sm) keep the title to one line so a fixed number of chips fits a cell. -->
+  <span class="w-full font-medium leading-[1.25] {size === 'md' ? 'text-[13px] line-clamp-2' : 'text-[12px] truncate'} {past && !s.completed ? 'text-text2' : 'text-text0'}">{s.title}</span>
+  <span class="w-full flex items-center justify-between gap-1 font-mono text-[11px] leading-4 text-text2">
+    <!-- Duration and TSS never truncate: when both don't fit, TSS wraps onto a hidden
+         second line and drops out whole instead of showing "46′ · …". -->
+    <span class="min-w-0 flex-1 h-4 overflow-hidden flex flex-wrap gap-x-1">
+      <span class="shrink-0 whitespace-nowrap">{fmtDur(s.durationMin)}</span>
+      {#if s.tss}<span class="shrink-0 whitespace-nowrap">· {s.tss}</span>{/if}
+    </span>
+    {#if mark}<span class="shrink-0 flex"><PlanDayMark {mark} size={size === 'md' ? 14 : 12} /></span>{/if}
   </span>
   {#if showBars && s.bars.length}
     <span aria-hidden="true" class="flex items-end gap-0.5 h-10 w-full shrink-0">

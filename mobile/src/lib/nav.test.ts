@@ -113,3 +113,68 @@ describe('installInAppLinkInterceptor', () => {
     anchor.remove();
   });
 });
+
+import { backTo, gotoReplacing, isReplacing, previousEntryPath, recordHistoryEntry } from './nav';
+
+describe('backTo', () => {
+  function at(index: number) {
+    history.replaceState({ 'sveltekit:history': index }, '');
+  }
+  afterEach(() => {
+    sessionStorage.clear();
+  });
+
+  it('records each entry and finds the previous one', () => {
+    at(3);
+    recordHistoryEntry(new URL('https://a.test/profile'));
+    at(4);
+    recordHistoryEntry(new URL('https://a.test/profile/privacy?x=1'));
+    expect(previousEntryPath()).toBe('/profile');
+  });
+
+  it('steps back when the previous entry is the target', () => {
+    const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+    at(1);
+    recordHistoryEntry(new URL('https://a.test/profile'));
+    at(2);
+    recordHistoryEntry(new URL('https://a.test/profile/privacy'));
+    backTo('/profile');
+    expect(back).toHaveBeenCalledOnce();
+    expect(gotoMock).not.toHaveBeenCalled();
+    back.mockRestore();
+  });
+
+  it('navigates in place when the previous entry is another page', () => {
+    const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+    at(1);
+    recordHistoryEntry(new URL('https://a.test/dashboard'));
+    at(2);
+    recordHistoryEntry(new URL('https://a.test/profile/privacy'));
+    backTo('/profile');
+    expect(back).not.toHaveBeenCalled();
+    expect(gotoMock).toHaveBeenCalledWith('/profile', { keepFocus: true, noScroll: true, replaceState: true });
+    backTo('/profile', { anyPrevious: true });
+    expect(back).toHaveBeenCalledOnce();
+    back.mockRestore();
+  });
+
+  it('navigates when nothing is known (deep link)', () => {
+    at(7);
+    backTo('/profile');
+    expect(gotoMock).toHaveBeenCalledWith('/profile', { keepFocus: true, noScroll: true, replaceState: true });
+  });
+});
+
+describe('gotoReplacing', () => {
+  it('marks its URL as a replace while the navigation runs', async () => {
+    let resolveGoto!: () => void;
+    gotoMock.mockImplementationOnce(() => new Promise<void>((r) => (resolveGoto = r)));
+    const done = gotoReplacing('/profile?x=1');
+    expect(gotoMock).toHaveBeenCalledWith('/profile?x=1', { keepFocus: true, noScroll: true, replaceState: true });
+    expect(isReplacing(new URL('/profile?x=1', location.href))).toBe(true);
+    expect(isReplacing(new URL('/dashboard', location.href))).toBe(false);
+    resolveGoto();
+    await done;
+    expect(isReplacing(new URL('/profile?x=1', location.href))).toBe(false);
+  });
+});

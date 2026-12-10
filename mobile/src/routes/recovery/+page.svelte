@@ -6,7 +6,8 @@
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import BaselineBar from '$lib/components/BaselineBar.svelte';
   import DashedNote from '$lib/components/ui/DashedNote.svelte';
-  import { goto } from '$app/navigation';
+  import { afterNavigate, goto, replaceState } from '$app/navigation';
+  import { liveUrl, parseDayParam, startDay, withDayParam } from '$lib/utils/dayParam';
   import { boundedScoreCssColor, zScoreCssColor } from '$lib/scoreColors';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { normalizeUnits, type Units } from '$lib/utils/units';
@@ -15,11 +16,13 @@
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
   import { bodyDate, rememberBodyDate } from '$lib/stores/bodyDate.svelte';
   import { addDays, format, subDays } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { page } from '$app/stores';
   import { viewport } from '$lib/stores/viewport.svelte';
   import { bodyEyebrow } from '$lib/utils/bodyWide';
   import BodyScoreTabs from '$lib/components/wide/body/BodyScoreTabs.svelte';
   import RecoveryWide from '$lib/components/wide/body/RecoveryWide.svelte';
+  import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
 
   const isConnected = $derived(Object.values(athleteStore.syncStatus?.integrations || {}).some((i: any) => i.connected));
   
@@ -86,11 +89,12 @@
 
   // Rolling 7-day window (cannot go into the future).
   // Source of truth for the picker is a YYYY-MM-DD string.
-  let endPickerValue = $state(bodyDate.value ?? format(new Date(), 'yyyy-MM-dd')); // YYYY-MM-DD
+  // Opens on the URL's ?day= (so reload / Back keep the pick), else the Body tabs' shared day.
+  let endPickerValue = $state(startDay(liveUrl($page.url), bodyDate.value)); // YYYY-MM-DD
   let dayIndex = $state(6); // default to most recent day in window (right)
 
-  const today = $derived(new Date());
-  const todayStr = $derived(format(today, 'yyyy-MM-dd'));
+  const today = $derived(currentDay.date);
+  const todayStr = $derived(currentDay.str);
 
   const clampedEndDay = $derived.by(() => {
     const d = endPickerValue ? new Date(endPickerValue + 'T00:00:00') : new Date();
@@ -154,7 +158,7 @@
       
       return {
         date: dateStr,
-        label: dateStr === todayStr ? 'Today' : format(d, 'MMM d'),
+        label: dateStr === todayStr ? 'Today' : format(d, 'd MMM'),
         day: dayLabel,
         score: b?.recovery_score || 0,
         hrv: b?.hrv_rmssd || 0,
@@ -274,18 +278,26 @@
     isFiniteNumber(headlineRow?.spo2_pct) ? Math.round(Number(headlineRow.spo2_pct)) : null
   );
 
-  // Allow deep-linking to a specific day, e.g. /recovery?day=2026-04-22
-  let lastAppliedDay = $state<string | null>(null);
-  onMount(() => {
-    const unsub = page.subscribe(($p) => {
-      const day = $p.url.searchParams.get('day');
-      if (!day || day === lastAppliedDay) return;
-      lastAppliedDay = day;
-      endPickerValue = day;
-      dayIndex = 6;
-    });
-
-    return unsub;
+  // Deep links (/recovery?day=2026-04-22) and the URL follow the picked day. An invalid or
+  // future ?day= means today. Only real navigations: the shallow URL changes below (and
+  // the picker closing, which briefly steps back to the URL under it) must not move the day.
+  afterNavigate((nav) => {
+    const to = nav.to ? liveUrl(nav.to.url) : null;
+    if (!to?.searchParams.has('day')) return;
+    const day = parseDayParam(to.searchParams.get('day')) ?? format(new Date(), 'yyyy-MM-dd');
+    if (day === untrack(() => selectedDayStr)) return;
+    endPickerValue = day;
+    dayIndex = 6;
+  });
+  // Write the picked day to ?day= in place (no history entry); today drops it.
+  $effect(() => {
+    const next = withDayParam(liveUrl(untrack(() => $page.url)), selectedDayStr, todayStr);
+    if (!next) return;
+    try {
+      replaceState(next, untrack(() => $page.state));
+    } catch {
+      // router not started yet: the URL catches up on the next pick
+    }
   });
 
   // (An AI analysis used to be requested here on every day change and never shown,
@@ -293,7 +305,7 @@
 </script>
 
 {#if viewport.wide && !(showConnectPrompt || showRecoverySetup) && hasData}
-  <div class="flex-1 flex flex-col gap-[22px]">
+  <div class="flex-1 flex flex-col gap-6">
     <BodyScoreTabs active="recovery" day={d.date} />
     <RecoveryWide
       series={biometricsSeries ?? []}
@@ -346,7 +358,7 @@
     />
   {:else}
     <!-- Score -->
-    <section aria-label="Recovery score" class="bg-bg2 border border-border rounded-[24px] px-5 py-[18px] flex gap-[18px] items-center">
+    <section aria-label="Recovery score" class="bg-bg2 border border-border rounded-[24px] px-5 py-5 flex gap-4 items-center">
       <div class="relative w-[112px] h-[112px] shrink-0">
         <svg width="112" height="112" viewBox="0 0 112 112" aria-hidden="true" class="block -rotate-90">
           <circle cx="56" cy="56" r="48" fill="none" stroke="var(--border)" stroke-width="8"></circle>
@@ -357,7 +369,7 @@
         </div>
       </div>
       <div class="flex flex-col gap-1.5">
-        <span class="font-mono text-[11px] tracking-[0.14em] uppercase" style="color: {scoreColor}">{score >= 67 ? 'Recovered' : score >= 34 ? 'Moderate' : 'Fatigued'}</span>
+        <span class="font-mono text-[11px]" style="color: {scoreColor}">{score >= 67 ? 'Recovered' : score >= 34 ? 'Moderate' : 'Fatigued'}</span>
         <p class="m-0 text-sm leading-[1.45] text-text1">
           {score >= 67 ? 'Your nervous system is well-rested and primed for quality effort.'
             : score >= 34 ? 'Moderate physiological state. Listen to your body during training.'
@@ -365,17 +377,17 @@
         </p>
         {#if spo2Pct !== null || bodyTempDeltaDisplay !== null}
           <span class="font-mono text-[11px] text-text2">
-            {#if spo2Pct !== null}SpO2 {spo2Pct}%{/if}{#if spo2Pct !== null && bodyTempDeltaDisplay !== null} · {/if}{#if bodyTempDeltaDisplay !== null}Skin {formatSigned1dp(bodyTempDeltaDisplay, '°')}{/if}
+            {#if spo2Pct !== null}SpO2 {spo2Pct}%{/if}{#if spo2Pct !== null && bodyTempDeltaDisplay !== null}{' · '}{/if}{#if bodyTempDeltaDisplay !== null}Skin {formatSigned1dp(bodyTempDeltaDisplay, '°')}{/if}
           </span>
         {/if}
       </div>
     </section>
 
     <!-- Contributing factors -->
-    <section aria-label="Contributing factors" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-1">
+    <section aria-label="Contributing factors" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-1">
       <div class="flex justify-between items-baseline pb-1.5">
         <h2 class="m-0 font-display font-normal text-[22px]">vs your baseline</h2>
-        <span class="font-mono text-[11px] text-text2">7-DAY</span>
+        <span class="font-mono text-[11px] text-text2">7-day</span>
       </div>
       {#each [
         { name: 'HRV', val: hrvToday === null ? '--' : `${hrvToday} ms`, delta: formatSignedInt(hrvDelta), z: hrvZ, inverted: false },
@@ -387,9 +399,9 @@
     </section>
 
     <!-- 7-day trend -->
-    <section aria-label="7-day trend" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-4 flex flex-col gap-2.5">
+    <section aria-label="7-day trend" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-2.5">
       <h2 class="m-0 font-display font-normal text-[22px]">7-day trend</h2>
-      <div class="grid grid-cols-7 gap-2 items-end h-[70px]">
+      <div class="grid grid-cols-7 gap-2 items-end h-[72px]">
         {#each days as day, i (day.date)}
           <!-- The whole column is the tap target (a 4px bar was too small to hit). -->
           <button
@@ -397,7 +409,7 @@
             aria-label={day.missing ? `Select ${day.label}: no recovery score` : `Select ${day.label}: ${day.score}/100`}
             aria-pressed={i === dayIndex}
             class="flex items-end h-full p-0 border-0 bg-transparent cursor-pointer"
-            onclick={() => { endPickerValue = day.date; dayIndex = 6; }}
+            onclick={() => (dayIndex = i)}
           >
             <span
               aria-hidden="true"
@@ -407,12 +419,13 @@
           </button>
         {/each}
       </div>
-      <div class="grid grid-cols-7 gap-2 text-center font-mono text-[10px] text-text2">
+      <div class="grid grid-cols-7 gap-2 text-center font-mono text-[11px] text-text2">
         {#each days as day, i (day.date)}
           <span class={i === dayIndex ? 'text-text0' : ''}>{day.day}</span>
         {/each}
       </div>
     </section>
+    <AnalysisTip kind="recovery" day={d?.date} />
   {/if}
 </div>
 {/if}

@@ -1,10 +1,12 @@
 import { api } from '../api';
+import { ApiError } from '../apiError';
 import { authStore } from './authStore.svelte';
 import {
   calculateSleepScore,
   calculateRecoveryScore,
   currentRecoveryState,
-  firstPositiveFiniteNumber
+  firstPositiveFiniteNumber,
+  mergeBiometricsRefresh
 } from '../utils/biometrics';
 
 const CACHE_KEY = 'astraphe:athlete-cache:v2';
@@ -98,7 +100,6 @@ export class AthleteState {
   /** True once every older workout has been loaded (see ensureWorkoutsFrom). */
   workoutsComplete = $state(false);
   private _workoutsLoadingMore: Promise<void> | null = null;
-  lastProfileSaveError = $state<string | null>(null);
 
   // Non-reactive dedup flag so two simultaneous fetchAll() calls don't trigger
   // duplicate background refreshes (layout effect + dashboard onMount fire in quick succession).
@@ -137,7 +138,6 @@ export class AthleteState {
     this._lastRefreshAt = 0;
     this._forceQueued = false;
     this.biometricsLoadingMore = false;
-    this.lastProfileSaveError = null;
     this.ctl = 0;
     this.atl = 0;
     this.tsb = 0;
@@ -287,7 +287,9 @@ export class AthleteState {
       const currentOffset = -new Date().getTimezoneOffset();
       if (this.profile && this.profile.timezone_offset_min !== currentOffset) {
         console.log(`[AthleteStore] Updating timezone offset: ${this.profile.timezone_offset_min} -> ${currentOffset}`);
-        this.updateProfile({ timezone_offset_min: currentOffset });
+        this.updateProfile({ timezone_offset_min: currentOffset }).catch(() => {
+          // Background housekeeping: try again on the next load.
+        });
       }
 
       // Tier 2 background enrichment + persist cache on completion.
@@ -357,7 +359,8 @@ export class AthleteState {
       results: Promise.allSettled([
         api.getAthleteMetrics(),
         api.getBiometricsPage({ limit: 60 }),
-        api.getPlan(),
+        // Legacy /v1/plan is premium-only (403 for free); don't send it for free accounts.
+        authStore.premium ? api.getPlan() : Promise.resolve(null),
         api.getCompletedWorkouts(200)
       ])
     };
@@ -380,7 +383,8 @@ export class AthleteState {
       if (metricsData) this.metrics = metricsData;
       // A weight save reloads biometrics itself; don't let this older response undo it.
       if (biometricsData && profileWritesAtStart === this._profileWrites) {
-        this.biometrics = biometricsData;
+        // Merge rather than replace: keep older pages already loaded by paging back.
+        this.biometrics = mergeBiometricsRefresh(this.biometrics, biometricsData);
         if (this.biometrics?.series?.length > 0) {
           const { row } = currentRecoveryState(
             this.biometrics.series,
@@ -399,8 +403,19 @@ export class AthleteState {
       }
       if (planData) this.plan = planData;
       if (workoutsData) {
-        this.workouts = workoutsData;
-        this.workoutsComplete = workoutsData.length < 200;
+        // A refresh brings back only the newest 200. Keep older pages that were already
+        // loaded (ensureWorkoutsFrom), so deep-linked or older-week workouts don't vanish.
+        const freshIds = new Set(workoutsData.map((w: any) => w?.id));
+        const freshOldest = (workoutsData as any[]).reduce<string | null>(
+          (m: string | null, w: any) => (w?.started_at && (!m || w.started_at < m) ? w.started_at : m),
+          null
+        );
+        const older =
+          workoutsData.length >= 200 && freshOldest
+            ? this.workouts.filter((w) => w?.started_at && w.started_at < freshOldest && !freshIds.has(w?.id))
+            : [];
+        this.workoutsComplete = workoutsData.length < 200 || (older.length > 0 && this.workoutsComplete);
+        this.workouts = [...workoutsData, ...older];
       }
 
       console.log('[AthleteStore] Tier 2 complete — charts and history ready');
@@ -503,89 +518,89 @@ export class AthleteState {
     }
   }
 
-  async updateProfile(payload: any): Promise<boolean> {
-    this.lastProfileSaveError = null;
+  /*
+   * Write methods below follow one convention (see lib/apiError.ts): they resolve when the
+   * write landed and throw an ApiError with a user-facing message when it didn't. They never
+   * resolve to false, so a caller can't mistake a failed save for a saved one.
+   */
+
+  /** Save profile fields. Throws ApiError (server `detail` or a plain fallback) on failure. */
+  async updateProfile(payload: any): Promise<void> {
     const gen = this._gen;
     this._profileWrites++;
     const res = await api.patchAthleteProfile(payload);
-    if (!this.current(gen)) return false;
-    if (!res.ok) {
-      this.lastProfileSaveError = res.error;
-      return false;
-    }
+    if (!this.current(gen)) return;
+    if (!res.ok) throw new ApiError(res.error, 0);
     const data = res.data as { status?: string };
     if (data?.status === 'success') {
       const fresh = await api.getAthleteProfile();
-      if (!this.current(gen)) return false;
+      if (!this.current(gen)) return;
       if (fresh) this.profile = fresh;
       if (payload && payload.weight_kg != null) {
         // The backend records a typed-in weight as today's reading; reload the series so
         // every screen that shows "latest weight" picks it up.
         try {
           const bio = await api.getBiometricsPage({ limit: 60 });
-          if (bio && this.current(gen)) this.biometrics = bio;
+          if (bio && this.current(gen)) this.biometrics = mergeBiometricsRefresh(this.biometrics, bio);
         } catch {
           // keep the old series; the profile copy is still current
         }
       }
       const athleteId = authStore.user?.id ?? null;
       if (athleteId) this.persistCurrent(athleteId);
-      return true;
+      return;
     }
-    this.lastProfileSaveError = 'Failed to save changes. Please try again.';
-    return false;
+    throw new ApiError("Couldn't save your changes. Try again.", 0);
   }
 
-  async deleteAccount() {
+  /** Throws ApiError on failure. */
+  async deleteAccount(): Promise<void> {
     const res = await api.deleteAthleteAccount();
-    return res && res.status === 'success';
+    if (res?.status !== 'success') throw new ApiError("Couldn't delete your account. Try again.", 0);
   }
 
-  async deleteWorkout(workoutId: string) {
+  /** Deletes a recorded workout and drops it from the list. Throws ApiError on failure (the list is untouched). */
+  async deleteWorkout(workoutId: string): Promise<void> {
     const res = await api.deleteWorkout(workoutId);
-    if (res && res.status === 'success') {
-      this.workouts = this.workouts.filter(w => w.id !== workoutId);
-      const athleteId = authStore.user?.id ?? null;
-      if (athleteId) this.persistCurrent(athleteId);
-      return true;
-    }
-    return false;
+    if (res?.status !== 'success') throw new ApiError("Couldn't delete the workout. Try again.", 0);
+    this.workouts = this.workouts.filter(w => w.id !== workoutId);
+    const athleteId = authStore.user?.id ?? null;
+    if (athleteId) this.persistCurrent(athleteId);
   }
 
-  async addWorkout(payload: object): Promise<boolean> {
-    const result = await api.post('/v1/workouts', payload);
-    if (!result) return false;
+  /** Logs a workout by hand, then refreshes. Throws ApiError on failure. */
+  async addWorkout(payload: object): Promise<void> {
+    await api.post('/v1/workouts', payload, "Couldn't log the activity. Try again.");
     await this.fetchAll(true);
-    return true;
   }
 
-  async updateWorkout(workoutId: string, payload: object): Promise<any | boolean> {
+  /** Edits a recorded workout, then refreshes. The updated workout (or true); throws ApiError on failure. */
+  async updateWorkout(workoutId: string, payload: object): Promise<any> {
     const result = await api.updateWorkout(workoutId, payload);
-    if (!result || result.status !== 'success') return false;
+    if (result?.status !== 'success') throw new ApiError("Couldn't save your changes. Try again.", 0);
     await this.fetchAll(true);
     return result.workout ?? true;
   }
 
-  async addSleep(payload: object): Promise<boolean> {
-    const result = await api.post('/v1/biometrics/daily', payload);
-    if (!result) return false;
+  /** Logs a night of sleep, then refreshes. Throws ApiError on failure. */
+  async addSleep(payload: object): Promise<void> {
+    await api.post('/v1/biometrics/daily', payload, "Couldn't save your sleep. Try again.");
     await this.fetchAll(true);
-    return true;
   }
 
-  async unlinkIntegration(provider: string) {
-    console.log(`[AthleteStore] unlinkIntegration(${provider})`);
+  /** Disconnects an integration and reloads sync status. Throws ApiError on failure. */
+  async unlinkIntegration(provider: string): Promise<void> {
     const res = await api.unlinkIntegration(provider);
-    if (res && res.status === 'success') {
-      const syncData = await api.getSyncStatus();
-      if (syncData) this.syncStatus = syncData;
-      return true;
-    }
-    console.warn(`[AthleteStore] unlinkIntegration(${provider}) failed`, res);
-    return false;
+    if (res?.status !== 'success') throw new ApiError("Couldn't disconnect. Try again.", 0);
+    const syncData = await api.getSyncStatus();
+    if (syncData) this.syncStatus = syncData;
   }
 }
 
 export const athleteStore = new AthleteState();
 
 // Initialization moved to root layout to handle auth state correctly
+
+// A 404/401 for the signed-in user's own profile can mean the account was deleted on
+// another device: authStore checks with Supabase Auth and signs out if it's gone.
+api.setProfileMissingHandler?.((status) => void authStore.handleMissingAccount?.(status));

@@ -1,13 +1,18 @@
 <script lang="ts">
+  import { errorMessage } from '$lib/apiError';
   import DatePicker from '$lib/components/DatePicker.svelte';
   import SelectMenu from '$lib/components/SelectMenu.svelte';
   import BrandMark from '$lib/components/ui/BrandMark.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import FormAlert from '$lib/components/ui/FormAlert.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { convertPace, normalizeUnits, kgToLbRoundedHalf, lbToKg, cmToFtIn, ftInToCm, type Units } from '$lib/utils/units';
+  import { convertPace, isValidPace, normalizeUnits, kgToLbRoundedHalf, lbToKg, cmToFtIn, ftInToCm, type Units } from '$lib/utils/units';
+  import { localToday, roundBody, validatePersonalInfo, validateTrainingAnchors, type FieldErrors } from '$lib/utils/profileValidation';
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { onMount } from 'svelte';
+  import { authStore } from '$lib/stores/authStore.svelte';
+  import { previousEntryPath } from '$lib/nav';
 
   let initialized = $state(false);
   let saving = $state(false);
@@ -89,7 +94,15 @@
       subtitle: 'Weight and height for your profile. You can change them later in Personal info.'
     }
   ] as const;
-  let step = $state(0);
+  /**
+   * The step lives in the URL (?step=1…4) so browser / phone Back goes to the previous step
+   * and a reload stays on the current one. Typed answers are kept in sessionStorage until
+   * setup is saved, so a reload doesn't lose them.
+   */
+  const step = $derived(
+    Math.min(STEPS.length - 1, Math.max(0, (parseInt(page.url.searchParams.get('step') ?? '1', 10) || 1) - 1))
+  );
+  const stepHref = (i: number) => `/onboarding?step=${i + 1}`;
   const current = $derived(STEPS[step]);
   const isLastStep = $derived(step === STEPS.length - 1);
 
@@ -151,8 +164,66 @@
     ftpRaw = p?.ftp_watts ? String(p.ftp_watts) : '';
     pace = p?.threshold_pace ? String(p.threshold_pace) : '';
 
+    restoreDraft();
     initialized = true;
+    // Don't open on a step whose earlier steps aren't filled in (e.g. a stale ?step=4).
+    // A step number that isn't 1–4 (?step=99, ?step=x) shows the nearest step; put that in the URL too.
+    const reachable = firstIncompleteStep();
+    const target = Math.min(step, reachable);
+    if (target !== step || page.url.searchParams.get('step') !== String(step + 1)) {
+      void goto(stepHref(target), { replaceState: true, keepFocus: true, noScroll: true });
+    }
   });
+
+  const DRAFT_KEY = $derived(`astraphe:onboarding-draft:${authStore.user?.id ?? 'anon'}`);
+
+  function restoreDraft() {
+    try {
+      const raw = sessionStorage.getItem(DRAFT_KEY);
+      if (!raw) return;
+      const d = JSON.parse(raw) as Record<string, unknown>;
+      const num = (v: unknown) => (typeof v === 'number' ? v : NaN);
+      if (typeof d.sport === 'string') sport = d.sport;
+      if (d.units === 'metric' || d.units === 'imperial') units = d.units;
+      if (d.timeFormat === '12h' || d.timeFormat === '24h') timeFormat = d.timeFormat;
+      if (typeof d.dob === 'string') dob = d.dob;
+      if (d.gender === 'male' || d.gender === 'female' || d.gender === '') gender = d.gender;
+      weightKg = num(d.weightKg);
+      heightCm = num(d.heightCm);
+      weightLb = num(d.weightLb);
+      heightFt = num(d.heightFt);
+      heightIn = num(d.heightIn);
+      if (typeof d.maxHrRaw === 'string') maxHrRaw = d.maxHrRaw;
+      if (typeof d.ftpRaw === 'string') ftpRaw = d.ftpRaw;
+      if (typeof d.pace === 'string') pace = d.pace;
+    } catch {
+      // a broken draft just means starting from the profile
+    }
+  }
+
+  $effect(() => {
+    if (!initialized) return;
+    const n = (v: number) => (Number.isFinite(v) ? v : null);
+    const draft = {
+      sport, units, timeFormat, dob, gender,
+      weightKg: n(Number(weightKg)), heightCm: n(Number(heightCm)), weightLb: n(Number(weightLb)),
+      heightFt: n(Number(heightFt)), heightIn: n(Number(heightIn)),
+      maxHrRaw: optionalNumericText(maxHrRaw), ftpRaw: optionalNumericText(ftpRaw), pace
+    };
+    try {
+      sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    } catch {
+      // storage blocked: the draft just isn't kept
+    }
+  });
+
+  function clearDraft() {
+    try {
+      sessionStorage.removeItem(DRAFT_KEY);
+    } catch {
+      // ignore
+    }
+  }
 
   const haveSport = $derived(!!sport?.trim());
   const haveUnits = $derived(units === 'metric' || units === 'imperial');
@@ -174,9 +245,50 @@
     return canSubmit;
   });
 
+  /** The first step whose required answers are missing (or the last step). */
+  function firstIncompleteStep(): number {
+    if (!(haveUnits && haveTime)) return 0;
+    if (!haveAboutYou) return 1;
+    if (!haveSport) return 2;
+    return STEPS.length - 1;
+  }
+
+  /** Back: step back in history when that's where we came from, so Back and Forward stay in step. */
   function back() {
     saveError = null;
-    if (step > 0) step -= 1;
+    if (step === 0) return;
+    const prev = previousEntryPath();
+    if (prev === stepHref(step - 1) || (step === 1 && prev === '/onboarding')) history.back();
+    else void goto(stepHref(step - 1), { replaceState: true, keepFocus: true, noScroll: true });
+  }
+
+  /** Per-step checks, the same ranges as Personal info and Training settings. */
+  function stepErrors(i: number): FieldErrors {
+    if (i === 1) {
+      const e = validatePersonalInfo({ units, dob, gender, required: { dob: true, gender: true } });
+      return e.dob ? { dob: e.dob } : {};
+    }
+    if (i === 2) {
+      const e = validateTrainingAnchors({ ftp: optionalNumericText(ftpRaw), maxHr: optionalNumericText(maxHrRaw) });
+      if (pace.trim() && !isValidPace(pace)) e.pace = 'Use minutes:seconds, like 5:00';
+      return e;
+    }
+    if (i === 3) {
+      const e = validatePersonalInfo({ units, dob, heightCm, heightFt, heightIn, weightKg, weightLb, required: { height: true, weight: true } });
+      const out: FieldErrors = {};
+      if (e.height) out.height = e.height;
+      if (e.weight) out.weight = e.weight;
+      return out;
+    }
+    return {};
+  }
+  /** Messages show for a step once Continue was pressed on it, then follow the edits. */
+  let attempted = $state<boolean[]>([false, false, false, false]);
+  const errors = $derived<FieldErrors>(attempted[step] ? stepErrors(step) : {});
+  function fieldId(k: string): string {
+    if (k === 'height') return units === 'imperial' ? 'height-ft' : 'height-cm';
+    if (k === 'weight') return units === 'imperial' ? 'weight-lb' : 'weight-kg';
+    return k;
   }
 
   /** Optional numeric fields use `type="number"`; bind values may be number or empty, never call .trim() blindly. */
@@ -189,8 +301,21 @@
   function handleFormSubmit(e: Event) {
     e.preventDefault();
     if (!stepComplete) return;
+    attempted[step] = true;
+    const found = stepErrors(step);
+    if (Object.keys(found).length) {
+      document.getElementById(fieldId(Object.keys(found)[0]))?.focus();
+      return;
+    }
     if (!isLastStep) {
-      step += 1;
+      void goto(stepHref(step + 1), { keepFocus: true, noScroll: true });
+      return;
+    }
+    // A restored draft can hold a bad answer on an earlier step: show it there.
+    const bad = [1, 2].find((i) => Object.keys(stepErrors(i)).length > 0);
+    if (bad != null) {
+      attempted[bad] = true;
+      void goto(stepHref(bad), { keepFocus: true, noScroll: true });
       return;
     }
     void handleSubmit();
@@ -209,8 +334,7 @@
         time_format: timeFormat,
         date_of_birth: dob,
         gender,
-        weight_kg: nextWeightKg,
-        height_cm: nextHeightCm
+        ...roundBody(nextWeightKg, nextHeightCm)
       };
 
       const maxHrStr = optionalNumericText(maxHrRaw);
@@ -224,18 +348,17 @@
       const paceTrim = pace.trim();
       if (paceTrim) payload.threshold_pace = paceTrim;
 
-      const success = await athleteStore.updateProfile(payload);
-      if (success) {
-        goto('/dashboard', { replaceState: true });
-      } else {
-        saveError = 'Failed to save your setup. Please try again.';
-      }
-    } catch {
-      saveError = 'Something went wrong while saving. Please try again.';
+      await athleteStore.updateProfile(payload);
+      clearDraft();
+      goto('/dashboard', { replaceState: true });
+    } catch (e) {
+      saveError = errorMessage(e, "Couldn't save your setup. Try again.");
     } finally {
       saving = false;
     }
   }
+
+  const errorClass = 'mt-2 mb-0 text-[13px] text-red';
 
   const fieldClass =
     'w-full h-14 px-5 bg-bg2 border border-border rounded-[18px] text-[16px] text-text0 outline-none focus:border-blue transition-colors placeholder:text-text2/70';
@@ -243,11 +366,17 @@
     `h-12 rounded-[14px] text-[16px] font-medium border-none cursor-pointer transition-colors ${on ? 'bg-bg3 text-text0' : 'bg-transparent text-text2 hover:text-text1'}`;
 </script>
 
+{#snippet fieldError(key: string)}
+  {#if errors[key]}<p id="{key}-error" role="alert" class={errorClass}>{errors[key]}</p>{/if}
+{/snippet}
+
+<svelte:head><title>Set up your profile · Astraphe</title></svelte:head>
+
 <div
   class="min-h-full flex flex-col bg-bg0 px-6"
   style="padding-top: max(24px, env(safe-area-inset-top, 0px)); padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));"
 >
-  <form onsubmit={handleFormSubmit} class="w-full max-w-md mx-auto flex-1 flex flex-col">
+  <form onsubmit={handleFormSubmit} novalidate class="w-full max-w-md mx-auto flex-1 flex flex-col">
     <BrandMark size={40} wordmark class="mt-6 mb-8" />
 
     <div class="grid grid-cols-4 gap-2" aria-hidden="true">
@@ -255,7 +384,7 @@
         <div class="h-1 rounded-full {i <= step ? 'bg-blue' : 'bg-border'}"></div>
       {/each}
     </div>
-    <p class="font-mono text-[12px] tracking-[0.22em] uppercase text-text2 mt-4">
+    <p class="font-mono text-[12px] text-text2 mt-4">
       Step {step + 1} of {STEPS.length} · {current.label}
     </p>
 
@@ -283,7 +412,8 @@
       <div class="flex flex-col gap-6">
         <div>
           <label for="dob" class="block text-[14px] text-text2 mb-2">Date of birth</label>
-          <DatePicker id="dob" bind:value={dob} ariaLabel="Date of birth" buttonClass={fieldClass} placeholder="YYYY-MM-DD" />
+          <DatePicker id="dob" bind:value={dob} ariaLabel="Date of birth" max={localToday()} buttonClass="{fieldClass} {errors.dob ? 'border-red' : ''}" placeholder="YYYY-MM-DD" />
+          {@render fieldError('dob')}
         </div>
         <div>
           <label for="gender" class="block text-[14px] text-text2 mb-2">Gender</label>
@@ -306,11 +436,13 @@
         <div class="grid grid-cols-2 gap-4">
           <div>
             <label for="ftp" class="block text-[14px] text-text2 mb-2">Cycling FTP (W)</label>
-            <input id="ftp" type="number" inputmode="numeric" bind:value={ftpRaw} placeholder="e.g. 280" class="{fieldClass} font-mono" />
+            <input id="ftp" type="number" inputmode="numeric" bind:value={ftpRaw} placeholder="e.g. 280" aria-invalid={!!errors.ftp} class="{fieldClass} font-mono aria-[invalid=true]:border-red" />
+            {@render fieldError('ftp')}
           </div>
           <div>
             <label for="maxhr" class="block text-[14px] text-text2 mb-2">Max HR (bpm)</label>
-            <input id="maxhr" type="number" inputmode="numeric" bind:value={maxHrRaw} placeholder="e.g. 190" class="{fieldClass} font-mono" />
+            <input id="maxhr" type="number" inputmode="numeric" bind:value={maxHrRaw} placeholder="e.g. 190" aria-invalid={!!errors.maxhr} class="{fieldClass} font-mono aria-[invalid=true]:border-red" />
+            {@render fieldError('maxhr')}
           </div>
         </div>
 
@@ -323,8 +455,10 @@
             type="text"
             bind:value={pace}
             placeholder={`mm:ss ${units === 'metric' ? '/km' : '/mi'}`}
+            aria-invalid={!!errors.pace}
             class="{fieldClass} font-mono max-w-[calc(50%-0.5rem)]"
           />
+          {@render fieldError('pace')}
         </div>
       </div>
     {:else}
@@ -332,23 +466,25 @@
         <div>
           {#if units === 'imperial'}
             <label for="weight-lb" class="block text-[14px] text-text2 mb-2">Weight (lb)</label>
-            <input id="weight-lb" type="number" step="0.1" inputmode="decimal" bind:value={weightLb} class="{fieldClass} font-mono" />
+            <input id="weight-lb" type="number" step="0.1" inputmode="decimal" bind:value={weightLb} aria-invalid={!!errors.weight} class="{fieldClass} font-mono aria-[invalid=true]:border-red" />
           {:else}
             <label for="weight-kg" class="block text-[14px] text-text2 mb-2">Weight (kg)</label>
-            <input id="weight-kg" type="number" step="0.1" inputmode="decimal" bind:value={weightKg} class="{fieldClass} font-mono" />
+            <input id="weight-kg" type="number" step="0.1" inputmode="decimal" bind:value={weightKg} aria-invalid={!!errors.weight} class="{fieldClass} font-mono aria-[invalid=true]:border-red" />
           {/if}
+          {@render fieldError('weight')}
         </div>
         <div>
           {#if units === 'imperial'}
             <label for="height-ft" class="block text-[14px] text-text2 mb-2">Height</label>
             <div class="flex gap-2">
-              <input id="height-ft" type="number" step="1" min="0" inputmode="numeric" bind:value={heightFt} placeholder="ft" aria-label="Height, feet" class="{fieldClass} font-mono px-4" />
-              <input id="height-in" type="number" step="1" min="0" max="11" inputmode="numeric" bind:value={heightIn} placeholder="in" aria-label="Height, inches" class="{fieldClass} font-mono px-4" />
+              <input id="height-ft" type="number" step="1" min="0" inputmode="numeric" bind:value={heightFt} placeholder="ft" aria-label="Height, feet" aria-invalid={!!errors.height} class="{fieldClass} font-mono px-4 aria-[invalid=true]:border-red" />
+              <input id="height-in" type="number" step="1" min="0" max="11" inputmode="numeric" bind:value={heightIn} placeholder="in" aria-label="Height, inches" aria-invalid={!!errors.height} class="{fieldClass} font-mono px-4 aria-[invalid=true]:border-red" />
             </div>
           {:else}
             <label for="height-cm" class="block text-[14px] text-text2 mb-2">Height (cm)</label>
-            <input id="height-cm" type="number" step="0.1" inputmode="decimal" bind:value={heightCm} class="{fieldClass} font-mono" />
+            <input id="height-cm" type="number" step="0.1" inputmode="decimal" bind:value={heightCm} aria-invalid={!!errors.height} class="{fieldClass} font-mono aria-[invalid=true]:border-red" />
           {/if}
+          {@render fieldError('height')}
         </div>
       </div>
     {/if}

@@ -1,4 +1,10 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+  import { anchoredPopover, popoverEscape } from '$lib/actions/anchoredPopover';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
+  import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import { hourLabel, timeLabel } from '$lib/utils/timePicker';
+
   let {
     id,
     value = $bindable(),
@@ -7,6 +13,7 @@
     minuteStep = 1,
     buttonClass = '',
     popoverClass = '',
+    hour12,
   }: {
     id?: string;
     value: string; // HH:MM
@@ -15,16 +22,38 @@
     minuteStep?: number;
     buttonClass?: string;
     popoverClass?: string;
+    /** 12-hour labels; defaults to the athlete's time format setting (12h unless set to 24h). */
+    hour12?: boolean;
   } = $props();
+
+  // The value stays HH:MM (24 h); only the labels follow the setting.
+  const use12 = $derived(hour12 ?? (athleteStore.profile as { time_format?: string } | null)?.time_format !== '24h');
 
   let open = $state(false);
   let anchorEl = $state<HTMLElement | null>(null);
   let popoverEl = $state<HTMLElement | null>(null);
-  let hAlign = $state<'left' | 'right'>('left');
-  let vAlign = $state<'down' | 'up'>('down');
+  let hourList = $state<HTMLElement | null>(null);
+  let minuteList = $state<HTMLElement | null>(null);
+
+  // Back closes the picker (not the dialog under it).
+  useHistoryOverlay(() => open, () => close());
+
+  /** Open on the selected hour and minute rather than at the top of each list. */
+  function centerSelected(list: HTMLElement | null) {
+    const sel = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!list || !sel) return;
+    list.scrollTop = Math.max(0, sel.offsetTop - list.clientHeight / 2 + sel.offsetHeight / 2);
+  }
+  $effect(() => {
+    if (!open) return;
+    void tick().then(() => {
+      centerSelected(hourList);
+      centerSelected(minuteList);
+    });
+  });
 
   const baseButton =
-    'w-full flex items-center justify-between gap-2 bg-glass2 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
+    'w-full flex items-center justify-between gap-2 bg-bg3 border border-border rounded-lg text-text0 outline-none focus:border-blue disabled:opacity-50';
 
   function toggle() {
     if (disabled) return;
@@ -33,22 +62,6 @@
 
   function close() {
     open = false;
-  }
-
-  function computePlacement() {
-    const a = anchorEl;
-    if (!a) return;
-    const r = a.getBoundingClientRect();
-    const popW = 210;
-    const popH = 280;
-    const vw = window.innerWidth || 0;
-    const vh = window.innerHeight || 0;
-
-    // Prefer opening down+left, but flip if clipped.
-    const wouldClipRight = r.left + popW > vw - 8;
-    const wouldClipBottom = r.bottom + 8 + popH > vh - 8;
-    hAlign = wouldClipRight ? 'right' : 'left';
-    vAlign = wouldClipBottom ? 'up' : 'down';
   }
 
   function clampStep(step: number) {
@@ -81,7 +94,7 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && open) { // closed: let Esc reach the enclosing dialog
       e.stopPropagation();
       close();
     }
@@ -89,7 +102,6 @@
 
   $effect(() => {
     if (!open) return;
-    computePlacement();
     const onDocPointerDown = (e: PointerEvent) => {
       const t = e.target as Node | null;
       if (!t) return;
@@ -97,21 +109,11 @@
       if (popoverEl?.contains(t)) return;
       close();
     };
-    const onDocKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-    const onResize = () => computePlacement();
-    // Capture scroll from any container; modal sheets often scroll.
-    const onScroll = () => computePlacement();
+    const offEscape = popoverEscape(close);
     document.addEventListener('pointerdown', onDocPointerDown, { capture: true });
-    document.addEventListener('keydown', onDocKey, { capture: true });
-    window.addEventListener('resize', onResize);
-    window.addEventListener('scroll', onScroll, { capture: true } as any);
     return () => {
       document.removeEventListener('pointerdown', onDocPointerDown, { capture: true } as any);
-      document.removeEventListener('keydown', onDocKey, { capture: true } as any);
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('scroll', onScroll, { capture: true } as any);
+      offEscape();
     };
   });
 </script>
@@ -129,7 +131,7 @@
     onclick={toggle}
     onkeydown={onKeydown}
   >
-    <span class="truncate font-mono tabular-nums">{parts.hh}:{parts.mm}</span>
+    <span class="truncate font-mono tabular-nums">{timeLabel(parts.hh, parts.mm, use12)}</span>
     <span class="opacity-70 shrink-0">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <path d="M7 10l5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
@@ -140,37 +142,40 @@
   {#if open}
     <div
       bind:this={popoverEl}
+      use:anchoredPopover={{ anchor: anchorEl }}
       class={[
-        'absolute w-[210px] rounded-xl border border-border bg-[rgba(15,15,20,0.92)] backdrop-blur-xl shadow-[0_10px_30px_rgba(0,0,0,0.35)] p-2 z-50',
-        vAlign === 'up' ? 'bottom-[calc(100%+8px)]' : 'top-[calc(100%+8px)]',
-        hAlign === 'right' ? 'right-0' : 'left-0',
+        'w-[210px] rounded-xl border border-popover-border bg-popover shadow-[0_8px_24px_rgba(0,0,0,0.35)] p-2 z-[70]',
         popoverClass
       ].join(' ')}
       role="dialog"
       aria-label="Time picker"
     >
       <div class="grid grid-cols-2 gap-2">
-        <div class="max-h-[220px] overflow-auto rounded-lg border border-border/50 bg-[rgba(255,255,255,0.04)] p-1">
+        <div bind:this={hourList} role="listbox" aria-label="Hour" class="relative max-h-[220px] overflow-auto rounded-lg border border-popover-border bg-bg2 p-1">
           {#each hours as hh (hh)}
             <button
               type="button"
+              role="option"
+              aria-selected={hh === parts.hh}
               class={[
                 'w-full text-center px-2 py-2 rounded-lg text-[12px] font-mono tabular-nums transition-colors',
-                hh === parts.hh ? 'bg-blue text-bg0' : 'hover:bg-glass2 text-text0'
+                hh === parts.hh ? 'bg-blue text-bg0' : 'hover:bg-border text-text0'
               ].join(' ')}
               onclick={() => setHour(hh)}
             >
-              {hh}
+              {hourLabel(hh, use12)}
             </button>
           {/each}
         </div>
-        <div class="max-h-[220px] overflow-auto rounded-lg border border-border/50 bg-[rgba(255,255,255,0.04)] p-1">
+        <div bind:this={minuteList} role="listbox" aria-label="Minute" class="relative max-h-[220px] overflow-auto rounded-lg border border-popover-border bg-bg2 p-1">
           {#each minutes as mm (mm)}
             <button
               type="button"
+              role="option"
+              aria-selected={mm === parts.mm}
               class={[
                 'w-full text-center px-2 py-2 rounded-lg text-[12px] font-mono tabular-nums transition-colors',
-                mm === parts.mm ? 'bg-blue text-bg0' : 'hover:bg-glass2 text-text0'
+                mm === parts.mm ? 'bg-blue text-bg0' : 'hover:bg-border text-text0'
               ].join(' ')}
               onclick={() => setMinute(mm)}
             >

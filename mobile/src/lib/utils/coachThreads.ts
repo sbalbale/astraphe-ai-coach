@@ -24,20 +24,26 @@ export type CoachConversation = {
 };
 
 const TRIGGER_LABELS: Record<string, string> = {
-  debrief: 'POST-WORKOUT DEBRIEF',
-  missed: 'MISSED SESSION',
-  weekly: 'WEEKLY SUMMARY',
-  readiness: 'MORNING READINESS',
-  ready: 'MORNING READINESS',
-  plan_changed: 'PLAN CHANGED',
-  plan: 'PLAN CHANGED'
+  debrief: 'Post-workout debrief',
+  missed: 'Missed session',
+  weekly: 'Weekly summary',
+  readiness: 'Morning readiness',
+  ready: 'Morning readiness',
+  plan_changed: 'Plan changed',
+  plan: 'Plan changed'
 };
 
-/** "FROM YOUR COACH · <label>" label for a thread's trigger. */
+/** "plan changed" -> "Plan changed". */
+function sentenceCase(s: string): string {
+  const t = s.trim().toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** "From your coach · <label>" label for a thread's trigger. */
 export function triggerLabel(trigger: string | null | undefined): string {
   const t = (trigger ?? '').trim().toLowerCase();
-  if (!t) return 'CHECK-IN';
-  return TRIGGER_LABELS[t] ?? t.replace(/[_-]+/g, ' ').toUpperCase();
+  if (!t) return 'Check-in';
+  return TRIGGER_LABELS[t] ?? sentenceCase(t.replace(/[_-]+/g, ' '));
 }
 
 export function isCoachThread(c: CoachConversation | null | undefined): boolean {
@@ -50,13 +56,13 @@ export function unreadCount(conversations: CoachConversation[], exceptId: string
 }
 
 export function unreadLabel(n: number): string {
-  return n > 0 ? `${n} UNREAD` : 'ALL CAUGHT UP';
+  return n > 0 ? `${n} unread` : 'All caught up';
 }
 
-/** Context card kind label: WORKOUT, PLAN, WEEK… */
+/** Context card kind label: Workout, Plan, Week… */
 export function contextKindLabel(kind: string | null | undefined): string {
   const k = (kind ?? '').trim();
-  return k ? k.replace(/[_-]+/g, ' ').toUpperCase() : 'CONTEXT';
+  return k ? sentenceCase(k.replace(/[_-]+/g, ' ')) : 'Context';
 }
 
 /** Only same-origin app paths ("/training?workout_id=…"); anything else is dropped. */
@@ -187,7 +193,7 @@ export async function focusOrOpenClient(clients: SwClients, origin: string, targ
 /**
  * A coach-reply push while the chat is on screen: the athlete is watching the reply arrive,
  * so the notification is pointless. True when a visible app window is on /chat.
- * (The chat page doesn't keep the open conversation in its URL, so it's any chat.)
+ * (Any chat: the push doesn't say which thread is on screen.)
  */
 export async function chatIsOnScreen(clients: Pick<SwClients, 'matchAll'>, origin: string): Promise<boolean> {
   const list = await clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -218,4 +224,34 @@ export function notificationTarget(
   const id = data?.conversation_id;
   if (typeof id === 'string' && id.trim()) return coachThreadUrl(id.trim());
   return typeof data?.url === 'string' ? data.url : undefined;
+}
+
+/**
+ * The status line inside a pending reply's bubble, or null when the step list above it
+ * already says the same thing ("Looked through your workouts" / "Looked through your workouts…").
+ */
+export function waitingStatusLine(
+  steps: { label: string }[] | null | undefined,
+  statusText: string | null | undefined
+): string | null {
+  const text = (statusText ?? '').trim() || 'Reviewing your data…';
+  const bare = text.replace(/…$/, '').trim();
+  if ((steps ?? []).some((s) => s.label.trim() === bare)) return null;
+  return text;
+}
+
+/** Within `slack` px of the bottom: new content may keep the view pinned there. */
+export function isNearBottom(
+  el: { scrollTop: number; clientHeight: number; scrollHeight: number },
+  slack = 80
+): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= slack;
+}
+
+/**
+ * Where to scroll so a new message shows from its start: its top (`startTop`, in scroll
+ * coordinates), or the bottom when the whole message already fits below that point.
+ */
+export function revealScrollTop(startTop: number, maxScrollTop: number): number {
+  return Math.max(0, Math.min(startTop, maxScrollTop));
 }

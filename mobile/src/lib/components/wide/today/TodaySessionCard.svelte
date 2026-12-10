@@ -1,20 +1,26 @@
 <script lang="ts">
   /**
    * Wide Today: the selected day's session (design: WToday "Session").
-   * Move reschedules within the week (swapping with that day's session); Swap / Add a session
-   * hand the change to the coach, which can pick an alternative workout.
+   * Move reschedules within the week (swapping with that day's session), with the same rules as
+   * /plan: only upcoming sessions that aren't done, never into the past. "Ask coach" / "Add a
+   * session" hand the change to the coach, which can pick an alternative workout (the phone
+   * sheet's Swap trades days instead, so the label here says who does the swapping).
    */
   import { resolve } from '$app/paths';
   import { format } from 'date-fns';
   import { navTo } from '$lib/nav';
   import { sessionNotesSummary } from '$lib/utils/sessionNotes';
   import type { Workout } from '$lib/types/training';
+  import { popoverEscape } from '$lib/actions/anchoredPopover';
+  import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
   import {
     ZONE_RANGE_LABEL,
+    canMoveSession,
     profileBars,
     sessionTarget,
     sportLabel,
     statDuration,
+    swapPartner,
     zoneNumber
   } from './todayWide';
 
@@ -51,32 +57,51 @@
 
   const day = $derived(new Date(dayIso + 'T12:00:00'));
   const isToday = $derived(dayIso === todayIso);
-  const dayLabel = $derived(isToday ? 'TODAY' : format(day, 'EEE d MMM').toUpperCase());
+  const dayLabel = $derived(isToday ? 'Today' : format(day, 'EEE d MMM'));
+  /** Strength / mobility: no zone in the kicker and grey bars, as on the Plan. */
+  const noZone = $derived(workout?.sport === 'strength' || workout?.sport === 'mobility');
   const kicker = $derived(
     workout
-      ? [dayLabel, sportLabel(workout.sport), ZONE_RANGE_LABEL[workout.primary_zone] ?? ''].filter(Boolean).join(' · ')
-      : `${dayLabel} · REST`
+      ? [dayLabel, sportLabel(workout.sport), noZone ? '' : (ZONE_RANGE_LABEL[workout.primary_zone] ?? '')].filter(Boolean).join(' · ')
+      : `${dayLabel} · Rest`
   );
   const bars = $derived(profileBars(workout));
-  const canMove = $derived(!!workout && !workout.completed);
+  const canMove = $derived(!!workout && canMoveSession(workout, todayIso));
 
   let menu = $state<'move' | null>(null);
   $effect(() => {
     void dayIso;
     menu = null;
   });
+  // Esc closes the "Move to" menu (and only the menu: the helper claims the key).
+  $effect(() => {
+    if (menu !== 'move') return;
+    return popoverEscape(() => (menu = null));
+  });
+  // Back closes the menu (not the page).
+  useHistoryOverlay(() => menu === 'move', () => (menu = null));
+
+  const week = $derived(days.flatMap((d) => byIso[format(d, 'yyyy-MM-dd')] ?? []));
 
   const moveTargets = $derived(
     days
       .map((d) => format(d, 'yyyy-MM-dd'))
       .filter((iso) => iso !== dayIso)
       .map((iso) => {
-        const other = (byIso[iso] ?? []).find((w) => !w.completed);
+        const others = (byIso[iso] ?? []).filter((w) => w.id !== workout?.id);
+        const other = workout ? swapPartner(workout, iso, week, todayIso) : null;
         const past = iso < todayIso;
+        const stay = others.length - (other ? 1 : 0);
         return {
           iso,
           label: format(new Date(iso + 'T12:00:00'), 'EEEE d MMM'),
-          hint: past ? 'In the past' : other ? `Swaps with ${other.title.toLowerCase()}` : 'Nothing planned',
+          hint: past
+            ? 'In the past'
+            : other
+              ? `Swaps with ${other.title}${stay > 0 ? ` (${stay} more stays)` : ''}`
+              : others.length
+                ? `Joins ${others.length === 1 ? others[0].title : `${others.length} sessions`}`
+                : 'Nothing planned',
           zone: other ? zoneNumber(other.primary_zone) : 0,
           disabled: past
         };
@@ -97,12 +122,12 @@
   }
 
   const ghost =
-    'h-[46px] px-[18px] rounded-[14px] border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer hover:border-text3 disabled:opacity-50 disabled:cursor-default';
+    'h-12 px-5 rounded-[14px] border border-popover-border bg-transparent text-text0 text-[14px] font-medium cursor-pointer hover:border-text3 disabled:opacity-50 disabled:cursor-default';
 </script>
 
-<section aria-label="Session" class="relative {menu ? 'z-[6]' : 'z-[4]'} bg-bg2 border border-border rounded-[28px] p-[26px] flex flex-col gap-[18px]">
+<section aria-label="Session" class="relative {menu ? 'z-[6]' : 'z-[4]'} bg-bg2 border border-border rounded-[28px] p-7 flex flex-col gap-4">
   <div class="flex justify-between items-center gap-4">
-    <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">{kicker}{provisional && isToday && workout ? ' · PROVISIONAL' : ''}</span>
+    <span class="font-mono text-[11px] text-blue">{kicker}{provisional && isToday && workout ? ' · provisional' : ''}</span>
     {#if workout}
       <a
         href={resolve(`/plan?session=${encodeURIComponent(workout.id)}`)}
@@ -133,18 +158,18 @@
     {/if}
   </div>
 
-  <div role="img" aria-label={workout ? `${workout.title} workout profile` : 'No session'} class="flex items-end gap-[3px] h-24">
+  <div role="img" aria-label={workout ? `${workout.title} workout profile` : 'No session'} class="flex items-end gap-1 h-24">
     {#each bars as b, i (i)}
       <span
-        class="block rounded-[5px]"
-        style="flex: {b.grow} 1 0; height: {b.pct}%; background: {b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
+        class="block rounded"
+        style="flex: {b.grow} 1 0; height: {b.pct}%; background: {!noZone && b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
         title={b.name || undefined}
       ></span>
     {/each}
   </div>
 
   <div class="relative flex gap-2.5 items-center">
-    <button type="button" class={ghost} onclick={swap}>{workout ? 'Swap' : 'Add a session'}</button>
+    <button type="button" class={ghost} title={workout ? 'Ask your coach to swap this session for a different one' : undefined} onclick={swap}>{workout ? 'Ask coach' : 'Add a session'}</button>
     {#if canMove}
       <button
         type="button"
@@ -160,9 +185,9 @@
       <div
         role="menu"
         aria-label="Move to"
-        class="absolute left-0 top-[54px] z-30 w-[340px] p-2 rounded-[18px] bg-popover border border-popover-border shadow-[0_18px_44px_rgba(0,0,0,0.5)] flex flex-col gap-0.5"
+        class="absolute left-0 top-14 z-30 w-[340px] p-2 rounded-[18px] bg-popover border border-popover-border shadow-[0_18px_44px_rgba(0,0,0,0.5)] flex flex-col gap-0.5"
       >
-        <span class="px-2.5 py-1.5 font-mono text-[10px] tracking-[0.14em] text-text2">MOVE TO</span>
+        <span class="px-2.5 py-1.5 font-mono text-[11px] text-text2">Move to</span>
         {#each moveTargets as t (t.iso)}
           <button
             type="button"
@@ -171,7 +196,7 @@
             class="flex items-center gap-2.5 p-2.5 border-0 rounded-xl bg-transparent text-text0 text-[14px] text-left cursor-pointer hover:bg-border disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent"
             onclick={() => pick(t.iso)}
           >
-            <span aria-hidden="true" class="flex-none w-1 h-[30px] rounded-sm" style="background: {t.zone ? `var(--zone-${t.zone})` : 'var(--bg3)'}"></span>
+            <span aria-hidden="true" class="flex-none w-1 h-8 rounded-sm" style="background: {t.zone ? `var(--zone-${t.zone})` : 'var(--bg3)'}"></span>
             <span class="flex-1 flex flex-col gap-px"><span>{t.label}</span><span class="text-[12px] text-text2">{t.hint}</span></span>
           </button>
         {/each}
@@ -185,8 +210,8 @@
   {#if toast}
     <div role="status" class="flex items-center gap-3 px-3.5 py-2.5 rounded-[14px] bg-accent-surface border border-accent-surface-border text-[13px]">
       <span class="flex-1">{toast}</span>
-      <button type="button" class="h-[30px] px-2.5 border-0 rounded-[9px] bg-transparent text-blue text-[13px] font-semibold cursor-pointer disabled:opacity-50" disabled={saving} onclick={onUndo}>Undo</button>
-      <button type="button" aria-label="Dismiss" class="w-[30px] h-[30px] border-0 rounded-[9px] bg-transparent text-text2 cursor-pointer" onclick={onDismissToast}>
+      <button type="button" class="h-8 px-2.5 border-0 rounded-lg bg-transparent text-blue text-[13px] font-medium cursor-pointer disabled:opacity-50" disabled={saving} onclick={onUndo}>Undo</button>
+      <button type="button" aria-label="Dismiss" class="w-8 h-8 border-0 rounded-lg bg-transparent text-text2 cursor-pointer" onclick={onDismissToast}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg>
       </button>
     </div>

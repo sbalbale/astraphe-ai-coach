@@ -8,9 +8,16 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { HealthIntegration } from '$lib/integrations/health';
   import { api } from '$lib/api';
   import { getAuthHeaders } from '$lib/apiAuth';
+  import {
+    completeProviderConnect,
+    parseConnectDeepLink,
+    parseConnectReturn,
+    type OAuthReturn
+  } from '$lib/utils/providerConnect';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
+  import { onMount } from 'svelte';
 
   const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
@@ -43,26 +50,52 @@
   });
 
 
-  function isOAuthConnectedDeepLink(url: string): boolean {
-    try {
-      const u = new URL(url);
-      if (u.host !== 'connected') return false;
-      const p = u.searchParams.get('provider');
-      const s = u.searchParams.get('status');
-      return (p === 'strava' || p === 'whoop') && s === 'success';
-    } catch {
-      return false;
-    }
-  }
-
   async function refreshSyncAfterOAuth() {
     const syncData = await api.getSyncStatus();
     if (syncData) athleteStore.syncStatus = syncData;
   }
 
+  // The OAuth callback only parks the provider tokens; this signed-in account finishes
+  // the link, and the backend refuses it if another account started the connect.
+  const completedResults = new Set<string>();
+  async function finishOAuthConnect(ret: OAuthReturn) {
+    if (completedResults.has(ret.result)) return;
+    completedResults.add(ret.result);
+    syncing = ret.provider;
+    connectError = '';
+    try {
+      const outcome = await completeProviderConnect(API_URL, ret, await getAuthHeaders());
+      if (!outcome.ok) connectError = outcome.message;
+      await refreshSyncAfterOAuth();
+    } finally {
+      syncing = '';
+    }
+  }
+
+  // Fresh status on open. Without any status (none cached and the request failed) the rows
+  // would all read "Connect", inviting the user to link an app that is already linked, so
+  // show a load error with Retry instead.
+  let statusState = $state<'loading' | 'ready' | 'error'>('loading');
+  async function loadStatus() {
+    statusState = 'loading';
+    try {
+      athleteStore.syncStatus = await api.getSyncStatusOrThrow();
+      statusState = 'ready';
+    } catch {
+      statusState = 'error';
+    }
+  }
+  onMount(() => {
+    void loadStatus();
+  });
+  /** Rows are shown when the status is known (fresh, or cached while a refresh runs). */
+  const statusKnown = $derived(athleteStore.syncStatus != null);
+
   async function onAppUrlOpen(event: { url: string }) {
-    if (!isOAuthConnectedDeepLink(event.url)) return;
-    await refreshSyncAfterOAuth();
+    const ret = parseConnectDeepLink(event.url);
+    if (!ret) return;
+    void Browser.close().catch(() => {});
+    await finishOAuthConnect(ret);
   }
 
   $effect(() => {
@@ -73,12 +106,11 @@
   });
 
   $effect(() => {
-    const provider = $page.url.searchParams.get('provider');
-    const status = $page.url.searchParams.get('status');
-    if (provider && status === 'success') {
-      void refreshSyncAfterOAuth();
-      void goto('/profile/connections', { replaceState: true });
-    }
+    const ret = parseConnectReturn($page.url.searchParams);
+    if (!ret) return;
+    // Drop the one-time code from the address bar and history right away.
+    void goto('/profile/connections', { replaceState: true });
+    void finishOAuthConnect(ret);
   });
 
   async function openOAuthAuthorize(providerPath: 'whoop' | 'strava') {
@@ -220,15 +252,8 @@
 
   async function runToggle(id: string) {
     if (id === 'apple') {
-      if (integrations.apple.connected) {
-        await athleteStore.unlinkIntegration('healthkit');
-      } else {
-        const granted = await HealthIntegration.requestPermissions();
-        if (granted) {
-          await HealthIntegration.syncRecentData();
-          await refreshAfterConnect();
-        }
-      }
+      // Unlink only: connecting is "Soon" (COMING_SOON) until there's a HealthKit ingest to send to.
+      if (integrations.apple.connected) await athleteStore.unlinkIntegration('healthkit');
     } else if (id === 'whoop') {
       if (integrations.whoop.connected) {
         await athleteStore.unlinkIntegration('whoop');
@@ -283,6 +308,8 @@
   }
 </script>
 
+<svelte:head><title>Connected apps · Astraphe</title></svelte:head>
+
 <div class="flex flex-col gap-3 pb-6">
   <SubpageHeader
     title="Connected apps"
@@ -292,6 +319,13 @@
     <p role="alert" class="m-0 px-4 py-3 rounded-[14px] bg-red-dim border border-red/30 text-[13px] text-red">{connectError}</p>
   {/if}
 
+  {#if !statusKnown}
+    {#if statusState === 'error'}
+      <LoadErrorCard title="Couldn't load your connected apps" compact onretry={loadStatus} />
+    {:else}
+      <p class="m-0 px-1 py-3 text-[13px] text-text2" role="status">Loading your connected apps…</p>
+    {/if}
+  {:else}
   {#each APPS as app (app.id)}
     {@const connected = integrations[app.id].connected}
     <div class="flex items-center gap-3 p-3.5 rounded-[20px] bg-bg2 border border-border">
@@ -359,11 +393,12 @@
         <button
           type="submit"
           disabled={!intervalsFormReady || syncing === 'intervals_icu'}
-          class="h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          class="h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >{syncing === 'intervals_icu' ? 'Connecting…' : 'Connect Intervals.icu'}</button>
       </form>
     {/if}
   </div>
+  {/if}
 </div>
 
 <Modal
@@ -391,7 +426,7 @@
         <button
           type="submit"
           disabled={!garminCredentialsReady || syncing === 'garmin'}
-          class="flex-1 h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          class="flex-1 h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >{syncing === 'garmin' ? 'Connecting…' : 'Connect'}</button>
       </div>
     </form>
@@ -408,7 +443,7 @@
         <button
           type="submit"
           disabled={!garminMfaReady || syncing === 'garmin'}
-          class="flex-1 h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          class="flex-1 h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >{syncing === 'garmin' ? 'Verifying…' : 'Verify'}</button>
       </div>
     </form>

@@ -2,7 +2,10 @@
  * Svelte action for modal dialogs and sheets: while the node is mounted it
  * - moves focus into it (first focusable element, else the node itself),
  * - keeps Tab / Shift+Tab inside it,
- * - calls `onEscape` on Escape (only the top-most open dialog reacts),
+ * - calls `onEscape` on Escape (only the top-most open dialog reacts, and only
+ *   when nothing inside it claimed the key first: popovers listen in the
+ *   capture phase and call preventDefault/stopPropagation, so Esc closes the
+ *   innermost popover and leaves the dialog open),
  * - locks page scroll,
  * and on unmount restores focus to whatever had it before and unlocks scroll.
  */
@@ -47,16 +50,19 @@ export function modalDialog(node: HTMLElement, options: ModalDialogOptions = {})
     (focusableWithin(node)[0] ?? node).focus({ preventScroll: true });
   });
 
+  // Escape is handled in the bubble phase so a popover inside the dialog
+  // (listening in the capture phase) gets the key first and can claim it.
+  function onEscapeKey(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (stack[stack.length - 1] !== node) return; // a dialog above this one handles it
+    if (!opts.onEscape) return;
+    event.preventDefault();
+    event.stopPropagation();
+    opts.onEscape();
+  }
+
   function onKeydown(event: KeyboardEvent) {
     if (stack[stack.length - 1] !== node) return; // a dialog above this one handles it
-    if (event.key === 'Escape') {
-      if (opts.onEscape) {
-        event.preventDefault();
-        event.stopPropagation();
-        opts.onEscape();
-      }
-      return;
-    }
     if (event.key !== 'Tab') return;
     const items = focusableWithin(node);
     if (items.length === 0) {
@@ -77,6 +83,7 @@ export function modalDialog(node: HTMLElement, options: ModalDialogOptions = {})
   }
 
   document.addEventListener('keydown', onKeydown, true);
+  document.addEventListener('keydown', onEscapeKey);
 
   return {
     update(next: ModalDialogOptions = {}) {
@@ -84,6 +91,7 @@ export function modalDialog(node: HTMLElement, options: ModalDialogOptions = {})
     },
     destroy() {
       document.removeEventListener('keydown', onKeydown, true);
+      document.removeEventListener('keydown', onEscapeKey);
       const i = stack.lastIndexOf(node);
       if (i !== -1) stack.splice(i, 1);
       unlockScroll();

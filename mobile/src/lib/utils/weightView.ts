@@ -129,3 +129,44 @@ export function coachLine(perWeek: number | null, nowKg: number | null, u: Weigh
   }
   return `Weight is steady. Day-to-day swings of 1–2 ${u} are mostly water — the trend line is what counts.`;
 }
+
+/** Plausible body weights, per unit (the kg range converted and rounded out). */
+export const WEIGHT_LIMITS: Record<WeightUnit, { min: number; max: number }> = {
+  kg: { min: 20, max: 300 },
+  lb: { min: 45, max: 660 }
+};
+
+/**
+ * Reads a typed weight. Plain decimals only ("72.4", "72,4"): exponents such as "1e3",
+ * signs, empty input and values outside WEIGHT_LIMITS come back as an error to show.
+ */
+export function parseWeightInput(raw: string | number | null | undefined, u: WeightUnit): { value: number } | { error: string } {
+  const s = String(raw ?? '').trim().replace(',', '.');
+  const { min, max } = WEIGHT_LIMITS[u];
+  if (!s) return { error: `Enter a weight in ${u}.` };
+  if (!/^\d+(\.\d+)?$|^\.\d+$/.test(s)) return { error: `Enter a weight as a number, like ${u === 'kg' ? '72.4' : '160.5'}.` };
+  const v = Number(s);
+  if (!(v >= min && v <= max)) return { error: `Weight should be between ${min} and ${max} ${u}.` };
+  return { value: v };
+}
+
+/** A typed value carried across a unit switch (null when it isn't a number). */
+export function convertDraft(raw: string | null, from: WeightUnit, to: WeightUnit): string | null {
+  if (raw == null || from === to) return raw;
+  const s = raw.trim().replace(',', '.');
+  if (!/^\d+(\.\d+)?$|^\.\d+$/.test(s)) return null;
+  return r1(toUnit(fromUnit(Number(s), from), to));
+}
+
+/** What the person typed, and in which unit. */
+export type TypedWeight = { raw: string; unit: WeightUnit };
+
+/**
+ * A typed value shown in unit `to`: the original text in its own unit, otherwise converted
+ * from that original (never from an earlier rounded conversion), so 165.4 lb → kg → lb
+ * gives back 165.4.
+ */
+export function typedIn(t: TypedWeight | null, to: WeightUnit): string | null {
+  if (!t) return null;
+  return t.unit === to ? t.raw : convertDraft(t.raw, t.unit, to);
+}

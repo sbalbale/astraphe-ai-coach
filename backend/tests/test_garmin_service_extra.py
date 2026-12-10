@@ -393,7 +393,7 @@ def test_update_workout_hr_zones_writes_zone_pcts_and_tss_when_missing():
     ]
     streams = {"heartrate": [150] * 600}  # 10 min of Z3-ish HR
     with patch.object(garmin_service, "compute_zone_distribution", return_value={"Z3": 100.0}), patch.object(
-        garmin_service, "compute_strain_score", return_value=42.0
+        garmin_service, "workout_strain_fields", return_value={"strain_score": 42.0}
     ), patch.object(garmin_service, "compute_hrss_from_zones", return_value=55.0):
         garmin_service._update_workout_hr_zones_from_streams(
             db, "w1", "ath-1", streams, duration_seconds=600, sport="run"
@@ -412,7 +412,7 @@ def test_update_workout_hr_zones_skips_tss_when_already_set():
     ]
     streams = {"heartrate": [150] * 600}
     with patch.object(garmin_service, "compute_zone_distribution", return_value={"Z3": 100.0}), patch.object(
-        garmin_service, "compute_strain_score", return_value=42.0
+        garmin_service, "workout_strain_fields", return_value={"strain_score": 42.0}
     ), patch.object(garmin_service, "compute_hrss_from_zones") as mock_hrss:
         garmin_service._update_workout_hr_zones_from_streams(db, "w1", "ath-1", streams, sport="run")
     mock_hrss.assert_not_called()
@@ -836,3 +836,17 @@ def test_poll_tick_no_athletes_returns_zero():
         count = _run_async(garmin_service.poll_tick(db))
     assert count == 0
     mock_poll.assert_not_called()
+
+
+def test_resume_mfa_by_another_athlete_finds_nothing():
+    fake_client = MagicMock()
+    fake_client.login.return_value = ("needs_mfa", None)
+    with patch.object(garmin_service, "Garmin", return_value=fake_client):
+        with pytest.raises(garmin_service.GarminMfaRequired) as exc_info:
+            garmin_service.login("user", "pass", athlete_id="ath-a")
+    token = exc_info.value.state_token
+    with pytest.raises(garmin_service.GarminAuthError):
+        garmin_service.resume_mfa(token, "123456", athlete_id="ath-b")
+    with pytest.raises(garmin_service.GarminAuthError):
+        garmin_service.resume_mfa(token, "123456")  # unbound lookup doesn't match either
+    assert garmin_service.resume_mfa(token, "123456", athlete_id="ath-a") is fake_client

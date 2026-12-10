@@ -15,17 +15,20 @@ import {
   safeAppHref,
   triggerLabel,
   unreadCount,
-  unreadLabel
+  unreadLabel,
+  waitingStatusLine,
+  isNearBottom,
+  revealScrollTop
 } from './coachThreads';
 
 describe('coach threads', () => {
   it('labels triggers as in the design', () => {
-    expect(triggerLabel('debrief')).toBe('POST-WORKOUT DEBRIEF');
-    expect(triggerLabel('missed')).toBe('MISSED SESSION');
-    expect(triggerLabel('weekly')).toBe('WEEKLY SUMMARY');
-    expect(triggerLabel('plan_changed')).toBe('PLAN CHANGED');
-    expect(triggerLabel('something_new')).toBe('SOMETHING NEW');
-    expect(triggerLabel(null)).toBe('CHECK-IN');
+    expect(triggerLabel('debrief')).toBe('Post-workout debrief');
+    expect(triggerLabel('missed')).toBe('Missed session');
+    expect(triggerLabel('weekly')).toBe('Weekly summary');
+    expect(triggerLabel('plan_changed')).toBe('Plan changed');
+    expect(triggerLabel('something_new')).toBe('Something new');
+    expect(triggerLabel(null)).toBe('Check-in');
   });
 
   it('counts unread coach threads, optionally skipping the open one', () => {
@@ -36,8 +39,8 @@ describe('coach threads', () => {
     ];
     expect(unreadCount(cs)).toBe(2);
     expect(unreadCount(cs, 'a')).toBe(1);
-    expect(unreadLabel(2)).toBe('2 UNREAD');
-    expect(unreadLabel(0)).toBe('ALL CAUGHT UP');
+    expect(unreadLabel(2)).toBe('2 unread');
+    expect(unreadLabel(0)).toBe('All caught up');
     expect(isCoachThread(cs[0])).toBe(true);
     expect(isCoachThread({ id: 'x', started_by: 'athlete' })).toBe(false);
   });
@@ -47,7 +50,7 @@ describe('coach threads', () => {
     expect(safeAppHref('https://evil.example')).toBeNull();
     expect(safeAppHref('//evil.example')).toBeNull();
     expect(safeAppHref(undefined)).toBeNull();
-    expect(contextKindLabel('workout')).toBe('WORKOUT');
+    expect(contextKindLabel('workout')).toBe('Workout');
   });
 
   it('parses quick replies from a push payload', () => {
@@ -163,5 +166,28 @@ describe('notification click into an open app', () => {
     expect(focus).toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
     expect(clients.openWindow).not.toHaveBeenCalled();
+  });
+});
+
+describe('waiting bubble', () => {
+  it("doesn't repeat the step the list already shows", () => {
+    const steps = [{ label: 'Looked through your workouts' }];
+    expect(waitingStatusLine(steps, 'Looked through your workouts…')).toBeNull();
+  });
+  it('keeps a status the list does not show', () => {
+    expect(waitingStatusLine([{ label: 'Looked through your workouts' }], 'Putting it together…')).toBe('Putting it together…');
+    expect(waitingStatusLine(undefined, undefined)).toBe('Reviewing your data…');
+  });
+});
+
+describe('chat scrolling', () => {
+  it('counts the last 80px as the bottom', () => {
+    expect(isNearBottom({ scrollTop: 920, clientHeight: 1000, scrollHeight: 2000 })).toBe(true);
+    expect(isNearBottom({ scrollTop: 400, clientHeight: 1000, scrollHeight: 2000 })).toBe(false);
+  });
+  it('shows a long reply from its start and a short one at the bottom', () => {
+    expect(revealScrollTop(1200, 3000)).toBe(1200);
+    expect(revealScrollTop(1200, 900)).toBe(900);
+    expect(revealScrollTop(-20, 900)).toBe(0);
   });
 });

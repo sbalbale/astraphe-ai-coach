@@ -96,7 +96,7 @@ async function _initNativePush(): Promise<void> {
     await PushNotifications.addListener('registration', async (token) => {
       const platform = Capacitor.getPlatform() as 'ios' | 'android';
       _registered = { token: token.value, platform };
-      await api.post('/v1/notifications/token', _registered);
+      await api.post('/v1/notifications/token', _registered).catch((e) => console.warn('[Push] Saving the token failed:', e));
     });
 
     await PushNotifications.addListener('registrationError', (err) => {

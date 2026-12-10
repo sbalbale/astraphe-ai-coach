@@ -395,6 +395,8 @@ def test_baselines_use_only_prior_days_plus_todays_payload_once():
     from unittest.mock import patch as _patch
 
     history = [
+        {"date": "2026-05-16", "resting_hr": 52, "hrv_rmssd": 58.0, "skin_temp": None},
+        {"date": "2026-05-17", "resting_hr": 49, "hrv_rmssd": 59.0, "skin_temp": None},
         {"date": "2026-05-18", "resting_hr": 50, "hrv_rmssd": 60.0, "skin_temp": None},
         {"date": "2026-05-19", "resting_hr": 51, "hrv_rmssd": 61.0, "skin_temp": None},
         {"date": "2026-05-20", "resting_hr": 70, "hrv_rmssd": 20.0, "skin_temp": None},  # stored copy of "today"
@@ -412,8 +414,8 @@ def test_baselines_use_only_prior_days_plus_todays_payload_once():
 
     with _patch.object(processing, "compute_ewma_stats", side_effect=_capture):
         processing.process_and_save_biometrics(_payload(hrv_rmssd=55.0, resting_hr=48), "athlete-1", db, skip_pmc_recalc=True)
-    assert [50.0, 51.0, 48.0] in seen   # RHR: prior days + today's payload once
-    assert [60.0, 61.0, 55.0] in seen   # HRV likewise
+    assert [52.0, 49.0, 50.0, 51.0, 48.0] in seen   # RHR: prior days + today's payload once
+    assert [58.0, 59.0, 60.0, 61.0, 55.0] in seen   # HRV likewise
 
 
 def test_periods_from_best_source_keeps_other_sources_main_sleep():

@@ -3,7 +3,12 @@ from app.config import settings
 from app.services import coach_tools
 from app.services import gemini_quota
 from app.services import plan_import
-from app.services.coach_workout_data import pace_with_unit, recent_workouts_teaser
+from app.services.coach_workout_data import (
+    normalize_coach_sport,
+    pace_with_unit,
+    plan_row_length_and_tss,
+    recent_workouts_teaser,
+)
 from app.services.algorithms import compute_z_score
 from app.services.llm_provider import chat_uses_openai, client_for_chat_model, get_llm_client, is_chat_openai_model
 from app.services.memory import (
@@ -24,6 +29,7 @@ import asyncio
 import json
 import re
 import time
+from dataclasses import dataclass
 from typing import Any, Callable
 
 import httpx
@@ -199,7 +205,7 @@ def _summarize_athlete_profile(db: Client, athlete_id: str) -> dict:
             .maybe_single()
             .execute()
         )
-        row = res.data or {}
+        row = (res.data if res else None) or {}
     except Exception as e:
         return {"error": f"athlete_profile_query_failed: {str(e)}"}
 
@@ -393,17 +399,52 @@ def _normalize_relative_tool_dates(
     if _message_has_explicit_iso_date(message):
         return args
 
+    # Every day the message names, as dates ("tomorrow" and its weekday name are one day).
+    referenced: set[str] = set()
+    if _message_mentions(message, "tomorrow") and calendar.get("tomorrow_date"):
+        referenced.add(str(calendar["tomorrow_date"]))
+    if _message_mentions(message, "today") and calendar.get("current_local_date"):
+        referenced.add(str(calendar["current_local_date"]))
+    upcoming_weekdays = calendar.get("upcoming_weekdays") or {}
+    for weekday, iso_date in upcoming_weekdays.items():
+        if _message_mentions(message, weekday):
+            referenced.add(str(iso_date))
+    if not referenced:
+        return args
+
+    model_date: date | None
+    try:
+        model_date = date.fromisoformat(str(args.get("date") or "").strip()[:10])
+    except ValueError:
+        model_date = None
+    claimed_weekday = str(args.get("weekday") or "").strip().lower()
+    try:
+        today = date.fromisoformat(str(calendar.get("current_local_date"))[:10])
+    except ValueError:
+        today = None
+    model_date_usable = model_date is not None and (today is None or model_date >= today)
+    if model_date_usable and claimed_weekday and model_date.strftime("%A").lower().startswith(claimed_weekday[:3]):
+        # The model named the day itself and it agrees with its date: that's which session it means.
+        return args
+
+    target: str | None = None
+    if len(referenced) == 1:
+        # One day in the message: every session it schedules is about that day.
+        target = next(iter(referenced))
+    elif not model_date_usable and claimed_weekday:
+        # Several days named and the model's date is unusable: take the one its weekday names.
+        target = next(
+            (d for wd, d in upcoming_weekdays.items() if wd.lower().startswith(claimed_weekday[:3]) and str(d) in referenced),
+            None,
+        )
+    # Several days named and a usable model date: the model knows which session goes where
+    # ("legs are toast today, put an easy spin on Friday" keeps the spin on Friday).
+    if target is None:
+        return args
     normalized = dict(args)
-    if _message_mentions(message, "tomorrow"):
-        normalized["date"] = calendar["tomorrow_date"]
-    elif _message_mentions(message, "today"):
-        normalized["date"] = calendar["current_local_date"]
-    else:
-        upcoming_weekdays = calendar.get("upcoming_weekdays") or {}
-        for weekday, iso_date in upcoming_weekdays.items():
-            if _message_mentions(message, weekday):
-                normalized["date"] = iso_date
-                break
+    normalized["date"] = target
+    if claimed_weekday:
+        normalized["weekday"] = date.fromisoformat(target).strftime("%A")
     return normalized
 
 
@@ -740,7 +781,6 @@ def build_initialization_message(
 _IMAGE_MESSAGES_SENT = 2
 _IMAGES_PER_TURN = 6
 _MAX_IMAGE_BYTES = 8 * 1024 * 1024
-_COACH_UPLOAD_PATH_RE = re.compile(r"/storage/v1/object/(?:sign|public|authenticated)/coach-uploads/([^?#]+)")
 _IMAGE_MIME = {
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
@@ -749,56 +789,157 @@ _IMAGE_MIME = {
     "heic": "image/heic",
     "heif": "image/heif",
 }
+# Photos one chat message may carry, and the longest URL accepted for one (a signed
+# storage URL is ~400-700 characters).
+MAX_IMAGES_PER_MESSAGE = _IMAGES_PER_TURN
+MAX_IMAGE_URL_LENGTH = 2048
+_UPLOAD_URL_PATH_RE = re.compile(r"/storage/v1/object/(sign|public|authenticated)/coach-uploads/(.+)")
+# Object path segments and signed-URL tokens: plain characters only. No '%' (so no
+# encoded traversal), no backslashes, nothing a URL parser could reinterpret.
+_UPLOAD_SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
+_UPLOAD_TOKEN_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
-def _coach_upload_path(url: str) -> str | None:
-    """Object path inside the coach-uploads bucket for a (signed) storage URL, else None.
+@dataclass(frozen=True)
+class CoachUpload:
+    """A validated chat photo: its object path in coach-uploads and, for a signed URL, its token."""
+    path: str
+    token: str | None
 
-    Only our own bucket's paths are accepted (never an arbitrary URL), and downloads go
-    through the athlete's own client, so storage RLS limits them to their own folder.
+
+def _url_host(url: str | None) -> str:
+    from urllib.parse import urlsplit
+
+    try:
+        return (urlsplit(url or "").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _allowed_upload_hosts() -> set[str] | None:
+    """Hosts a chat photo URL may name: our Supabase (and its public address, when the
+    backend reaches it internally). None when no public URL is configured: the stored
+    URL's host then isn't checked (downloads always go to settings.SUPABASE_URL anyway)."""
+    if not settings.SUPABASE_PUBLIC_URL:
+        return None
+    return {h for h in (_url_host(settings.SUPABASE_URL), _url_host(settings.SUPABASE_PUBLIC_URL)) if h}
+
+
+def parse_coach_upload_url(url: Any, owner_uid: str | None = None) -> CoachUpload | None:
     """
-    from urllib.parse import unquote
+    Validate a chat photo URL once, completely, and return what to download, else None.
 
-    m = _COACH_UPLOAD_PATH_RE.search(url or "")
+    Accepted: https (plain http only in development), no userinfo or fragment, the
+    configured Supabase host (see _allowed_upload_hosts), path exactly
+    /storage/v1/object/{sign|public|authenticated}/coach-uploads/coach/<uid>/..., every
+    segment plain characters (no '.', '..' or percent-encoding), and for a signed URL
+    exactly one plain `token`. With `owner_uid`, <uid> must be that user (their own folder).
+    """
+    from urllib.parse import parse_qs, urlsplit
+
+    if not isinstance(url, str) or not url or len(url) > MAX_IMAGE_URL_LENGTH:
+        return None
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F or c == "\\" for c in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        has_userinfo = parts.username is not None or parts.password is not None
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme != "https" and not (scheme == "http" and settings.APP_ENV == "development"):
+        return None
+    if not host or has_userinfo or parts.fragment:
+        return None
+    allowed = _allowed_upload_hosts()
+    if allowed is not None and host not in allowed:
+        return None
+    m = _UPLOAD_URL_PATH_RE.fullmatch(parts.path)
     if not m:
         return None
-    path = unquote(m.group(1))
-    if not path.startswith("coach/") or ".." in path.split("/"):
+    kind, path = m.groups()
+    segs = path.split("/")
+    if len(segs) < 3 or segs[0] != "coach":
         return None
-    return path
+    if any(seg in (".", "..") or not _UPLOAD_SEGMENT_RE.fullmatch(seg) for seg in segs):
+        return None
+    if owner_uid is not None and segs[1] != owner_uid:
+        return None
+    token: str | None = None
+    if kind == "sign":
+        tokens = parse_qs(parts.query, keep_blank_values=True).get("token") or []
+        if len(tokens) != 1 or not _UPLOAD_TOKEN_RE.fullmatch(tokens[0]):
+            return None
+        token = tokens[0]
+    return CoachUpload(path=path, token=token)
 
 
-_SIGNED_UPLOAD_RE = re.compile(r"(/storage/v1/object/sign/coach-uploads/[^?#]+\?token=[A-Za-z0-9._-]+)")
+def _coach_upload_path(url: str, owner_uid: str | None = None) -> str | None:
+    """Object path inside the coach-uploads bucket for a valid chat photo URL, else None."""
+    upload = parse_coach_upload_url(url, owner_uid)
+    return upload.path if upload else None
 
 
-def _download_upload(db: Any, url: str, path: str) -> bytes | None:
-    """Fetch a chat photo. The app stores signed URLs (the bucket is private); their token
-    grants read access to that one object. The request always goes to our own Supabase
-    (settings.SUPABASE_URL), never to the host in the stored URL. Without a token, fall
-    back to the athlete's client."""
-    m = _SIGNED_UPLOAD_RE.search(url or "")
-    if m:
-        r = httpx.get(settings.SUPABASE_URL.rstrip("/") + m.group(1), timeout=15.0)
+def _download_upload(db: Any, upload: CoachUpload) -> bytes | None:
+    """Fetch a validated chat photo. The app stores signed URLs (the bucket is private);
+    their token grants read access to that one object. The request is rebuilt from the
+    validated path and token and always goes to our own Supabase (settings.SUPABASE_URL),
+    never to the host in the stored URL. Without a token, the athlete's client is used."""
+    if upload.token:
+        r = httpx.get(
+            f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/sign/coach-uploads/{upload.path}?token={upload.token}",
+            timeout=15.0,
+            follow_redirects=False,
+        )
         r.raise_for_status()
         return r.content
-    return db.storage.from_("coach-uploads").download(path)
+    return db.storage.from_("coach-uploads").download(upload.path)
 
 
-def _load_image_parts(db: Any, urls: list[str], limit: int = _IMAGES_PER_TURN) -> list[types.Part]:
+def _athlete_user_id(db: Any, athlete_id: str) -> str | None:
+    """The auth user id (the coach-uploads/coach/<uid>/ folder) for an athlete, or None."""
+    try:
+        res = db.table("athletes").select("user_id").eq("id", athlete_id).limit(1).execute()
+        rows = getattr(res, "data", None) or []
+        uid = rows[0].get("user_id") if rows else None
+        return str(uid) if uid else None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[coach] owner lookup for images failed athlete_id=%s: %r", athlete_id, e)
+        return None
+
+
+def _image_loader(db: Any, athlete_id: str) -> Callable[[list[str]], list[types.Part]]:
+    """_load_image_parts bound to this athlete's own upload folder (looked up once, lazily)."""
+    owner: dict[str, str | None] = {}
+
+    def load(urls: list[str]) -> list[types.Part]:
+        if "uid" not in owner:
+            owner["uid"] = _athlete_user_id(db, athlete_id)
+        if not owner["uid"]:
+            return []
+        return _load_image_parts(db, urls, owner_uid=owner["uid"])
+
+    return load
+
+
+def _load_image_parts(
+    db: Any, urls: list[str], limit: int = _IMAGES_PER_TURN, *, owner_uid: str | None
+) -> list[types.Part]:
     parts: list[types.Part] = []
     for url in urls:
         if len(parts) >= limit:
             break
-        path = _coach_upload_path(url)
-        if not path:
+        upload = parse_coach_upload_url(url, owner_uid)
+        if not upload:
             continue
-        mime = _IMAGE_MIME.get(path.rsplit(".", 1)[-1].lower())
+        mime = _IMAGE_MIME.get(upload.path.rsplit(".", 1)[-1].lower())
         if not mime:
             continue
         try:
-            data = _download_upload(db, url, path)
+            data = _download_upload(db, upload)
         except Exception as e:
-            logger.warning("[coach] image download failed path=%s: %r", path, e)
+            logger.warning("[coach] image download failed path=%s: %r", upload.path, e)
             continue
         if not data or len(data) > _MAX_IMAGE_BYTES:
             continue
@@ -1685,7 +1826,7 @@ def _calendar_now_note(db: Any, athlete_id: str, dates: list[str]) -> str | None
     try:
         rows = (
             db.table("training_plans")
-            .select("planned_date,title,sport,duration_min,status")
+            .select("planned_date,title,sport,duration_min,status,structure,primary_zone,target_tss")
             .eq("athlete_id", athlete_id)
             .gte("planned_date", start.isoformat())
             .lte("planned_date", end.isoformat())
@@ -1708,7 +1849,9 @@ def _calendar_now_note(db: Any, athlete_id: str, dates: list[str]) -> str | None
         by_weekday.setdefault(wd, {})
         by_weekday[wd][title] = by_weekday[wd].get(title, 0) + 1
         if len(lines) < _CALENDAR_NOW_MAX_LINES:
-            lines.append(f"{d:%a} {d.isoformat()}: {title} ({r.get('sport')}, {r.get('duration_min')} min)")
+            # The length the app shows (from the blocks), not the stored column.
+            minutes, _ = plan_row_length_and_tss(db, athlete_id, r)
+            lines.append(f"{d:%a} {d.isoformat()}: {title} ({r.get('sport')}, {minutes} min)")
     order = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
     pattern = [
         f"{wd}: " + "; ".join(f"{t} x{n}" for t, n in sorted(by_weekday[wd].items(), key=lambda x: -x[1]))
@@ -1768,17 +1911,17 @@ def _defer_clear(args: dict[str, Any], pending: list[tuple[str, str]]) -> dict[s
 
 
 def _plan_sport(raw: Any) -> str:
-    s = str(raw or "other").strip().lower()
-    return {
-        "cycling": "bike", "ride": "bike", "biking": "bike", "running": "run", "rowing": "row", "erg": "row",
-        "gym": "strength", "weights": "strength", "lifting": "strength", "yoga": "mobility", "swimming": "swim",
-    }.get(s, s)
+    # The same mapping schedule_workout saves with, so "cycle" replaces a saved "bike".
+    return normalize_coach_sport(str(raw or ""))
 
 
-def _apply_pending_clears(db: Any, athlete_id: str, args: dict[str, Any], name: str, pending: list[tuple[str, str]]) -> int:
+def _apply_pending_clears(
+    db: Any, athlete_id: str, args: dict[str, Any], name: str, pending: list[tuple[str, str]]
+) -> list[dict[str, Any]]:
     """Like-for-like replacement within a deferred clear range: on each day about to get a new
     session, delete only the not-done sessions of the same sport. Rescheduling Tuesday's
-    strength replaces the old strength session but leaves Tuesday's rowing alone."""
+    strength replaces the old strength session but leaves Tuesday's rowing alone. Returns the
+    deleted rows, so _restore_unreplaced can put back the ones whose replacement failed."""
     items = args.get("workouts") if name == "schedule_workouts" else [args]
     wanted: dict[str, set[str]] = {}
     for i in items or []:
@@ -1788,26 +1931,55 @@ def _apply_pending_clears(db: Any, athlete_id: str, args: dict[str, Any], name: 
         if d and any(s <= d <= e for s, e in pending):
             wanted.setdefault(d, set()).add(_plan_sport(i.get("sport")))
     if not wanted:
-        return 0
+        return []
     existing = (
         db.table("training_plans")
-        .select("id,planned_date,sport")
+        .select("*")
         .eq("athlete_id", athlete_id)
         .in_("status", ["planned", "modified"])
         .in_("planned_date", sorted(wanted))
         .execute()
     ).data or []
     if not isinstance(existing, list):
-        return 0
-    ids = [
-        r["id"]
+        return []
+    rows = [
+        r
         for r in existing
         if isinstance(r, dict) and _plan_sport(r.get("sport")) in wanted.get(str(r.get("planned_date"))[:10], set())
     ]
-    if not ids:
+    if not rows:
+        return []
+    db.table("training_plans").delete().eq("athlete_id", athlete_id).in_("id", [r["id"] for r in rows]).execute()
+    return rows
+
+
+def _scheduled_day_sports(args: dict[str, Any], name: str, result: Any) -> set[tuple[str, str]]:
+    """(date, sport) of the items the schedule call actually saved."""
+    if not isinstance(result, dict) or result.get("error"):
+        return set()
+    if name == "schedule_workout":
+        return {(str(args.get("date") or "")[:10], _plan_sport(args.get("sport")))}
+    items = args.get("workouts") if isinstance(args.get("workouts"), list) else []
+    failed = {f.get("index") for f in result.get("failed") or [] if isinstance(f, dict)}
+    return {
+        (str(it.get("date") or "")[:10], _plan_sport(it.get("sport")))
+        for i, it in enumerate(items[: coach_tools.SCHEDULE_MANY_MAX])
+        if isinstance(it, dict) and i not in failed
+    }
+
+
+def _restore_unreplaced(db: Any, removed: list[dict[str, Any]], saved: set[tuple[str, str]]) -> int:
+    """Put back the sessions _apply_pending_clears deleted for a day whose new session wasn't
+    saved (invalid date, too long, ...), so a failed reschedule never loses the old one."""
+    back = [r for r in removed if (str(r.get("planned_date"))[:10], _plan_sport(r.get("sport"))) not in saved]
+    if not back:
         return 0
-    res = db.table("training_plans").delete().eq("athlete_id", athlete_id).in_("id", ids).execute()
-    return len(res.data or [])
+    try:
+        db.table("training_plans").insert(back).execute()
+    except Exception:
+        logger.exception("[coach] could not restore %s cleared sessions", len(back))
+        return 0
+    return len(back)
 
 
 _PLAN_TALK_RE = re.compile(
@@ -1982,7 +2154,7 @@ def _get_coach_response_agentic(
         else []
     )
     calendar = _athlete_local_calendar(db, athlete_id, timezone_offset_min=timezone_offset_min)
-    contents = _history_to_gemini_contents(history, image_parts=lambda urls: _load_image_parts(db, urls))
+    contents = _history_to_gemini_contents(history, image_parts=_image_loader(db, athlete_id))
     last_user = next((r for r in reversed(history) if r.get("role") == "user"), None)
     history_has_images = bool(last_user and last_user.get("image_urls"))
     # Always append the current user message (history alone is not sufficient).
@@ -2239,12 +2411,19 @@ def _get_coach_response_agentic(
                             db=db,
                             history=history,
                             current_message=message,
-                            load_images=lambda urls: _load_image_parts(db, urls),
+                            load_images=_image_loader(db, athlete_id),
                         )
                     else:
-                        if name in ("schedule_workout", "schedule_workouts") and pending_clears:
-                            _apply_pending_clears(db, athlete_id, args, name, pending_clears)
-                        result = handler(args, athlete_id, db) if handler else {"error": f"unknown_tool:{name}"}
+                        if name in ("schedule_workout", "schedule_workouts") and pending_clears and handler:
+                            removed = _apply_pending_clears(db, athlete_id, args, name, pending_clears)
+                            try:
+                                result = handler(args, athlete_id, db)
+                            except Exception as e:
+                                result = {"error": str(e)}
+                            if removed:
+                                _restore_unreplaced(db, removed, _scheduled_day_sports(args, name, result))
+                        else:
+                            result = handler(args, athlete_id, db) if handler else {"error": f"unknown_tool:{name}"}
                 except Exception as e:
                     result = {"error": str(e)}
                 if name == "schedule_workout" and isinstance(result, dict):

@@ -74,6 +74,7 @@ def _activity(activity_id: int, **overrides) -> dict:
         "elapsed_time": 3600,
         "name": f"Ride {activity_id}",
         "distance": 20_000,
+        "athlete": {"id": 999, "resource_state": 1},
     }
     base.update(overrides)
     return base
@@ -298,3 +299,21 @@ def test_ingest_strava_activity_handles_non_numeric_primary_activity_id():
         )
 
     assert result == workout
+
+
+def test_ingest_strava_activity_refuses_another_athletes_activity():
+    """A (forged) webhook id that resolves to someone else's visible activity is not stored."""
+    athlete = {"id": "athlete-1", "strava_athlete_id": 999, "max_hr": 190}
+    db = _IngestDb(athlete=athlete, workout=None)
+    for owner in ({"id": 12345}, None, {"id": "not-a-number"}):
+        candidate = _activity(111, athlete=owner)
+        with patch.object(strava_service, "get_valid_token", AsyncMock(return_value="tok")), patch.object(
+            strava_service, "get_activity", AsyncMock(return_value=candidate)
+        ), patch.object(strava_service, "find_or_create_canonical_workout", AsyncMock()) as create:
+            result = _run_async(
+                strava_service.ingest_strava_activity(
+                    owner_strava_id=999, activity_id=111, db=db, athlete_id="athlete-1"
+                )
+            )
+        assert result is None
+        create.assert_not_awaited()

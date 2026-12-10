@@ -45,3 +45,128 @@ def test_token_read_failure_returns_empty():
     db = MagicMock()
     db.table.side_effect = RuntimeError("db down")
     assert asyncio.run(account_deletion.revoke_provider_grants(db, "a1")) == {}
+
+
+# --- storage and caches --------------------------------------------------------------------
+
+class _Bucket:
+    """Storage lists one folder level at a time; folders have id None."""
+
+    def __init__(self, tree: dict[str, list[dict]]):
+        self.tree, self.removed, self.listed = tree, [], []
+
+    def list(self, path, options=None):
+        self.listed.append(path)
+        return self.tree.get(path, [])
+
+    def remove(self, paths):
+        self.removed.extend(paths)
+        return [{"name": p} for p in paths]
+
+
+def test_deletes_streams_and_chat_uploads_for_the_account():
+    streams = _Bucket({"ath-1": [{"name": "w1.json.gz", "id": "o1"}, {"name": "w2.json.gz", "id": "o2"}]})
+    uploads = _Bucket(
+        {
+            "coach/user-1": [{"name": "conv-a", "id": None}, {"name": "conv-b", "id": None}],
+            "coach/user-1/conv-a": [{"name": "1.jpg", "id": "f1"}],
+            "coach/user-1/conv-b": [{"name": "2.png", "id": "f2"}, {"name": "3.png", "id": "f3"}],
+        }
+    )
+    db = MagicMock()
+    db.storage.from_.side_effect = lambda b: {"activity-streams": streams, "coach-uploads": uploads}[b]
+    out = account_deletion.delete_storage_objects(db, "ath-1", "user-1")
+    assert out == {"activity-streams": 2, "coach-uploads": 3}
+    assert streams.removed == ["ath-1/w1.json.gz", "ath-1/w2.json.gz"]
+    assert sorted(uploads.removed) == ["coach/user-1/conv-a/1.jpg", "coach/user-1/conv-b/2.png", "coach/user-1/conv-b/3.png"]
+    # Only the account's own folders are listed.
+    assert all(p.startswith("ath-1") for p in streams.listed)
+    assert all(p.startswith("coach/user-1") for p in uploads.listed)
+
+
+def test_storage_pages_and_chunks(monkeypatch):
+    monkeypatch.setattr(account_deletion, "_LIST_PAGE", 2)
+    monkeypatch.setattr(account_deletion, "_REMOVE_CHUNK", 2)
+    files = [{"name": f"w{i}.json.gz", "id": f"o{i}"} for i in range(5)]
+
+    class Paged(_Bucket):
+        def __init__(self):
+            super().__init__({})
+            self.chunks = []
+
+        def list(self, path, options=None):
+            o = (options or {}).get("offset", 0)
+            return files[o : o + options["limit"]] if path == "ath-1" else []
+
+        def remove(self, paths):
+            self.chunks.append(list(paths))
+
+    b = Paged()
+    db = MagicMock()
+    db.storage.from_.return_value = b
+    out = account_deletion.delete_storage_objects(db, "ath-1", "user-1")
+    assert out["activity-streams"] == 5
+    assert [len(c) for c in b.chunks] == [2, 2, 1]
+
+
+def test_storage_never_lists_a_bucket_root():
+    db = MagicMock()
+    assert account_deletion.delete_storage_objects(db, "", "") == {}
+    db.storage.from_.assert_not_called()
+
+
+def test_storage_failure_is_reported_not_raised():
+    db = MagicMock()
+    db.storage.from_.side_effect = RuntimeError("storage down")
+    assert account_deletion.delete_storage_objects(db, "ath-1", "user-1") == {"activity-streams": -1, "coach-uploads": -1}
+
+
+class _Redis:
+    def __init__(self, keys):
+        self.keys, self.deleted = set(keys), []
+
+    async def scan_iter(self, match=None, count=None):
+        import fnmatch
+
+        for k in list(self.keys):
+            if fnmatch.fnmatchcase(k, match):
+                yield k
+
+    async def delete(self, *keys):
+        self.deleted.extend(keys)
+        n = len(self.keys & set(keys))
+        self.keys -= set(keys)
+        return n
+
+
+def test_clears_every_cached_key_for_the_athlete():
+    from app import dependencies
+
+    r = _Redis(
+        [
+            "state:ath-1", "profile:ath-1", "zones:ath-1", "zones_version:ath-1", "body_version:ath-1",
+            "body:ath-1:v3:weight", "detail:ath-1:v2:w1", "zones:workout:ath-1:v2:w1", "streams:ath-1:w1",
+            "coach:progress:ath-1:c1", "plan_imports:ath-1:2026-12-07", "rl:ath-1:ai:minute",
+            "state:ath-2", "rl:ath-2:ai:minute",
+        ]
+    )
+    dependencies._athlete_ids["user-1"] = ("ath-1", 1e12)
+    dependencies._trial_expiry_written.add("user-1")
+    with patch("app.core.redis.get_redis", return_value=r), patch("app.services.ai_coach.invalidate_context_cache") as ctx:
+        n = asyncio.run(account_deletion.clear_account_caches("ath-1", "user-1"))
+    assert n == 12
+    assert r.keys == {"state:ath-2", "rl:ath-2:ai:minute"}
+    assert "user-1" not in dependencies._athlete_ids and "user-1" not in dependencies._trial_expiry_written
+    ctx.assert_called_once_with("ath-1")
+
+
+def test_cache_cleanup_without_redis_or_on_failure():
+    with patch("app.core.redis.get_redis", return_value=None):
+        assert asyncio.run(account_deletion.clear_account_caches("ath-1", "user-1")) == 0
+
+    class Broken:
+        def scan_iter(self, **_k):
+            raise RuntimeError("redis down")
+
+    with patch("app.core.redis.get_redis", return_value=Broken()):
+        assert asyncio.run(account_deletion.clear_account_caches("ath-1", "user-1")) == 0

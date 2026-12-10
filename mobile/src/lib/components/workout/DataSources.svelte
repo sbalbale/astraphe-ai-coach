@@ -1,14 +1,32 @@
 <script lang="ts">
-  let { workout }: { workout: any } = $props();
+  import UiIcon from '$lib/components/ui/UiIcon.svelte';
+
+  let {
+    workout,
+    features = null,
+    loadFailed = false,
+    onRetry
+  }: {
+    workout: any;
+    /** What the recording carries (recordingFeatures), once the detail has loaded. */
+    features?: string[] | null;
+    /** The detail request failed: what the recording carries is unknown, not "summary only". */
+    loadFailed?: boolean;
+    onRetry?: () => void;
+  } = $props();
 
   let expanded = $state(false);
 
-  const SOURCE_META: Record<string, { label: string; color: string; icon: string }> = {
-    strava: { label: 'Strava', color: '#FC4C02', icon: 'S' },
-    whoop: { label: 'WHOOP', color: '#00C4CC', icon: 'W' },
-    garmin: { label: 'Garmin', color: '#009CDE', icon: 'G' },
-    healthkit: { label: 'HealthKit', color: '#FF2D55', icon: '♥' },
-    manual: { label: 'Manual', color: '#6B7280', icon: 'M' },
+  /** Name plus a monogram (or a line icon) for the tile beside it. */
+  const SOURCE_META: Record<string, { label: string; mono: string }> = {
+    strava: { label: 'Strava', mono: 'S' },
+    whoop: { label: 'WHOOP', mono: 'W' },
+    garmin: { label: 'Garmin', mono: 'G' },
+    healthkit: { label: 'HealthKit', mono: '' },
+    intervals_icu: { label: 'Intervals.icu', mono: 'I' },
+    manual: { label: 'Manual', mono: 'M' },
+    // Sessions found in the all-day heart rate rather than recorded as a workout.
+    hr_detected: { label: 'Detected from heart rate', mono: '' },
   };
 
   const effectiveSourceIds = $derived.by((): Record<string, string | string[]> => {
@@ -30,7 +48,7 @@
     return out;
   });
 
-  /** What each provider contributes, for the one-line summary under its name. */
+  /** What each provider can contribute, for the one-line summary under its name. */
   const SOURCE_PROVIDES: Record<string, string> = {
     garmin: 'GPS · Streams · Power · Laps',
     strava: 'Activity title · Segments',
@@ -38,7 +56,19 @@
     healthkit: 'Heart rate · Workouts',
     intervals_icu: 'Intervals · Power · Laps',
     manual: 'Logged by hand',
+    hr_detected: 'Found in your all-day heart rate',
   };
+
+  /** Providers that deliver the recording itself: describe what this one actually has. */
+  const RECORDING_SOURCES = new Set(['garmin', 'intervals_icu', 'healthkit']);
+
+  function provides(source: string): string {
+    if (RECORDING_SOURCES.has(source)) {
+      if (loadFailed) return ''; // unknown: the note below offers Retry
+      if (features) return features.length ? features.join(' · ') : 'Summary only';
+    }
+    return SOURCE_PROVIDES[source] ?? '';
+  }
 
   const sources = $derived(Object.keys(effectiveSourceIds));
   const primary = $derived(workout?.primary_source ?? workout?.source ?? '');
@@ -48,24 +78,31 @@
 <div class="flex flex-col gap-1">
   <div class="mb-1 flex items-baseline justify-between">
     <h2 class="m-0 font-display font-normal text-[22px]">Data sources</h2>
-    {#if merged}<span class="font-mono text-[10px] tracking-[0.08em] text-text2 uppercase">⟷ Merged</span>{/if}
+    {#if merged}<span class="font-mono text-[11px] text-text2">Merged</span>{/if}
   </div>
 
   {#each sources as source (source)}
-    {@const meta = SOURCE_META[source] ?? { label: source, color: '#6B7280', icon: '?' }}
+    {@const meta = SOURCE_META[source] ?? { label: source, mono: source.charAt(0).toUpperCase() }}
     <div class="flex items-center gap-3 border-t border-border py-3">
-      <span aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-bg3 font-mono text-sm text-text1">{meta.icon}</span>
+      <span aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-bg3 font-mono text-sm text-text1">{#if source === 'healthkit' || source === 'hr_detected'}<UiIcon name={source === 'hr_detected' ? 'pulse' : 'heart'} size={16} />{:else}{meta.mono}{/if}</span>
       <div class="flex min-w-0 flex-col gap-0.5">
         <span class="flex items-center gap-2 text-base font-medium">
           {meta.label}
           {#if source === primary}
-            <span class="rounded-lg border border-blue/40 bg-blue-dim px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-blue">Primary</span>
+            <span class="font-mono text-[11px] font-normal text-text2">Primary</span>
           {/if}
         </span>
-        <span class="truncate text-[13px] text-text2">{SOURCE_PROVIDES[source] ?? ''}</span>
+        <span class="truncate text-[13px] text-text2">{provides(source)}</span>
       </div>
     </div>
   {/each}
+
+  {#if loadFailed}
+    <p role="status" class="m-0 flex items-center gap-2 border-t border-border pt-3 text-[13px] text-text2">
+      Couldn't load what this recording carries
+      {#if onRetry}<button type="button" class="h-10 border-0 bg-transparent px-1 text-[13px] font-medium text-blue cursor-pointer" onclick={() => onRetry?.()}>Retry</button>{/if}
+    </p>
+  {/if}
 
   {#if sources.length > 0}
     <button

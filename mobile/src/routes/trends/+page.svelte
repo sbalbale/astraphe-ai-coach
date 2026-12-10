@@ -1,11 +1,16 @@
 <script lang="ts">
+  import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
   import { WEEK_STARTS_ON } from '$lib/utils/week';
   import { onMount } from 'svelte';
   import { addDays, differenceInCalendarDays, format, startOfWeek, subDays } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { api } from '$lib/api';
+  import { isPremiumRequired } from '$lib/apiError';
   import type { Workout } from '$lib/types/training';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import { authStore } from '$lib/stores/authStore.svelte';
+  import { BarPicker } from '$lib/utils/barPick.svelte';
   import { pageHeader, claimPageHeader } from '$lib/stores/pageHeader.svelte';
   import { formCssColor } from '$lib/scoreColors';
   import { viewport } from '$lib/stores/viewport.svelte';
@@ -17,18 +22,45 @@
   let loadRows = $state<LoadRow[] | null>(null);
   const weeksStart = () => startOfWeek(subDays(new Date(), 11 * 7), { weekStartsOn: WEEK_STARTS_ON });
 
+  /** Plans are premium: free accounts don't fetch them, so no "Planned" bars or legend. */
+  const hasPlan = $derived(authStore.premium);
   onMount(async () => {
     athleteStore.fetchAll();
     const start = format(weeksStart(), 'yyyy-MM-dd');
-    const end = format(addDays(startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
     // The store's metrics only cover the last 42 days; these charts span 12 weeks.
-    const [metrics, plan] = await Promise.all([
-      api.get<{ trainingLoadData?: LoadRow[] }>(`/v1/athlete/metrics?start_date=${start}&end_date=${format(new Date(), 'yyyy-MM-dd')}`),
-      api.getWorkouts(start, end)
-    ]);
+    const metrics = await api.get<{ trainingLoadData?: LoadRow[] }>(
+      `/v1/athlete/metrics?start_date=${start}&end_date=${format(new Date(), 'yyyy-MM-dd')}`
+    );
     if (metrics?.trainingLoadData) loadRows = metrics.trainingLoadData;
-    planned = plan ?? [];
   });
+  let planFetched = false;
+  /** The plan request failed: the readout says so with Retry instead of "Plan —" (no plan). */
+  let planFailed = $state(false);
+  let planRetrying = $state(false);
+  async function loadPlan() {
+    const start = format(weeksStart(), 'yyyy-MM-dd');
+    const end = format(addDays(startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
+    try {
+      planned = (await api.getWorkoutsOrThrow(start, end)) ?? [];
+      planFailed = false;
+    } catch (e) {
+      planFailed = !isPremiumRequired(e);
+    }
+  }
+  async function retryPlan() {
+    planRetrying = true;
+    try {
+      await loadPlan();
+    } finally {
+      planRetrying = false;
+    }
+  }
+  $effect(() => {
+    if (!hasPlan || planFetched) return;
+    planFetched = true;
+    void loadPlan();
+  });
+  const shownPlanned = $derived(hasPlan ? planned : []);
 
   /** Wide layout: weeks shown (header range tabs). */
   let wideRange = $state(12);
@@ -37,7 +69,7 @@
     { value: '12', label: '12 wk' },
     { value: '26', label: '6 mo' }
   ];
-  const wideSports = $derived(sportsLabel(athleteStore.workouts ?? [], rangeStart(new Date(), wideRange)));
+  const wideSports = $derived(sportsLabel(athleteStore.workouts ?? [], rangeStart(currentDay.date, wideRange)));
 
   $effect(() => {
     const releaseHeader = claimPageHeader();
@@ -59,7 +91,7 @@
       .filter((r: any) => r?.date)
       .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)))
   );
-  const windowRows = $derived(rows.filter((r) => r.date >= format(subDays(new Date(), 83), 'yyyy-MM-dd')));
+  const windowRows = $derived(rows.filter((r) => r.date >= format(subDays(currentDay.date, 83), 'yyyy-MM-dd')));
   const latest = $derived(rows.length ? rows[rows.length - 1] : null);
   const ftp = $derived(Number(athleteStore.profile?.ftp_watts) || 0);
 
@@ -85,7 +117,7 @@
       const idx = indexOf(new Date(r.date + "T00:00:00"));
       if (idx >= 0 && idx < 12) buckets[idx].tss += Number(r.daily_tss) || 0;
     }
-    for (const p of planned) {
+    for (const p of shownPlanned) {
       const idx = indexOf(new Date(p.date + "T00:00:00"));
       if (idx >= 0 && idx < 12) buckets[idx].planned += Number(p.projected_tss) || 0;
     }
@@ -96,8 +128,9 @@
   const avgTss = $derived(averageCompletedTss(weeks.map((w, i) => ({ ...w, current: i === weeks.length - 1 }))));
   // Calculated by the backend and stored on the athlete.
   const target = $derived(Number((athleteStore.profile as any)?.weekly_tss_target) || null);
-  let pickedWeek = $state<number | null>(null);
-  const activeWeek = $derived(pickedWeek ?? weeks.length - 1);
+  // Hover previews a week, a click / tap pins it, clicking the pinned week unpins it.
+  const weekPicker = new BarPicker();
+  const activeWeek = $derived(Math.min(weekPicker.active(weeks.length - 1), weeks.length - 1));
   const activeInfo = $derived.by(() => {
     const w = weeks[activeWeek];
     if (!w) return null;
@@ -150,6 +183,17 @@
     const ratio = Math.min(1, Math.max(0, (ev.clientX - rect.left) / Math.max(rect.width, 1)));
     scrubIndex = Math.round(ratio * (chart.n - 1));
   }
+  // Touch: tap or drag sideways to read; the reading stays after the finger lifts (as on
+  // /heart-rate). A vertical swipe scrolls the page and puts back the previous reading.
+  let beforeTouch: number | null = null;
+  function chartDown(ev: PointerEvent) {
+    if (ev.pointerType !== 'mouse') beforeTouch = scrubIndex;
+    scrubTo(ev);
+  }
+  function chartMove(ev: PointerEvent) {
+    // A mouse reads on hover; a finger only while it's down.
+    if (ev.pointerType === 'mouse' || ev.buttons) scrubTo(ev);
+  }
 </script>
 
 {#if viewport.wide}
@@ -163,10 +207,10 @@
       <div class="bg-bg2 border border-border rounded-2xl px-2.5 py-3 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">Fitness</dt><dd class="m-0 text-[19px] font-medium tracking-[-0.02em]">{fmt1(latest?.ctl)}</dd></div>
       <div class="bg-bg2 border border-border rounded-2xl px-2.5 py-3 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">Fatigue</dt><dd class="m-0 text-[19px] font-medium tracking-[-0.02em]">{fmt1(latest?.atl)}</dd></div>
       <div class="bg-bg2 border border-border rounded-2xl px-2.5 py-3 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">Form</dt><dd class="m-0 text-[19px] font-medium tracking-[-0.02em]" style="color: {latest?.tsb == null ? 'var(--text0)' : formCssColor(latest.tsb)}">{latest?.tsb == null ? '--' : `${latest.tsb > 0 ? '+' : ''}${latest.tsb.toFixed(1)}`}</dd></div>
-      <div class="bg-bg2 border border-border rounded-2xl px-2.5 py-3 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">FTP</dt><dd class="m-0 text-[19px] font-medium tracking-[-0.02em]">{ftp || '--'}{#if ftp}<span class="text-[11px] text-text2 font-normal"> W</span>{/if}</dd></div>
+      <div class="bg-bg2 border border-border rounded-2xl px-2.5 py-3 flex flex-col-reverse gap-0.5"><dt class="text-[11px] text-text2">FTP</dt><dd class="m-0 text-[19px] font-medium tracking-[-0.02em]">{ftp || '--'}{#if ftp}{' '}<span class="text-[11px] text-text2 font-normal">W</span>{/if}</dd></div>
     </dl>
 
-    <section aria-label="Training load" class="bg-bg2 border border-border rounded-[24px] px-[18px] pt-[18px] pb-3.5 flex flex-col gap-2.5">
+    <section aria-label="Training load" class="bg-bg2 border border-border rounded-[24px] px-5 pt-5 pb-3.5 flex flex-col gap-2.5">
       <div class="flex justify-between items-baseline">
         <h2 class="m-0 font-display font-normal text-2xl">Training load</h2>
         {#if fitnessDelta !== null}
@@ -175,11 +219,11 @@
       </div>
       {#if shown}
         <div class="flex items-baseline justify-between gap-2" aria-live="polite">
-          <span class="font-mono text-[11px] text-text2 uppercase">{scrubIndex === null ? "Latest" : shown.label}</span>
+          <span class="font-mono text-[11px] text-text2">{scrubIndex === null ? "Latest" : shown.label}</span>
           <span class="flex gap-3 text-xs font-mono tabular-nums">
-            <span><span class="text-text2">Fit </span><span style="color: var(--blue)">{shown.ctl.toFixed(1)}</span></span>
-            <span><span class="text-text2">Fat </span>{shown.atl.toFixed(1)}</span>
-            <span><span class="text-text2">Form </span><span style="color: {formCssColor(shown.tsb)}">{shown.tsb > 0 ? "+" : ""}{shown.tsb.toFixed(1)}</span></span>
+            <span><span class="text-text2">Fit</span> <span style="color: var(--blue)">{shown.ctl.toFixed(1)}</span></span>
+            <span><span class="text-text2">Fat</span> {shown.atl.toFixed(1)}</span>
+            <span><span class="text-text2">Form</span> <span style="color: {formCssColor(shown.tsb)}">{shown.tsb > 0 ? "+" : ""}{shown.tsb.toFixed(1)}</span></span>
           </span>
         </div>
       {/if}
@@ -190,11 +234,11 @@
           width="100%"
           role="img"
           aria-label="Fitness trend with fatigue overlaid over the last 12 weeks. Drag to read values."
-          class="block touch-none select-none cursor-crosshair"
-          onpointerdown={(e) => { (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId); scrubTo(e); }}
-          onpointermove={scrubTo}
-          onpointerup={() => (scrubIndex = null)}
-          onpointercancel={() => (scrubIndex = null)}
+          class="block touch-pan-y select-none cursor-crosshair"
+          style="-webkit-tap-highlight-color: transparent"
+          onpointerdown={chartDown}
+          onpointermove={chartMove}
+          onpointercancel={() => (scrubIndex = beforeTouch)}
           onpointerleave={(e) => { if (e.pointerType === "mouse") scrubIndex = null; }}
         >
           {#each [28, 62, 96] as gy (gy)}<line x1="0" y1={gy} x2={CHART_W} y2={gy} stroke="var(--bg3)" stroke-width="1"></line>{/each}
@@ -213,51 +257,67 @@
         <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-3.5 h-0.5 bg-chartCtl"></span>Fitness (42d)</span>
         <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-3.5 border-t-2 border-dashed border-chartAtl"></span>Fatigue (7d)</span>
         {#if windowRows.length > 1}
-          <span class="ml-auto font-mono uppercase">{format(new Date(windowRows[0].date + 'T00:00:00'), 'MMM')} → {format(new Date(windowRows[windowRows.length - 1].date + 'T00:00:00'), 'MMM')}</span>
+          <span class="ml-auto font-mono">{format(new Date(windowRows[0].date + 'T00:00:00'), 'MMM')} → {format(new Date(windowRows[windowRows.length - 1].date + 'T00:00:00'), 'MMM')}</span>
         {/if}
       </div>
     </section>
 
-    <section aria-label="Weekly TSS" class="bg-bg2 border border-border rounded-[24px] p-[18px] flex flex-col gap-3">
+    <section aria-label="Weekly TSS" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3">
       <div class="flex justify-between items-baseline">
         <h2 class="m-0 font-display font-normal text-2xl">Weekly TSS</h2>
-        <span class="font-mono text-[11px] text-text2">AVG {avgTss}{#if target} · TARGET {target}{/if}</span>
+        <span class="font-mono text-[11px] text-text2">Avg {avgTss}{#if target}{` · target ${target}`}{/if}</span>
       </div>
       {#if activeInfo}
         <div class="flex items-baseline justify-between gap-2" aria-live="polite">
-          <span class="font-mono text-[11px] text-text2 uppercase">{activeInfo.current ? "This week · " : ""}{activeInfo.range}</span>
+          <span class="font-mono text-[11px] text-text2">{activeInfo.current ? "This week · " : ""}{activeInfo.range}</span>
           <span class="flex gap-3 text-xs font-mono tabular-nums">
-            <span><span class="text-text2">TSS </span><span style="color: var(--blue)">{activeInfo.tss}</span></span>
-            <span><span class="text-text2">Plan </span>{activeInfo.planned > 0 ? activeInfo.planned : "—"}</span>
+            <span><span class="text-text2">TSS</span> <span style="color: var(--blue)">{activeInfo.tss}</span></span>
+            {#if hasPlan && planFailed}
+              <button type="button" class="p-0 border-0 bg-transparent font-mono text-xs text-blue cursor-pointer disabled:opacity-60" onclick={retryPlan} disabled={planRetrying}>
+                <span class="text-text2">Plan</span> {planRetrying ? 'Loading…' : "couldn't load · Retry"}
+              </button>
+            {:else if hasPlan}<span><span class="text-text2">Plan</span> {activeInfo.planned > 0 ? activeInfo.planned : "—"}</span>{/if}
           </span>
         </div>
       {/if}
-      <div role="group" aria-label="Weekly TSS over the last 12 weeks. Tap a bar for details." class="flex items-end gap-1.5 h-[72px]">
+      <!-- Each button fills its whole column (the gap between bars is padding, so there are no
+           dead strips), and a sideways drag across the row scrubs. -->
+      <div
+        role="group"
+        aria-label="Weekly TSS over the last 12 weeks. Tap a bar for details."
+        class="flex items-end h-[72px] -mx-[3px] touch-pan-y select-none"
+        onpointerdown={weekPicker.down}
+        onpointermove={(e) => weekPicker.move(e, weeks.length)}
+        onpointerup={weekPicker.end}
+        onpointercancel={weekPicker.end}
+      >
         {#each weeks as w, i (i)}
           <button
             type="button"
-            aria-label="Week of {format(w.start, 'd MMM')}: {w.tss} TSS, planned {w.planned}"
+            aria-label="Week of {format(w.start, 'd MMM')}: {w.tss} TSS{hasPlan ? `, planned ${w.planned}` : ''}"
             aria-pressed={i === activeWeek}
             class="relative flex-1 h-full p-0 border-0 bg-transparent cursor-pointer"
-            onclick={() => (pickedWeek = pickedWeek === i ? null : i)}
-            onpointerenter={(e) => { if (e.pointerType === "mouse") pickedWeek = i; }}
-            onpointerleave={(e) => { if (e.pointerType === "mouse") pickedWeek = null; }}
+            style="-webkit-tap-highlight-color: transparent"
+            onclick={() => weekPicker.click(i)}
+            onpointerenter={(e) => weekPicker.enter(e, i)}
+            onpointerleave={(e) => weekPicker.leave(e)}
           >
             {#if w.planned > 0}
-              <span aria-hidden="true" class="absolute bottom-0 left-0 right-0 rounded border border-dashed border-text2" style="height: {Math.max(3, Math.round((w.planned / maxTss) * 72))}px"></span>
+              <span aria-hidden="true" class="absolute bottom-0 inset-x-[3px] rounded border border-dashed border-text2" style="height: {Math.max(3, Math.round((w.planned / maxTss) * 72))}px"></span>
             {/if}
-            <span aria-hidden="true" class="absolute bottom-0 left-0 right-0 rounded" style="height: {Math.max(2, Math.round((w.tss / maxTss) * 72))}px; background: {i === activeWeek ? 'var(--blue)' : 'var(--bg3)'}"></span>
+            <span aria-hidden="true" class="absolute bottom-0 inset-x-[3px] rounded" style="height: {Math.max(2, Math.round((w.tss / maxTss) * 72))}px; background: {i === activeWeek ? 'var(--blue)' : 'var(--bg3)'}"></span>
           </button>
         {/each}
       </div>
-      <div class="flex justify-between items-center font-mono text-[10px] text-text2">
+      <div class="flex justify-between items-center font-mono text-[11px] text-text2">
         <span>{format(weeks[0].start, "d MMM")}</span><span>{format(weeks[5].start, "d MMM")}</span><span>{format(weeks[11].start, "d MMM")}</span>
       </div>
       <div class="flex gap-4 text-[11px] text-text2">
         <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-3 h-2 rounded-sm bg-bg3"></span>Actual</span>
-        <span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-3 h-2 rounded-sm border border-dashed border-text2"></span>Planned</span>
+        {#if hasPlan && weeks.some((w) => w.planned > 0)}<span class="flex items-center gap-1.5"><span aria-hidden="true" class="w-3 h-2 rounded-sm border border-dashed border-text2"></span>Planned</span>{/if}
       </div>
     </section>
   {/if}
+  <AnalysisTip kind="training-load" day={currentDay.str} />
 </div>
 {/if}

@@ -8,6 +8,7 @@ import {
   inverseChanges,
   isMovable,
   monthWeeks,
+  moveHint,
   planDrop,
   toWideSession,
   totals,
@@ -40,7 +41,7 @@ describe('planWide', () => {
     expect(fmtDur(45)).toBe('45′');
     expect(fmtDur(85)).toBe('1h25');
     expect(fmtDur(240)).toBe('4h');
-    expect(fmtHoursMinutes(500)).toBe('8H 20M');
+    expect(fmtHoursMinutes(500)).toBe('8h 20m');
   });
 
   it('maps %FTP to zones', () => {
@@ -98,6 +99,22 @@ describe('planWide', () => {
     expect(isMovable(toWideSession(wk({ date: '2026-11-01' })), today)).toBe(false);
   });
 
+  it('names the session a move would swap with, keeping its capitals', () => {
+    const today = '2026-11-03';
+    const a = toWideSession(wk());
+    const team = toWideSession(wk({ id: 'b', date: '2026-11-07', title: 'Team ST 6:50 Rink' }));
+    const done = toWideSession(wk({ id: 'c', date: '2026-11-07', title: 'Anchor', completed: true }));
+    const tank = toWideSession(wk({ id: 'd', date: '2026-11-08', title: 'Team Tank' }));
+    const byIso = groupByIso([a, team, done, tank]);
+    expect(moveHint(a, '2026-11-06', byIso, today)).toBe('Currently rest');
+    // 'Anchor' sorts first but is done: the swap goes to Team ST (as planDrop does).
+    expect(moveHint(a, '2026-11-07', byIso, today)).toBe('Swaps with Team ST 6:50 Rink (1 more stays)');
+    expect(planDrop(a, '2026-11-07', byIso, today)?.[1]).toEqual({ id: 'b', date: '2026-11-05' });
+    expect(moveHint(a, '2026-11-08', byIso, today)).toBe('Swaps with Team Tank');
+    const onlyDone = groupByIso([a, done]);
+    expect(moveHint(a, '2026-11-07', onlyDone, today)).toBe('Joins Anchor');
+  });
+
   it('inverts changes for undo', () => {
     expect(
       inverseChanges(
@@ -111,5 +128,13 @@ describe('planWide', () => {
       { id: 'a', date: '2026-11-05' },
       { id: 'b', date: '2026-11-07' }
     ]);
+  });
+});
+
+describe('groupByIso order', () => {
+  it('lists a day hardest first, as Today does', () => {
+    const st = toWideSession(wk({ id: 'st', title: 'Team ST 6:50/7:50 Rink', projected_tss: 30 }));
+    const tank = toWideSession(wk({ id: 'tank', title: 'Team Tank AT', projected_tss: 94 }));
+    expect(groupByIso([st, tank])['2026-11-05'].map((s) => s.id)).toEqual(['tank', 'st']);
   });
 });

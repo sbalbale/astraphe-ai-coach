@@ -55,6 +55,11 @@ async def test_required_scopes_are_a_subset_of_what_the_verifier_grants(app, mon
     fake_user = SimpleNamespace(id="user-123", app_metadata={})
     with patch.object(
         AstrapheTokenVerifier, "_get_user", new=AsyncMock(return_value=SimpleNamespace(user=fake_user))
+    ), patch.object(
+        # Signature checks are covered in test_token_verifier.py; this test is about scopes.
+        AstrapheTokenVerifier,
+        "_verify_locally",
+        new=AsyncMock(return_value={"sub": "user-123", "client_id": "claude"}),
     ):
         import base64, json
         enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()

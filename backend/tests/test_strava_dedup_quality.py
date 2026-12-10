@@ -67,6 +67,7 @@ def _activity(activity_id: int, **overrides) -> dict:
         "elapsed_time": 3600,
         "name": f"Ride {activity_id}",
         "distance": 20_000,
+        "athlete": {"id": 999, "resource_state": 1},
     }
     base.update(overrides)
     return base

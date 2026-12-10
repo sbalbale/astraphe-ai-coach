@@ -20,25 +20,25 @@ function positive(v: unknown): number | null {
   return n !== null && n > 0 ? n : null;
 }
 
-/** "SUN → MON 2 NOV": the night that ends on the given wake day. */
+/** "Sun → Mon 2 Nov": the night that ends on the given wake day. */
 export function nightWindowLabel(day: string): string {
   const wake = parseISO(day);
   if (Number.isNaN(wake.getTime())) return '';
-  return `${format(subDays(wake, 1), 'EEE')} → ${format(wake, 'EEE d MMM')}`.toUpperCase();
+  return `${format(subDays(wake, 1), 'EEE')} → ${format(wake, 'EEE d MMM')}`;
 }
 
 const SOURCE_NAMES: Record<string, string> = {
   whoop: 'WHOOP',
-  garmin: 'GARMIN',
-  intervals_icu: 'INTERVALS.ICU',
-  healthkit: 'APPLE HEALTH',
-  apple_health: 'APPLE HEALTH',
-  manual: 'MANUAL',
-  strava: 'STRAVA'
+  garmin: 'Garmin',
+  intervals_icu: 'Intervals.icu',
+  healthkit: 'Apple Health',
+  apple_health: 'Apple Health',
+  manual: 'Manual',
+  strava: 'Strava'
 };
 
 /**
- * Devices behind a day's row ("WHOOP + GARMIN"), from `metric_sources` (field → source)
+ * Devices behind a day's row ("WHOOP + Garmin"), from `metric_sources` (field → source)
  * and `hrv_source`. Astraphe-computed scores aren't a device, so they're skipped.
  */
 export function sourcesLabel(row: Row): string {
@@ -47,7 +47,7 @@ export function sourcesLabel(row: Row): string {
     if (typeof raw !== 'string') return;
     const key = raw.trim().toLowerCase();
     if (!key || key.startsWith('astraphe')) return;
-    const name = SOURCE_NAMES[key] ?? key.toUpperCase();
+    const name = SOURCE_NAMES[key] ?? key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
     if (!found.includes(name)) found.push(name);
   };
   const ms = row?.metric_sources;
@@ -74,22 +74,6 @@ export function baselineBefore(series: Row[] | undefined, day: string, field: st
   return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 }
 
-/** A workout's share of daily strain: its own strain score, else TSS scaled so 150 TSS = 100. */
-export function workoutStrainContribution(w: Record<string, any>): number {
-  const s = positive(w?.strain_score);
-  if (s !== null) return s;
-  const tss = positive(w?.tss);
-  return tss !== null ? (tss / 150) * 100 : 0;
-}
-
-export type DayStrain = {
-  score: number;
-  /** Each workout's share of the day's score (they and `activity` add up to `score`). */
-  workouts: { workout: Record<string, any>; value: number }[];
-  /** The share from all-day activity outside workouts (0 when the score is workout-only). */
-  activity: number;
-};
-
 /** Saturation constant of the strain scale (backend STRAIN_SATURATION_CONSTANT). */
 const STRAIN_K = 150;
 /** Strain score <-> the raw load behind it: score = 100 * (1 - e^(-load / K)). */
@@ -99,27 +83,111 @@ const scoreOf = (load: number) => 100 * (1 - Math.exp(-load / STRAIN_K));
 const ACTIVITY_NOISE_LOAD = 1;
 
 /**
+ * The raw strain loads on a workout or a day's row (backend `strain_load_cv` /
+ * `strain_load_nm`): heart-rate zone load, and muscular load from session effort (RPE)
+ * x time x sport. Null when the row predates the split.
+ */
+export function strainLoads(row: Row): { cv: number; nm: number } | null {
+  const cv = finite(row?.strain_load_cv);
+  const nm = finite(row?.strain_load_nm);
+  if (cv === null && nm === null) return null;
+  const c = Math.max(0, cv ?? 0);
+  const n = Math.max(0, nm ?? 0);
+  return c + n > 0 ? { cv: c, nm: n } : null;
+}
+
+/** A workout's share of daily strain: its own strain score, else its loads, else TSS scaled so 150 TSS = 100. */
+export function workoutStrainContribution(w: Record<string, any>): number {
+  const s = positive(w?.strain_score);
+  if (s !== null) return s;
+  const loads = strainLoads(w);
+  if (loads) return scoreOf(loads.cv + loads.nm);
+  const tss = positive(w?.tss);
+  return tss !== null ? (tss / 150) * 100 : 0;
+}
+
+/** A strain value split into heart rate and muscular parts (integers adding up to `score`). */
+export type StrainSplit = { score: number; cardio: number; muscular: number };
+
+/** Splits `score` in proportion to the muscular part of `load`; the rest is heart rate. */
+function splitScore(score: number, load: number, nmLoad: number): StrainSplit {
+  const muscular = load > 0 ? Math.min(score, Math.max(0, Math.round((score * Math.min(nmLoad, load)) / load))) : 0;
+  return { score, cardio: score - muscular, muscular };
+}
+
+/** One workout's strain, rounded, split into heart rate and muscular (all heart rate without loads). */
+export function workoutStrainSplit(w: Record<string, any>): StrainSplit {
+  const score = Math.round(workoutStrainContribution(w));
+  const loads = strainLoads(w);
+  return loads ? splitScore(score, loads.cv + loads.nm, loads.nm) : { score, cardio: score, muscular: 0 };
+}
+
+export type DayStrain = {
+  score: number;
+  /**
+   * Each workout's share of the day's score (they and `activity` add up to `score`), with
+   * that share split into heart rate and muscular.
+   */
+  workouts: { workout: Record<string, any>; value: number; cardio: number; muscular: number }[];
+  /** The share from all-day activity outside workouts (0 when the score is workout-only). */
+  activity: number;
+  /** The score split into heart rate (workout zones and all-day activity) and muscular load; they add up to `score`. */
+  cardio: number;
+  muscular: number;
+  /** Whether any row carried the stored loads; without them the split is a guess (all heart rate). */
+  hasLoads: boolean;
+};
+
+/**
  * The day's strain and what built it. Strain saturates, so the workouts' own scores can't
  * be added (two sessions of 16 and 33 make 47, not 49), and doing so hid the all-day part
  * whenever they over-added. Instead each part's raw load is recovered from its score, the
  * day is the stored day strain (workouts + all-day heart rate, backend day_strain) or the
  * workouts' combined load if that's higher (not refreshed yet), and the day's score is
  * split in proportion to load: workouts, then all-day activity, adding up to the score.
+ * Heart rate against muscular is split the same way, from the stored loads; all-day
+ * activity counts as heart rate, and rows without loads count as heart rate only.
  */
 export function dayStrain(bio: Row, workouts: Record<string, any>[]): DayStrain {
+  const parts0 = workouts.map((w) => {
+    const load = loadOf(workoutStrainContribution(w));
+    const l = strainLoads(w);
+    return { load, nm: l ? (load * l.nm) / (l.cv + l.nm) : 0 };
+  });
+  const workoutLoad = parts0.reduce((a, p) => a + p.load, 0);
+  const workoutNm = parts0.reduce((a, p) => a + p.nm, 0);
+
+  const bioLoads = strainLoads(bio);
   const bioStrain = positive(bio?.strain_score);
-  const loads = workouts.map((w) => loadOf(workoutStrainContribution(w)));
-  const workoutLoad = loads.reduce((a, l) => a + l, 0);
-  const dayLoad = Math.max(bioStrain !== null ? loadOf(bioStrain) : 0, workoutLoad);
+  const bioLoad = bioStrain !== null ? loadOf(bioStrain) : bioLoads ? bioLoads.cv + bioLoads.nm : 0;
+  const dayLoad = Math.max(bioLoad, workoutLoad);
   const score = Math.round(scoreOf(dayLoad));
   const activityLoad = dayLoad - workoutLoad > ACTIVITY_NOISE_LOAD ? dayLoad - workoutLoad : 0;
   const total = workoutLoad + activityLoad;
   const share = (load: number) => (total > 0 ? Math.round((score * load) / total) : 0);
-  const parts = workouts.map((workout, i) => ({ workout, value: share(loads[i]) }));
+  const parts = workouts.map((workout, i) => {
+    const value = share(parts0[i].load);
+    const { cardio, muscular } = splitScore(value, parts0[i].load, parts0[i].nm);
+    return { workout, value, cardio, muscular };
+  });
   const listed = parts.reduce((a, p) => a + p.value, 0);
   // The remainder after rounding, so the parts always add up to the score.
   const activity = activityLoad > 0 ? Math.max(0, score - listed) : 0;
-  return { score, workouts: parts, activity };
+  // Muscular load: the day row's own while it's current, else the workouts'.
+  const dayNm = bioLoads && bioLoad >= workoutLoad ? (bioLoad * bioLoads.nm) / (bioLoads.cv + bioLoads.nm) : workoutNm;
+  const { cardio, muscular } = splitScore(score, total, dayNm);
+  const hasLoads = bioLoads !== null || workouts.some((w) => strainLoads(w) !== null);
+  return { score, workouts: parts, activity, cardio, muscular, hasLoads };
+}
+
+/**
+ * "50 on its own" when a workout's own strain (the number on its detail page) differs from what
+ * it adds to the day. Strain saturates, so a workout's share of a day with other load is smaller
+ * than its standalone score; without this note the two read as a mismatch. Null when they agree.
+ */
+export function ownStrainNote(part: { workout: Record<string, any>; value: number }): string | null {
+  const own = workoutStrainSplit(part.workout).score;
+  return own > 0 && own !== part.value ? `${own} on its own` : null;
 }
 
 /** Workouts that started on `day` (device-local day). */

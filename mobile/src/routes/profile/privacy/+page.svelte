@@ -1,12 +1,10 @@
 <script lang="ts">
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import ToggleSwitch from '$lib/components/ToggleSwitch.svelte';
-  import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
-  import { confirm } from '$lib/confirm';
+  import { navTo } from '$lib/nav';
 
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { authStore } from '$lib/stores/authStore.svelte';
 
   const defaultSettings = {
     share_data: false,
@@ -17,6 +15,7 @@
   let initialized = $state(false);
   
   let saving = $state(false);
+  let saveError = $state<string | null>(null);
 
   onMount(async () => {
     try {
@@ -36,48 +35,30 @@
     const next = !settings[key];
     settings[key] = next;
     saving = true;
-    const ok = await athleteStore.updateProfile({
-      privacy_settings: { ...settings }
-    });
-    saving = false;
-    if (!ok) settings[key] = !next; // revert: the change wasn't saved
-  }
-
-  async function handleDeleteAccount() {
-    const ok = await confirm({
-      title: 'Delete account?',
-      message: 'Permanently delete your account and wipe all personal data from our servers? This cannot be undone.',
-      confirmText: 'Delete Account',
-      cancelText: 'Cancel',
-      confirmTone: 'danger'
-    });
-    if (ok) {
-      try {
-        console.log('[Privacy] Deleting account...');
-        const success = await athleteStore.deleteAccount();
-        if (success) {
-          console.log('[Privacy] Account deleted successfully on backend. Signing out...');
-          await authStore.signOut();
-          console.log('[Privacy] Signed out. Redirecting to signin...');
-          goto('/auth/signin');
-        } else {
-          console.error('[Privacy] Failed to delete account on backend.');
-          alert('Failed to delete account. The server might be busy, please try again.');
-        }
-      } catch (err) {
-        console.error('[Privacy] Error during account deletion:', err);
-        alert('An unexpected error occurred. Please try again.');
-      }
+    saveError = null;
+    try {
+      await athleteStore.updateProfile({ privacy_settings: { ...settings } });
+    } catch {
+      settings[key] = !next; // revert: the change wasn't saved
+      saveError = "Couldn't save that change. Check your connection and try again.";
+    } finally {
+      saving = false;
     }
   }
+
 </script>
+
+<svelte:head><title>Privacy · Astraphe</title></svelte:head>
 
 <div class="flex flex-col gap-4 pb-6">
   <SubpageHeader title="Privacy" />
+  {#if saveError}
+    <p role="alert" class="m-0 px-4 py-3 rounded-[14px] bg-red-dim border border-red/30 text-[13px] text-red">{saveError}</p>
+  {/if}
 
   <div class="flex flex-col gap-2">
-    <span class="font-mono text-[11px] tracking-[0.14em] text-text2">DATA SHARING</span>
-    <section aria-label="Data sharing" class="bg-bg2 border border-border rounded-[24px] px-[18px] py-1 flex flex-col">
+    <span class="font-mono text-[11px] text-text2">Data sharing</span>
+    <section aria-label="Data sharing" class="bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col">
       {#each [
         { key: 'share_data', title: 'Anonymous AI training', desc: 'Let Astraphe use anonymized performance data to improve coaching models.' },
         { key: 'marketing', title: 'Product updates', desc: 'Occasional emails about new features.' }
@@ -99,10 +80,10 @@
   </div>
 
   <div class="flex flex-col gap-2">
-    <span class="font-mono text-[11px] tracking-[0.14em] text-red">DANGER ZONE</span>
-    <section aria-label="Delete account" class="flex flex-col gap-3 p-[18px] rounded-[24px] bg-red-dim border border-red/30">
-      <p class="m-0 text-sm leading-[1.45] text-text0">Deleting your account removes your workouts, biometrics and coach history. This can't be undone.</p>
-      <button type="button" class="h-12 rounded-[14px] border border-red/70 bg-transparent text-red text-sm font-semibold cursor-pointer" onclick={handleDeleteAccount}>Delete account</button>
+    <span class="font-mono text-[11px] text-red">Danger zone</span>
+    <section aria-label="Delete account" class="flex flex-col gap-3 p-5 rounded-[24px] bg-red-dim border border-red/30">
+      <p class="m-0 text-sm leading-[1.45] text-text0">Deleting your account removes your workouts, plan, biometrics and coach history. This can't be undone.</p>
+      <button type="button" class="h-12 rounded-[14px] border border-red/70 bg-transparent text-red text-sm font-medium cursor-pointer" onclick={() => navTo('/profile/delete-account')}>Delete account</button>
     </section>
   </div>
 </div>

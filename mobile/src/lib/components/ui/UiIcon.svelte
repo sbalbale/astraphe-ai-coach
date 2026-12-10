@@ -13,7 +13,16 @@
     | 'chevron-right'
     | 'refresh'
     | 'plus'
-    | 'arrow-up';
+    | 'arrow-up'
+    | 'close'
+    | 'alert'
+    | 'run'
+    | 'swim'
+    | 'row'
+    | 'strength'
+    | 'mobility'
+    | 'star'
+    | 'heart';
 </script>
 
 <script lang="ts">
@@ -74,5 +83,33 @@
     <path d="M12 5v14M5 12h14" />
   {:else if name === 'arrow-up'}
     <path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" />
+  {:else if name === 'close'}
+    <path d="M6 6l12 12M18 6 6 18" />
+  {:else if name === 'alert'}
+    <path d="M10.3 4.2 2.8 17a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z" />
+    <path d="M12 9.5v4M12 17h.01" />
+  {:else if name === 'run'}
+    <circle cx="14.5" cy="4.5" r="1.5" />
+    <path d="m7 21 3-6 3 2v4M6 12l2-3 4-1 3 3 3 1M10 15l2-7" />
+  {:else if name === 'swim'}
+    <path d="M2 18c1.5 1 3 1 4.5 0s3-1 4.5 0 3 1 4.5 0 3-1 4.5 0" />
+    <path d="M2 14c1.5 1 3 1 4.5 0s3-1 4.5 0 3 1 4.5 0 3-1 4.5 0" />
+    <circle cx="17" cy="6" r="1.5" />
+    <path d="m6 11 4-4 3 2 2-2" />
+  {:else if name === 'row'}
+    <!-- Rower in a shell, oars crossing under the hull. -->
+    <circle cx="12" cy="5.5" r="1.5" />
+    <path d="M12 8.5v5M9 11h6" />
+    <path d="M2.5 14c4 2.2 15 2.2 19 0" />
+    <path d="m5 10 13 10M19 10 6 20" />
+  {:else if name === 'strength'}
+    <path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11" />
+  {:else if name === 'mobility'}
+    <circle cx="12" cy="4.5" r="1.5" />
+    <path d="M5 9h14M12 9v5l-4 6M12 14l4 6" />
+  {:else if name === 'star'}
+    <path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" />
+  {:else if name === 'heart'}
+    <path d="M12 20s-7.5-4.6-9-9.3C2 7.2 4.3 4.5 7.3 4.5c2 0 3.6 1.1 4.7 2.7 1.1-1.6 2.7-2.7 4.7-2.7 3 0 5.3 2.7 4.3 6.2-1.5 4.7-9 9.3-9 9.3z" />
   {/if}
 </svg>

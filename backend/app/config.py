@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     SUPABASE_URL: str = "http://localhost:54321"
     SUPABASE_KEY: str = "test-anon-key"
     SUPABASE_SERVICE_ROLE_KEY: Optional[str] = None
+    # The Supabase URL the apps use (VITE_SUPABASE_URL), when the backend reaches Supabase
+    # at a different, internal address. Chat photo URLs must be on this host or
+    # SUPABASE_URL's (services/ai_coach.py, routers/coach.py). Unset: host not checked.
+    SUPABASE_PUBLIC_URL: Optional[str] = None
 
     # --- LLM Provider ---
     # "gemini" (Google AI Studio) or "openai" (any OpenAI-compatible chat
@@ -173,6 +177,15 @@ class Settings(BaseSettings):
     # --- Resend Email ---
     RESEND_API_KEY: Optional[str] = None
     RESEND_AUDIENCE_ID: Optional[str] = None
+    # Transactional email (admin notices such as a new premium request).
+    # Verified Resend sender, e.g. "Astraphe <notifications@your-domain>". Unset = no email.
+    RESEND_FROM_EMAIL: Optional[str] = None
+    # Where admin notices go. Unset = no admin email (in "mailpit" mode: admin@astraphe.test).
+    ADMIN_NOTIFY_EMAIL: Optional[str] = None
+    # "resend" (real email), "mailpit" (local Supabase's Mailpit inbox, see MAILPIT_URL) or
+    # "off". Unset: "resend" when RESEND_FROM_EMAIL is set, otherwise "off".
+    EMAIL_DELIVERY: Optional[str] = None
+    MAILPIT_URL: str = "http://127.0.0.1:55324"
 
     # --- Redis ---
     # Local dev:  redis://localhost:6379

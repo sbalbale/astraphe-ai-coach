@@ -47,17 +47,18 @@ describe('labels', () => {
 
 describe('picker', () => {
   it('tags rows', () => {
-    expect(pickerTag(cand({ linked_here: true }))?.label).toBe('LINKED HERE');
-    expect(pickerTag(cand({ completed: true }))?.label).toBe('DONE · NO FILE');
-    expect(pickerTag(cand({ fit: { ...cand().fit, sport_ok: false } }))?.label).toBe('DIFFERENT SPORT');
+    expect(pickerTag(cand({ linked_here: true }))?.label).toBe('Linked here');
+    expect(pickerTag(cand({ completed: true }))?.label).toBe('Done · no file');
+    // The fit reason already says "different sport"; no tag repeats it.
+    expect(pickerTag(cand({ fit: { ...cand().fit, sport_ok: false } }))).toBeNull();
     expect(pickerTag(cand())).toBeNull();
   });
 
   it('asks before replacing a link or crossing sports', () => {
     expect(pendingFor(cand(), 'bike')).toBeNull();
-    expect(pendingFor(cand({ has_other_workout: true }), 'bike')).toMatchObject({ kicker: 'REPLACE LINK', cta: 'Replace' });
+    expect(pendingFor(cand({ has_other_workout: true }), 'bike')).toMatchObject({ kicker: 'Replace link', cta: 'Replace' });
     const p = pendingFor(cand({ fit: { ...cand().fit, sport_ok: false } }), 'row');
-    expect(p).toMatchObject({ kicker: 'DIFFERENT SPORT', cta: 'Link anyway' });
+    expect(p).toMatchObject({ kicker: 'Different sport', cta: 'Link anyway' });
     expect(p?.text).toBe('Planned bike, recorded row. Linking still marks the session done.');
   });
 

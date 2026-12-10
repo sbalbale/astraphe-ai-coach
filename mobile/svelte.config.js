@@ -1,5 +1,50 @@
 import adapter from '@sveltejs/adapter-static';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import { loadEnv } from 'vite';
+
+/**
+ * Content-Security-Policy for the built app, as a <meta> tag in index.html (hash mode: the
+ * inline SvelteKit bootstrap script gets a sha256 for this build). A static header in
+ * firebase.json can't do this: the bootstrap changes every build, and the API / Supabase
+ * hosts come from build-time env. The Firebase header keeps frame-ancestors (not allowed in
+ * a meta CSP); browsers enforce both.
+ *
+ * Only for `vite build`: the dev server injects its own inline scripts for HMR.
+ */
+const isBuild =
+	process.env.npm_lifecycle_event === 'build' || process.argv.some((a) => a === 'build');
+
+function origin(url) {
+	try {
+		return url ? new URL(url).origin : null;
+	} catch {
+		return null;
+	}
+}
+
+function buildCsp() {
+	const env = { ...loadEnv(process.env.NODE_ENV === 'development' ? 'development' : 'production', process.cwd(), 'VITE_'), ...process.env };
+	const supabase = origin(env.VITE_SUPABASE_URL);
+	const api = origin(env.VITE_API_URL);
+	const supabaseWs = supabase ? supabase.replace(/^http/, 'ws') : null;
+	// Map tiles, glyphs and sprites (GpsTrace / route maps).
+	const tiles = 'https://tiles.openfreemap.org';
+	const fonts = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
+	const hosts = (...xs) => xs.flat().filter(Boolean);
+	return {
+		mode: 'hash',
+		directives: {
+			'script-src': ['self'],
+			// data:/blob: for map sprites and canvas exports; Supabase for chat photo uploads.
+			'img-src': hosts('self', 'data:', 'blob:', supabase, tiles),
+			'connect-src': hosts('self', api, supabase, supabaseWs, tiles, fonts),
+			// MapLibre runs its workers from blob: URLs; the service worker is same-origin.
+			'worker-src': ['self', 'blob:'],
+			'object-src': ['none'],
+			'base-uri': ['self'],
+		},
+	};
+}
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
@@ -12,6 +57,7 @@ const config = {
 		serviceWorker: {
 			register: false,
 		},
+		...(isBuild ? { csp: buildCsp() } : {}),
 		// SPA: one index.html for all routes so Firebase + iOS PWA never full-load recovery.html etc.
 		prerender: {
 			crawl: false,

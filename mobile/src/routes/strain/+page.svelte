@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import Spinner from '$lib/components/ui/Spinner.svelte';
   import { untrack } from 'svelte';
   import { localDay } from '$lib/utils/localDay';
   import Card from '$lib/components/Card.svelte';
@@ -19,18 +20,22 @@
   import { authStore } from '$lib/stores/authStore.svelte';
   import { hasPremiumAccess } from '$lib/utils/tier';
   import { api } from '$lib/api';
-  import { goto } from '$app/navigation';
+  import { afterNavigate, goto, replaceState } from '$app/navigation';
+  import { page } from '$app/stores';
+  import { liveUrl, parseDayParam, startDay, withDayParam } from '$lib/utils/dayParam';
   import { resolve } from '$app/paths';
   import { addDays, format, subDays } from 'date-fns';
+  import { today as currentDay } from '$lib/stores/today';
   import { boundedScoreCssColor } from '$lib/colorSystem';
   import { CHART_ATL_STROKE, CHART_CTL_STROKE, formCssColor } from '$lib/scoreColors';
   import { canonicalHrZoneShortName } from '$lib/hrZoneDisplay';
   import { normalizeUnits, workoutDistanceParts } from '$lib/utils/units';
   import { workoutDurationSecs } from '$lib/utils/workoutDuration';
   import { viewport } from '$lib/stores/viewport.svelte';
-  import { bodyEyebrow, dayStrain, workoutStrainContribution } from '$lib/utils/bodyWide';
+  import { bodyEyebrow, dayStrain, ownStrainNote, workoutStrainContribution, workoutStrainSplit } from '$lib/utils/bodyWide';
   import BodyScoreTabs from '$lib/components/wide/body/BodyScoreTabs.svelte';
   import StrainWide from '$lib/components/wide/body/StrainWide.svelte';
+  import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
 
   const CTL_IDENTITY_HEX = CHART_CTL_STROKE;
   const ATL_IDENTITY_HEX = CHART_ATL_STROKE;
@@ -49,7 +54,8 @@
 
   // Rolling 7-day window (cannot go into the future).
   // Source of truth for the picker is a YYYY-MM-DD string.
-  let endPickerValue = $state(bodyDate.value ?? '');
+  // Opens on the URL's ?day= (so reload / Back keep the pick), else the Body tabs' shared day.
+  let endPickerValue = $state(startDay(liveUrl($page.url), bodyDate.value));
   let dayIndex = $state(6); // most recent on the right
   const isoDate = (value: unknown) => (typeof value === 'string' ? value.slice(0, 10) : '');
   /** A real number (0 included) from the day's row, else the fallback, else null. */
@@ -58,8 +64,21 @@
     return null;
   };
 
-  const today = $derived(new Date());
-  const todayStr = $derived(format(today, 'yyyy-MM-dd'));
+  const today = $derived(currentDay.date);
+  const todayStr = $derived(currentDay.str);
+  /** The score card's line: present tense for today, past for earlier days; only premium (with a plan) hears about the plan. */
+  function strainCopy(score: number, isToday: boolean, premium: boolean): string {
+    if (isToday) {
+      if (score >= 67) return 'High load today. Prioritise sleep and easy movement next.';
+      if (score >= 34) return 'Moderate load. Anything more is extra fatigue going into your next session.';
+      return premium
+        ? 'Light load so far. There is room to add quality work if the plan calls for it.'
+        : 'Light load so far. There is room to add quality work today.';
+    }
+    if (score >= 67) return 'High load that day.';
+    if (score >= 34) return 'Moderate load that day.';
+    return 'Light load that day.';
+  }
 
   $effect(() => {
     if (!endPickerValue) {
@@ -86,7 +105,7 @@
   });
 
   const windowEnd = $derived(clampedEndDay);
-  const rangeLabel = $derived(`${format(windowStart, 'MMM d')} – ${format(windowEnd, 'MMM d, yyyy')}`);
+  const rangeLabel = $derived(`${format(windowStart, 'd MMM')} – ${format(windowEnd, 'd MMM yyyy')}`);
   const canGoForward = $derived(format(windowEnd, 'yyyy-MM-dd') !== todayStr);
   /** The day picked in the 7-day strip; the header shows it. */
   const selectedDayStr = $derived(format(addDays(windowStart, dayIndex), 'yyyy-MM-dd'));
@@ -120,6 +139,28 @@
     if (picked && picked !== untrack(() => selectedDayStr) && picked <= todayStr) { endPickerValue = picked; dayIndex = 6; }
   });
 
+  // Deep links (/strain?day=2026-04-22) and the URL follow the picked day. An invalid or
+  // future ?day= means today. Only real navigations: the shallow URL changes below (and
+  // the picker closing, which briefly steps back to the URL under it) must not move the day.
+  afterNavigate((nav) => {
+    const to = nav.to ? liveUrl(nav.to.url) : null;
+    if (!to?.searchParams.has('day')) return;
+    const day = parseDayParam(to.searchParams.get('day')) ?? format(new Date(), 'yyyy-MM-dd');
+    if (day === untrack(() => selectedDayStr)) return;
+    endPickerValue = day;
+    dayIndex = 6;
+  });
+  // Write the picked day to ?day= in place (no history entry); today drops it.
+  $effect(() => {
+    const next = withDayParam(liveUrl(untrack(() => $page.url)), selectedDayStr, todayStr);
+    if (!next) return;
+    try {
+      replaceState(next, untrack(() => $page.state));
+    } catch {
+      // router not started yet: the URL catches up on the next pick
+    }
+  });
+
   const days = $derived.by(() => {
     // Build oldest→newest for display (today on the right).
     const asc = Array.from({ length: 7 }, (_, i) => {
@@ -139,7 +180,7 @@
 
       return {
         date: dateStr,
-        label: dateStr === todayStr ? 'Today' : format(d, 'MMM d'),
+        label: dateStr === todayStr ? 'Today' : format(d, 'd MMM'),
         day: dayLabel,
         score: computedScore,
         // That day's values only; today's are a fallback for today alone (past days
@@ -151,6 +192,8 @@
         strain,
         // Only show "no strain data" when a workout exists but we still can't compute strain.
         missing: hasWorkout && computedScore === 0,
+        // A synced row or a workout: a 0 is a real 0, not missing data.
+        hasData: !!b || hasWorkout,
         data: b
       };
     });
@@ -284,8 +327,7 @@
     if (workoutAnalysisMemo.has(workoutId)) return;
     workoutAnalysisLoading = true;
     try {
-      const res = await api.get(`/v1/analysis/workout/${workoutId}`);
-      workoutAnalysisMemo.set(workoutId, res?.analysis?.content ?? null);
+      workoutAnalysisMemo.set(workoutId, await api.getWorkoutAnalysis(workoutId));
     } finally {
       workoutAnalysisLoading = false;
     }
@@ -313,7 +355,7 @@
 </script>
 
 {#if viewport.wide && !showConnectPrompt && hasData}
-  <div class="flex-1 flex flex-col gap-[22px]">
+  <div class="flex-1 flex flex-col gap-6">
     <BodyScoreTabs active="strain" day={d.date} />
     <StrainWide
       day={d.date}
@@ -334,14 +376,14 @@
       tone="blue"
       eyebrow="Not set up"
       title="Track your strain"
-      message="Strain is how hard your day was: your workouts' heart-rate zones plus time spent active the rest of the day. Connect Garmin or WHOOP, or log sessions by hand."
+      message="Strain is how hard your day was: heart-rate load from workouts and the rest of the day, plus muscular load from how hard each session felt. Connect Garmin or WHOOP, or log sessions by hand."
       actionLabel="Connect an app"
       onAction={() => goto('/profile/connections')}
       secondaryLabel="Log an activity"
       onSecondary={() => goto('/training?log=1')}
     />
     <DashedNote label="Good to know" layout="inline">
-      Hand-logged sessions count too: without heart rate, strain comes from their duration and training load.
+      Hand-logged sessions count too. Muscular load comes from session effort (RPE) × time × sport, so lifting and rowing count beyond heart rate.
     </DashedNote>
   {:else if !hasData}
     <EmptyStateCard
@@ -357,25 +399,39 @@
     />
   {:else}
     <!-- Score -->
-    <section aria-label="Strain score" class="bg-bg2 border border-border rounded-[24px] px-5 py-[18px] flex gap-[18px] items-center">
-      <div class="relative w-[112px] h-[112px] shrink-0">
-        <svg width="112" height="112" viewBox="0 0 112 112" aria-hidden="true" class="block -rotate-90">
-          <circle cx="56" cy="56" r="48" fill="none" stroke="var(--border)" stroke-width="8"></circle>
-          <circle cx="56" cy="56" r="48" fill="none" stroke="var(--blue)" stroke-width="8" stroke-linecap="round" stroke-dasharray="{(Math.min(score, 100) / 100) * 301.6} 302"></circle>
-        </svg>
-        <div class="absolute inset-0 flex flex-col items-center justify-center">
-          <span class="font-display text-[42px] leading-none">{Math.round(score)}</span>
-          <span class="font-mono text-[10px] text-text2">/ 100</span>
+    <section aria-label="Strain score" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-4">
+      <div class="flex gap-4 items-center">
+        <div class="relative w-[112px] h-[112px] shrink-0">
+          <svg width="112" height="112" viewBox="0 0 112 112" aria-hidden="true" class="block -rotate-90">
+            <circle cx="56" cy="56" r="48" fill="none" stroke="var(--border)" stroke-width="8"></circle>
+            <circle cx="56" cy="56" r="48" fill="none" stroke="var(--blue)" stroke-width="8" stroke-linecap="round" stroke-dasharray="{(Math.min(score, 100) / 100) * 301.6} 302"></circle>
+          </svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center">
+            <span class="font-display text-[42px] leading-none">{Math.round(score)}</span>
+            <span class="font-mono text-[11px] text-text2">/ 100</span>
+          </div>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <span class="font-mono text-[11px] text-blue">{quality}</span>
+          <p class="m-0 text-sm leading-[1.45] text-text1">
+            {strainCopy(score, selectedDayStr === todayStr, hasPremiumAccess(authStore.tier))}
+          </p>
         </div>
       </div>
-      <div class="flex flex-col gap-1.5">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">{quality}</span>
-        <p class="m-0 text-sm leading-[1.45] text-text1">
-          {score >= 67 ? 'High load today. Prioritise sleep and easy movement next.'
-            : score >= 34 ? 'Moderate load. Anything more is extra fatigue going into your next session.'
-            : 'Light load so far. There is room to add quality work if the plan calls for it.'}
-        </p>
-      </div>
+      {#if d.strain.score > 0 && d.strain.hasLoads}
+        <div class="border-t border-border pt-4 flex flex-col gap-3">
+          <span aria-hidden="true" class="flex gap-1 h-2.5">
+            {#if d.strain.cardio > 0}<span class="rounded-[3px] bg-blue" style="flex: {d.strain.cardio} 1 0; min-width: 4px"></span>{/if}
+            {#if d.strain.muscular > 0}<span class="rounded-[3px] bg-steel" style="flex: {d.strain.muscular} 1 0; min-width: 4px"></span>{/if}
+            {#if d.strain.cardio + d.strain.muscular < 100}<span class="rounded-[3px] bg-border" style="flex: {100 - d.strain.cardio - d.strain.muscular} 1 0"></span>{/if}
+          </span>
+          <span class="flex items-center gap-4 text-[12px] text-text1 tabular-nums">
+            <span class="inline-flex items-center gap-2"><span aria-hidden="true" class="w-2 h-2 rounded-sm bg-blue"></span>Heart rate {d.strain.cardio}</span>
+            <span class="inline-flex items-center gap-2"><span aria-hidden="true" class="w-2 h-2 rounded-sm bg-steel"></span>Muscular {d.strain.muscular}</span>
+          </span>
+          <p class="m-0 text-[12px] leading-4 text-text2 text-pretty">Muscular load is session effort × time × sport, for work heart rate misses</p>
+        </div>
+      {/if}
     </section>
 
     <!-- Fitness / Fatigue / Form -->
@@ -388,9 +444,10 @@
     <!-- Contributing activities -->
     {#if (d.workouts && d.workouts.length > 0) || d.strain.activity > 0}
       <section aria-label="Contributing activities" class="flex flex-col gap-2">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-text2">CONTRIBUTING</span>
+        <span class="font-mono text-[11px] text-text2">What built the day's strain</span>
         {#each d.workouts as w, i (w.id || w.started_at)}
           {@const strainVal = d.strain.workouts[i]?.value ?? 0}
+          {@const part = d.strain.workouts[i]}
           {@const tssVal = Number.isFinite(Number(w?.tss)) ? Math.round(Number(w.tss)) : null}
           {@const zp = [1, 2, 3, 4, 5].map((z) => Number(w?.[`hr_zone_${z}_pct`]) || 0)}
           <button type="button" class="flex flex-col gap-2.5 px-4 py-3.5 rounded-[18px] bg-bg1 border border-border text-left w-full cursor-pointer" onclick={() => openWorkoutDetails(w)}>
@@ -399,14 +456,14 @@
               <span class="font-mono text-xs text-blue">+{strainVal}</span>
             </span>
             {#if zp.some((p) => p > 0)}
-              <span aria-hidden="true" class="flex gap-[3px] h-1.5">
+              <span aria-hidden="true" class="flex gap-1 h-1.5">
                 {#each zp as p, i (i)}
                   {#if p > 0}<span class="rounded-[3px]" style="flex: {p} 1 0; background: var(--zone-{i + 1})"></span>{/if}
                 {/each}
               </span>
             {/if}
             <span class="text-xs text-text2">
-              {formatMinutes(getDurationSecs(w))}{#if w.avg_hr} · {w.avg_hr} bpm avg{/if}{#if tssVal !== null} · {tssVal} TSS{/if}
+              {formatMinutes(getDurationSecs(w))}{#if w.avg_hr}{` · ${w.avg_hr} bpm avg`}{/if}{#if tssVal !== null}{` · ${tssVal} TSS`}{/if}{#if part && part.muscular > 0}{` · Heart rate ${part.cardio} · Muscular ${part.muscular}`}{/if}{#if part && ownStrainNote(part)}{` · ${ownStrainNote(part)}`}{/if}
             </span>
           </button>
         {/each}
@@ -422,10 +479,11 @@
       </section>
     {:else}
       <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-border">
-        <span class="font-mono text-[10px] tracking-[0.12em] text-blue pt-0.5">REST</span>
+        <span class="font-mono text-[11px] text-blue pt-0.5">Rest</span>
         <span class="text-[13px] leading-[1.45] text-text1">No activities logged for {d.label}.</span>
       </div>
     {/if}
+    <AnalysisTip kind="strain" day={d?.date} />
   {/if}
 </div>
 {/if}
@@ -438,11 +496,13 @@
   {#if selectedWorkout}
     {@const w = selectedWorkout}
     {@const strainVal = Math.round(workoutStrainContribution(w))}
+    {@const split = workoutStrainSplit(w)}
     {@const tssVal = Number.isFinite(Number(w?.tss)) ? Math.round(Number(w.tss)) : null}
     {@const secs = getDurationSecs(w)}
     {@const zp = [1, 2, 3, 4, 5].map((z) => Number(w?.[`hr_zone_${z}_pct`]) || 0)}
     {@const tiles = [
       { k: 'Strain', v: `+${strainVal}`, c: 'text-blue' },
+      split.muscular > 0 ? { k: 'Muscular', v: String(split.muscular), c: 'text-text0' } : null,
       { k: 'Duration', v: secs >= 3600 ? `${Math.floor(secs / 3600)}h ${String(Math.round((secs % 3600) / 60)).padStart(2, '0')}m` : formatMinutes(secs), c: 'text-text0' },
       tssVal !== null ? { k: 'TSS', v: String(tssVal), c: 'text-text0' } : null,
       w.avg_hr ? { k: 'Avg HR', v: `${w.avg_hr} bpm`, c: 'text-text0' } : null,
@@ -451,7 +511,7 @@
     ].filter((t) => t !== null)}
     <div class="flex flex-col gap-4">
       <div class="flex flex-col gap-1">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">
+        <span class="font-mono text-[11px] text-blue">
           {getWorkoutLabel(w.sport)} · {format(new Date(w.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'HH:mm' : 'h:mm a')}
         </span>
         <h3 class="m-0 font-display font-normal text-[32px] leading-[1.05] text-text0">{w.title || `${getWorkoutLabel(w.sport)} session`}</h3>
@@ -469,7 +529,7 @@
       {#if zp.some((p) => p > 0)}
         <section aria-label="Heart-rate zones" class="flex flex-col gap-2.5 p-4 rounded-[20px] bg-bg2 border border-border">
           <span class="font-display text-[20px] leading-none">Heart-rate zones</span>
-          <span aria-hidden="true" class="flex gap-[3px] h-1.5">
+          <span aria-hidden="true" class="flex gap-1 h-1.5">
             {#each zp as p, i (i)}
               {#if p > 0}<span class="rounded-[3px]" style="flex: {p} 1 0; background: var(--zone-{i + 1})"></span>{/if}
             {/each}
@@ -489,18 +549,18 @@
 
       {#if hasPremiumAccess(authStore.tier)}
         <section aria-label="Coach analysis" class="flex flex-col gap-2 p-4 rounded-[20px] bg-bg1 border border-dashed border-popover-border">
-          <span class="font-mono text-[10px] tracking-[0.12em] text-blue">COACH ANALYSIS</span>
+          <span class="font-mono text-[11px] text-blue">Coach analysis</span>
           {#if workoutAnalysisLoading && !workoutAnalysisMemo.has(w.id)}
-            <p class="m-0 text-sm text-text2 animate-pulse">Analyzing workout…</p>
+            <p class="m-0 flex items-center gap-2 text-sm text-text2"><Spinner size={16} label="Analyzing workout" />Analyzing workout…</p>
           {:else}
-            <p class="m-0 text-[14px] leading-[1.55] text-text1">{workoutAnalysisMemo.get(w.id) ?? 'Insight unavailable.'}</p>
+            <p class="m-0 text-[14px] leading-[1.55] text-text1">{workoutAnalysisMemo.get(w.id) ?? 'Insight unavailable'}</p>
           {/if}
         </section>
       {/if}
 
       <button
         type="button"
-        class="w-full h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-semibold cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+        class="w-full h-12 rounded-[14px] border-0 bg-blue text-on-accent text-[15px] font-medium cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
         disabled={!w.id}
         onclick={viewSelectedWorkout}
       >

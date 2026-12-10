@@ -6,12 +6,18 @@
    * A workout with no id is a new session (saved with POST).
    */
   import Modal from '$lib/components/Modal.svelte';
+  import { confirm } from '$lib/confirm';
+  import { openOverlay } from '$lib/actions/historyOverlay.svelte';
+  import { renderCoachMarkdownToSafeHtml } from '$lib/coachMarkdown';
+  import { errorMessage } from '$lib/apiError';
   import DatePicker from '$lib/components/DatePicker.svelte';
   import DropdownSelect from '$lib/components/DropdownSelect.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import MinSecInput from './MinSecInput.svelte';
   import type { Workout } from '$lib/types/training';
+  import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { formatStepDuration } from '$lib/utils/stepDuration';
+  import { format } from 'date-fns';
   import {
     SPORTS,
     ZONES,
@@ -23,6 +29,7 @@
     intervalSet,
     moveBlock,
     newBlock,
+    pastDateError,
     toDraft,
     type Draft
   } from '$lib/utils/planEditor';
@@ -34,8 +41,8 @@
   }: {
     /** The session to edit (no id = a new one); null closes the editor. */
     workout: Workout | null;
-    /** Saves; resolves false when the save failed. */
-    onSave: (w: Workout) => Promise<boolean>;
+    /** Saves; throws (ApiError) when the save failed, which the editor shows. */
+    onSave: (w: Workout) => Promise<void>;
     onClose: () => void;
   } = $props();
 
@@ -45,17 +52,71 @@
   let showSet = $state(false);
   let set = $state({ reps: 6, work: 3, zone: '5', rest: 2 });
 
+  /** The draft as it opened, to tell whether anything was changed. */
+  let initial = '';
+  /** Notes with markdown (the coach's tables, bold…) show rendered until "Edit notes". */
+  let editNotes = $state(false);
   $effect(() => {
     // A fresh draft each time the editor opens.
-    draft = workout ? toDraft(workout) : null;
+    // (Built in a local first: reading `draft` back here would make the effect depend on it.)
+    const fresh = workout ? toDraft(workout) : null;
+    draft = fresh;
+    initial = fresh ? JSON.stringify(fresh) : '';
     error = null;
     showSet = false;
+    editNotes = !hasMarkdown(fresh?.notes ?? '');
   });
 
+  function hasMarkdown(text: string): boolean {
+    return /(^|\n)\s*\|.*\||\*\*|__|(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s|>)/.test(text);
+  }
+
+  const dirty = () => !!draft && JSON.stringify($state.snapshot(draft)) !== initial;
+
+  /**
+   * Backdrop, Esc, Cancel, ×, Back: ask before throwing away changes. Keeping on editing after
+   * Back (which already used up the modal's history entry) re-arms Back with an entry of its own.
+   */
+  let asking = false;
+  let releaseKeep: (() => void) | null = null;
+  async function requestClose() {
+    if (asking) return;
+    if (!dirty()) return close();
+    asking = true;
+    const ok = await confirm({
+      title: 'Discard changes?',
+      message: 'Your changes to this session will be lost.',
+      confirmText: 'Discard',
+      cancelText: 'Keep editing',
+      confirmTone: 'danger'
+    });
+    asking = false;
+    if (ok) return close();
+    releaseKeep?.();
+    releaseKeep = openOverlay(() => {
+      releaseKeep = null;
+      void requestClose();
+    });
+  }
+  function close() {
+    releaseKeep?.();
+    releaseKeep = null;
+    onClose();
+  }
+
   const isNew = $derived(!!workout && !workout.id);
+  /** Read when it's used, so an editor left open past midnight still knows today. */
+  const todayIso = () => format(new Date(), 'yyyy-MM-dd');
+  /** Today or later (a session already on a past day keeps its own date pickable). */
+  const dateMin = $derived.by(() => {
+    const t = todayIso();
+    return workout?.id && workout.date && workout.date < t ? workout.date : t;
+  });
   const blocksOn = $derived(!!draft && hasBlocks(draft.sport));
   const total = $derived(draft ? draftMinutes(draft) : 0);
-  const tss = $derived(draft ? estimateTss(draft) : 0);
+  /** The athlete's strength / mobility TSS per hour (from their history; 14 until the profile has it). */
+  const gymRates = $derived(athleteStore.profile?.gym_tss_per_hour);
+  const tss = $derived(draft ? estimateTss(draft, gymRates) : 0);
   const zoneOptions = ZONES.map((z) => ({ value: z.value, label: z.label }));
   const blockZones = [{ value: '0', label: '—' }, ...[1, 2, 3, 4, 5].map((z) => ({ value: String(z), label: `Z${z}` }))];
   const setZones = blockZones.slice(1);
@@ -74,7 +135,8 @@
   async function save(e: SubmitEvent) {
     e.preventDefault();
     if (!draft || !workout || saving) return;
-    const problems = draftErrors(draft);
+    const pastError = pastDateError(draft.date, workout.id ? workout.date : undefined, todayIso());
+    const problems = pastError ? [pastError, ...draftErrors(draft)] : draftErrors(draft);
     if (problems.length) {
       error = problems[0];
       return;
@@ -82,9 +144,10 @@
     saving = true;
     error = null;
     try {
-      const ok = await onSave(fromDraft(draft, workout));
-      if (ok) onClose();
-      else error = "Couldn't save the session. Try again.";
+      await onSave(fromDraft(draft, workout, gymRates));
+      close();
+    } catch (err) {
+      error = errorMessage(err, "Couldn't save the session. Try again.");
     } finally {
       saving = false;
     }
@@ -95,14 +158,14 @@
   const field = 'w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 outline-none focus:border-blue';
   const small = `w-full min-w-0 p-2 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue text-center ${noSpin}`;
   const label = 'block text-[11px] text-text2 mb-1';
-  const cap = 'block font-mono text-[10px] tracking-[0.08em] uppercase text-text2 mb-1';
+  const cap = 'block font-mono text-[11px] text-text2 mb-1';
   const iconBtn =
     'w-8 h-8 shrink-0 rounded-lg border border-border bg-transparent text-text2 cursor-pointer hover:text-text0 hover:border-text3 disabled:opacity-30 disabled:cursor-default flex items-center justify-center';
   // Phone: name + buttons, then time / zone / %FTP. sm+: one row.
   const row = 'grid grid-cols-3 sm:grid-cols-[minmax(0,1fr)_4.5rem_4.75rem_3.75rem_6.5rem] gap-1.5 items-center';
 </script>
 
-<Modal show={!!workout && !!draft} title={isNew ? 'Plan a session' : 'Edit session'} {onClose}>
+<Modal show={!!workout && !!draft} title={isNew ? 'Plan a session' : 'Edit session'} onClose={requestClose}>
   {#if draft}
     <form novalidate onsubmit={save} class="flex flex-col gap-4">
       {#if error}
@@ -117,7 +180,7 @@
       <div class="grid grid-cols-2 gap-3">
         <div>
           <label for="pse-date" class={label}>Date</label>
-          <DatePicker id="pse-date" bind:value={draft.date} ariaLabel="Session date" buttonClass="p-2.5 text-sm" />
+          <DatePicker id="pse-date" bind:value={draft.date} min={dateMin} ariaLabel="Session date" buttonClass="p-2.5 text-sm" />
         </div>
         <div>
           <label for="pse-sport" class={label}>Sport</label>
@@ -223,14 +286,24 @@
       {/if}
 
       <div>
-        <label for="pse-notes" class={label}>Notes</label>
-        <textarea id="pse-notes" rows="4" bind:value={draft.notes} class="{field} resize-y min-h-[88px] leading-relaxed"></textarea>
+        {#if editNotes}
+          <label for="pse-notes" class={label}>Notes</label>
+          <textarea id="pse-notes" rows="4" bind:value={draft.notes} class="{field} resize-y min-h-[88px] leading-relaxed"></textarea>
+        {:else}
+          <div class="flex items-center justify-between mb-1">
+            <span class="text-[11px] text-text2">Notes</span>
+            <button type="button" class="h-8 px-2 -mr-2 border-0 bg-transparent text-[12px] text-blue cursor-pointer" onclick={() => (editNotes = true)}>Edit notes</button>
+          </div>
+          <div class="max-h-[240px] overflow-y-auto p-3 rounded-lg border border-border bg-glass2 prose prose-invert max-w-none text-[13px] leading-relaxed text-text0 prose-p:my-1.5 prose-ul:my-1.5 prose-table:my-1 [&_table]:w-full [&_table]:text-[12px] [&_th]:text-left [&_th]:text-text2 [&_th]:font-medium [&_td]:align-top [&_th]:pr-2 [&_td]:pr-2">
+            {@html renderCoachMarkdownToSafeHtml(draft.notes)}
+          </div>
+        {/if}
       </div>
 
       <div class="flex items-center justify-between gap-3 pt-1">
         <span class="font-mono text-[12px] text-text2">{formatStepDuration(total)} · {tss} TSS</span>
         <span class="flex gap-2">
-          <Button size="sm" full={false} variant="ghost" onclick={onClose}>Cancel</Button>
+          <Button size="sm" full={false} variant="ghost" onclick={requestClose}>Cancel</Button>
           <Button size="sm" full={false} type="submit" disabled={saving}>{saving ? 'Saving…' : isNew ? 'Add to plan' : 'Save'}</Button>
         </span>
       </div>

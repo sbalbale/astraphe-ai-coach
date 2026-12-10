@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { axisMinuteLabel, durationTile, splitTime } from '$lib/utils/trainingFormat';
   import * as d3 from 'd3';
   import { slide } from 'svelte/transition';
   import {
@@ -62,12 +63,22 @@
     sport = '',
     zones = [],
     measurementUnits = 'metric',
+    avgHr = null,
+    maxHr = null,
+    movingSecs = null,
   }: {
     streams: any;
     laps?: any[];
     sport?: string;
     zones?: Zone[];
     measurementUnits?: Units;
+    /** The workout's own average and max HR (the header's numbers). The stored stream can miss
+     *  samples the device counted, so its own average and peak read a few bpm off the header. */
+    avgHr?: number | null;
+    maxHr?: number | null;
+    /** The workout's moving time: when the stream runs a minute or more past it, the charts
+     *  (which run on elapsed time) say so. */
+    movingSecs?: number | null;
   } = $props();
 
   const zonesSorted = $derived(
@@ -124,6 +135,16 @@
   let touchStartX: number | null = null;
   let touchStartY: number | null = null;
   let isTouchScrubbing = $state(false);
+  /** One finger down on a chart and not moved yet: lifting it is a tap, which clears the selection. */
+  let tapCandidate = false;
+
+  /** Touch screens select with two fingers (one finger scrubs the crosshair). */
+  const coarsePointer =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false;
+  const selectHint = coarsePointer ? 'Use two fingers to select a range' : 'Drag to select a range';
+  const clearHint = coarsePointer ? 'tap to clear' : 'click or Esc to clear';
 
   const hasSelection = $derived(
     selStartIdx !== null &&
@@ -148,6 +169,13 @@
     Math.max(tArr.length ? (tArr[tArr.length - 1] ?? 0) : 0, d3.max(tArr) ?? 0)
   );
   const xMaxMin = $derived(tEndSec / 60);
+  /** "3:32 h" when the charts' elapsed time runs past the header's moving time, else null. */
+  const elapsedNote = $derived.by(() => {
+    const moving = Number(movingSecs);
+    if (!(moving > 0) || tEndSec - moving < 60) return null;
+    const t = durationTile(tEndSec);
+    return `Elapsed ${t.v}${t.unit ? ` ${t.unit}` : ''}`;
+  });
 
   const xScale = $derived(
     d3.scaleLinear<number>().domain([0, xMaxMin || 1]).range([0, innerW])
@@ -186,12 +214,9 @@
     return [...spacedTicks, xMax];
   }
 
-  function formatXAxisTickMinute(value: number, xMax: number): string {
-    const minutes =
-      Math.abs(value - xMax) < AXIS_TICK_EPSILON
-        ? Math.ceil(xMax)
-        : Math.round(value);
-    return `${minutes}m`;
+  // The last tick is the stream's last sample, rounded like the header (41:09 reads 41m, not 42m).
+  function formatXAxisTickMinute(value: number, _xMax: number): string {
+    return axisMinuteLabel(value);
   }
 
   function plotXFromClientX(clientX: number): number | null {
@@ -235,6 +260,69 @@
     selStartIdx = null;
     selEndIdx = null;
     interactionChartId = null;
+  }
+
+  let rootEl = $state<HTMLDivElement | null>(null);
+
+  /** A modal or full-screen overlay is open above the charts (not one they sit inside). */
+  function overlayAbove(): boolean {
+    if (typeof document === 'undefined') return false;
+    for (const el of document.querySelectorAll('[aria-modal="true"]')) {
+      if (!rootEl || !el.contains(rootEl)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Esc clears a selection first (capture phase, so an enclosing dialog stays open). When a
+   * modal or the full-screen map is open above the charts, Esc is theirs and the selection stays.
+   */
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !hasSelection || e.defaultPrevented) return;
+    if (overlayAbove()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearSelection();
+  }
+
+  /**
+   * The selection's figure for one chart, shown in that chart's own subtitle line. It
+   * replaces the line in place, so nothing above the charts moves while dragging.
+   */
+  function selectionLine(id: ChartId): string | null {
+    const r = rangeStats;
+    if (!r) return null;
+    const imperial = measurementUnits === 'imperial';
+    switch (id) {
+      case 'hr':
+        return r.avgHr !== null ? `Avg ${r.avgHr} · Max ${r.maxHr} bpm` : null;
+      case 'pace':
+        return r.avgPace !== null ? `Avg ${r.avgPace}${paceDistanceSuffix(sport, measurementUnits)}` : null;
+      case 'speed': {
+        if (r.distanceM === null || r.durationSecs <= 0) return null;
+        const mps = r.distanceM / r.durationSecs;
+        return `Avg ${imperial ? (mps * 2.23694).toFixed(1) + ' mph' : (mps * 3.6).toFixed(1) + ' km/h'}`;
+      }
+      case 'power':
+        return r.avgWatts !== null ? `Avg ${r.avgWatts} W` : null;
+      case 'cadence':
+        return r.avgCadence !== null ? `Avg ${r.avgCadence} ${cadenceUnitLabel(sport)}` : null;
+      case 'elev':
+        return r.elevGain !== null
+          ? `Gain +${imperial ? Math.round(r.elevGain * 3.28084) + ' ft' : r.elevGain + ' m'}`
+          : null;
+    }
+    return null;
+  }
+
+  /** "12m → 18m", or "0:20 → 1:05" for a range under ten minutes (whole minutes read "0m → 1m"). */
+  function selRangeLabel(i0: number, i1: number): string {
+    const a = tArr[i0] ?? 0;
+    const b = tArr[i1] ?? 0;
+    if (b - a < 600) {
+      return `${splitTime(a)} → ${splitTime(b)}`;
+    }
+    return `${Math.round(a / 60)}m → ${Math.round(b / 60)}m`;
   }
 
   function chartIdAtClientY(clientY: number): ChartId | null {
@@ -371,6 +459,7 @@
   function onTouchStart(e: TouchEvent) {
     // Passive — no preventDefault() here so iOS can start scroll without delay
     if (e.touches.length === 2) {
+      tapCandidate = false;
       updateTwoFingerSelection(e);
       return;
     }
@@ -381,6 +470,7 @@
       touchStartX = e.touches[0].clientX;
       touchStartY = e.touches[0].clientY;
       isTouchScrubbing = false;
+      tapCandidate = true;
     }
   }
 
@@ -401,6 +491,7 @@
       const dy = Math.abs(touch.clientY - touchStartY);
       // Wait for 8px of movement and require clearly horizontal before committing
       if (dx < 8 && dy < 8) return;
+      tapCandidate = false;
       if (dx > dy * 1.5) {
         isTouchScrubbing = true;
       } else {
@@ -421,7 +512,12 @@
     }
   }
 
-  function onTouchEnd() {
+  function onTouchEnd(e?: TouchEvent) {
+    // A plain tap on a chart clears the selection (two-finger gestures never count).
+    if (tapCandidate && (e?.touches.length ?? 0) === 0) {
+      tapCandidate = false;
+      if (hasSelection) clearSelection();
+    }
     if (isTouchScrubbing) {
       isTouchScrubbing = false;
       hoveredIdx = null;
@@ -467,13 +563,16 @@
 
       const linePath = lineGen(hrArr) as string | null;
 
+      // The workout's recorded average and max when it has them, so the chart and the header
+      // agree; the stream's own figures otherwise.
+      const pos = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
       const avg =
-        hrs.reduce((a, b) => a + b, 0) / Math.max(1, hrs.length);
-      const max = d3.max(hrs) ?? 0;
+        pos(avgHr) ?? hrs.reduce((a, b) => a + b, 0) / Math.max(1, hrs.length);
+      const max = pos(maxHr) ?? d3.max(hrs) ?? 0;
 
       list.push({
         id: 'hr',
-        title: 'Heart Rate',
+        title: 'Heart rate',
         unitLabel: 'bpm',
         color: STREAM_COLORS.heartrate,
         gradientId: 'grad-hr',
@@ -785,18 +884,22 @@
     if (!el) return;
     const onStart = (e: TouchEvent) => onTouchStart(e);
     const onMove = (e: TouchEvent) => onTouchMove(e);
-    const onEnd = () => onTouchEnd();
+    const onEnd = (e: TouchEvent) => onTouchEnd(e);
+    const onCancel = () => {
+      tapCandidate = false;
+      onTouchEnd();
+    };
     // touchstart passive: lets iOS begin scroll immediately without waiting for JS
     // touchmove non-passive: we may call preventDefault() for horizontal scrub
     el.addEventListener('touchstart', onStart, { passive: true });
     el.addEventListener('touchmove', onMove, { passive: false });
     el.addEventListener('touchend', onEnd);
-    el.addEventListener('touchcancel', onEnd);
+    el.addEventListener('touchcancel', onCancel);
     return () => {
       el.removeEventListener('touchstart', onStart);
       el.removeEventListener('touchmove', onMove);
       el.removeEventListener('touchend', onEnd);
-      el.removeEventListener('touchcancel', onEnd);
+      el.removeEventListener('touchcancel', onCancel);
     };
   });
 
@@ -891,12 +994,11 @@
 
 </script>
 
-<div class="space-y-4">
-  <div class="flex items-baseline justify-between">
-    <h2 class="m-0 font-display font-normal text-[22px]">Activity streams</h2>
-    <span class="font-mono text-[10px] tracking-[0.08em] text-text2 uppercase">Drag to select</span>
-  </div>
+<svelte:window onkeydowncapture={onWindowKeydown} />
 
+<!-- The full summary sits under the charts, and the header row keeps its height either way,
+     so starting a selection never moves a chart under the pointer. -->
+{#snippet selectionCard()}
   {#if hasSelection && rangeStats}
     {@const i0 = Math.min(selStartIdx ?? 0, selEndIdx ?? 0)}
     {@const i1 = Math.max(selStartIdx ?? 0, selEndIdx ?? 0)}
@@ -907,8 +1009,8 @@
       transition:slide={{ duration: 200, axis: 'y' }}
     >
       <div class="flex items-center justify-between gap-2">
-        <span class="font-mono text-[11px] tracking-[0.14em] text-blue uppercase">
-          Selection · {Math.round((tArr[i0] ?? 0) / 60)}m → {Math.round((tArr[i1] ?? 0) / 60)}m
+        <span class="font-mono text-[11px] text-blue">
+          Selection · {selRangeLabel(i0, i1)}
         </span>
         <button
           type="button"
@@ -936,6 +1038,32 @@
       </dl>
     </div>
   {/if}
+{/snippet}
+
+<div class="space-y-4" bind:this={rootEl}>
+  <!-- Fixed height either way: the hint and the selection swap in place. -->
+  <div>
+    <div class="flex h-8 items-center justify-between gap-2">
+      <h2 class="m-0 truncate font-display font-normal text-[22px]">Activity streams</h2>
+      {#if !hasSelection && elapsedNote && chartModels.length > 0}
+        <span class="shrink-0 font-mono text-[11px] text-text2">{elapsedNote}</span>
+      {/if}
+      {#if hasSelection}
+        <button
+          type="button"
+          class="h-8 shrink-0 px-3 rounded-[10px] border border-border bg-bg0/60 text-text0 text-[13px] font-medium cursor-pointer"
+          onclick={clearSelection}
+        >Clear</button>
+      {/if}
+    </div>
+    {#if chartModels.length > 0}
+      {@const i0 = Math.min(selStartIdx ?? 0, selEndIdx ?? 0)}
+      {@const i1 = Math.max(selStartIdx ?? 0, selEndIdx ?? 0)}
+      <p class="m-0 mt-1 h-4 truncate font-mono text-[11px] {hasSelection ? 'text-blue' : 'text-text2'}">
+        {hasSelection ? `Selection ${selRangeLabel(i0, i1)} · ${clearHint}` : selectHint}
+      </p>
+    {/if}
+  </div>
 
   {#if chartModels.length === 0}
     <p class="text-[12px] text-text2 font-mono text-center py-6">
@@ -954,6 +1082,7 @@
       role="presentation"
     >
       {#each chartModels as c (c.id)}
+      {@const selLine = hoveredIdx === null && !isDragging ? selectionLine(c.id) : null}
       <div
         data-chart-row
         data-chart-id={c.id}
@@ -961,8 +1090,8 @@
       >
         <div class="mb-0.5 flex items-baseline justify-between gap-2">
           <p class="m-0 flex shrink-0 items-center gap-2 whitespace-nowrap text-sm font-medium text-text0"><span aria-hidden="true" class="h-2.5 w-2.5 rounded-[3px]" style="background: {c.color}"></span>{c.title}</p>
-          <p class="m-0 min-h-4 truncate text-right font-mono text-xs text-text2">
-            {hoveredIdx === null ? c.stats.subtitle : c.stats.hoverLine(hoveredIdx)}
+          <p class="m-0 min-h-4 truncate text-right font-mono text-xs {selLine ? 'text-blue' : 'text-text2'}">
+            {hoveredIdx === null ? (selLine ?? c.stats.subtitle) : c.stats.hoverLine(hoveredIdx)}
           </p>
         </div>
         <svg
@@ -1059,6 +1188,8 @@
       {/if}
     </div>
   {/if}
+
+  {@render selectionCard()}
 </div>
 
 <style>
