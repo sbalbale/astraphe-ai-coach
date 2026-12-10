@@ -6,7 +6,7 @@
   import Button from '$lib/components/ui/Button.svelte';
   import FormAlert from '$lib/components/ui/FormAlert.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { convertPace, isValidPace, normalizeUnits, kgToLbRoundedHalf, lbToKg, cmToFtIn, ftInToCm, type Units } from '$lib/utils/units';
+  import { convertPace, isValidPace, normalizeUnits, kgToLbRoundedHalf, lbToKg, cmToFtIn, ftInToCm, formatPaceInput, type Units } from '$lib/utils/units';
   import { localToday, roundBody, validatePersonalInfo, validateTrainingAnchors, type FieldErrors } from '$lib/utils/profileValidation';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -450,10 +450,17 @@
           <label for="pace" class="block text-[14px] text-text2 mb-2">
             Threshold pace <span class="text-text2/80">· optional</span>
           </label>
+          <!-- Number pad (no colon key): digits are formatted as m:ss while typing. -->
           <input
             id="pace"
             type="text"
-            bind:value={pace}
+            inputmode="numeric"
+            autocomplete="off"
+            value={pace}
+            oninput={(e) => {
+              pace = formatPaceInput(e.currentTarget.value);
+              e.currentTarget.value = pace;
+            }}
             placeholder={`mm:ss ${units === 'metric' ? '/km' : '/mi'}`}
             aria-invalid={!!errors.pace}
             class="{fieldClass} font-mono max-w-[calc(50%-0.5rem)]"
