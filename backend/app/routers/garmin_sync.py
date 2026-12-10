@@ -120,8 +120,10 @@ async def garmin_connect_mfa(
     """
     Complete a Garmin login that returned ``mfa_required``.
 
-    Only the athlete who started the login can finish it: the pending login is
-    stored under that athlete, so another account's ``state_token`` is unknown here.
+    The pending login is kept in Redis (encrypted), so any replica can finish it; see the
+    MFA session note in ``app/services/garmin.py``. Only the athlete who started the login
+    can finish it: the pending login is stored under that athlete, so another account's
+    ``state_token`` is unknown here.
     """
     try:
         client = await asyncio.to_thread(

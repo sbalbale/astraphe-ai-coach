@@ -1,67 +1,69 @@
 # Deployment
 
-This doc has two parts: **how the maintainer's reference instance is deployed** (private infra you can't replicate, described here for transparency/context only), and **how to self-host** (what you'd actually do to run your own instance).
-
-## How the reference instance is deployed
-
-This section describes `sbalbale/astraphe-ai-coach`'s own production deployment — not something a contributor needs to set up, and not required to run this project yourself. Skip to [Self-Hosting](#self-hosting) below if that's what you're after.
-
-- Backend API: GitHub Actions -> GHCR container image -> `kubectl set image` against a private k3s cluster, reached over a Cloudflare Access SSH tunnel.
-- MCP server: same GHCR/k3s pattern, separate image (`ghcr.io/sbalbale/astraphe-mcp`) and separate `astraphe-mcp` Deployment/Service — see [MCP_SERVER.md](./MCP_SERVER.md).
-- Frontend: GitHub Actions -> Firebase Hosting, via a custom REST-API deploy script (`mobile/scripts/deploy-firebase-hosting-rest.mjs`).
-- Database migrations: GitHub Actions SSHes in and runs `supabase db push` against the cluster's Postgres pod via `kubectl port-forward`.
-
-This is entirely specific to the maintainer's private infrastructure (hostnames, k8s namespaces, service accounts) and isn't usable by anyone else — see `.github/workflows/deploy.yml` if you're curious about the mechanics, but there's nothing to reuse there for your own deployment.
-
-## Self-Hosting
-
-To run your own instance, you need: a Postgres 17 database (self-hosted Supabase via `supabase start`/`supabase db push`, or hosted Supabase), the backend container (`backend/Dockerfile`) running anywhere that can reach it (Docker Compose, a VM, any container platform, Cloud Run, Fly.io, etc.), and the mobile app built and served as a static SvelteKit site (`pnpm build` in `mobile/`) — Firebase Hosting, Vercel, Netlify, Cloudflare Pages, or any static host all work.
-
-The backend is a stateless FastAPI service reading config entirely from environment variables (`backend/.env.example`) — no code changes needed to point it at your own Supabase project, Gemini API key, and OAuth app credentials for Strava/WHOOP/Garmin. See [SETUP.md](./SETUP.md) for the full local dev walkthrough as a starting point; adapt the same env vars to whatever hosting platform you use in production.
+This doc has three parts: **CI** (what runs on pull requests), **how the maintainer's reference instance is deployed** (private infrastructure, described for context only), and **how to self-host**.
 
 ## Contributor CI
 
-`.github/workflows/deploy.yml` also runs on every pull request (`backend` and `mobile` jobs run pytest / vitest+svelte-check, and `build` compiles the Docker image without pushing it) — so PRs get build+test coverage automatically, without needing any of the deploy secrets below. Only the `deploy`, `deploy-mcp`, `deploy-photon-bridge` and `migrate` jobs (gated to `push` events on `main`, and to the `production` environment) touch the maintainer's private infrastructure.
+`.github/workflows/deploy.yml` runs on every pull request into `main` (no `paths` filter, because its jobs are required status checks) and on pushes to `main` that touch `backend/`, `mobile/`, `supabase/`, `mcp-server/`, `photon-bridge/`, or the workflow itself. Only the `deploy`, `deploy-mcp`, `deploy-photon-bridge` and `migrate` jobs (push to `main` only, in the `production` environment) touch the maintainer's infrastructure, so PRs need none of the deploy secrets.
 
-## Reference: the maintainer's production deploy in detail
+On a pull request these jobs run, and none of them needs deploy secrets:
 
-## Backend Workflow
+| Job | What it does |
+|---|---|
+| `backend` | `python -m pytest --cov=app` from the repo root with the 80% coverage gate in `.coveragerc`. `config.py` defaults to test placeholders and external calls are mocked. |
+| `mcp-server` | pytest for `mcp-server/` with an 80% coverage gate. |
+| `mobile` | `pnpm test:coverage` in `mobile/` (Vitest, 80% lines / 75% branches). It does not run `svelte-check`; run `pnpm run check` yourself. |
+| `photon-bridge` | `npm ci && npm test` in `photon-bridge/`. |
+| `build`, `build-mcp`, `build-photon-bridge` | Build the Docker images without pushing them. |
 
-Source:
+`.github/workflows/firebase-hosting-pull-request.yml` also builds the frontend with no credentials and, when a separate preview project is configured, deploys it to a Firebase Hosting preview channel (`pr-<number>`, 3-day expiry; `firebase-hosting-preview-cleanup.yml` deletes a PR's channel when it closes and sweeps weekly) for PRs from branches in this repo (not forks), then comments the preview URL on the PR. See [PR previews](#pr-previews).
 
-```text
-.github/workflows/deploy.yml
-```
+## How the reference instance is deployed
 
-Trigger:
+This section describes `sbalbale/astraphe-ai-coach`'s own production deployment. It is specific to the maintainer's infrastructure (hostnames, namespaces, service accounts) and is not needed to run the project yourself; skip to [Self-Hosting](#self-hosting) for that.
 
-- `backend`/`mcp-server`/`mobile`/`photon-bridge` test jobs and the image `build` jobs: every push and every pull request to `main`.
-- `deploy`/`deploy-mcp`/`deploy-photon-bridge`/`migrate`: only on push to `main` (never on pull requests, and never for fork PRs). They run in the `production` GitHub environment, which holds the production secrets and only accepts `main`.
-- Push runs share one concurrency group (`deploy-production`, `cancel-in-progress: false`), so two quick merges never migrate at the same time or roll out out of order. PR runs get a group per PR and cancel stale runs.
+- **API:** `astraphe-api` runs in a k3s cluster (namespace `astraphe`) as **two replicas** sharing a **Redis** instance. Redis carries state the replicas must share: rate limits, caches, Gemini quota counters, plan-import quotas, and in-progress Garmin MFA logins.
+- **MCP server:** a separate `astraphe-mcp` Deployment in the same namespace, from its own image (`ghcr.io/sbalbale/astraphe-mcp`). See [MCP_SERVER.md](./MCP_SERVER.md).
+- **Photon bridge:** a single-replica `photon-bridge` Deployment (bootstrapped once from `photon-bridge/k8s.yaml`). See [PHOTON_MESSAGING.md](./PHOTON_MESSAGING.md).
+- **Database:** self-hosted Supabase in the same cluster (namespace `supabase`, Postgres pod `supabase-db-0`).
+- **Frontend:** the static SvelteKit build on Firebase Hosting (project and site `astrapheai`).
 
-Jobs:
+### Deploy jobs (push to `main` only)
 
-1. `backend` — runs `pytest` with an 80% coverage gate, installing `backend/requirements.lock` (the same pins as the image). No secrets needed (`config.py` defaults to test placeholders, external calls are mocked).
-2. `mobile` — runs `pnpm test:coverage` (vitest, 80%/75% branch gate).
-3. `build` — builds the backend Docker image; only pushes to GHCR (`ghcr.io/sbalbale/astraphe-api`) on an actual push to `main`, never on a PR.
-4. `migrate` (push-to-main only) — syncs `supabase/` to a k3s node and runs `supabase db push` against the cluster's `supabase-db-0` pod through a `kubectl port-forward`. The DB password is sent over ssh stdin and reaches the CLI as `PGPASSWORD`, never on a command line.
-5. `deploy` (push-to-main only, after `migrate`) — runs `kubectl set image deployment/astraphe-api` with the `ci-deployer` kubeconfig, then waits for the rollout.
+The jobs below run only on a push to `main` (after a merge), never on pull requests. Each reaches the cluster by SSH through a Cloudflare Access tunnel (`ssh.astrapheai.com`, pinned host keys in `.github/ssh_known_hosts`) and runs `kubectl` with a narrowly scoped `ci-deployer` kubeconfig that can only patch images and read rollout status.
+
+| Job | Needs | What it does |
+|---|---|---|
+| `build` / `build-mcp` / `build-photon-bridge` | — | Push `:latest` and `:<commit sha>` tags to GHCR (`ghcr.io/sbalbale/astraphe-api`, `astraphe-mcp`, `astraphe-photon-bridge`). |
+| `migrate` | `build`, `backend`, `mobile` | Copies `supabase/migrations`, `supabase/templates` and `supabase/config.toml` to a cluster node, port-forwards to `supabase-db-0`, and runs `supabase db push` (pinned Supabase CLI). |
+| `deploy` | `build`, `backend`, `mobile`, `migrate` | `kubectl set image deployment/astraphe-api` to the commit-SHA image, then waits for the rollout. |
+| `deploy-mcp` | `build-mcp`, `mcp-server` | Same for `deployment/astraphe-mcp`. |
+| `deploy-photon-bridge` | `build-photon-bridge`, `photon-bridge` | Same for `deployment/photon-bridge`. |
+
+Because `migrate` runs before `deploy` and a failed migration skips the deploy, new code never goes live against a schema that lacks its columns. The flip side: migrations must stay backward-compatible with the previous release (additive changes such as `ADD COLUMN IF NOT EXISTS`, not a `DROP`/`RENAME` in the same change as the code that stops using it).
+
+`.github/workflows/firebase-hosting-merge.yml` builds `mobile/` and deploys it to the live Firebase Hosting site on every push to `main`.
+
+`.github/workflows/release.yml` creates a GitHub release when a `v*` tag is pushed (or from a manual run with a tag name). It uses `docs/releases/<tag>.md` as the notes when that file exists, otherwise GitHub's generated notes, and marks tag-push releases as pre-releases.
+
+Push runs share one concurrency group (`deploy-production`, `cancel-in-progress: false`), so two quick merges never migrate at the same time or roll out out of order. PR runs get a group per PR and cancel stale runs.
 
 Every remote action goes through one script, [`infrastructure/deploy/ci-dispatch.sh`](../infrastructure/deploy/ci-dispatch.sh). It accepts only `ping`, `deploy <astraphe-api|astraphe-mcp|photon-bridge> <40-hex sha>`, `sync-migrations` and `migrate`. CI logs in as `vars.DEPLOY_SSH_USER` (default `root`); once the nodes are set up as described in [Deploy key hardening](#deploy-key-hardening), that becomes a non-root `deploy` user whose key can run nothing but this script.
 
-## Backend Required Secrets
+### GitHub Actions secrets
 
-GitHub Actions secrets. All of these belong in the `production` **environment**, not in repository secrets (see [Production environment](#production-environment-github)):
+All deploy secrets belong in the `production` **environment**, not in repository secrets (see [Production environment](#production-environment-github)).
 
 | Secret | Used by | Purpose |
 |---|---|---|
-| `CF_ACCESS_CLIENT_ID` | deploy, deploy-mcp, deploy-photon-bridge, migrate | Cloudflare Access service token ID. |
-| `CF_ACCESS_CLIENT_SECRET` | same | Cloudflare Access service token secret. |
-| `PROXMOX_SSH_KEY` | same | SSH private key for the k3s nodes (name is historical — the target moved from a Proxmox Docker host to k3s). Today it's authorized as root; after [Deploy key hardening](#deploy-key-hardening), only for the `deploy` user with a forced command. |
-| `SUPABASE_DB_PASSWORD` | migrate | Postgres password for `supabase db push`, matching the cluster's Postgres pod. |
-| `FIREBASE_SERVICE_ACCOUNT_ASTRAPHEAI` | firebase-hosting-merge `deploy_live` | Firebase Hosting deploy auth for the live site. |
+| `GITHUB_TOKEN` | build jobs, release | GHCR push; creating releases. |
+| `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` | deploy jobs, migrate | Cloudflare Access service token for the SSH tunnel. |
+| `PROXMOX_SSH_KEY` | deploy jobs, migrate | SSH key for the k3s nodes (the name is historical: the target used to be a Proxmox Docker host). |
+| `SUPABASE_DB_PASSWORD` | migrate | Postgres password for `supabase db push`. |
+| `FIREBASE_SERVICE_ACCOUNT_ASTRAPHEAI` | Firebase workflows | Firebase Hosting deploy auth. |
+| `VITE_API_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_KEY`, `VITE_VAPID_PUBLIC_KEY` | Firebase workflows | Build-time frontend config. |
 
-`GITHUB_TOKEN` (GHCR push) is provided automatically and needs no setup.
+Runtime settings for the API (Supabase URL and keys, `GEMINI_API_KEY`, `REDIS_URL`, `OAUTH_TOKEN_ENCRYPTION_KEY`, provider credentials, push and email keys) are set on the cluster Deployments, not in the workflows. See `backend/app/config.py` for the full list.
 
 Variables (Settings → Secrets and variables → Actions → Variables, or on the `production` environment):
 
@@ -69,33 +71,7 @@ Variables (Settings → Secrets and variables → Actions → Variables, or on t
 |---|---|---|
 | `DEPLOY_SSH_USER` | `root` | User CI logs in as on the k3s nodes. Set to `deploy` after the node-side setup. |
 
-Runtime secrets are provided by the deployed environment (the `astraphe-env` k3s Secret, loaded with `envFrom`), not by the workflow. Keep these aligned with `backend/.env.example`:
-
-- `SUPABASE_URL`
-- `SUPABASE_KEY`
-- `SUPABASE_SERVICE_ROLE_KEY`
-- `GEMINI_API_KEY`
-- `GEMINI_MODEL`
-- `GEMINI_ANALYSIS_MODEL`
-- `GEMINI_EMBEDDING_MODEL`
-- `REDIS_URL`
-- WHOOP/Garmin/Strava credentials
-- Resend credentials
-- Push credentials
-
-## Frontend Workflow
-
-Live deploy:
-
-```text
-.github/workflows/firebase-hosting-merge.yml
-```
-
-Preview deploy:
-
-```text
-.github/workflows/firebase-hosting-pull-request.yml
-```
+### Frontend hosting
 
 Both workflows split building from deploying:
 
@@ -113,15 +89,9 @@ Frontend build config (public values; they end up in the shipped JS, so they don
 | `VITE_SUPABASE_KEY` | Supabase anon (publishable) key. |
 | `VITE_VAPID_PUBLIC_KEY` | Web push public key. |
 
-Hosting config:
+`mobile/firebase.json` serves `mobile/build`, sets security headers (including a Content-Security-Policy; see the file for the current directives), sets no-cache headers for service-worker/workbox assets and `/auth-email/`, caches immutable SvelteKit build assets, and rewrites all other paths to `/index.html`.
 
-```text
-mobile/firebase.json
-```
-
-It serves `mobile/build`, sets security headers (including a Content-Security-Policy; see the file for the current directives), sets no-cache headers for service-worker/workbox assets and `/auth-email/`, caches immutable SvelteKit build assets, and rewrites all other paths to `/index.html`.
-
-### PR previews
+#### PR previews
 
 Firebase IAM can't limit a service account to preview channels: any account that can deploy a preview to a site can also release to that site's live channel. So the preview job only runs with a credential for a **separate Firebase project** that serves nothing real:
 
@@ -134,23 +104,16 @@ Without `FIREBASE_PREVIEW_PROJECT` the preview job is skipped; without the secre
 
 Preview origins (`*.web.app`) aren't in the backend's CORS allowlist, so previews can render the app shell but can't call the production API. That was already true of the old `pr-N--astrapheai.web.app` previews.
 
-## Database Deployment
+### Auth email templates
 
-Migrations live in:
+Production GoTrue (the k3s `auth` Deployment, namespace `supabase`) loads its email templates over HTTP from the web app:
 
-```text
-supabase/migrations/
-```
+- **Template HTML:** `supabase/templates/*.html` is copied into the site build under `/auth-email/` by the "Publish auth email templates" step of `.github/workflows/firebase-hosting-merge.yml`, so every merge to main publishes the current templates (served with `Cache-Control: no-cache`). GoTrue fetches and caches them, so edits reach emails shortly after the Firebase deploy, with no auth restart.
+- **Template URLs and subjects:** `GOTRUE_MAILER_TEMPLATES_*` and `GOTRUE_MAILER_SUBJECTS_*` in the `supabase-env` Secret (loaded by the auth pod through `envFrom`). Set them with `scripts/apply-auth-email-templates.sh`, which reads the subjects from `supabase/config.toml`, checks each URL serves an actual template (not the SPA fallback page), patches the Secret and restarts auth. Re-run it only when a subject changes or a template is added. CI's `ci-deployer` account can't read or patch Secrets, so this step isn't in CI.
 
-The `migrate` job port-forwards to the cluster's Postgres pod and runs `supabase db push`. Migration files should be idempotent/safe to re-run, since `db push` applies whatever hasn't been applied yet.
+Templates in use: confirm (signup, includes the 6-digit `{{ .Token }}`), recovery, email_change, invite and magic_link (delete-account code, must keep `{{ .Token }}`). Locally, `npx supabase start` reads the same files through `config.toml`'s `[auth.email.template.*]` blocks.
 
-For local development:
-
-```bash
-npx supabase db push
-```
-
-For production, use the workflow or the operational process for the deployed Supabase/Postgres instance.
+The `migrate` job port-forwards to the cluster's Postgres pod and runs `supabase db push`, which applies only migrations not yet recorded, so it never changes the auth pod's mailer settings.
 
 ### Migration role
 
@@ -160,15 +123,6 @@ For production, use the workflow or the operational process for the deployed Sup
 2. Grant only what a recent migration needed outside `public` (for example `references` on `auth.users`). Migrations that create extensions or change `auth`/`storage` stay a manual step run as `postgres`.
 3. Set `DB_USER` in `infrastructure/deploy/ci-dispatch.sh` to `ci_migrator` and replace `SUPABASE_DB_PASSWORD` in the `production` environment with its password.
 4. Try a no-op deploy (merge something with no new migrations) to confirm `db push` still connects.
-
-## Auth Email Templates
-
-Production GoTrue (the k3s `auth` Deployment, namespace `supabase`) loads its email templates over HTTP from the web app:
-
-- **Template HTML:** `supabase/templates/*.html` is copied into the site build under `/auth-email/` by the "Publish auth email templates" step of `.github/workflows/firebase-hosting-merge.yml`, so every merge to main publishes the current templates (served with `Cache-Control: no-cache`). GoTrue fetches and caches them, so edits reach emails shortly after the Firebase deploy, with no auth restart.
-- **Template URLs and subjects:** `GOTRUE_MAILER_TEMPLATES_*` and `GOTRUE_MAILER_SUBJECTS_*` in the `supabase-env` Secret (loaded by the auth pod through `envFrom`). Set them with `scripts/apply-auth-email-templates.sh`, which reads the subjects from `supabase/config.toml`, checks each URL serves an actual template (not the SPA fallback page), patches the Secret and restarts auth. Re-run it only when a subject changes or a template is added. CI's `ci-deployer` account can't read or patch Secrets, so this step isn't in CI.
-
-Templates in use: confirm (signup, includes the 6-digit `{{ .Token }}`), recovery, email_change, invite and magic_link (delete-account code, must keep `{{ .Token }}`). Locally, `npx supabase start` reads the same files through `config.toml`'s `[auth.email.template.*]` blocks.
 
 ## Production environment (GitHub)
 
@@ -308,9 +262,20 @@ Then:
 3. Re-clone everywhere (every machine, any Codespaces or CI caches). Don't pull into an old clone.
 4. Recreate the `v1.0.0`/`v2.0.0` releases if they now point at missing tags.
 
-## Health And Verification
+## Self-Hosting
 
-After backend deployment:
+To run your own instance you need:
+
+- **Postgres with Supabase** (Auth, Storage, PostgREST): self-hosted Supabase or a hosted Supabase project. Apply `supabase/migrations/` with `supabase db push`. Local dev uses Postgres 17 (`supabase/config.toml`).
+- **The API** from `backend/Dockerfile`, on any container platform that can reach Supabase. It reads all config from environment variables (`backend/app/config.py`, `backend/.env.example`). Set `APP_ENV=production` and a Fernet `OAUTH_TOKEN_ENCRYPTION_KEY`, or the API will not start in production mode.
+- **Redis** if you run more than one API replica. Without `REDIS_URL` the API falls back to in-process rate limits and caches, which is fine for a single instance only.
+- **The frontend** built with `pnpm build` in `mobile/` and served from any static host (Firebase Hosting, Vercel, Netlify, Cloudflare Pages, and so on). Set the `VITE_*` variables at build time.
+
+`backend/app/main.py` hard-codes the production CORS allowlist (`ALLOWED_ORIGINS`) and `backend/app/routers/sync.py` hard-codes the allowed OAuth return hosts. Add your own domains there.
+
+See [SETUP.md](./SETUP.md) for the local setup; the same environment variables apply in production.
+
+## Health and Verification
 
 ```bash
 curl https://api.astrapheai.com/health
@@ -328,22 +293,17 @@ Expected shape:
 }
 ```
 
-Verify:
-
-- The backend pod/container is running and healthy.
-- `/health` is reachable through the public API host.
-- Supabase reports expected migration state.
-- Redis is connected when `REDIS_URL` is configured.
-- Firebase Hosting (or whatever you use) serves the latest build.
-- Frontend `VITE_API_URL` points at the current public API host.
+`status` is `degraded` when Supabase is unreachable, and `redis` is `unavailable` when Redis is not configured or down. `/health` is exempt from IP rate limiting.
 
 ## Production Backend Behavior
 
-When `APP_ENV=production`:
+When `APP_ENV=production` (also the default when `APP_ENV` is unset):
 
-- FastAPI docs and Redoc are disabled.
-- Debug router is not registered. (The check is `APP_ENV != "production"`, an exact match: any other value, including a typo, enables it.)
+- `/docs` and `/redoc` are disabled.
+- The debug router is not registered. (The check is `APP_ENV != "production"`, an exact match: any other value, including a typo, enables it.)
 - The admin router is always registered; every route on it requires an admin account.
-- Startup rejects `TEST_ATHLETE_ID`.
-- Security headers are added to API responses: `X-Content-Type-Options`, `X-Frame-Options`, `Strict-Transport-Security`, `Referrer-Policy`. The API sets no Content-Security-Policy (it serves JSON); the web app's CSP comes from `mobile/firebase.json`.
-- CORS uses the configured allowlist in `backend/app/main.py`.
+- Startup fails if `TEST_ATHLETE_ID` is set.
+- Startup fails without a valid `OAUTH_TOKEN_ENCRYPTION_KEY`.
+- CORS allows only the fixed origins in `backend/app/main.py` (no localhost or LAN origins).
+
+Security headers are added to every response in all environments: `X-Content-Type-Options`, `X-Frame-Options`, `Strict-Transport-Security`, `Referrer-Policy`. The API sets no Content-Security-Policy (it serves JSON); the web app's CSP comes from `mobile/firebase.json`.

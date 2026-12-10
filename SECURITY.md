@@ -27,15 +27,18 @@ The following are in scope for security reports:
 - Database schema and RLS policies
 - Mobile app data handling and storage
 - CI/CD pipeline and secret management
+- MCP server and iMessage (Photon) channel
 
 ## Known Security Measures
 
 - All database tables with user data enforce PostgreSQL Row Level Security (RLS).
-- Authentication uses Supabase Auth with access token validation on every protected route.
-- API rate limiting is enforced per-IP and per-athlete via Redis (or process-local fallback).
-- The debug router is not registered when `APP_ENV=production`. The admin router is always registered, and every admin route requires an account with the admin flag (MCP/third-party tokens never qualify).
-- Production secrets live in Kubernetes Secrets on the k3s cluster (runtime config) and in GitHub Actions secrets (deploy credentials), which belong in a `production` environment limited to `main` (see `docs/DEPLOYMENT.md`). They are not in a cloud secret manager.
-- The API sets `X-Content-Type-Options`, `X-Frame-Options`, `Strict-Transport-Security` and `Referrer-Policy` on its responses. The web app's headers, including its Content-Security-Policy, come from `mobile/firebase.json`.
+- Authentication uses Supabase Auth; every protected API route validates the access token. Email confirmation and password reset use the PKCE flow.
+- Provider OAuth tokens (WHOOP, Strava, intervals.icu, Garmin) are encrypted at rest with a Fernet key (`OAUTH_TOKEN_ENCRYPTION_KEY`); the API refuses to start in production without it.
+- WHOOP and Garmin webhooks are signature-verified; Strava webhooks (which carry no signature) are checked against known athletes.
+- API rate limiting is enforced per IP and, for AI and other expensive endpoints, per user, via Redis (or an in-process fallback for a single instance).
+- The debug router is not registered when `APP_ENV=production`, and the interactive API docs are off there. The admin router is always registered, and every admin route requires an account with the admin flag (`app_metadata.is_admin`; MCP/third-party tokens never qualify).
+- Production secrets live in Kubernetes Secrets on the k3s cluster (runtime config) and in GitHub Actions secrets (deploy credentials), which belong in a `production` environment limited to `main` (see `docs/DEPLOYMENT.md`). They are not in a cloud secret manager, and never committed.
+- The API adds security headers (HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy) to every response. The web app's headers, including its Content-Security-Policy, come from `mobile/firebase.json`.
 - CI deploys with a narrowly scoped `ci-deployer` Kubernetes ServiceAccount (patch the app Deployments, port-forward to the database pod for migrations). `docs/DEPLOYMENT.md` ("Deploy key hardening") covers restricting the deploy key on the cluster nodes.
 
 ## What to Avoid
