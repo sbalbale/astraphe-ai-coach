@@ -17,6 +17,7 @@ import {
   lbToKg,
   normalizeUnits,
   parsePaceToSeconds,
+  formatPaceInput,
   roundToStep,
   workoutDistanceParts
 } from './units';
@@ -267,5 +268,26 @@ describe('weekDistanceParts', () => {
     ];
     expect(weekDistanceParts(ws, 'metric')).toEqual({ value: '11.5', unit: 'km' });
     expect(weekDistanceParts([], 'imperial')).toEqual({ value: '0', unit: 'mi' });
+  });
+});
+
+describe('formatPaceInput', () => {
+  it('adds the colon a number pad cannot type', () => {
+    expect(formatPaceInput('4')).toBe('4');
+    expect(formatPaceInput('43')).toBe('43');
+    expect(formatPaceInput('430')).toBe('4:30');
+    expect(formatPaceInput('1005')).toBe('10:05');
+  });
+
+  it('keeps a typed colon and strips anything else', () => {
+    expect(formatPaceInput('4:30')).toBe('4:30');
+    expect(formatPaceInput('4:3')).toBe('43');
+    expect(formatPaceInput('0430')).toBe('4:30');
+    expect(formatPaceInput('12345')).toBe('12:34');
+    expect(formatPaceInput('')).toBe('');
+  });
+
+  it('round-trips with parsePaceToSeconds', () => {
+    expect(parsePaceToSeconds(formatPaceInput('430'))).toBe(270);
   });
 });

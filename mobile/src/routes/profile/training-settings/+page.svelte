@@ -4,7 +4,7 @@
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import SelectMenu from '$lib/components/SelectMenu.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
-  import { convertPace, isValidPace, normalizeUnits, type Units } from '$lib/utils/units';
+  import { convertPace, isValidPace, normalizeUnits, type Units, formatPaceInput } from '$lib/utils/units';
   import { onMount } from 'svelte';
   import { useUnsavedChanges } from '$lib/unsavedChanges';
   import { trainingSettingsPatch, validateTrainingAnchors, type FieldErrors, type TrainingSettingsForm } from '$lib/utils/profileValidation';
@@ -234,7 +234,22 @@
             class={anchorInput}
           />
         {:else}
-          <input id="pace" type="text" inputmode="numeric" placeholder="5:00" aria-invalid={!!errors.pace} aria-describedby={errors.pace ? 'pace-error' : undefined} bind:value={pace} class={anchorInput} />
+          <!-- The number pad has no colon: digits are formatted as m:ss while typing. -->
+          <input
+            id="pace"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            placeholder="5:00"
+            aria-invalid={!!errors.pace}
+            aria-describedby={errors.pace ? 'pace-error' : undefined}
+            value={pace}
+            oninput={(e) => {
+              pace = formatPaceInput(e.currentTarget.value);
+              e.currentTarget.value = pace;
+            }}
+            class={anchorInput}
+          />
         {/if}
         <span class="w-9 text-[13px] text-text2">{row.unit}</span>
         {#if errors[row.id]}<p id="{row.id}-error" class="m-0 w-full text-right text-[13px] text-red">{errors[row.id]}</p>{/if}

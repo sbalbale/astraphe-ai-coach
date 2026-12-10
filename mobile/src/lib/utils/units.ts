@@ -174,6 +174,15 @@ export function parsePaceToSeconds(pace: string): number | null {
   return mins * 60 + secs;
 }
 
+/**
+ * Pace typed on a number pad, which has no colon: digits only, the colon goes before the
+ * last two ("430" -> "4:30", "1005" -> "10:05"). A typed colon is fine too ("4:30" stays).
+ */
+export function formatPaceInput(raw: string): string {
+  const d = String(raw ?? '').replace(/\D/g, '').replace(/^0+(?=\d{3})/, '').slice(0, 4);
+  return d.length <= 2 ? d : `${d.slice(0, -2)}:${d.slice(-2)}`;
+}
+
 export function formatSecondsToPace(totalSeconds: number): string {
   const s = Math.max(0, Math.round(Number(totalSeconds) || 0));
   const mins = Math.floor(s / 60);
