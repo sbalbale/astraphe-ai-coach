@@ -345,7 +345,7 @@
     if (tsb !== null) {
       if (tsb > 10) return `You look fresh today (TSB +${Math.round(tsb)}). Consider a quality session or a performance-focused workout.`;
       if (tsb < -20) return `You’re carrying high fatigue (TSB ${Math.round(tsb)}). Prioritize recovery or keep intensity low today.`;
-      return `Your training balance looks steady (TSB ${tsb > 0 ? '+' : ''}${Math.round(tsb)}). Stay consistent with your planned progression.`;
+      return `Your training balance looks steady (TSB ${tsb > 0 ? '+' : ''}${Math.round(tsb)}). Keep your training consistent.`;
     }
 
     if (ctl !== null && atl !== null) {
@@ -648,7 +648,7 @@
       class="flex items-start gap-3 px-5 py-4 rounded-[20px] bg-bg1 border border-dashed border-border"
     >
       <span aria-hidden="true" class="shrink-0 w-7 h-7 rounded-full bg-blue-dim text-blue flex items-center justify-center">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 18c3-8 13-8 16 0"></path><path d="M8 18c1.5-4 6.5-4 8 0"></path></svg>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path></svg>
       </span>
       <div class="min-w-0 flex flex-col gap-2">
         <span class="text-[13px] leading-[1.45] text-text1">{analysisText ?? fallbackSummary}</span>

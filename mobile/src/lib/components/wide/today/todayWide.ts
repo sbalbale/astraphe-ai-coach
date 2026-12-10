@@ -3,6 +3,7 @@ import type { Interval, Workout, WorkoutZone } from '$lib/types/training';
 import { powerBand } from '$lib/utils/powerBand';
 import { readinessLabel } from '$lib/readiness';
 import { compareWorkouts } from '$lib/utils/sessionOrder';
+import { sessionIntervals } from '$lib/utils/sessionIntervals';
 
 const ZONE_NUMBER: Record<WorkoutZone, number> = {
   Recovery: 1,
@@ -70,14 +71,14 @@ function barFor(i: Interval): { pct: number; zone: number } {
 
 /** One block per interval, drawn exactly like the Plan session sheet: width ∝ duration,
  * height ∝ %FTP (or HR zone), coloured by zone. */
-export function profileBars(w: Pick<Workout, 'structure' | 'duration_minutes' | 'primary_zone'> | null): ProfileBar[] {
+export function profileBars(w: (Pick<Workout, 'structure' | 'duration_minutes' | 'primary_zone'> & { sport?: string }) | null): ProfileBar[] {
   if (!w) return [];
-  const steps = w.structure ?? [];
+  const steps = sessionIntervals(w);
   if (steps.length > 0) {
     return steps.map((i) => ({ grow: Math.max(i.duration_minutes || 0, 1), name: i.name || '', ...barFor(i) }));
   }
   if (w.duration_minutes > 0) {
-    const zone = zoneNumber(w.primary_zone);
+    const zone = w.sport === 'strength' || w.sport === 'mobility' ? 0 : zoneNumber(w.primary_zone);
     return [{ grow: w.duration_minutes, name: '', pct: pctOfChart(zone > 0 ? 14 + zone * 12 : 20), zone }];
   }
   return [];

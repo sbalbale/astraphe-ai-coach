@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
   import { WEEK_STARTS_ON } from '$lib/utils/week';
   import { onMount } from 'svelte';
   import { addDays, differenceInCalendarDays, format, startOfWeek, subDays } from 'date-fns';
@@ -317,5 +318,6 @@
       </div>
     </section>
   {/if}
+  <AnalysisTip kind="training-load" day={currentDay.str} />
 </div>
 {/if}

@@ -937,7 +937,9 @@
     {#if metric === 'history'}
       {#if selectedWorkout}
         {#if isManualWorkout(selectedWorkout)}
-          <!-- Logged by hand: no streams, map, laps or HR (design: empty states, page 9) -->
+          <!-- Logged by hand: no streams, map, laps or HR (design: empty states, page 9).
+               16 px down, as the map view's buttons sit 16 px into the hero. -->
+          <div class="pt-4">
           <ManualWorkoutDetail
             workout={selectedWorkout}
             sportLabel={getWorkoutLabel(selectedWorkout.sport)}
@@ -951,6 +953,7 @@
               <WorkoutPlanPanel workoutId={String(selectedWorkout.id)} />
             {/if}
           </ManualWorkoutDetail>
+          </div>
         {:else}
         <!-- Detailed Workout View (map hero + tabs) -->
         {@const sel = selectedWorkout}
@@ -1241,7 +1244,7 @@
 
           {#if loadInsight}
             <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-border">
-              <span class="font-mono text-[11px] text-blue pt-0.5">Load</span>
+              <span class="font-mono text-[11px] text-blue pt-0.5">Tip</span>
               <span class="text-[13px] leading-[1.45] text-text1">{loadInsight}</span>
             </div>
           {/if}

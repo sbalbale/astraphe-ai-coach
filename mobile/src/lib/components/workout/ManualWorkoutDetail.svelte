@@ -50,7 +50,7 @@
 <div class="flex flex-col gap-4">
   <div class="flex items-center {onBack ? 'justify-between' : 'justify-end'}">
     {#if onBack}
-      <button type="button" class="-ml-2 inline-flex min-h-11 items-center gap-2 rounded-xl bg-transparent border-0 px-2 text-[16px] text-text1 cursor-pointer hover:text-text0" onclick={onBack}>
+      <button type="button" class="-ml-2 inline-flex h-11 items-center gap-1.5 rounded-xl bg-transparent border-0 px-2 text-[16px] leading-none text-text1 cursor-pointer hover:text-text0" onclick={onBack}>
         <UiIcon name="chevron-left" size={18} />
         {backLabel}
       </button>

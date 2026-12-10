@@ -448,7 +448,7 @@
     </section>
 
     <div class="flex gap-3 items-start px-4 py-3.5 rounded-[18px] bg-bg1 border border-dashed border-border">
-      <span class="font-mono text-[11px] text-blue pt-0.5">Zones</span>
+      <span class="font-mono text-[11px] text-blue pt-0.5">Tip</span>
       <span class="text-[13px] leading-[1.45] text-text1">
         {#if zonesAnalysisLoading && zonesAnalysisText === null}Analyzing…{:else}
           {zonesAnalysisText ?? zoneSummary}

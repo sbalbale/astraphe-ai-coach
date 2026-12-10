@@ -7,6 +7,7 @@ import type { Interval, Workout, WorkoutZone } from '$lib/types/training';
 import { WEEK_STARTS_ON } from '$lib/utils/week';
 import { powerBand } from '$lib/utils/powerBand';
 import { compareHardestFirst } from '$lib/utils/sessionOrder';
+import { sessionIntervals } from '$lib/utils/sessionIntervals';
 
 export type WideStep = { name: string; minutes: number; zone: number; target?: string };
 export type WideBar = { minutes: number; pct: number; hard: boolean };
@@ -77,7 +78,7 @@ function stepTarget(i: Interval, ftp: number): string | undefined {
 }
 
 export function toWideSession(w: Workout, ftp = 0): WideSession {
-  const intervals = (w.structure ?? []).filter(Boolean);
+  const intervals = sessionIntervals(w);
   const steps: WideStep[] = intervals.map((i) => ({
     name: i.name || 'Step',
     minutes: Math.max(0, Number(i.duration_minutes) || 0),

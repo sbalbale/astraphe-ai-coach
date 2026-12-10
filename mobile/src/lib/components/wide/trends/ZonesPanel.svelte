@@ -148,7 +148,7 @@
   </ul>
 
   <div class="mt-auto flex gap-3 items-start px-3.5 py-3 rounded-[14px] bg-bg1 border border-dashed border-popover-border">
-    <span class="font-mono text-[11px] text-text2 pt-0.5">Split</span>
+    <span class="font-mono text-[11px] text-text2 pt-0.5">Tip</span>
     <span class="text-[13px] leading-[1.45] text-text1">{insight}</span>
   </div>
   <a

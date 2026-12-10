@@ -14,6 +14,7 @@
   import { authStore } from '$lib/stores/authStore.svelte';
   import { formCssColor } from '$lib/scoreColors';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
+  import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
   import LoadChart from './LoadChart.svelte';
   import WeeklyTssChart from './WeeklyTssChart.svelte';
   import ZonesPanel from './ZonesPanel.svelte';
@@ -125,6 +126,8 @@
         </div>
       {/each}
     </dl>
+
+    <AnalysisTip kind="training-load" day={format(today, 'yyyy-MM-dd')} />
 
     <!-- Two columns from ~1100 px, filling the viewport. Stacked on narrower wide screens
          (iPad portrait), where each card keeps its natural height and the page scrolls. -->

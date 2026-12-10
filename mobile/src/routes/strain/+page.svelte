@@ -35,6 +35,7 @@
   import { bodyEyebrow, dayStrain, ownStrainNote, workoutStrainContribution, workoutStrainSplit } from '$lib/utils/bodyWide';
   import BodyScoreTabs from '$lib/components/wide/body/BodyScoreTabs.svelte';
   import StrainWide from '$lib/components/wide/body/StrainWide.svelte';
+  import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
 
   const CTL_IDENTITY_HEX = CHART_CTL_STROKE;
   const ATL_IDENTITY_HEX = CHART_ATL_STROKE;
@@ -482,6 +483,7 @@
         <span class="text-[13px] leading-[1.45] text-text1">No activities logged for {d.label}.</span>
       </div>
     {/if}
+    <AnalysisTip kind="strain" day={d?.date} />
   {/if}
 </div>
 {/if}

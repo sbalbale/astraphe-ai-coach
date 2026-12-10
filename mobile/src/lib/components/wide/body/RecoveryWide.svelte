@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
   /**
    * Wide Body view, Recovery (design: WBody): drivers against the 14-day normal band, and
    * the 7-day recovery trend with a "why" line for the picked day.
@@ -144,6 +145,7 @@
     {#each drivers as dr (dr.name)}
       <BaselineBar name={dr.name} value={dr.value} delta={dr.delta} z={dr.z} color={dr.color} labelWidth={110} valueWidth={90} size="lg" />
     {/each}
+    <div class="mt-auto pt-3"><AnalysisTip kind="recovery" {day} variant="inset" /></div>
   </section>
 
   <section aria-label="Recovery, last 7 days" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">

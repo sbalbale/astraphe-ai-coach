@@ -8,6 +8,7 @@
   import DropdownSelect from './DropdownSelect.svelte';
   import DatePicker from './DatePicker.svelte';
   import TimePicker from './TimePicker.svelte';
+  import { manualTitlePlaceholder, sportHasDistance, sportHasPower } from '$lib/utils/manualWorkoutFields';
   import RpePicker from './workout/RpePicker.svelte';
   import { workoutEffort } from '$lib/utils/manualWorkout';
   import { normalizeRpe } from '$lib/utils/rpe';
@@ -219,6 +220,16 @@
     (Number(form.durationHrs) || 0) * 3600 + (Number(form.durationMins) || 0) * 60
   );
   const distanceUnit = $derived(effectiveDistanceUnit(form.sport));
+  // Only the fields this sport records (no distance or watts on a lift). An edited workout
+  // that already has a value keeps its field, so it can still be changed or cleared.
+  const showDistance = $derived(
+    sportHasDistance(form.sport) || (isEditMode && Number(workout?.distance_m) > 0)
+  );
+  const showPower = $derived(
+    sportHasPower(form.sport) ||
+      (isEditMode && (Number(workout?.avg_power_w ?? workout?.average_watts) > 0 || Number(workout?.norm_power_w) > 0))
+  );
+  const titlePlaceholder = $derived(`e.g. ${manualTitlePlaceholder(form.sport, form.startTime)}`);
   const distanceLabel = $derived(distanceUnit);
 
   // When the unit changes (another sport, or the swim unit select), convert the typed distance
@@ -482,7 +493,7 @@
       return;
     }
 
-    const distanceM = parseDistanceM();
+    const distanceM: OptionalNumberResult = showDistance ? parseDistanceM() : { value: null, error: '' };
     if (distanceM.error) {
       error = distanceM.error;
       return;
@@ -505,13 +516,14 @@
       return;
     }
 
-    const avgPowerW = parseOptionalPositiveInt(form.avgPowerW, 'average watts', 1, 2000);
+    const noPower: OptionalNumberResult = { value: null, error: '' };
+    const avgPowerW = showPower ? parseOptionalPositiveInt(form.avgPowerW, 'average watts', 1, 2000) : noPower;
     if (avgPowerW.error) {
       error = avgPowerW.error;
       return;
     }
 
-    const normPowerW = parseOptionalPositiveInt(form.normPowerW, 'normalized power', 1, 2000);
+    const normPowerW = showPower ? parseOptionalPositiveInt(form.normPowerW, 'normalized power', 1, 2000) : noPower;
     if (normPowerW.error) {
       error = normPowerW.error;
       return;
@@ -641,7 +653,7 @@
         id="act-title"
         type="text"
         bind:value={form.title}
-        placeholder="e.g. Morning run"
+        placeholder={titlePlaceholder}
         maxlength={100}
         class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 outline-none focus:border-blue"
       />
@@ -650,42 +662,6 @@
     <RpePicker bind:value={form.rpe} optional clearable />
 
     <div class="grid grid-cols-2 gap-3">
-      <div>
-        <label for="act-distance" class="block text-[11px] text-text2 mb-1">
-          Distance ({distanceLabel}) <span class="text-text2 opacity-60">(optional)</span>
-        </label>
-        <input
-          id="act-distance"
-          type="number"
-          min="0"
-          step={distanceStep}
-          inputmode={distanceInputMode}
-          bind:value={form.distanceRaw}
-          placeholder={distancePlaceholder}
-          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
-        />
-        {#if isSwimSport(form.sport)}
-          <div class="mt-2 flex justify-end">
-            <DropdownSelect
-              id="act-distance-unit"
-              bind:value={swimDistanceUnit}
-              ariaLabel="Swim distance unit"
-              options={units === 'imperial'
-                ? [
-                    { value: 'yd', label: 'Yards' },
-                    { value: 'mi', label: 'Miles' }
-                  ]
-                : [
-                    { value: 'm', label: 'Meters' },
-                    { value: 'km', label: 'Kilometers' }
-                  ]}
-              align="right"
-              buttonClass="px-2 py-1 text-[11px] font-medium rounded-full bg-bg3 border border-border hover:border-blue/60 focus:border-blue/80 transition-colors"
-              popoverClass="w-[132px]"
-            />
-          </div>
-        {/if}
-      </div>
       <div>
         <label for="act-hr" class="block text-[11px] text-text2 mb-1">
           Avg HR (bpm) <span class="text-text2 opacity-60">(optional)</span>
@@ -696,20 +672,6 @@
           min="40"
           max="220"
           bind:value={form.avgHr}
-          placeholder="--"
-          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
-        />
-      </div>
-      <div>
-        <label for="act-avg-watts" class="block text-[11px] text-text2 mb-1">
-          Average watts <span class="text-text2 opacity-60">(optional)</span>
-        </label>
-        <input
-          id="act-avg-watts"
-          type="number"
-          min="1"
-          max="2000"
-          bind:value={form.avgPowerW}
           placeholder="--"
           class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
         />
@@ -728,20 +690,74 @@
           class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
         />
       </div>
-      <div>
-        <label for="act-norm-power" class="block text-[11px] text-text2 mb-1">
-          Normalized power <span class="text-text2 opacity-60">(optional)</span>
-        </label>
-        <input
-          id="act-norm-power"
-          type="number"
-          min="1"
-          max="2000"
-          bind:value={form.normPowerW}
-          placeholder="--"
-          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
-        />
-      </div>
+      {#if showDistance}
+        <div>
+          <label for="act-distance" class="block text-[11px] text-text2 mb-1">
+            Distance ({distanceLabel}) <span class="text-text2 opacity-60">(optional)</span>
+          </label>
+          <input
+            id="act-distance"
+            type="number"
+            min="0"
+            step={distanceStep}
+            inputmode={distanceInputMode}
+            bind:value={form.distanceRaw}
+            placeholder={distancePlaceholder}
+            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          />
+          {#if isSwimSport(form.sport)}
+            <div class="mt-2 flex justify-end">
+              <DropdownSelect
+                id="act-distance-unit"
+                bind:value={swimDistanceUnit}
+                ariaLabel="Swim distance unit"
+                options={units === 'imperial'
+                  ? [
+                      { value: 'yd', label: 'Yards' },
+                      { value: 'mi', label: 'Miles' }
+                    ]
+                  : [
+                      { value: 'm', label: 'Meters' },
+                      { value: 'km', label: 'Kilometers' }
+                    ]}
+                align="right"
+                buttonClass="px-2 py-1 text-[11px] font-medium rounded-full bg-bg3 border border-border hover:border-blue/60 focus:border-blue/80 transition-colors"
+                popoverClass="w-[132px]"
+              />
+            </div>
+          {/if}
+        </div>
+      {/if}
+      {#if showPower}
+        <div>
+          <label for="act-avg-watts" class="block text-[11px] text-text2 mb-1">
+            Average watts <span class="text-text2 opacity-60">(optional)</span>
+          </label>
+          <input
+            id="act-avg-watts"
+            type="number"
+            min="1"
+            max="2000"
+            bind:value={form.avgPowerW}
+            placeholder="--"
+            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          />
+        </div>
+        <div>
+          <label for="act-norm-power" class="block text-[11px] text-text2 mb-1">
+            Normalized power <span class="text-text2 opacity-60">(optional)</span>
+          </label>
+          <input
+            id="act-norm-power"
+            type="number"
+            min="1"
+            max="2000"
+            bind:value={form.normPowerW}
+            placeholder="--"
+            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          />
+        </div>
+      {/if}
     </div>
 
     <button

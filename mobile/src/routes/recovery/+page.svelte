@@ -22,6 +22,7 @@
   import { bodyEyebrow } from '$lib/utils/bodyWide';
   import BodyScoreTabs from '$lib/components/wide/body/BodyScoreTabs.svelte';
   import RecoveryWide from '$lib/components/wide/body/RecoveryWide.svelte';
+  import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
 
   const isConnected = $derived(Object.values(athleteStore.syncStatus?.integrations || {}).some((i: any) => i.connected));
   
@@ -424,6 +425,7 @@
         {/each}
       </div>
     </section>
+    <AnalysisTip kind="recovery" day={d?.date} />
   {/if}
 </div>
 {/if}

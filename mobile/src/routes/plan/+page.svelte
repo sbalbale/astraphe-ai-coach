@@ -16,6 +16,7 @@
   import { isPremiumRequired } from '$lib/apiError';
   import { zoneNumber } from '$lib/components/wide/today/todayWide';
   import { classifySession, sessionKicker, titleHasDuration, titleWithDuration } from '$lib/components/plan/sessionLabels';
+  import { plannedRpe, sessionIntervals } from '$lib/utils/sessionIntervals';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { api, errorMessage } from '$lib/api';
@@ -150,8 +151,8 @@
         duration: w.duration_minutes != null ? `${w.duration_minutes} min` : undefined,
         tss: w.projected_tss,
         context: w.description,
-        intervals: w.structure ?? [],
-        structure: (w.structure ?? []).map((i) => ({
+        intervals: sessionIntervals(w),
+        structure: sessionIntervals(w).map((i) => ({
           title: i.name,
           duration: i.duration_minutes != null ? formatStepDuration(Number(i.duration_minutes)) : undefined,
           minutes: Number(i.duration_minutes) || undefined,
@@ -810,6 +811,11 @@
         isRest: false
       } as SessionStep;
     });
+    // Gym / mobility blocks carry no zone: their target is the planned effort.
+    const gymRpe = plannedRpe(w.type);
+    if (gymRpe != null) {
+      return base.map((s) => ({ ...s, target: `RPE ${gymRpe}`, rpe: `${gymRpe} / 10`, sub: s.note || `RPE ${gymRpe}` }));
+    }
     return base.map((s, i) => {
       const between = s.zone === 1 && (base[i - 1]?.zone ?? 0) >= 3 && (base[i + 1]?.zone ?? 0) >= 3;
       const sub = between
@@ -1296,7 +1302,7 @@
           { k: 'Duration', v: mins > 0 ? `${mins}′` : '—' },
           { k: 'TSS', v: Number.isFinite(Number(sw.tss)) ? String(sw.tss) : '—' },
           { k: 'IF', v: ifValue ? ifValue.toFixed(2) : '—' },
-          { k: 'At target', v: steps.length ? `${atTarget}′` : '—' }
+          { k: 'At target', v: steps.length && plannedRpe(sw.type) == null ? `${atTarget}′` : '—' }
         ] as t (t.k)}
           <div class="bg-bg3 rounded-[14px] p-2.5 flex flex-col gap-0.5"><span class="text-[17px] font-medium">{t.v}</span><span class="text-[10px] text-text2">{t.k}</span></div>
         {/each}

@@ -79,10 +79,25 @@ async def _release_regen(flight_key: str) -> None:
         await r.eval(_RELEASE_LUA, 1, f"regen:{flight_key}", token)  # only our own lock
     except Exception as exc:
         logger.warning("regen lock release failed (expires on its TTL): %s", exc)
+# Bumping a version regenerates that kind's cached text (it is part of the fingerprint).
 _ANALYSIS_PROMPT_POLICY_VERSION: dict[str, str] = {
-    "strain": "2026-05-25-strain-scale-v2",
-    "dashboard_summary": "2026-05-26-no-salutation-v1",
+    "strain": "2026-12-10-plain-words-v3",
+    "dashboard_summary": "2026-12-10-plain-words-v2",
+    "recovery": "2026-12-10-plain-words-v1",
+    "sleep": "2026-12-10-plain-words-v1",
+    "training_load": "2026-12-10-plain-words-v1",
+    "workout": "2026-12-10-plain-words-v1",
+    "time_in_zones": "2026-12-10-plain-words-v1",
 }
+
+# Every analysis is read in the app, next to the same numbers: name them as the app does and
+# round them the same way ("strain_score of 51", "TSB of 6.09" read as a data dump).
+_PLAIN_WORDS_RULES = (
+    "- Name metrics in plain words, as the app shows them: strain, recovery, sleep score, HRV, resting HR, "
+    "fitness (CTL), fatigue (ATL), form (TSB), TSS. Never write a JSON key or anything with an underscore.\n"
+    "- Round numbers as the app does: scores, heart rates, HRV and TSS as whole numbers; CTL, ATL and TSB "
+    "to one decimal with a sign on TSB (e.g. form +6.1).\n"
+)
 _TIME_OF_DAY_GREETING_RE = re.compile(r"^\s*good\s+(morning|afternoon|evening)\b[\s,!.:-]*", re.IGNORECASE)
 
 
@@ -604,6 +619,10 @@ def _load_zones_context(db: Client, athlete_id: str, window_start: str, window_e
 
 
 def _prompt(analysis_type: str, context: Dict[str, Any]) -> str:
+    return _base_prompt(analysis_type, context).replace("Rules:\n", "Rules:\n" + _PLAIN_WORDS_RULES, 1)
+
+
+def _base_prompt(analysis_type: str, context: Dict[str, Any]) -> str:
     # Tight output rules: 1–2 sentences, no lists, cite at least one metric from context.
     # We embed JSON so the model can quote exact numbers.
     if analysis_type == "strain":

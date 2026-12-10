@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
   /**
    * Wide Body view, Strain (design: WBody): what built the day's strain (workouts, then
    * wearable all-day activity), load balance for the day, and strain over the last 7 days.
@@ -79,16 +80,20 @@
       <p class="m-0 text-[13px] text-text2">No workouts or all-day activity recorded for this day.</p>
     {/if}
     {#each strain.workouts as p (p.workout.id ?? p.workout.started_at)}
+      <!-- The session's time in each heart-rate zone, as on the phone Strain page. -->
+      {@const zp = [1, 2, 3, 4, 5].map((z) => Number((p.workout as Record<string, unknown>)[`hr_zone_${z}_pct`]) || 0)}
       <a
         href="/training?workout_id={encodeURIComponent(String(p.workout.id))}"
         class="flex flex-col gap-2 px-4 py-3.5 rounded-2xl bg-bg1 border border-rail-border no-underline text-text0 hover:border-popover-border"
       >
         <span class="flex justify-between gap-3"><span class="text-[14px] font-medium truncate">{p.workout.title || 'Workout'}</span><span class="font-mono text-[14px] text-blue" title="Adds {p.value} to the day's strain">+{p.value}</span></span>
-        <span aria-hidden="true" class="flex gap-1 h-1.5">
-          {#if p.cardio > 0}<span class="rounded-[3px] bg-blue" style="flex: {p.cardio} 1 0; min-width: 4px"></span>{/if}
-          {#if p.muscular > 0}<span class="rounded-[3px] bg-steel" style="flex: {p.muscular} 1 0; min-width: 4px"></span>{/if}
-          {#if p.value < 100}<span class="rounded-[3px] bg-border" style="flex: {100 - p.value} 1 0"></span>{/if}
-        </span>
+        {#if zp.some((v) => v > 0)}
+          <span aria-hidden="true" class="flex gap-1 h-1.5">
+            {#each zp as v, i (i)}
+              {#if v > 0}<span class="rounded-[3px]" style="flex: {v} 1 0; background: var(--zone-{i + 1})"></span>{/if}
+            {/each}
+          </span>
+        {/if}
         <span class="text-[12px] text-text2">{[workoutMeta(p.workout), p.muscular > 0 ? `Heart rate ${p.cardio} · Muscular ${p.muscular}` : null, ownStrainNote(p), 'open workout'].filter(Boolean).join(' · ')}</span>
       </a>
     {/each}
@@ -102,6 +107,7 @@
         <span class="text-[12px] text-text2">Time active outside workouts, from your all-day heart rate</span>
       </div>
     {/if}
+    <div class="mt-auto"><AnalysisTip kind="strain" {day} variant="inset" /></div>
   </section>
 
   <section aria-label="Load balance" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">

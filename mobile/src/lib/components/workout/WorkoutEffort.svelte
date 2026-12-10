@@ -92,7 +92,7 @@
         {#if rpe != null}
           <button
             type="button"
-            class="ml-auto h-10 px-2 rounded-[10px] border-0 bg-transparent text-[13px] text-text2 cursor-pointer hover:text-text0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue disabled:opacity-50"
+            class="ml-auto h-10 px-4 rounded-[10px] border border-border bg-transparent text-[14px] text-text1 cursor-pointer hover:text-text0 hover:border-popover-border focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue disabled:opacity-50"
             aria-label="Clear effort"
             disabled={saving}
             onclick={() => save(null)}
