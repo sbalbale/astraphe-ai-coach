@@ -31,6 +31,29 @@ describe('profileBars', () => {
     expect(bars[0].pct).toBeLessThan(bars[3].pct);
   });
 
+  it('merges many short reps into a few readable blocks (40 × 25 m swim)', () => {
+    const reps = Array.from({ length: 40 }, () => [
+      { name: '25m', duration_minutes: 0.4, target_hr_zone: 3 },
+      { name: 'Rest', duration_minutes: 0.25, target_hr_zone: 1 }
+    ]).flat();
+    const bars = profileBars({
+      duration_minutes: 60,
+      primary_zone: 'Endurance',
+      structure: [
+        { name: 'Warm-up', duration_minutes: 15, target_hr_zone: 2 },
+        ...reps,
+        { name: 'Cool down', duration_minutes: 10, target_hr_zone: 1 }
+      ]
+    });
+    expect(bars.length).toBeLessThanOrEqual(16);
+    // Warm-up and cool-down stay their own blocks; the main set reads at the rep zone.
+    expect(bars[0]).toMatchObject({ name: 'Warm-up', grow: 15 });
+    expect(bars.at(-1)).toMatchObject({ name: 'Cool down', grow: 10 });
+    expect(bars.slice(1, -1).every((b) => b.zone === 3)).toBe(true);
+    const total = bars.reduce((s, b) => s + b.grow, 0);
+    expect(total).toBeCloseTo(15 + 40 * 0.65 + 10);
+  });
+
   it('falls back to one bar at the session zone, and none for no session', () => {
     expect(profileBars({ duration_minutes: 90, primary_zone: 'Endurance', structure: [] })).toHaveLength(1);
     expect(profileBars(null)).toEqual([]);

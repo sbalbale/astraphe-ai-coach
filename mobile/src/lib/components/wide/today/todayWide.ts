@@ -69,13 +69,41 @@ function barFor(i: Interval): { pct: number; zone: number } {
   return { pct: pctOfChart(20), zone: 0 };
 }
 
+/** Most blocks a session card can draw legibly. The cards lay bars out with a fixed 4 px
+ * gap, so 40 × 25 m with rests (~80 steps) spends the whole width on gaps and leaves
+ * hairlines. Past this count, neighbouring blocks merge. */
+export const MAX_PROFILE_BARS = 16;
+
+/** Merges the shortest adjacent pair until at most `max` blocks remain. A merged block keeps
+ * the combined duration and the harder block's height and zone, so rep + rest collapses
+ * into a block at the rep's intensity and a long main set reads as one solid block. */
+export function compactBars(bars: ProfileBar[], max = MAX_PROFILE_BARS): ProfileBar[] {
+  const out = bars.map((b) => ({ ...b }));
+  while (out.length > max) {
+    let best = 0;
+    for (let k = 1; k < out.length - 1; k++) {
+      if (out[k].grow + out[k + 1].grow < out[best].grow + out[best + 1].grow) best = k;
+    }
+    const a = out[best];
+    const b = out[best + 1];
+    const hard = b.pct > a.pct ? b : a;
+    out.splice(best, 2, {
+      grow: a.grow + b.grow,
+      pct: hard.pct,
+      zone: Math.max(a.zone, b.zone),
+      name: a.name === b.name ? a.name : ''
+    });
+  }
+  return out;
+}
+
 /** One block per interval, drawn exactly like the Plan session sheet: width ∝ duration,
  * height ∝ %FTP (or HR zone), coloured by zone. */
 export function profileBars(w: (Pick<Workout, 'structure' | 'duration_minutes' | 'primary_zone'> & { sport?: string }) | null): ProfileBar[] {
   if (!w) return [];
   const steps = sessionIntervals(w);
   if (steps.length > 0) {
-    return steps.map((i) => ({ grow: Math.max(i.duration_minutes || 0, 1), name: i.name || '', ...barFor(i) }));
+    return compactBars(steps.map((i) => ({ grow: Math.max(i.duration_minutes || 0, 0.25), name: i.name || '', ...barFor(i) })));
   }
   if (w.duration_minutes > 0) {
     const zone = w.sport === 'strength' || w.sport === 'mobility' ? 0 : zoneNumber(w.primary_zone);
