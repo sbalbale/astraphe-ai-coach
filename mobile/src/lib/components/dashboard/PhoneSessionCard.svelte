@@ -72,7 +72,7 @@
     </div>
   </div>
   {#if bars.length > 0}
-    <div role="img" aria-label="Workout profile" class="flex items-end gap-1 h-16">
+    <div role="img" aria-label="Workout profile" class="flex items-end gap-0.5 h-16">
       {#each bars as b, idx (idx)}
         <div
           class="rounded-[3px]"

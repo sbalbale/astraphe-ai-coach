@@ -158,7 +158,7 @@
     {/if}
   </div>
 
-  <div role="img" aria-label={workout ? `${workout.title} workout profile` : 'No session'} class="flex items-end gap-1 h-24">
+  <div role="img" aria-label={workout ? `${workout.title} workout profile` : 'No session'} class="flex items-end gap-0.5 h-24">
     {#each bars as b, i (i)}
       <span
         class="block rounded"

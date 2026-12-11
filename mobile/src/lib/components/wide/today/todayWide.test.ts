@@ -31,6 +31,26 @@ describe('profileBars', () => {
     expect(bars[0].pct).toBeLessThan(bars[3].pct);
   });
 
+  it('keeps one bar per step for a long interval set (40 × 25 m swim), like the Plan sheet', () => {
+    const reps = Array.from({ length: 40 }, () => [
+      { name: 'Work', duration_minutes: 0.75, target_hr_zone: 2 },
+      { name: 'Rest', duration_minutes: 0.25, target_hr_zone: 1 }
+    ]).flat();
+    const bars = profileBars({
+      duration_minutes: 60,
+      primary_zone: 'Endurance',
+      structure: [
+        { name: 'Warm-up', duration_minutes: 10, target_hr_zone: 1 },
+        ...reps,
+        { name: 'Cool down', duration_minutes: 10, target_hr_zone: 1 }
+      ]
+    });
+    expect(bars).toHaveLength(82);
+    // Same 1-minute width floor as the Plan sheet.
+    expect(bars[1].grow).toBe(1);
+    expect(bars[2].grow).toBe(1);
+  });
+
   it('falls back to one bar at the session zone, and none for no session', () => {
     expect(profileBars({ duration_minutes: 90, primary_zone: 'Endurance', structure: [] })).toHaveLength(1);
     expect(profileBars(null)).toEqual([]);
