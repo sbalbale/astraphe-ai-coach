@@ -94,7 +94,16 @@ export function compactBars(bars: ProfileBar[], max = MAX_PROFILE_BARS): Profile
       name: a.name === b.name ? a.name : ''
     });
   }
-  return out;
+  if (out.length === bars.length) return out;
+  // Merged rep + rest blocks come out identical; join runs of them into one solid block.
+  return out.reduce<ProfileBar[]>((acc, b) => {
+    const prev = acc.at(-1);
+    if (prev && prev.zone === b.zone && prev.pct === b.pct) {
+      prev.grow += b.grow;
+      if (prev.name !== b.name) prev.name = '';
+    } else acc.push(b);
+    return acc;
+  }, []);
 }
 
 /** One block per interval, drawn exactly like the Plan session sheet: width ∝ duration,
