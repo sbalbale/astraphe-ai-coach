@@ -66,6 +66,10 @@
       : `${dayLabel} · Rest`
   );
   const bars = $derived(profileBars(workout));
+  /** Long interval sets (e.g. 40 × 25 m): one bar per step at its exact share of the session,
+   * with the separator drawn inside each bar so gaps don't eat the time axis. */
+  const dense = $derived(bars.length > 16);
+  const totalGrow = $derived(bars.reduce((s, b) => s + b.grow, 0) || 1);
   const canMove = $derived(!!workout && canMoveSession(workout, todayIso));
 
   let menu = $state<'move' | null>(null);
@@ -158,11 +162,11 @@
     {/if}
   </div>
 
-  <div role="img" aria-label={workout ? `${workout.title} workout profile` : 'No session'} class="flex items-end gap-1 h-24">
+  <div role="img" aria-label={workout ? `${workout.title} workout profile` : 'No session'} class="flex items-end h-24 {dense ? '' : 'gap-1'}">
     {#each bars as b, i (i)}
       <span
-        class="block rounded"
-        style="flex: {b.grow} 1 0; height: {b.pct}%; background: {!noZone && b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
+        class="block rounded {dense ? 'border-r border-transparent bg-clip-padding' : ''}"
+        style="flex: {dense ? `0 0 ${(b.grow / totalGrow) * 100}%` : `${b.grow} 1 0`}; height: {b.pct}%; background: {!noZone && b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
         title={b.name || undefined}
       ></span>
     {/each}

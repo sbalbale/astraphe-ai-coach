@@ -31,27 +31,25 @@ describe('profileBars', () => {
     expect(bars[0].pct).toBeLessThan(bars[3].pct);
   });
 
-  it('merges many short reps into a few readable blocks (40 × 25 m swim)', () => {
+  it('keeps every step of a long interval set at its real duration (40 × 25 m swim)', () => {
     const reps = Array.from({ length: 40 }, () => [
-      { name: '25m', duration_minutes: 0.4, target_hr_zone: 3 },
+      { name: 'Work', duration_minutes: 0.75, target_hr_zone: 2 },
       { name: 'Rest', duration_minutes: 0.25, target_hr_zone: 1 }
     ]).flat();
     const bars = profileBars({
       duration_minutes: 60,
       primary_zone: 'Endurance',
       structure: [
-        { name: 'Warm-up', duration_minutes: 15, target_hr_zone: 2 },
+        { name: 'Warm-up', duration_minutes: 10, target_hr_zone: 1 },
         ...reps,
         { name: 'Cool down', duration_minutes: 10, target_hr_zone: 1 }
       ]
     });
-    expect(bars.length).toBeLessThanOrEqual(16);
-    // Warm-up and cool-down stay their own blocks; the main set reads at the rep zone.
-    expect(bars[0]).toMatchObject({ name: 'Warm-up', grow: 15 });
-    expect(bars.at(-1)).toMatchObject({ name: 'Cool down', grow: 10 });
-    expect(bars.slice(1, -1).every((b) => b.zone === 3)).toBe(true);
-    const total = bars.reduce((s, b) => s + b.grow, 0);
-    expect(total).toBeCloseTo(15 + 40 * 0.65 + 10);
+    expect(bars).toHaveLength(82);
+    // No 1-minute floor: a 45 s rep is three times a 15 s rest, as on the time axis.
+    expect(bars[1].grow).toBe(0.75);
+    expect(bars[2].grow).toBe(0.25);
+    expect(bars.reduce((s, b) => s + b.grow, 0)).toBeCloseTo(60);
   });
 
   it('falls back to one bar at the session zone, and none for no session', () => {
