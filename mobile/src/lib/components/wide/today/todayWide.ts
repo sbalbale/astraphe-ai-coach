@@ -75,8 +75,7 @@ export function profileBars(w: (Pick<Workout, 'structure' | 'duration_minutes' |
   if (!w) return [];
   const steps = sessionIntervals(w);
   if (steps.length > 0) {
-    // Real durations (no 1-minute floor), so 45 s reps and 15 s rests keep their proportions.
-    return steps.map((i) => ({ grow: Math.max(i.duration_minutes || 0, 0.05), name: i.name || '', ...barFor(i) }));
+    return steps.map((i) => ({ grow: Math.max(i.duration_minutes || 0, 1), name: i.name || '', ...barFor(i) }));
   }
   if (w.duration_minutes > 0) {
     const zone = w.sport === 'strength' || w.sport === 'mobility' ? 0 : zoneNumber(w.primary_zone);

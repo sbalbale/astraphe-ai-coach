@@ -36,10 +36,6 @@
   });
   /** Same blocks as the Plan session sheet: width by duration, height by %FTP, zone colour. */
   const bars = $derived(workout.structure?.length ? profileBars(workout) : []);
-  /** Long interval sets (e.g. 40 × 25 m): one bar per step at its exact share of the session,
-   * with the separator drawn inside each bar so gaps don't eat the time axis. */
-  const dense = $derived(bars.length > 16);
-  const totalGrow = $derived(bars.reduce((s, b) => s + b.grow, 0) || 1);
   const notes = $derived(sessionNotesSummary(workout.description));
 </script>
 
@@ -76,11 +72,11 @@
     </div>
   </div>
   {#if bars.length > 0}
-    <div role="img" aria-label="Workout profile" class="flex items-end h-16 {dense ? '' : 'gap-1'}">
+    <div role="img" aria-label="Workout profile" class="flex items-end gap-0.5 h-16">
       {#each bars as b, idx (idx)}
         <div
-          class="rounded-[3px] {dense ? 'border-r border-transparent bg-clip-padding' : ''}"
-          style="flex: {dense ? `0 0 ${(b.grow / totalGrow) * 100}%` : `${b.grow} 1 0`}; height: {b.pct}%; background: {noZone ? cls.color : b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
+          class="rounded-[3px]"
+          style="flex: {b.grow} 1 0; height: {b.pct}%; background: {noZone ? cls.color : b.zone > 0 ? `var(--zone-${b.zone})` : 'var(--text2)'}"
         ></div>
       {/each}
     </div>
