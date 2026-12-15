@@ -185,7 +185,7 @@ def _valid_ip(value: str | None) -> str | None:
 
     try:
         return str(ipaddress.ip_address((value or "").strip()))
-    except ValueError:
+    except ValueError:  # expected: missing/forged header is ignored
         return None
 
 
@@ -226,6 +226,7 @@ class IPRateLimitMiddleware(BaseHTTPMiddleware):
 
         allowed = await _ip_rate_limiter.check(ip, settings.IP_RATE_LIMIT_RPM, 60)
         if not allowed:
+            logger.info("[ratelimit] per-IP limit hit ip=%s path=%s", ip, path)
             return JSONResponse(
                 status_code=429,
                 content={"detail": "Too many requests. Please slow down and try again."},

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 TRIAL_DAYS = 14
 
@@ -14,7 +17,7 @@ def _parse_ts(value: Any) -> datetime | None:
     elif isinstance(value, str) and value.strip():
         try:
             dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        except ValueError:
+        except ValueError:  # expected: unparseable timestamp reads as unset
             return None
     else:
         return None
@@ -103,7 +106,5 @@ def athlete_has_premium(admin_db: Any, athlete_id: str) -> bool:
         user = getattr(got, "user", None) or got
         return has_premium_access(user_effective_tier(user))
     except Exception as e:  # noqa: BLE001
-        import logging
-
-        logging.getLogger(__name__).warning("athlete_has_premium failed athlete_id=%s: %s", athlete_id, e)
+        logger.warning("athlete_has_premium failed athlete_id=%s: %s", athlete_id, e, exc_info=True)
         return False

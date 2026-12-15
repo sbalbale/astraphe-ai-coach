@@ -229,7 +229,7 @@ def _gemini_contents_to_openai_messages(
                 payload = getattr(fr, "response", None)
                 try:
                     payload_text = json.dumps(payload) if payload is not None else "{}"
-                except TypeError:
+                except TypeError:  # expected: non-JSON-serialisable payload, fall back to str()
                     payload_text = str(payload)
                 messages.append({"role": "tool", "tool_call_id": cid, "content": payload_text})
             pending_ids = None

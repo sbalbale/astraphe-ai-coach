@@ -2,11 +2,14 @@ import asyncio
 import base64
 import hmac
 import hashlib
+import logging
 import time
 import httpx
 from fastapi import HTTPException
 from app.config import settings
 from typing import Any, List, Optional
+
+logger = logging.getLogger(__name__)
 
 def _whoop_client_secret() -> str | None:
     """Client secret from env/Secret Manager, stripped (avoids trailing newlines)."""
@@ -19,7 +22,7 @@ def _whoop_oauth_credentials() -> tuple[str, str]:
     client_id = (settings.WHOOP_CLIENT_ID or "").strip()
     client_secret = _whoop_client_secret() or ""
     if not client_id or not client_secret:
-        print("[whoop.oauth] WHOOP_CLIENT_ID or WHOOP_CLIENT_SECRET is missing/empty")
+        logger.error("[whoop.oauth] WHOOP_CLIENT_ID or WHOOP_CLIENT_SECRET is missing/empty")
         raise HTTPException(status_code=500, detail="WHOOP OAuth is not configured on the server")
     return client_id, client_secret
 
@@ -49,20 +52,20 @@ def verify_webhook_signature(
     """
     key = _whoop_hmac_key()
     if key is None:
-        print("[whoop.sig] WHOOP_WEBHOOK_SECRET / WHOOP_CLIENT_SECRET not set — rejecting")
+        logger.error("[whoop.sig] WHOOP_WEBHOOK_SECRET / WHOOP_CLIENT_SECRET not set — rejecting")
         return False
     if not timestamp_header:
-        print("[whoop.sig] Missing X-WHOOP-Signature-Timestamp — rejecting")
+        logger.warning("[whoop.sig] Missing X-WHOOP-Signature-Timestamp — rejecting")
         return False
     # Replay protection: the timestamp is signed, so a captured event can't be
     # re-sent later with a fresh one.
     try:
         ts_ms = int(timestamp_header.strip())
     except ValueError:
-        print("[whoop.sig] Non-numeric signature timestamp — rejecting")
+        logger.warning("[whoop.sig] Non-numeric signature timestamp — rejecting")
         return False
     if abs(time.time() * 1000 - ts_ms) > WEBHOOK_MAX_AGE_SEC * 1000:
-        print("[whoop.sig] Stale signature timestamp — rejecting")
+        logger.warning("[whoop.sig] Stale signature timestamp — rejecting")
         return False
     msg = timestamp_header.encode("utf-8") + payload_body
     expected_signature = base64.b64encode(
@@ -70,7 +73,7 @@ def verify_webhook_signature(
     ).decode("utf-8")
     match = hmac.compare_digest(expected_signature, signature_header or "")
     if not match:
-        print(f"[whoop.sig] MISMATCH — body_len={len(payload_body)}")
+        logger.warning("[whoop.sig] MISMATCH — body_len=%d", len(payload_body))
     return match
 
 async def exchange_oauth_code(code: str, redirect_url: str) -> dict:
@@ -89,7 +92,11 @@ async def exchange_oauth_code(code: str, redirect_url: str) -> dict:
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         if response.status_code != 200:
-            print(f"WHOOP Exchange Error: {response.text}")
+            logger.warning(
+                "[whoop.oauth] code exchange failed status=%s body=%s",
+                response.status_code,
+                (response.text or "")[:500],
+            )
             raise HTTPException(status_code=400, detail="Failed to exchange WHOOP code")
         return response.json()
 
@@ -178,7 +185,7 @@ async def fetch_recovery_for_sleep(
         return None
     try:
         recovery = await fetch_recovery_data(access_token, cycle_id)
-    except HTTPException as e:
+    except HTTPException as e:  # expected: 404 = no recovery for this cycle yet
         if e.status_code == 404:
             return None
         raise
@@ -196,7 +203,7 @@ async def fetch_recovery_for_event_id(access_token: str, event_id: Any) -> dict 
     if eid.isdigit():
         try:
             recovery = await fetch_recovery_data(access_token, int(eid))
-        except HTTPException as e:
+        except HTTPException as e:  # expected: 404 = no recovery for this cycle yet
             if e.status_code == 404:
                 return None
             raise
@@ -294,7 +301,7 @@ def _retry_after_seconds(res: Any, default: float) -> float:
         v = float(res.headers.get("Retry-After"))
         if v > 0:
             return min(v, 300.0)
-    except (TypeError, ValueError, AttributeError):
+    except (TypeError, ValueError, AttributeError):  # expected: missing/non-numeric Retry-After
         pass
     return default
 
@@ -332,7 +339,12 @@ async def fetch_collection(
                 # A long backfill hits WHOOP's per-minute limit; wait and retry the same
                 # page instead of failing the whole collection.
                 attempts += 1
-                await asyncio.sleep(_retry_after_seconds(res, default=30 * attempts))
+                wait_s = _retry_after_seconds(res, default=30 * attempts)
+                logger.info(
+                    "[whoop.collection] 429 on %s; retry %d/%d in %.0fs",
+                    path, attempts, _COLLECTION_429_RETRIES, wait_s,
+                )
+                await asyncio.sleep(wait_s)
                 res = await client.get(url, headers=headers, params=params)
             if res.status_code != 200:
                 raise HTTPException(status_code=res.status_code, detail=f"WHOOP collection fetch failed: {res.text}")

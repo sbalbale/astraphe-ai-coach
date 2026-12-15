@@ -136,6 +136,7 @@ async def run_supabase_call(
         try:
             return await asyncio.wait_for(asyncio.to_thread(fn), timeout=timeout)
         except asyncio.TimeoutError as e:
+            logger.warning("supabase call timed out after %ss (%s)", timeout, getattr(fn, "__qualname__", "call"))
             raise HTTPException(
                 status_code=503,
                 detail="Database request timed out, please retry.",
@@ -143,10 +144,12 @@ async def run_supabase_call(
         except Exception as e:
             last_exc = e
             if attempt < retries - 1 and _is_transient_db_error(e):
+                logger.debug("supabase call: transient error (attempt %s), retrying: %r", attempt + 1, e)
                 await asyncio.sleep(_TRANSIENT_DB_BACKOFF_S[min(attempt, len(_TRANSIENT_DB_BACKOFF_S) - 1)])
                 continue
             break
     if last_exc and _is_transient_db_error(last_exc):
+        logger.warning("supabase unavailable after %s attempts", retries, exc_info=last_exc)
         raise HTTPException(
             status_code=503,
             detail="Database temporarily unavailable, please retry.",
@@ -215,7 +218,7 @@ def unverified_jwt_claims(token: str) -> dict:
         part += "=" * (-len(part) % 4)
         data = json.loads(base64.urlsafe_b64decode(part))
         return data if isinstance(data, dict) else {}
-    except Exception:
+    except Exception:  # expected: not a decodable JWT -> no claims
         return {}
 
 
@@ -268,7 +271,8 @@ def verify_jwt_locally(token: str) -> dict | None:
             audience="authenticated",
             options={"require": ["exp", "sub", "aud"]},
         )
-    except Exception:
+    except Exception:  # expected: invalid/expired token or JWKS miss -> caller asks GoTrue
+        logger.debug("auth: local JWT verification failed, falling back to GoTrue", exc_info=True)
         return None
     if claims.get("role") != "authenticated" or not claims.get("sub"):
         return None
@@ -332,9 +336,10 @@ async def get_current_user_email(
     try:
         user_res = await _auth_get_user(db, credentials.credentials)
         return getattr(user_res.user, "email", None)
-    except HTTPException:
+    except HTTPException:  # expected: bad/expired token -> no email
         return None
     except Exception:
+        logger.warning("auth: email lookup failed", exc_info=True)
         return None
 
 
@@ -452,7 +457,7 @@ async def get_recently_authenticated_user(
         err = str(e).lower()
         if any(k in err for k in ("invalid", "expired", "unauthorized", "jwt", "token", "session", "not found", "forbidden")):
             raise HTTPException(status_code=401, detail="Invalid or expired token")
-        logger.warning("recent-auth: auth lookup failed: %s", e)
+        logger.warning("recent-auth: auth lookup failed: %s", e, exc_info=True)
         raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.")
     user = getattr(res, "user", None)
     if not user or not getattr(user, "id", None):
@@ -500,11 +505,11 @@ def _apply_trial_expiry(tier: str, app_meta: dict, user: Any) -> str:
                 await asyncio.to_thread(persist_trial_expiry, get_admin_db(), user_id)
             except Exception as e:  # noqa: BLE001 - retried by the next process/request
                 _trial_expiry_written.discard(user_id)
-                logger.warning("trial expiry write-back failed for user_id=%s: %s", user_id, e)
+                logger.warning("trial expiry write-back failed for user_id=%s: %s", user_id, e, exc_info=True)
 
         try:
             spawn_background(_persist())
-        except RuntimeError:  # no running loop
+        except RuntimeError:  # expected: no running loop
             _trial_expiry_written.discard(user_id)
     return effective
 
@@ -513,11 +518,11 @@ def _resolve_rate_limits(app_meta: dict, tier: str) -> tuple[int, int]:
     defaults = TIER_DEFAULTS.get(tier, TIER_DEFAULTS["free"])
     try:
         rpm = int(app_meta["rate_limit_rpm"]) if app_meta.get("rate_limit_rpm") is not None else defaults["rpm"]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: bad override falls back to the tier default
         rpm = defaults["rpm"]
     try:
         rph = int(app_meta["rate_limit_rph"]) if app_meta.get("rate_limit_rph") is not None else defaults["rph"]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: bad override falls back to the tier default
         rph = defaults["rph"]
     return max(1, rpm), max(1, rph)
 
@@ -577,7 +582,7 @@ async def get_user_config(
             raise HTTPException(status_code=401, detail="Invalid or expired token")
         # Not falling back to "free": during a GoTrue blip that answered a premium user
         # with a spurious 403 "Premium membership required".
-        logger.warning("get_user_config: auth lookup failed: %s", e)
+        logger.warning("get_user_config: auth lookup failed: %s", e, exc_info=True)
         raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.")
 
 

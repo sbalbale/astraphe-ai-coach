@@ -62,7 +62,11 @@ def _subscription_id(monkeypatch):
     monkeypatch.setattr(settings, "STRAVA_WEBHOOK_SUBSCRIPTION_ID", SUB_ID)
 
 
-def test_strava_webhook_invalid_json_returns_200(capsys):
+
+def _logged(caplog) -> str:
+    return "\n".join(r.getMessage() for r in caplog.records)
+
+def test_strava_webhook_invalid_json_returns_200(caplog):
     with _client_with_db(None) as client:
         resp = client.post(
             WEBHOOK_URL,
@@ -70,10 +74,10 @@ def test_strava_webhook_invalid_json_returns_200(capsys):
             headers={"Content-Type": "application/json"},
         )
     assert resp.status_code == 200
-    assert "[strava.webhook] invalid JSON — dropping" in capsys.readouterr().out
+    assert "[strava.webhook] invalid JSON — dropping" in _logged(caplog)
 
 
-def test_strava_webhook_missing_owner_id_returns_200(capsys):
+def test_strava_webhook_missing_owner_id_returns_200(caplog):
     payload = {
         "subscription_id": SUB_ID,
         "aspect_type": "create",
@@ -83,11 +87,11 @@ def test_strava_webhook_missing_owner_id_returns_200(capsys):
     with _client_with_db(None) as client:
         resp = client.post(WEBHOOK_URL, json=payload)
     assert resp.status_code == 200
-    out = capsys.readouterr().out
+    out = _logged(caplog)
     assert "[strava.webhook] missing owner_id — dropping" in out
 
 
-def test_strava_webhook_unknown_owner_returns_200(capsys):
+def test_strava_webhook_unknown_owner_returns_200(caplog):
     payload = {
         "subscription_id": SUB_ID,
         "aspect_type": "create",
@@ -98,11 +102,11 @@ def test_strava_webhook_unknown_owner_returns_200(capsys):
     with _client_with_db(None) as client:
         resp = client.post(WEBHOOK_URL, json=payload)
     assert resp.status_code == 200
-    out = capsys.readouterr().out
+    out = _logged(caplog)
     assert "[strava.webhook] unknown owner strava_id=99999 — dropping" in out
 
 
-def test_strava_webhook_db_lookup_failure_returns_500(capsys):
+def test_strava_webhook_db_lookup_failure_returns_500(caplog):
     payload = {
         "subscription_id": SUB_ID,
         "aspect_type": "create",
@@ -119,7 +123,7 @@ def test_strava_webhook_db_lookup_failure_returns_500(capsys):
             resp = client.post(WEBHOOK_URL, json=payload)
     assert resp.status_code == 500
     assert resp.json()["detail"] == "Database lookup failed"
-    assert "oauth_tokens lookup failed strava_id=111" in capsys.readouterr().out
+    assert "oauth_tokens lookup failed strava_id=111" in _logged(caplog)
 
 
 def test_strava_webhook_queues_ingest_for_known_owner():
@@ -183,7 +187,7 @@ def test_backfill_recent_iterates_strava_athletes():
     asyncio.run(_run())
 
 
-def test_strava_webhook_fails_closed_without_subscription_id(monkeypatch, capsys):
+def test_strava_webhook_fails_closed_without_subscription_id(monkeypatch, caplog):
     from app.config import settings
 
     monkeypatch.setattr(settings, "STRAVA_WEBHOOK_SUBSCRIPTION_ID", 0)
@@ -195,7 +199,7 @@ def test_strava_webhook_fails_closed_without_subscription_id(monkeypatch, capsys
             resp = client.post(WEBHOOK_URL, json=payload)
     assert resp.status_code == 200
     mock_ingest.assert_not_called()
-    assert "STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset" in capsys.readouterr().out
+    assert "STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset" in _logged(caplog)
 
 
 def test_strava_webhook_rejects_wrong_subscription_id():

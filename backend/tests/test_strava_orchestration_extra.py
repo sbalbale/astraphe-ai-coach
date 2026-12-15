@@ -289,15 +289,19 @@ def test_hydrate_workout_streams_empty_when_no_streams_returned():
 # ---------------------------------------------------------------------------
 
 
-def test_backfill_recent_swallows_token_list_failure(capsys):
+def _logged(caplog) -> str:
+    return "\n".join(r.getMessage() for r in caplog.records)
+
+
+def test_backfill_recent_swallows_token_list_failure(caplog):
     db = MagicMock()
     db.table.return_value.select.return_value.eq.return_value.execute.side_effect = RuntimeError("db down")
     with patch("app.dependencies.get_admin_db", return_value=db):
         _run_async(strava_service.backfill_recent(hours=12))
-    assert "failed to list Strava tokens" in capsys.readouterr().out
+    assert "failed to list Strava tokens" in _logged(caplog)
 
 
-def test_backfill_recent_skips_rows_missing_ids(capsys):
+def test_backfill_recent_skips_rows_missing_ids(caplog):
     db = MagicMock()
     db.table.return_value.select.return_value.eq.return_value.execute.return_value = SimpleNamespace(
         data=[
@@ -308,8 +312,7 @@ def test_backfill_recent_skips_rows_missing_ids(capsys):
     )
     with patch("app.dependencies.get_admin_db", return_value=db):
         _run_async(strava_service.backfill_recent(hours=12))
-    out = capsys.readouterr().out
-    assert "skip athlete_id=a2" in out
+    assert "skip athlete_id=a2" in _logged(caplog)
 
 
 def test_backfill_recent_ingests_for_valid_athletes():
@@ -325,7 +328,7 @@ def test_backfill_recent_ingests_for_valid_athletes():
     mock_backfill.assert_awaited_once()
 
 
-def test_backfill_recent_swallows_per_athlete_error(capsys):
+def test_backfill_recent_swallows_per_athlete_error(caplog):
     db = MagicMock()
     db.table.return_value.select.return_value.eq.return_value.execute.return_value = SimpleNamespace(
         data=[{"athlete_id": "a1", "external_user_id": "999"}]
@@ -334,7 +337,9 @@ def test_backfill_recent_swallows_per_athlete_error(capsys):
         strava_service, "get_valid_token", AsyncMock(return_value="tok")
     ), patch.object(strava_service, "backfill_historical_data", AsyncMock(side_effect=RuntimeError("boom"))):
         _run_async(strava_service.backfill_recent(hours=12))
-    assert "failed athlete_id=a1" in capsys.readouterr().out
+    failed = [r for r in caplog.records if "failed athlete_id=a1" in r.getMessage()]
+    assert failed and failed[0].exc_info is not None
+    assert getattr(failed[0], "athlete_id", None) == "a1"
 
 
 # ---------------------------------------------------------------------------
@@ -544,13 +549,13 @@ def test_backfill_historical_data_activity_exception_is_swallowed():
     assert total == 0
 
 
-def test_hydrate_streams_background_swallows_errors(capsys):
+def test_hydrate_streams_background_swallows_errors(caplog):
     with patch.object(
         strava_service, "hydrate_workout_streams", AsyncMock(side_effect=RuntimeError("boom"))
     ):
         _run_async(strava_service._hydrate_streams_background(MagicMock(), "athlete-1", "w1"))
 
-    assert "strava.hydrate_bg" in capsys.readouterr().out
+    assert "strava.hydrate_bg" in _logged(caplog)
 
 
 def test_backfill_historical_data_skips_activity_with_no_id():
@@ -597,7 +602,7 @@ def test_backfill_historical_data_paginates_to_next_page():
     assert mock_ingest.await_count == 50
 
 
-def test_backfill_historical_data_gives_up_after_repeated_activity_rate_limits(capsys):
+def test_backfill_historical_data_gives_up_after_repeated_activity_rate_limits(caplog):
     from datetime import datetime, timedelta, timezone
 
     now = datetime.now(timezone.utc)
@@ -620,7 +625,7 @@ def test_backfill_historical_data_gives_up_after_repeated_activity_rate_limits(c
         total = _run_async(strava_service.backfill_historical_data("athlete-1", 999, "tok", db, days=30))
 
     assert total == 0
-    assert "Gave up activity 1 after" in capsys.readouterr().out
+    assert "Gave up activity 1 after" in _logged(caplog)
 
 
 def test_backfill_recent_skips_athlete_without_valid_token():

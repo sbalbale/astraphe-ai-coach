@@ -10,11 +10,14 @@ sport, and at DEFAULT_GYM_TSS_PER_HOUR when there are too few of them.
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 GYM_SPORTS = ("strength", "mobility")
 
@@ -42,7 +45,7 @@ def median_tss_per_hour(rows: list[dict[str, Any]]) -> float | None:
         try:
             tss = float(r.get("tss") or 0)
             secs = float(r.get("duration_seconds") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: malformed row, skip it
             continue
         if tss > 0 and secs >= MIN_SESSION_SECONDS:
             rates.append(tss / (secs / 3600.0))
@@ -85,8 +88,8 @@ def gym_rates(db: Any, athlete_id: str) -> dict[str, float]:
         return {s: DEFAULT_GYM_TSS_PER_HOUR for s in GYM_SPORTS}
     try:
         rates = _fetch_rates(db, aid)
-    except Exception as e:  # never fail a plan read over this
-        print(f"[planned_tss_rates] history query failed: {e!r}")
+    except Exception:  # never fail a plan read over this
+        logger.warning("[planned_tss_rates] history query failed, using default rates", exc_info=True)
         return {s: DEFAULT_GYM_TSS_PER_HOUR for s in GYM_SPORTS}
     with _lock:
         for s, v in rates.items():

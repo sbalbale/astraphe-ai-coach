@@ -54,7 +54,7 @@ def _request_kwargs(api_key: str) -> dict[str, Any]:
 def _intervals_error(response: httpx.Response, label: str) -> HTTPException:
     try:
         body = response.text[:300]
-    except Exception:
+    except Exception:  # expected: undecodable body; error raised below
         body = "<unavailable>"
     return HTTPException(
         status_code=response.status_code,
@@ -108,7 +108,7 @@ def _float(entry: dict[str, Any], *keys: str) -> float | None:
         return None
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric -> None
         return None
 
 
@@ -130,7 +130,7 @@ def _parse_datetime(value: Any) -> datetime | None:
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=timezone.utc)
             return parsed
-        except ValueError:
+        except ValueError:  # expected: unparseable datetime -> None
             return None
     return None
 
@@ -143,10 +143,10 @@ def _parse_date(value: Any) -> date | None:
     if isinstance(value, str) and value.strip():
         try:
             return datetime.fromisoformat(value.replace("Z", "+00:00")).date()
-        except ValueError:
+        except ValueError:  # expected: try plain YYYY-MM-DD
             try:
                 return date.fromisoformat(value[:10])
-            except ValueError:
+            except ValueError:  # expected: unparseable date -> None
                 return None
     return None
 
@@ -380,7 +380,7 @@ def _coerce_latlng_series(value: dict[str, Any]) -> list[list[float]] | None:
         try:
             lat_f = float(lat[i])
             lng_f = float(lng[i])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: skip non-numeric points
             continue
         if -90.0 <= lat_f <= 90.0 and -180.0 <= lng_f <= 180.0:
             points.append([lat_f, lng_f])
@@ -485,7 +485,7 @@ def _hr_samples_from_streams(streams: dict[str, Any]) -> list[int]:
             continue
         try:
             bpm = int(round(float(value)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: skip non-numeric samples
             continue
         if 20 <= bpm <= 260:
             samples.append(bpm)

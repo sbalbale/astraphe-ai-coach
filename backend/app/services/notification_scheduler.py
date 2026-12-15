@@ -11,10 +11,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import traceback
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
+from app.core.log_config import log_context
 from app.services import coach_notifications as cn
 from app.services import notification_prefs as np
 from app.services import tiers
@@ -87,7 +87,7 @@ async def notification_loop() -> None:
         try:
             await asyncio.to_thread(run_tick)
         except Exception:
-            traceback.print_exc()
+            logger.exception("[notify] tick failed")
         await asyncio.sleep(TICK_SECONDS)
 
 
@@ -111,14 +111,21 @@ def run_tick(now_utc: Optional[datetime] = None) -> None:
     db = cn.admin_db()
     now_utc = now_utc or datetime.now(timezone.utc)
     athlete_ids = push_athlete_ids(db)
+    failed = 0
     for i in range(0, len(athlete_ids), ID_CHUNK):
         chunk = athlete_ids[i : i + ID_CHUNK]
         rows = db.table("athletes").select("id,timezone_offset_min,notification_settings").in_("id", chunk).execute().data or []
         for a in rows:
-            try:
-                tick_athlete(db, a, now_utc)
-            except Exception:
-                logger.warning("[notify] tick failed for %s", a.get("id"), exc_info=True)
+            with log_context(athlete_id=a.get("id")):
+                try:
+                    tick_athlete(db, a, now_utc)
+                except Exception:
+                    failed += 1
+                    logger.warning("[notify] tick failed for %s", a.get("id"), exc_info=True)
+    if failed:
+        logger.warning("[notify] tick done: %s athletes, %s failed", len(athlete_ids), failed)
+    else:
+        logger.debug("[notify] tick done: %s athletes", len(athlete_ids))
 
 
 def tick_athlete(db: Any, athlete: dict, now_utc: datetime) -> None:
@@ -269,9 +276,10 @@ async def _compose(aid: str, directive: str) -> Optional[str]:
             tools_enabled=False,
         )
     except Exception:
-        traceback.print_exc()
+        logger.warning("[notify] composing coach note failed", exc_info=True)
         return None
     if not (reply or "").strip() or reply.strip() in COACH_FAILURE_REPLIES:
+        logger.info("[notify] coach returned no usable note")
         return None
     return reply.strip()
 
@@ -363,7 +371,7 @@ PROVIDER_NAMES = {"garmin": "Garmin", "whoop": "WHOOP", "intervals_icu": "Interv
 def _parse_dt(v: Any) -> Optional[datetime]:
     try:
         dt = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: unparseable timestamp reads as missing
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 

@@ -331,7 +331,7 @@ def call_import_model(contents: list[Any], now: datetime | None = None) -> tuple
         if not isinstance(parsed, dict):
             try:
                 parsed = json.loads(resp.text or "")
-            except (ValueError, TypeError):
+            except (ValueError, TypeError):  # expected: model returned non-JSON text
                 parsed = None
         if isinstance(parsed, dict) and isinstance(parsed.get("sessions"), list):
             return parsed, model, errors
@@ -344,7 +344,7 @@ def call_import_model(contents: list[Any], now: datetime | None = None) -> tuple
 def _num(v: Any) -> float:
     try:
         f = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric field -> 0
         return 0.0
     return f if f > 0 else 0.0
 
@@ -352,7 +352,7 @@ def _num(v: Any) -> float:
 def _zone(v: Any, default: int) -> tuple[int, bool]:
     try:
         z = int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: missing/bad zone -> default
         return default, True
     if 1 <= z <= 5:
         return z, False
@@ -392,7 +392,7 @@ def build_structure(blocks: list[dict], focus_zone: str) -> tuple[list[dict], fl
         target = str(b.get("target") or "").strip()[:80]
         try:
             reps = max(1, min(int(b.get("repeat") or 1), 50))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: bad repeat -> 1
             reps = 1
         rest = _num(b.get("recovery_minutes"))
         rz, _ = _zone(b.get("recovery_zone"), 1)
@@ -422,7 +422,7 @@ def per_rep_blocks(blocks: list[dict]) -> list[dict]:
             continue
         try:
             reps = max(1, min(int(b.get("repeat") or 1), 50))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: bad repeat -> 1
             reps = 1
         mins = _num(b.get("minutes"))
         out.append({**b, "minutes": round(mins / reps, 2)} if reps > 1 and mins > 0 else dict(b))
@@ -440,7 +440,7 @@ def notes_markdown(notes: str, blocks: list[dict], focus_zone: str) -> str:
         mins = _num(b.get("minutes"))
         try:
             reps = max(1, int(b.get("repeat") or 1))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: bad repeat -> 1
             reps = 1
         dur = _fmt_min(mins) if reps == 1 else f"{reps} x {_fmt_min(mins)}"
         rest = _num(b.get("recovery_minutes"))
@@ -469,7 +469,7 @@ def check_sessions(raw: list[Any], start: date, end: date) -> tuple[list[dict], 
         d_raw = str(s.get("date") or "")[:10]
         try:
             d = date.fromisoformat(d_raw)
-        except ValueError:
+        except ValueError:  # expected: invalid date, session goes to skipped
             skipped.append({"date": d_raw, "title": title, "reason": "no valid date"})
             continue
         if not (start <= d <= end):
@@ -565,7 +565,7 @@ def run_import(
     try:
         start = date.fromisoformat(str(args.get("start_date"))[:10])
         end = date.fromisoformat(str(args.get("end_date"))[:10])
-    except ValueError:
+    except ValueError:  # expected: bad user input, returned as error
         return {"error": "start_date and end_date must be YYYY-MM-DD"}
     if end < start:
         return {"error": "end_date is before start_date"}

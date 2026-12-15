@@ -4,6 +4,8 @@ from email.utils import parseaddr
 import httpx
 from app.config import settings
 
+_logger = logging.getLogger(__name__)
+
 
 async def sync_marketing_contact(email: str, subscribed: bool) -> None:
     """
@@ -27,14 +29,18 @@ async def sync_marketing_contact(email: str, subscribed: bool) -> None:
             r = await client.post(url, json=body, headers=headers)
             r.raise_for_status()
     except Exception as exc:
-        print(f"[resend] Failed to sync contact {email} (subscribed={subscribed}): {exc}")
+        _logger.warning(
+            "[resend] Failed to sync contact @%s (subscribed=%s): %s",
+            (email or "").rpartition("@")[2],
+            subscribed,
+            exc,
+            exc_info=True,
+        )
 
 
 # ---------------------------------------------------------------------------
 # Transactional email
 # ---------------------------------------------------------------------------
-
-_logger = logging.getLogger(__name__)
 
 RESEND_EMAILS_URL = "https://api.resend.com/emails"
 MAILPIT_DEFAULT_FROM = "Astraphe <no-reply@astraphe.test>"
@@ -109,7 +115,7 @@ async def send_email(to: str, subject: str, text: str, html: str | None = None) 
             r.raise_for_status()
             return True
     except Exception as exc:  # noqa: BLE001 - email must never break the caller
-        _logger.warning("[email] %s send failed for %r: %s", mode, subject, exc)
+        _logger.warning("[email] %s send failed for %r: %s", mode, subject, exc, exc_info=True)
         return False
 
 

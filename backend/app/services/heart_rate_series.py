@@ -45,7 +45,7 @@ class HeartRateSeries:
 def _plausible(bpm: Any) -> int | None:
     try:
         v = int(round(float(bpm)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric sample is dropped
         return None
     return v if PLAUSIBLE_BPM[0] <= v <= PLAUSIBLE_BPM[1] else None
 
@@ -61,7 +61,7 @@ def parse_garmin_heart_rate_values(heart_rates: dict[str, Any] | None) -> list[t
             continue
         try:
             ts = datetime.fromtimestamp(float(point[0]) / 1000.0, tz=timezone.utc)
-        except (TypeError, ValueError, OverflowError, OSError):
+        except (TypeError, ValueError, OverflowError, OSError):  # expected: skip malformed sample
             continue
         out[ts] = bpm
     return sorted(out.items())
@@ -134,7 +134,8 @@ def series_from_row(row: dict[str, Any]) -> HeartRateSeries | None:
         if start.tzinfo is None:
             start = start.replace(tzinfo=timezone.utc)
         day = date.fromisoformat(str(row["date"])[:10])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError):  # expected: malformed stored row reads as no series
+        logger.debug("heart_rate_series: malformed stored row skipped", exc_info=True)
         return None
     offsets = row.get("offsets_sec") or []
     bpms = row.get("bpm") or []
@@ -155,7 +156,7 @@ def series_from_row(row: dict[str, Any]) -> HeartRateSeries | None:
 def _source_rank(source: str | None) -> int:
     try:
         return SERIES_SOURCE_PRIORITY.index(source or "")
-    except ValueError:
+    except ValueError:  # expected: unknown source ranks last
         return len(SERIES_SOURCE_PRIORITY)
 
 
@@ -181,7 +182,7 @@ def _iso_z(value: Any) -> str | None:
         return None
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+    except ValueError:  # expected: pass non-ISO values through unchanged
         return str(value)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)

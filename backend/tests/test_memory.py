@@ -109,12 +109,12 @@ def test_save_coach_memory_retries_without_structured_columns_on_schema_drift():
     assert "updated_at" not in db._query.inserted_payloads[1]
 
 
-def test_save_coach_memory_swallows_unexpected_insert_error(capsys):
+def test_save_coach_memory_swallows_unexpected_insert_error(caplog):
     db = _MemDb(_MemQuery(insert_error=RuntimeError("totally unrelated failure")))
     with patch.object(memory, "_extract_embedding", return_value=[0.1]):
         memory.save_coach_memory("athlete-1", "New fact", db)  # should not raise
 
-    assert "save failed" in capsys.readouterr().out
+    assert "save failed" in caplog.text
 
 
 def test_normalize_entity_key_strips_punctuation_and_lowercases():
@@ -227,7 +227,7 @@ def test_retrieve_relevant_memories_returns_matches():
     assert result == [{"content": "x"}]
 
 
-def test_retrieve_relevant_memories_returns_empty_on_exception(capsys):
+def test_retrieve_relevant_memories_returns_empty_on_exception(caplog):
     fake_db = MagicMock()
     fake_db.rpc.side_effect = RuntimeError("rpc failed")
 
@@ -235,7 +235,7 @@ def test_retrieve_relevant_memories_returns_empty_on_exception(capsys):
         result = memory.retrieve_relevant_memories("athlete-1", "query", fake_db)
 
     assert result == []
-    assert "retrieval failed" in capsys.readouterr().out
+    assert "retrieval failed" in caplog.text
 
 
 def test_extract_and_save_memories_noop_for_empty_transcript():
@@ -285,12 +285,12 @@ def test_extract_and_save_memories_skips_non_list_json():
     mock_save.assert_not_called()
 
 
-def test_extract_and_save_memories_swallows_generation_errors(capsys):
+def test_extract_and_save_memories_swallows_generation_errors(caplog):
     conversation = [{"role": "user", "content": "hello there, how's it going today"}]
     with patch.object(memory._llm_client.models, "generate_content", side_effect=RuntimeError("gemini down")):
         memory.extract_and_save_memories("athlete-1", conversation, MagicMock())  # should not raise
 
-    assert "extraction failed" in capsys.readouterr().out
+    assert "extraction failed" in caplog.text
 
 
 def test_extract_and_save_memories_filters_facts_by_length():
@@ -412,13 +412,13 @@ def test_athlete_local_today_falls_back_when_lookup_fails():
     assert isinstance(memory._athlete_local_today("athlete-1", db), date)
 
 
-def test_delete_memories_scopes_to_athlete_and_swallows_errors(capsys):
+def test_delete_memories_scopes_to_athlete_and_swallows_errors(caplog):
     db = MagicMock()
     memory._delete_memories("athlete-1", ["m1"], db)
     db.table.return_value.delete.return_value.eq.return_value.eq.assert_called_with("athlete_id", "athlete-1")
     db.table.side_effect = RuntimeError("boom")
     memory._delete_memories("athlete-1", ["m2"], db)
-    assert "delete failed" in capsys.readouterr().out
+    assert "delete failed" in caplog.text
 
 
 def test_memories_for_context_labels_past_and_upcoming_events_newest_first():

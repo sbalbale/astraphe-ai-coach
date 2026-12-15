@@ -149,7 +149,7 @@ async def list_users(
     except HTTPException:
         raise
     except Exception as e:
-        print(f"[admin] Failed to list users: {e!r}")
+        logger.exception("[admin] Failed to list users: %r", e)
         raise HTTPException(status_code=500, detail="Failed to list users")
 
 
@@ -169,7 +169,7 @@ async def get_user(
     except HTTPException:
         raise
     except Exception as e:
-        print(f"[admin] Failed to get user: {e!r}")
+        logger.exception("[admin] Failed to get user: %r", e)
         raise HTTPException(status_code=500, detail="Failed to get user")
 
 
@@ -222,12 +222,12 @@ async def update_user_config(
             try:  # keep the athletes.tier mirror in step
                 admin_db.table("athletes").update({"tier": payload.tier}).eq("user_id", user_id).execute()
             except Exception as e:
-                print(f"[admin] athletes.tier sync failed for {user_id}: {e!r}")
+                logger.warning("[admin] athletes.tier sync failed for %s: %r", user_id, e, exc_info=True)
         return {"status": "success", "user": _format_user(u)}
     except HTTPException:
         raise
     except Exception as e:
-        print(f"[admin] Failed to update user: {e!r}")
+        logger.exception("[admin] Failed to update user: %r", e)
         raise HTTPException(status_code=500, detail="Failed to update user")
 
 
@@ -252,7 +252,7 @@ async def clear_user_config_field(
         admin_db.auth.admin.update_user_by_id(user_id, {"app_metadata": {field: None}})
         return {"status": "success", "cleared": field, "user_id": user_id}
     except Exception as e:
-        print(f"[admin] Failed to clear field: {e!r}")
+        logger.exception("[admin] Failed to clear field: %r", e)
         raise HTTPException(status_code=500, detail="Failed to clear field")
 
 
@@ -296,7 +296,7 @@ def merge_coach_memory_duplicates(
             .execute()
         )
         rows = res.data or []
-    except Exception as e:
+    except Exception as e:  # expected: some local schemas lack updated_at; retry ordered by created_at
         # Some local schemas may not have updated_at; fall back to created_at ordering.
         try:
             res = (
@@ -309,6 +309,7 @@ def merge_coach_memory_duplicates(
             )
             rows = res.data or []
         except Exception as e2:
+            logger.exception("[admin] Failed to load coach_memories athlete_id=%s", athlete_id)
             raise HTTPException(status_code=500, detail=f"Failed to load coach_memories: {str(e2)}") from e
 
     groups: dict[str, list[dict]] = {}
@@ -366,7 +367,7 @@ def merge_coach_memory_duplicates(
                 admin_db.table("coach_memories").delete().in_("id", chunk).execute()
                 deleted += len(chunk)
             except Exception as e:
-                print(f"[admin] delete failed after deleting {deleted}: {e!r}")
+                logger.exception("[admin] delete failed after deleting %s: %r", deleted, e)
                 raise HTTPException(status_code=500, detail=f"Delete failed after deleting {deleted}")
 
     return {
@@ -401,7 +402,7 @@ async def list_premium_requests(
     try:
         rows = await asyncio.to_thread(pr.list_requests, admin_db, None if status == "all" else status, limit)
     except Exception as e:
-        print(f"[admin] Failed to list premium requests: {e!r}")
+        logger.exception("[admin] Failed to list premium requests: %r", e)
         raise HTTPException(status_code=500, detail="Failed to list premium requests")
     return {"status": "success", "requests": rows}
 
@@ -414,7 +415,7 @@ async def _decide_premium_request(request_id: str, approve: bool, admin: dict, a
     except pr.PremiumRequestError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
     except Exception as e:
-        print(f"[admin] Failed to decide premium request {request_id}: {e!r}")
+        logger.exception("[admin] Failed to decide premium request %s: %r", request_id, e)
         raise HTTPException(status_code=500, detail="Failed to update the premium request")
     out: dict = {"status": "success", "request": req}
     if user is not None and getattr(user, "id", None):

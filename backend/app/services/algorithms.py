@@ -322,7 +322,7 @@ def effective_rpe(
     if rpe is not None:
         try:
             v = float(rpe)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: non-numeric RPE is treated as unset
             v = 0.0
         if v > 0:
             return float(np.clip(v, 1.0, 10.0))

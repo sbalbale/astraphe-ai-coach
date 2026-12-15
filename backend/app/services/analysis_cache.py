@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -12,6 +13,8 @@ from app.config import settings
 from app.services import gemini_quota
 from app.services.llm_provider import get_llm_client
 
+
+logger = logging.getLogger(__name__)
 
 _client = get_llm_client()
 
@@ -134,7 +137,8 @@ def get_cached_analysis(
             .execute()
         )
         return res.data if res and res.data else None
-    except Exception:
+    except Exception:  # expected: best-effort cache read (no row can raise); regenerate instead
+        logger.debug("[analysis] cache read failed type=%s scope=%s", analysis_type, scope_key, exc_info=True)
         return None
 
 
@@ -162,6 +166,7 @@ def upsert_analysis(
         ).execute()
     except Exception:
         # Caching failures shouldn't block responses.
+        logger.warning("[analysis] cache write failed type=%s scope=%s", analysis_type, scope_key, exc_info=True)
         return
 
 
@@ -191,14 +196,14 @@ def generate_gemini_analysis(prompt: str, model_name: str) -> Tuple[str, str]:
             # just-exhausted quota — not worth burning the extra wait_for_slot
             # call when they're identical.
             if effective_model != candidates[-1] and effective_model != fallback:
-                print(f"[analysis] {e}; trying fallback")
+                logger.warning("[analysis] %s; trying fallback", e)
                 continue
             raise
         except Exception as e:
             last_err = e
             err_text = str(e)
             if "404" in err_text or "NOT_FOUND" in err_text:
-                print(f"[analysis] model {effective_model} unavailable, trying fallback")
+                logger.warning("[analysis] model %s unavailable, trying fallback", effective_model)
                 continue
             raise
 

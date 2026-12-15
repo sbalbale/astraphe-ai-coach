@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import traceback
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -49,6 +48,7 @@ def load_prefs(db: Any, athlete_id: str) -> dict:
         res = db.table("athletes").select("notification_settings").eq("id", athlete_id).maybe_single().execute()
         return notification_prefs.effective(((res.data if res else None) or {}).get("notification_settings"))
     except Exception:
+        logger.warning("[notify] loading notification settings failed; using defaults", exc_info=True)
         return notification_prefs.effective(None)
 
 
@@ -72,7 +72,7 @@ def claim(athlete_id: str, kind: str, key: str) -> Optional[str]:
         rows = res.data or []
         return rows[0]["id"] if rows else None
     except Exception as e:
-        logger.warning("[notify] claim failed %s/%s: %r", kind, key, e)
+        logger.warning("[notify] claim failed %s/%s: %r", kind, key, e, exc_info=True)
         return None
 
 
@@ -80,7 +80,7 @@ def release(log_id: str) -> None:
     try:
         admin_db().table("notification_log").delete().eq("id", log_id).execute()
     except Exception:
-        traceback.print_exc()
+        logger.warning("[notify] releasing claim failed", exc_info=True, extra={"log_id": log_id})
 
 
 def release_for_retry(athlete_id: str, kind: str, key: str, log_id: str, max_attempts: int = 2) -> bool:
@@ -99,7 +99,7 @@ def mark_log(log_id: str, **fields: Any) -> None:
     try:
         admin_db().table("notification_log").update(fields).eq("id", log_id).execute()
     except Exception:
-        traceback.print_exc()
+        logger.warning("[notify] updating notification log failed", exc_info=True, extra={"log_id": log_id})
 
 
 def fmt_duration(seconds: Any) -> str:
@@ -207,7 +207,7 @@ def _parse_ts(value: Any) -> Optional[datetime]:
         return None
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+    except ValueError:  # expected: unparseable timestamp
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
@@ -244,6 +244,7 @@ def workout_context(db: Any, athlete_id: str, w: dict) -> dict:
             .execute()
         ).data or []
     except Exception:
+        logger.warning("[notify] planned-session lookup failed for context card", exc_info=True)
         plan = []
     if plan and plan[0].get("target_tss") and w.get("tss") is not None:
         parts.append(f"{round(float(w['tss']) / float(plan[0]['target_tss']) * 100)}% of plan")
@@ -282,7 +283,7 @@ async def _compose_debrief(db: Any, athlete_id: str, w: dict, context: dict) -> 
             tools_enabled=False,
         )
     except Exception:
-        traceback.print_exc()
+        logger.warning("[notify] composing debrief failed", exc_info=True, extra={"workout_id": w.get("id")})
         return None
     if not (reply or "").strip() or reply.strip() in COACH_FAILURE_REPLIES:
         return None
@@ -356,14 +357,14 @@ async def post_workout_debrief(db: Any, athlete_id: str, workout_id: str) -> Opt
                 lambda: admin_db().table("workouts").update({"notified_at": datetime.now(timezone.utc).isoformat()}).eq("id", workout_id).execute()
             )
         except Exception:
-            traceback.print_exc()
+            logger.warning("[notify] marking workout notified failed", exc_info=True, extra={"workout_id": workout_id})
         if texts_on:
             from app.services import photon
 
             await photon.send_text(reply)
         return cid
     except Exception:
-        traceback.print_exc()
+        logger.exception("[notify] post-workout debrief failed", extra={"workout_id": workout_id})
         return None
 
 

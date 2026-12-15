@@ -52,7 +52,7 @@ def _hhmm(v: Any, default: str) -> str:
         h, m = str(v).split(":")
         t = time(int(h), int(m))
         return f"{t.hour:02d}:{t.minute:02d}"
-    except (ValueError, TypeError):
+    except (ValueError, TypeError):  # expected: bad HH:MM falls back to the default
         return default
 
 

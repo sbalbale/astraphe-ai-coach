@@ -5,6 +5,7 @@ Stores per-athlete facts with vector embeddings for RAG retrieval.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import string
 from datetime import date, datetime, timedelta, timezone
@@ -18,6 +19,8 @@ from app.config import settings
 from app.services import gemini_quota
 from app.services.llm_provider import get_llm_client
 from app.services.time_utils import coerce_timezone_offset_min, local_datetime_from_timezone_offset
+
+logger = logging.getLogger(__name__)
 
 # Embeddings have no OpenAI-compatible equivalent wired up (LLM_PROVIDER
 # only swaps chat/insights/memory-extraction text generation) — always use
@@ -75,7 +78,7 @@ def _extract_embedding(text: str) -> list[float]:
             return getattr(emb, "values", None) or []
     try:
         return resp["embedding"]  # type: ignore[index]
-    except Exception:
+    except Exception:  # expected: response shape probe; no embedding field means none
         return []
 
 
@@ -99,7 +102,7 @@ def save_coach_memory(athlete_id: str, content: str, db: Client, event_date: str
                 return True
         except Exception:
             # Best-effort only; still attempt insert below.
-            pass
+            logger.warning("[memory] duplicate check failed; inserting anyway", exc_info=True)
 
         embedding = _extract_embedding(content)
         payload = {
@@ -125,7 +128,7 @@ def save_coach_memory(athlete_id: str, content: str, db: Client, event_date: str
                 raise
         return True
     except Exception as e:
-        print(f"[memory] save failed: {e}")
+        logger.warning("[memory] save failed: %s", e, exc_info=True)
         return False
 
 
@@ -157,7 +160,7 @@ def upsert_race_memory(
         return {"error": "race_name is required"}
     try:
         iso = event_date.isoformat()
-    except Exception:
+    except Exception:  # expected: caller passed a non-date
         return {"error": "event_date must be a date"}
 
     parts = [f"Race: {name}", f"Date: {iso}"]
@@ -220,6 +223,7 @@ def upsert_race_memory(
         mid = (ins.data or [{}])[0].get("id")
         return {"status": "inserted", "id": mid, "race_key": key, "event_date": iso, "content": content, "row": (ins.data or [{}])[0]}
     except Exception as e:
+        logger.warning("[memory] race memory upsert failed", exc_info=True, extra={"race_key": key})
         return {"error": str(e)}
 
 
@@ -237,6 +241,7 @@ def list_coach_memories(
         res = q.order("updated_at", desc=True).limit(max(1, min(int(limit), 200))).execute()
         return res.data or []
     except Exception:
+        logger.warning("[memory] list memories failed", exc_info=True)
         return []
 
 
@@ -286,10 +291,10 @@ def retrieve_relevant_memories(athlete_id: str, query: str, db: Client, top_k: i
                 for r in rows:
                     r.setdefault("event_date", by_id.get(r.get("id")))
             except Exception:
-                pass
+                logger.warning("[memory] event_date lookup failed for retrieved memories", exc_info=True)
         return rows
     except Exception as e:
-        print(f"[memory] retrieval failed: {e}")
+        logger.warning("[memory] retrieval failed: %s", e, exc_info=True)
         return []
 
 
@@ -358,7 +363,7 @@ def extract_and_save_memories(
             if saved and isinstance(replaces, list):
                 _delete_memories(athlete_id, [str(r) for r in replaces if str(r) in known_ids], db)
     except Exception as e:
-        print(f"[memory] extraction failed: {e}")
+        logger.warning("[memory] extraction failed: %s", e, exc_info=True)
 
 
 def _parse_iso_date(value: Any) -> str | None:
@@ -421,7 +426,7 @@ def _athlete_local_today(athlete_id: str, db: Client) -> date:
         if isinstance(row, dict):
             offset = row.get("timezone_offset_min")
     except Exception:
-        pass
+        logger.warning("[memory] timezone lookup failed; using UTC", exc_info=True)
     return local_datetime_from_timezone_offset(coerce_timezone_offset_min(offset)).date()
 
 
@@ -430,7 +435,7 @@ def _delete_memories(athlete_id: str, ids: list[str], db: Client) -> None:
         try:
             db.table("coach_memories").delete().eq("id", mid).eq("athlete_id", athlete_id).execute()
         except Exception as e:
-            print(f"[memory] delete failed: {e}")
+            logger.warning("[memory] delete failed: %s", e, exc_info=True, extra={"memory_id": mid})
 
 
 MEMORY_CONTEXT_RULE = (

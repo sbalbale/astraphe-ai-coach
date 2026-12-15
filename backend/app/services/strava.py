@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -14,6 +15,7 @@ from app.services.hr_zones import compute_zone_distribution, get_athlete_zones
 from app.models.workout import WorkoutPayload
 from app.services.ai_coach import invalidate_context_cache
 from app.services.token_crypto import decrypt_oauth_row, encrypt_oauth_fields
+from app.core.log_config import log_context
 from app.services.processing import (
     _sport_for_db,
     find_or_create_canonical_workout,
@@ -22,6 +24,8 @@ from app.services.processing import (
     recalculate_tss_history,
     recompute_workout_tss_for_athlete,
 )
+
+logger = logging.getLogger(__name__)
 
 STRAVA_OAUTH_TOKEN_URL = "https://www.strava.com/oauth/token"
 STRAVA_API_BASE = "https://www.strava.com/api/v3"
@@ -46,7 +50,7 @@ def schedule_hydrate_streams_background(db: Any, athlete_id: str, workout_id: st
     """
     try:
         task = asyncio.create_task(_hydrate_streams_background(db, athlete_id, workout_id))
-    except RuntimeError:
+    except RuntimeError:  # expected: no running loop
         # No running loop (e.g., called from a sync context); skip silently.
         return
     _background_tasks.add(task)
@@ -69,7 +73,7 @@ def _retry_after_seconds(response: httpx.Response, default: int = STRAVA_RATE_LI
         v = int(raw)
         if 1 <= v <= 7200:
             return v
-    except ValueError:
+    except ValueError:  # expected: non-integer Retry-After (HTTP-date form)
         pass
     return default
 
@@ -85,7 +89,7 @@ def _parse_strava_start_date(value: Any) -> datetime | None:
         return None
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+    except ValueError:  # expected: unparseable date -> None
         return None
 
 
@@ -95,7 +99,7 @@ def _optional_smallint(value: Any, *, max_val: int = 32767) -> int | None:
         return None
     try:
         n = int(round(float(value)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric -> None
         return None
     if n < 0:
         n = 0
@@ -119,7 +123,7 @@ def _strava_rpe(activity: dict[str, Any]) -> float | None:
         return None
     try:
         v = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric RPE -> None
         return None
     return round(v, 1) if 1.0 <= v <= 10.0 else None
 
@@ -208,7 +212,7 @@ def _expires_ts_from_db(value: Any) -> float | None:
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt.timestamp()
-        except ValueError:
+        except ValueError:  # expected: unparseable expires_at -> treat as expired
             return None
     return None
 
@@ -220,7 +224,7 @@ def _expires_at_iso_from_strava(token_payload: dict[str, Any]) -> str | None:
         return None
     try:
         ts = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: missing/invalid expires_at
         return None
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
@@ -275,7 +279,7 @@ async def refresh_oauth_token(refresh_token: str, delay: bool = False) -> dict[s
         )
     try:
         return response.json()
-    except Exception:
+    except Exception:  # expected: re-raised as HTTPException below
         body = response.text
         snippet = body[:300] if body else "<empty body>"
         raise HTTPException(status_code=502, detail=f"Strava refresh returned non-JSON: {snippet}")
@@ -310,13 +314,15 @@ async def get_valid_token(athlete_id: str, db: Any, delay: bool = False) -> str 
         return access_token if isinstance(access_token, str) else None
 
     if not refresh_token:
-        print(f"[strava.token] No refresh_token for athlete_id={athlete_id}")
+        logger.warning("[strava.token] No refresh_token for athlete_id=%s", athlete_id)
         return None
 
     try:
         token_data = await refresh_oauth_token(refresh_token, delay=False)
     except HTTPException as e:
-        print(f"[strava.token] Refresh failed for athlete_id={athlete_id}: {e.detail}")
+        logger.warning(
+            "[strava.token] Refresh failed for athlete_id=%s: %s", athlete_id, e.detail
+        )
         return None
     new_access = token_data.get("access_token")
     new_refresh = token_data.get("refresh_token") or refresh_token
@@ -357,7 +363,7 @@ async def get_activity(activity_id: int, access_token: str, delay: bool = False)
         )
     try:
         return response.json()
-    except Exception:
+    except Exception:  # expected: re-raised as HTTPException below
         body = response.text
         snippet = body[:300] if body else "<empty body>"
         raise HTTPException(status_code=502, detail=f"Strava get_activity non-JSON: {snippet}")
@@ -389,6 +395,12 @@ async def get_activity_streams(
     try:
         streams = response.json()
     except Exception:
+        logger.warning(
+            "[strava.streams] Non-JSON streams response for activity_id=%s",
+            activity_id,
+            exc_info=True,
+            extra={"activity_id": activity_id},
+        )
         return {}
     if isinstance(streams, dict):
         return {k: v for k, v in streams.items() if isinstance(v, dict)}
@@ -535,7 +547,7 @@ def _parse_raw_strava_payload(value: Any) -> dict | None:
             return None
         try:
             out = json.loads(s)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError:  # expected: malformed payload treated as absent
             return None
         return out if isinstance(out, dict) else None
     return None
@@ -578,7 +590,7 @@ def _pick_best_laps(api_laps: list[Any] | None, embedded_laps: list[Any] | None)
         dist = only.get("distance") or 0
         try:
             dist_f = float(dist)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: non-numeric lap distance
             dist_f = 0.0
         if dist_f < 100:
             return emb
@@ -795,7 +807,21 @@ async def get_activity_laps(activity_id: int, access_token: str, delay: bool = F
             return []
         data = response.json()
         return data if isinstance(data, list) else []
+    except StravaRateLimitError:
+        # Preserve the original behaviour (swallowed below) but make it visible.
+        logger.warning(
+            "[strava.laps] Rate limited fetching laps for activity_id=%s",
+            activity_id,
+            extra={"activity_id": activity_id},
+        )
+        return []
     except Exception:
+        logger.warning(
+            "[strava.laps] Failed to fetch laps for activity_id=%s",
+            activity_id,
+            exc_info=True,
+            extra={"activity_id": activity_id},
+        )
         return []
 
 
@@ -813,6 +839,7 @@ async def get_athlete_strava_id(access_token: str, delay: bool = False) -> int |
             return None
         return int(aid)
     except Exception:
+        logger.warning("[strava.athlete] Failed to fetch Strava athlete id", exc_info=True)
         return None
 
 
@@ -844,7 +871,7 @@ async def resolve_canonical_workout_for_strava_activity(
 def _strava_id_string(value: Any) -> str | None:
     try:
         return str(int(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric id -> None
         return None
 
 
@@ -877,7 +904,7 @@ def _activity_belongs_to(activity: dict, owner_strava_id) -> bool:
     owner = (activity.get("athlete") or {}) if isinstance(activity, dict) else {}
     try:
         return int(owner.get("id")) == int(owner_strava_id)
-    except (TypeError, ValueError, AttributeError):
+    except (TypeError, ValueError, AttributeError):  # expected: missing owner fails closed
         return False
 
 
@@ -915,7 +942,9 @@ async def ingest_strava_activity(
         )
         athlete = athlete_res.data if athlete_res else None
     if not athlete:
-        print(f"[strava.ingest] No athlete for strava_id={owner_strava_id} athlete_id={athlete_id}")
+        logger.warning(
+            "[strava.ingest] No athlete for strava_id=%s athlete_id=%s", owner_strava_id, athlete_id
+        )
         return None
 
     athlete_id = athlete["id"]
@@ -923,9 +952,10 @@ async def ingest_strava_activity(
     if not access_token:
         access_token = await get_valid_token(athlete_id, db)
     if not access_token:
-        print(
-            f"[strava.ingest] No valid Strava token for athlete_id={athlete_id} "
-            f"(re-connect Strava if refresh failed)"
+        logger.warning(
+            "[strava.ingest] No valid Strava token for athlete_id=%s "
+            "(re-connect Strava if refresh failed)",
+            athlete_id,
         )
         return None
 
@@ -936,8 +966,11 @@ async def ingest_strava_activity(
     # token can often read other athletes' visible activities, so a forged or
     # mismatched activity id must not land on this athlete.
     if not _activity_belongs_to(activity, owner_strava_id):
-        print(
-            f"[strava.ingest] activity_id={activity_id} is not owned by strava_id={owner_strava_id}; skipping"
+        logger.warning(
+            "[strava.ingest] activity_id=%s is not owned by strava_id=%s; skipping",
+            activity_id,
+            owner_strava_id,
+            extra={"activity_id": activity_id},
         )
         return None
 
@@ -962,7 +995,7 @@ async def ingest_strava_activity(
     primary_aid = workout.get("strava_activity_id")
     try:
         primary_int = int(primary_aid) if primary_aid is not None else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: malformed stored id
         primary_int = None
     is_primary_strava = _strava_activity_is_primary(workout, activity_id)
     is_linked_strava = _strava_activity_is_linked(workout, activity_id)
@@ -970,20 +1003,27 @@ async def ingest_strava_activity(
     needs_enrichment = force_refresh or not workout.get("strava_streams_fetched")
 
     if not is_linked_strava:
-        print(
-            f"[strava.ingest] activity_id={activity_id} not linked to workout {workout_id}; "
-            f"primary strava_activity_id={primary_int}"
+        logger.info(
+            "[strava.ingest] activity_id=%s not linked to workout %s; primary strava_activity_id=%s",
+            activity_id,
+            workout_id,
+            primary_int,
+            extra={"activity_id": activity_id, "workout_id": workout_id},
         )
         return workout
 
     if is_primary_strava and not needs_enrichment and not was_created:
         if workout.get("tss") is not None:
-            print(
-                f"[strava.ingest] activity_id={activity_id} already enriched on workout {workout_id}; skip"
+            logger.debug(
+                "[strava.ingest] activity_id=%s already enriched on workout %s; skip",
+                activity_id,
+                workout_id,
             )
             return workout
-        print(
-            f"[strava.ingest] activity_id={activity_id} enriched but missing TSS on {workout_id}; recomputing"
+        logger.info(
+            "[strava.ingest] activity_id=%s enriched but missing TSS on %s; recomputing",
+            activity_id,
+            workout_id,
         )
 
     # Fetch from Strava when no activity_streams row exists (flag alone is not reliable:
@@ -1031,14 +1071,22 @@ async def ingest_strava_activity(
         )
         candidate_score = _strava_detail_quality_score(activity, streams, merged_laps)
         if candidate_score <= existing_score:
-            print(
-                f"[strava.dedup] Keeping primary activity {primary_int} on workout {workout_id}; "
-                f"duplicate {activity_id} score {candidate_score} <= {existing_score}"
+            logger.info(
+                "[strava.dedup] Keeping primary activity %s on workout %s; duplicate %s score %s <= %s",
+                primary_int,
+                workout_id,
+                activity_id,
+                candidate_score,
+                existing_score,
             )
             return workout
-        print(
-            f"[strava.dedup] Promoting duplicate activity {activity_id} over {primary_int} "
-            f"on workout {workout_id}; score {candidate_score} > {existing_score}"
+        logger.info(
+            "[strava.dedup] Promoting duplicate activity %s over %s on workout %s; score %s > %s",
+            activity_id,
+            primary_int,
+            workout_id,
+            candidate_score,
+            existing_score,
         )
 
     intervals = None
@@ -1104,9 +1152,13 @@ async def ingest_strava_activity(
     )
     await process_and_save_workout(tss_payload, athlete_id, db, skip_tss_recalc=skip_pmc_recalc)
 
-    print(
-        f"[strava.ingest] activity_id={activity_id} athlete={athlete_id} "
-        f"sport={sport_type} created={was_created}"
+    logger.info(
+        "[strava.ingest] activity_id=%s athlete=%s sport=%s created=%s",
+        activity_id,
+        athlete_id,
+        sport_type,
+        was_created,
+        extra={"activity_id": activity_id, "workout_id": workout_id},
     )
     if not streams:
         schedule_hydrate_streams_background(db, athlete_id, workout_id)
@@ -1117,8 +1169,13 @@ async def _hydrate_streams_background(db: Any, athlete_id: str, workout_id: str)
     """Fetch Strava streams after ingest so opening a workout does not block on hydrate."""
     try:
         await hydrate_workout_streams(db, athlete_id, workout_id, delay=True)
-    except Exception as exc:
-        print(f"[strava.hydrate_bg] workout={workout_id} athlete={athlete_id} error={exc}")
+    except Exception:
+        logger.exception(
+            "[strava.hydrate_bg] workout=%s athlete=%s hydrate failed",
+            workout_id,
+            athlete_id,
+            extra={"workout_id": workout_id},
+        )
 
 
 async def backfill_historical_data(
@@ -1155,7 +1212,9 @@ async def backfill_historical_data(
     total_ingested = 0
     max_rate_limit_retries = 6
 
-    print(f"[strava.backfill] Starting {window_label} backfill for athlete={athlete_id}")
+    logger.info("[strava.backfill] Starting %s backfill for athlete=%s", window_label, athlete_id)
+    failed_activities = 0
+    first_failure: tuple[Any, BaseException] | None = None
 
     async def _current_token() -> str:
         """A long backfill (rate-limit sleeps of 15 min) outlives the 6 h token: re-read
@@ -1163,8 +1222,10 @@ async def backfill_historical_data(
         nonlocal access_token
         try:
             fresh = await get_valid_token(athlete_id, db)
-        except Exception as e:  # noqa: BLE001 - keep the backfill going on the old token
-            print(f"[strava.backfill] Token check failed for athlete={athlete_id}: {e}")
+        except Exception:  # noqa: BLE001 - keep the backfill going on the old token
+            logger.warning(
+                "[strava.backfill] Token check failed for athlete=%s", athlete_id, exc_info=True
+            )
             fresh = None
         if fresh:
             access_token = fresh
@@ -1190,15 +1251,17 @@ async def backfill_historical_data(
                 continue
             if resp.status_code == 429:
                 wait = _retry_after_seconds(resp)
-                print(f"[strava.backfill] List activities 429 — sleeping {wait}s")
+                logger.warning("[strava.backfill] List activities 429 — sleeping %ss", wait)
                 await asyncio.sleep(wait)
                 list_retries += 1
                 continue
             if resp.status_code != 200:
                 # Not "done": the backfill stopped early (e.g. revoked token). Say so.
-                print(
-                    f"[strava.backfill] Stopping early: page {page} returned {resp.status_code} "
-                    f"for athlete={athlete_id}"
+                logger.warning(
+                    "[strava.backfill] Stopping early: page %s returned %s for athlete=%s",
+                    page,
+                    resp.status_code,
+                    athlete_id,
                 )
                 activities = []
                 break
@@ -1206,7 +1269,9 @@ async def backfill_historical_data(
             activities = raw if isinstance(raw, list) else []
             break
         else:
-            print(f"[strava.backfill] Gave up fetching activity list page {page} after repeated 429s")
+            logger.warning(
+                "[strava.backfill] Gave up fetching activity list page %s after repeated 429s", page
+            )
             activities = []
 
         if not activities:
@@ -1256,19 +1321,34 @@ async def backfill_historical_data(
                         if e.retry_after and e.retry_after > 0
                         else STRAVA_RATE_LIMIT_COOLDOWN_S
                     )
-                    print(
-                        f"[strava.backfill] Rate limited on activity {aid} — "
-                        f"sleeping {wait}s (attempt {rl_attempts + 1}/{max_rate_limit_retries})"
+                    logger.warning(
+                        "[strava.backfill] Rate limited on activity %s — sleeping %ss (attempt %s/%s)",
+                        aid,
+                        wait,
+                        rl_attempts + 1,
+                        max_rate_limit_retries,
+                        extra={"activity_id": aid},
                     )
                     await asyncio.sleep(wait)
                     rl_attempts += 1
                 except Exception as e:
-                    print(f"[strava.backfill] Failed activity {aid}: {e}")
+                    # Per-activity detail at debug; one summary warning after the backfill.
+                    logger.debug(
+                        "[strava.backfill] Failed activity %s",
+                        aid,
+                        exc_info=True,
+                        extra={"activity_id": aid},
+                    )
+                    failed_activities += 1
+                    if first_failure is None:
+                        first_failure = (aid, e)
                     break
             else:
-                print(
-                    f"[strava.backfill] Gave up activity {aid} after {max_rate_limit_retries} "
-                    "rate-limit waits"
+                logger.warning(
+                    "[strava.backfill] Gave up activity %s after %s rate-limit waits",
+                    aid,
+                    max_rate_limit_retries,
+                    extra={"activity_id": aid},
                 )
 
         if reached_cutoff:
@@ -1279,9 +1359,18 @@ async def backfill_historical_data(
         page += 1
 
     await _finalize_strava_sync(athlete_id, db)
-    print(
-        f"[strava.backfill] Complete. Ingested {total_ingested} activities "
-        f"for athlete={athlete_id}"
+    if first_failure is not None:
+        logger.warning(
+            "[strava.backfill] %s activities failed to ingest for athlete=%s (first: activity %s)",
+            failed_activities,
+            athlete_id,
+            first_failure[0],
+            exc_info=first_failure[1],
+        )
+    logger.info(
+        "[strava.backfill] Complete. Ingested %s activities for athlete=%s",
+        total_ingested,
+        athlete_id,
     )
     return total_ingested
 
@@ -1301,50 +1390,56 @@ async def backfill_recent(hours: int = 24) -> None:
             )
         )
         rows = res.data or []
-    except Exception as e:
-        print(f"[strava.startup_backfill] failed to list Strava tokens: {e}")
+    except Exception:
+        logger.exception("[strava.startup_backfill] failed to list Strava tokens")
         return
 
-    print(f"[strava.startup_backfill] starting hours={hours} athletes={len(rows)}")
+    logger.info("[strava.startup_backfill] starting hours=%s athletes=%s", hours, len(rows))
     total_ingested = 0
     for row in rows:
         athlete_id = row.get("athlete_id")
         external_user_id = row.get("external_user_id")
         if not athlete_id or not external_user_id:
-            print(
-                f"[strava.startup_backfill] skip athlete_id={athlete_id!r} "
-                "(missing external_user_id)"
-            )
-            continue
-        try:
-            owner_strava_id = int(external_user_id)
-        except (TypeError, ValueError):
-            print(
-                f"[strava.startup_backfill] skip athlete_id={athlete_id} "
-                f"invalid external_user_id={external_user_id!r}"
-            )
-            continue
-
-        access_token = await get_valid_token(athlete_id, db)
-        if not access_token:
-            print(f"[strava.startup_backfill] skip athlete_id={athlete_id} (no valid token)")
-            continue
-
-        try:
-            n = await backfill_historical_data(
+            logger.warning(
+                "[strava.startup_backfill] skip athlete_id=%r (missing external_user_id)",
                 athlete_id,
-                owner_strava_id,
-                access_token,
-                db,
-                hours=hours,
             )
-            total_ingested += n
-        except Exception as e:
-            print(f"[strava.startup_backfill] failed athlete_id={athlete_id}: {e!r}")
+            continue
+        with log_context(athlete_id=athlete_id):
+            try:
+                owner_strava_id = int(external_user_id)
+            except (TypeError, ValueError):
+                logger.warning(
+                    "[strava.startup_backfill] skip athlete_id=%s invalid external_user_id=%r",
+                    athlete_id,
+                    external_user_id,
+                )
+                continue
 
-    print(
-        f"[strava.startup_backfill] complete hours={hours} "
-        f"athletes={len(rows)} ingested={total_ingested}"
+            access_token = await get_valid_token(athlete_id, db)
+            if not access_token:
+                logger.info(
+                    "[strava.startup_backfill] skip athlete_id=%s (no valid token)", athlete_id
+                )
+                continue
+
+            try:
+                n = await backfill_historical_data(
+                    athlete_id,
+                    owner_strava_id,
+                    access_token,
+                    db,
+                    hours=hours,
+                )
+                total_ingested += n
+            except Exception:
+                logger.exception("[strava.startup_backfill] failed athlete_id=%s", athlete_id)
+
+    logger.info(
+        "[strava.startup_backfill] complete hours=%s athletes=%s ingested=%s",
+        hours,
+        len(rows),
+        total_ingested,
     )
 
 
@@ -1423,6 +1518,12 @@ def reprocess_rowing_intervals_from_stored_data(db: Any, workout_id: str) -> tup
             f"source={intervals_source} pieces={len(intervals)} stream_types={len(streams)} laps_used={len(laps)}",
         )
     except Exception as e:
+        logger.warning(
+            "[strava.reprocess] Rowing reprocess failed for workout %s",
+            workout_id,
+            exc_info=True,
+            extra={"workout_id": workout_id},
+        )
         return "error", str(e)
 
 
