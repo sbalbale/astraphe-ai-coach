@@ -1,0 +1,112 @@
+# Alert rules, provisioned. They show as Firing in Grafana > Alerting either way; to be
+# notified, add a contact point (email/Discord/Slack/ntfy webhook...) in the UI and point
+# the default notification policy at it. See README.md.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: astraphe-backend
+    folder: Astraphe
+    interval: 1m
+    rules:
+      - uid: astraphe-error-spike
+        title: Backend error spike
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Alerting
+        annotations:
+          summary: "More than 20 ERROR lines in the last 5 minutes. Open the Astraphe backend dashboard, Top exceptions."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 300, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              expr: "sum(count_over_time({namespace=\"astraphe\", level=~\"ERROR|CRITICAL\"}[5m]))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: { mode: replaceNN, replaceWithValue: 0 }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [20] }
+      - uid: astraphe-5xx
+        title: API 5xx responses
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Alerting
+        annotations:
+          summary: "More than 10 API requests answered 5xx in 5 minutes. Filter the dashboard logs by a request_id from app.errors."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 300, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              expr: "sum(count_over_time({namespace=\"astraphe\", logger=\"app.access\", level=\"ERROR\"}[5m]))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: { mode: replaceNN, replaceWithValue: 0 }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [10] }
+      - uid: astraphe-background-errors
+        title: Background job errors
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Alerting
+        annotations:
+          summary: "A background loop or task (garmin poll, token refresh, notifications, backfills) logged 3+ errors in 15 minutes."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 900, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              expr: "sum(count_over_time({namespace=\"astraphe\", level=~\"ERROR|CRITICAL\"} | json | job != \"\" [15m]))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: { mode: replaceNN, replaceWithValue: 0 }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [2] }

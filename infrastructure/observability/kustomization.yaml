@@ -1,0 +1,34 @@
+# Self-hosted log search for the astraphe k3s cluster: Loki (storage) + Grafana Alloy
+# (collector) + Grafana (UI, dashboard, alerts). See README.md.
+#
+#   kubectl create namespace observability
+#   kubectl -n observability create secret generic grafana-admin \
+#     --from-literal=admin-user=admin --from-literal=admin-password="$(openssl rand -base64 24)"
+#   kubectl apply -k infrastructure/observability
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: observability
+
+resources:
+  - namespace.yaml
+  - loki.yaml
+  - alloy.yaml
+  - grafana.yaml
+
+configMapGenerator:
+  - name: loki-config
+    files: [loki-config.yaml]
+  - name: alloy-config
+    files: [config.alloy]
+  - name: grafana-provisioning
+    files:
+      - datasources.yaml=grafana/datasources.yaml
+      - dashboards.yaml=grafana/dashboards.yaml
+      - alerts.yaml=grafana/alerts.yaml
+  - name: grafana-dashboards
+    files:
+      - astraphe-backend.json=grafana/astraphe-backend.json
+
+generatorOptions:
+  labels:
+    app.kubernetes.io/part-of: astraphe-observability
