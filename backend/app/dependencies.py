@@ -15,6 +15,7 @@ import httpx
 from supabase import create_client, Client
 from supabase.lib.client_options import SyncClientOptions
 from app.config import settings
+from app.core.log_config import bind as bind_log_context
 from app.core.rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -307,18 +308,19 @@ async def _fetch_athlete_id_for_user(db: Client, user_id: str) -> str:
 
     hit = _athlete_ids.get(user_id)
     if hit is not None and hit[1] > time.monotonic():
+        bind_log_context(athlete_id=hit[0], user_id=user_id)
         return hit[0]
     athlete_res = await _run_supabase_call(
         lambda: db.table("athletes").select("id").eq("user_id", user_id).execute()
     )
-    if settings.APP_ENV == "development":
-        print(f"Auth DEBUG: athlete_res={athlete_res.data}")
+    logger.debug("auth: athlete lookup for user_id=%s returned %s rows", user_id, len(athlete_res.data or []))
     if not athlete_res.data:
         raise HTTPException(status_code=404, detail="Athlete profile not found")
     athlete_id = athlete_res.data[0]["id"]
     if len(_athlete_ids) > 10_000:
         _athlete_ids.clear()
     _athlete_ids[user_id] = (athlete_id, time.monotonic() + _ATHLETE_ID_TTL_SEC)
+    bind_log_context(athlete_id=athlete_id, user_id=user_id)
     return athlete_id
 
 
@@ -354,8 +356,6 @@ async def get_current_athlete(
                 user = await _auth_get_user(db, token)
                 user_id = user.user.id
             reject_third_party_oauth_token(token)
-            if settings.APP_ENV == "development":
-                print(f"Auth DEBUG: user_id={user_id}")
             return await _fetch_athlete_id_for_user(db, user_id)
         except HTTPException:
             raise
@@ -371,14 +371,14 @@ async def get_current_athlete(
             last_exc = e
             break
 
-    logger.error("Auth error: %s", last_exc)
+    logger.warning("auth failed: %s", last_exc, exc_info=last_exc)
     if last_exc and _is_pgrst002(last_exc):
         raise HTTPException(
             status_code=503,
             detail="Database schema cache unavailable, please retry.",
         )
     if _dev_auth_fallback_allowed():
-        print(f"WARNING: Falling back to TEST_ATHLETE_ID: {settings.TEST_ATHLETE_ID}")
+        logger.warning("auth: falling back to TEST_ATHLETE_ID=%s", settings.TEST_ATHLETE_ID)
         try:
             exists = await _run_supabase_call(
                 lambda: db.table("athletes")
@@ -388,9 +388,10 @@ async def get_current_athlete(
                 .execute()
             )
             if exists and exists.data and exists.data.get("id"):
+                bind_log_context(athlete_id=settings.TEST_ATHLETE_ID)
                 return settings.TEST_ATHLETE_ID
         except Exception:
-            pass
+            logger.warning("auth: TEST_ATHLETE_ID lookup failed", exc_info=True)
         raise HTTPException(
             status_code=401,
             detail="Invalid or stale auth token (local Supabase was likely reset). Please sign out and sign in again.",
@@ -557,6 +558,7 @@ async def get_user_config(
 
         rpm, rph = _resolve_rate_limits(app_meta, tier)
 
+        bind_log_context(user_id=u.id)
         return UserConfig(
             user_id=u.id,
             tier=tier,

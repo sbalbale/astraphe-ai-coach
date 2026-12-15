@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     BACKGROUND_LOOPS_ENABLED: bool = True
     # Timed notifications (readiness, digest, weekly summary, sync problems).
     NOTIFICATION_SCHEDULER_ENABLED: bool = True
+    # Logging (app/core/log_config.py). LOG_FORMAT: "json" (one object per line, for
+    # Loki) or "text"; empty picks text in development and json everywhere else.
+    LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: str = ""
     PORT: int = 8000
     APP_BASE_URL: str = "http://localhost:8000"
     API_PREFIX: str = "/v1"

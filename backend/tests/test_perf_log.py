@@ -25,10 +25,12 @@ def test_perf_span_logs_duration_and_extra_fields(caplog):
         with perf_span("my-op", athlete_id="athlete-1") as extra:
             extra["rows"] = 5
 
-    messages = [record.getMessage() for record in caplog.records]
-    logged = next(m for m in messages if "[perf] my-op" in m)
-    assert "duration_ms" in logged
-    assert "rows" in logged
+    record = next(r for r in caplog.records if "[perf] my-op" in r.getMessage())
+    assert "duration_ms" in record.getMessage()
+    assert record.perf == "my-op"
+    assert record.perf_rows == 5
+    assert record.perf_athlete_id == "athlete-1"
+    assert isinstance(record.perf_duration_ms, float)
 
 
 def test_perf_span_logs_even_when_block_raises(caplog):
