@@ -58,6 +58,8 @@ spec:
         name: data
       spec:
         accessModes: [ReadWriteOnce]
-        # k3s default (local-path). Pins Loki to the node that holds the volume.
+        # Longhorn (replicated) like prometheus-server, so Loki can move between nodes.
+        # Named explicitly: the cluster has two default StorageClasses.
+        storageClassName: longhorn
         resources:
           requests: { storage: 10Gi }

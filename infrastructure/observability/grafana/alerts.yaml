@@ -13,7 +13,7 @@ groups:
         condition: C
         for: 0s
         noDataState: OK
-        execErrState: Alerting
+        execErrState: KeepLast
         annotations:
           summary: "More than 20 ERROR lines in the last 5 minutes. Open the Astraphe backend dashboard, Top exceptions."
         labels:
@@ -47,7 +47,7 @@ groups:
         condition: C
         for: 0s
         noDataState: OK
-        execErrState: Alerting
+        execErrState: KeepLast
         annotations:
           summary: "More than 10 API requests answered 5xx in 5 minutes. Filter the dashboard logs by a request_id from app.errors."
         labels:
@@ -81,7 +81,7 @@ groups:
         condition: C
         for: 0s
         noDataState: OK
-        execErrState: Alerting
+        execErrState: KeepLast
         annotations:
           summary: "A background loop or task (garmin poll, token refresh, notifications, backfills) logged 3+ errors in 15 minutes."
         labels:

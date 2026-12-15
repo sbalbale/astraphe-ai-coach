@@ -4,7 +4,7 @@ A self-hosted, CloudWatch-style log search for the k3s cluster. Every pod in the
 
 | Component | What it does | Kind | Memory (request / limit) |
 |---|---|---|---|
-| Loki 3.5 | Stores and indexes logs on a 10 Gi PVC | StatefulSet, 1 replica | 128 / 384 Mi |
+| Loki 3.5 | Stores and indexes logs on a 10 Gi Longhorn PVC | StatefulSet, 1 replica | 128 / 384 Mi |
 | Grafana Alloy 1.9 | Streams pod logs through the Kubernetes API, parses the JSON and pushes it to Loki | Deployment, 1 replica | 64 / 256 Mi |
 | Grafana 12 | UI, the **Astraphe backend** dashboard, and alerts | Deployment, 1 replica, 1 Gi PVC | 96 / 256 Mi |
 
@@ -97,7 +97,7 @@ A user can report the request ID shown with an error, or you can find it in a `c
 ## Operations
 
 - **Retention:** set `limits_config.retention_period` in `loki-config.yaml` (336h = 14 days). The compactor deletes old chunks.
-- **Disk:** the Loki PVC is `local-path`, so Loki stays on the node that holds its volume. If that node is drained, Loki waits for it. It holds about 10 Gi, which is far more than 14 days of this app needs. Change `storage` in `loki.yaml` before the first apply if you need more.
+- **Disk:** both PVCs use `longhorn`, the same replicated storage as `monitoring/prometheus-server`, so the pods can reschedule to any node. The StorageClass is named explicitly because the cluster has two defaults (`local-path` and `longhorn`). Loki gets 10 Gi, which is far more than 14 days of this app needs. Longhorn volumes can be expanded in place.
 - **Upgrades:** the image tags are pinned in `loki.yaml`, `alloy.yaml` and `grafana.yaml`. Bump them deliberately.
 - **Other namespaces:** add them to `namespaces.names` in `config.alloy`, for example `supabase` for GoTrue and PostgREST. Lines that aren't JSON are kept as plain text.
 - **Local development:** the backend logs readable text when `APP_ENV=development`. Set `LOG_FORMAT=json` to see exactly what Loki receives.

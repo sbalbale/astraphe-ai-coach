@@ -68,8 +68,11 @@ loki.process "astraphe" {
       pod = "",
     }
   }
+  // loki.source.kubernetes adds job ("loki.source.kubernetes.pods") and instance (per
+  // pod). Drop both: a "job" stream label would shadow the app's own JSON "job" field
+  // (Loki would rename it job_extracted), and instance is per-pod cardinality.
   stage.label_drop {
-    values = ["pod"]
+    values = ["pod", "job", "instance"]
   }
   forward_to = [loki.write.default.receiver]
 }
