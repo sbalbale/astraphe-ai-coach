@@ -16,6 +16,7 @@ from supabase import Client
 from app.config import settings
 from app.services.algorithms import compute_atl, compute_ctl
 from app.services import coach_workout_data as workout_data
+from app.services import session_reference
 from app.services.planned_tss_rates import DEFAULT_GYM_TSS_PER_HOUR, gym_rate_for, is_gym_sport
 from app.services.text_format import normalize_markdown_notes
 from app.services.time_utils import athlete_local_date
@@ -585,13 +586,53 @@ def consistent_plan_fields(
     return duration, int(round(planned_tss(structure, duration, focus_zone, sport, gym_rate)))
 
 
-_REP_NAME = re.compile(r"^(work|recovery)\s+(\d+)\s*/\s*(\d+)$", re.IGNORECASE)
+_REP_NAME = re.compile(r"^(.+?)\s+(\d+)\s*/\s*(\d+)$")
+
+
+def _interval_set(blocks: list[dict[str, Any]], i: int) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """(blocks of the repeat set starting at i, its rest block or None). The set is "Work 1/6",
+    "Recovery 1/6", "Work 2/6", ... in any wording; rests number to the rep count (the coach's
+    own sessions) or one fewer (imported plans). Empty unless every rep is alike, so folding
+    never hides a rep that differs (other length, target or stroke rate)."""
+
+    def parse(b: dict[str, Any]) -> tuple[str, int, int] | None:
+        m = _REP_NAME.match(str(b.get("name") or "").strip())
+        return (m.group(1).lower(), int(m.group(2)), int(m.group(3))) if m else None
+
+    def same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+        keys = ("duration_minutes", "target_power_percent_ftp", "target_hr_zone", "description")
+        return all((a.get(k) or None) == (b.get(k) or None) for k in keys)
+
+    first = parse(blocks[i])
+    if not first or first[0] == "recovery" or first[1] != 1 or first[2] < 2:
+        return [], None
+    label, _, reps = first
+    out: list[dict[str, Any]] = []
+    rest: dict[str, Any] | None = None
+    rest_label = ""
+    j = i
+    for k in range(1, reps + 1):
+        if j >= len(blocks) or parse(blocks[j]) != (label, k, reps) or not same(blocks[j], blocks[i]):
+            return [], None
+        out.append(blocks[j])
+        j += 1
+        p = parse(blocks[j]) if j < len(blocks) else None
+        if p and p[0] != label and p[1] == k and p[2] in (reps, reps - 1) and (k == 1 or rest):
+            if rest is None:
+                rest, rest_label = blocks[j], p[0]
+            elif p[0] != rest_label or not same(blocks[j], rest):
+                return [], None
+            out.append(blocks[j])
+            j += 1
+        elif rest is not None and k < reps:
+            return [], None
+    return out, rest
 
 
 def prescription_table(structure: Any) -> str:
     """The Prescription table (Phase | Duration | Intensity | Target) built from a session's
     blocks. Expanded interval sets ("Work 1/5", "Recovery 1/4", ...) fold back into one row,
-    "5 x 4:00 min / 2:00 min easy"."""
+    "5 x 4:00 min / 2:00 min easy" (see _interval_set)."""
     from app.services.time_utils import format_duration_min
 
     def cell(s: Any) -> str:
@@ -609,26 +650,15 @@ def prescription_table(structure: Any) -> str:
     i = 0
     while i < len(blocks):
         b = blocks[i]
-        m = _REP_NAME.match(str(b.get("name") or "").strip())
-        if m and m.group(1).lower() == "work":
-            reps = int(m.group(3))
-            # This set only: the consecutive "Work k/reps" and "Recovery k/reps-1" blocks (it
-            # used to take any rep-named blocks, so a set without rests swallowed the next set).
-            work = []
-            for x in blocks[i:]:
-                xm = _REP_NAME.match(str(x.get("name") or "").strip())
-                want = reps if (xm and xm.group(1).lower() == "work") else reps - 1
-                if not xm or int(xm.group(3)) != want or len(work) >= reps * 2 - 1:
-                    break
-                if xm.group(1).lower() == "work" and work and int(xm.group(2)) == 1:
-                    break  # a new set with the same rep count
-                work.append(x)
-            rest = next((x for x in work if str(x.get("name") or "").lower().startswith("recovery")), None)
-            dur = f"{reps} x {format_duration_min(b.get('duration_minutes'))}"
+        reps, rest = _interval_set(blocks, i)
+        if reps:
+            label, _, count = _REP_NAME.match(str(b["name"]).strip()).groups()  # type: ignore[union-attr]
+            label = "Intervals" if label.lower() == "work" else label
+            dur = f"{count} x {format_duration_min(b.get('duration_minutes'))}"
             if rest:
                 dur += f" / {format_duration_min(rest.get('duration_minutes'))} easy"
-            rows.append(f"| Intervals | {dur} | {intensity(b)} | {cell(b.get('description'))} |")
-            i += len(work)
+            rows.append(f"| {cell(label)} | {dur} | {intensity(b)} | {cell(b.get('description'))} |")
+            i += len(reps)
             continue
         rows.append(
             f"| {cell(b.get('name'))} | {format_duration_min(b.get('duration_minutes')) or ''} "
@@ -1323,6 +1353,15 @@ def handle_delete_planned_workout(
     return workout_data.delete_planned_workout_sync(db, athlete_id, args)
 
 
+def handle_copy_planned_workout(
+    args: dict[str, Any],
+    *,
+    athlete_id: str,
+    db: Client,
+) -> dict[str, Any]:
+    return session_reference.copy_planned_workout(db, athlete_id, args)
+
+
 def handle_list_planned_workouts(
     args: dict[str, Any],
     *,
@@ -1678,8 +1717,10 @@ _get_workout_summary_decl = types.FunctionDeclaration(
 _get_workout_streams_window_decl = types.FunctionDeclaration(
     name="get_workout_streams_window",
     description=(
-        "Get downsampled HR/power/pace for a time segment of a workout. "
-        "Use only when the athlete asks about a specific minute or interval."
+        "HR / power / pace / cadence through a recorded workout, for a segment or the whole session "
+        "(start_offset_min 0, end_offset_min = its length; windows over 15 min come back as averages "
+        "of about 30 s each). Use it whenever the answer depends on how the session went rep by rep or "
+        "over time, not only when the athlete names a minute."
     ),
     parameters=types.Schema(
         type=types.Type.OBJECT,
@@ -1902,9 +1943,40 @@ _delete_planned_workout_decl = types.FunctionDeclaration(
     ),
 )
 
+_copy_planned_workout_decl = types.FunctionDeclaration(
+    name="copy_planned_workout",
+    description=(
+        "Copy a planned session from one day to another exactly: same blocks, targets, notes, title and "
+        "length. ALWAYS use this when the athlete wants a session to be the same as, match or repeat one "
+        "from another day; never rebuild it with schedule_workout or update_planned_workout. The source "
+        "may be past or completed. An open session of the same sport on target_date is replaced. If the "
+        "athlete also wants a change, copy first, then update_planned_workout with just that change."
+    ),
+    parameters=types.Schema(
+        type=types.Type.OBJECT,
+        properties={
+            "source_date": types.Schema(type=types.Type.STRING, description="Day to copy from, YYYY-MM-DD."),
+            "target_date": types.Schema(type=types.Type.STRING, description="Day to copy to (today or later), YYYY-MM-DD."),
+            "sport": types.Schema(type=types.Type.STRING, description="Which sport, if source_date has several sessions."),
+            "source_plan_id": types.Schema(type=types.Type.STRING, description="Instead of source_date, when several match."),
+            "target_plan_id": types.Schema(
+                type=types.Type.STRING, description="Which session on target_date to replace, when several match."
+            ),
+            "keep_existing": types.Schema(
+                type=types.Type.BOOLEAN, description="True to add it next to the sessions already on target_date."
+            ),
+        },
+        required=["target_date"],
+    ),
+)
+
 _list_planned_workouts_decl = types.FunctionDeclaration(
     name="list_planned_workouts",
-    description="List future planned workouts on the training calendar for a date range.",
+    description=(
+        "List planned sessions on the training calendar for any date range, past or future, with their "
+        "exact blocks. Past and completed sessions are included: this is where to read what was planned "
+        "on an earlier day. Defaults to the next 7 days."
+    ),
     parameters=types.Schema(
         type=types.Type.OBJECT,
         properties={
@@ -2061,6 +2133,7 @@ TOOLS: list[types.Tool] = [
         _update_profile_decl,
         _update_planned_workout_decl,
         _delete_planned_workout_decl,
+        _copy_planned_workout_decl,
         _list_planned_workouts_decl,
         _get_training_load_series_decl,
         _get_biometrics_for_dates_decl,
@@ -2157,6 +2230,7 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "update_profile": lambda args, aid, db: handle_update_profile(args, athlete_id=aid, db=db),
     "update_planned_workout": lambda args, aid, db: handle_update_planned_workout(args, athlete_id=aid, db=db),
     "delete_planned_workout": lambda args, aid, db: handle_delete_planned_workout(args, athlete_id=aid, db=db),
+    "copy_planned_workout": lambda args, aid, db: handle_copy_planned_workout(args, athlete_id=aid, db=db),
     "list_planned_workouts": lambda args, aid, db: handle_list_planned_workouts(args, athlete_id=aid, db=db),
     "get_training_load_series": lambda args, aid, db: handle_get_training_load_series(args, athlete_id=aid, db=db),
     "get_biometrics_for_dates": lambda args, aid, db: handle_get_biometrics_for_dates(args, athlete_id=aid, db=db),

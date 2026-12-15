@@ -242,7 +242,7 @@ def test_slice_stream_window_invalid_window():
 
 def test_slice_stream_window_too_large():
     db = _Db()
-    result = cwd.slice_stream_window(db, "athlete-1", "w1", start_offset_min=0, end_offset_min=100)
+    result = cwd.slice_stream_window(db, "athlete-1", "w1", start_offset_min=0, end_offset_min=301)
     assert result["error"] == "window_too_large"
 
 

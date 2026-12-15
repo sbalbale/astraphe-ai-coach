@@ -82,7 +82,7 @@ def register_read_tools(mcp) -> None:
             },
         )
 
-    @mcp.tool(description="List future planned workouts on the training calendar for a date range.")
+    @mcp.tool(description="List planned workouts, past or future, on the training calendar for a date range (default: next 7 days).")
     async def list_planned_workouts(
         start_date: str | None = None,
         end_date: str | None = None,
