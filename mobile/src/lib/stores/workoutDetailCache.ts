@@ -9,6 +9,7 @@ import {
 } from '../services/activityService';
 
 import { getCacheOwner, removeStorageKeysWithPrefix } from './cacheOwner';
+import { reportError } from '$lib/clientLog';
 
 /** One cache per user (`<prefix><user id>`); nothing is cached while the user is unknown. */
 const CACHE_PREFIX = 'astraphe:workout-detail:';
@@ -145,7 +146,7 @@ export async function preloadWorkoutDetail(workoutId: string): Promise<void> {
       zones: detail.zones,
     });
   } catch (e) {
-    console.error(`[WorkoutCache] Preload failed for ${workoutId}:`, e);
+    reportError(e, 'workoutCache.preload', 'warning');
   } finally {
     activePreloads.delete(workoutId);
   }

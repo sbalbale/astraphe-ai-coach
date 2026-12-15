@@ -8,6 +8,7 @@ import {
   firstPositiveFiniteNumber,
   mergeBiometricsRefresh
 } from '../utils/biometrics';
+import { reportError } from '$lib/clientLog';
 
 const CACHE_KEY = 'astraphe:athlete-cache:v2';
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -300,7 +301,7 @@ export class AthleteState {
         void this.fetchAll(true);
       }
     } catch (e) {
-      console.error('[AthleteStore] Error in fetchAll:', e);
+      reportError(e, 'athleteStore.fetchAll');
       if (!this.current(gen)) return;
       this.loading = false;
       this.initialLoadDone = true;
@@ -343,7 +344,7 @@ export class AthleteState {
 
       this.loadTier2(athleteId, state, gen, tier2);
     } catch (e) {
-      console.error('[AthleteStore] Background refresh error:', e);
+      reportError(e, 'athleteStore.backgroundRefresh');
     } finally {
       if (this.current(gen)) {
         this._refreshing = false;
@@ -454,7 +455,7 @@ export class AthleteState {
       this.biometrics = merged;
       return true;
     } catch (e) {
-      console.error('[AthleteStore] loadMoreBiometrics error:', e);
+      reportError(e, 'athleteStore.loadMoreBiometrics');
       return false;
     } finally {
       if (this.current(gen)) this.biometricsLoadingMore = false;

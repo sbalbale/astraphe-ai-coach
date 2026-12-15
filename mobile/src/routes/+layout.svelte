@@ -1,6 +1,7 @@
 <script lang="ts">
   import '../app.css';
   import { onMount } from 'svelte';
+  import { installGlobalHandlers } from '$lib/clientLog';
   import { page } from '$app/stores';
   import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
   import { initOverlayHistory, overlayAfterNavigate, overlayBeforeNavigate } from '$lib/actions/historyOverlay.svelte';
@@ -137,6 +138,8 @@
   let hasMobileTightContentTop = $derived(mobileTightContentTopRoutes.includes($page.url.pathname));
 
   onMount(() => {
+    // Send uncaught errors and API 5xx responses to the backend log (POST /v1/client-log).
+    installGlobalHandlers();
     // Remove the HTML-only pre-load indicator once Svelte has mounted
     document.getElementById('pre-load')?.remove();
     // A reload with a modal or sheet open left its Back entry behind: drop it.

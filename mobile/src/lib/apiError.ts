@@ -15,10 +15,13 @@
 export class ApiError extends Error {
   /** HTTP status, or 0 when the request never got a response (offline, CORS, timeout). */
   readonly status: number;
-  constructor(message: string, status: number) {
+  /** The response's X-Request-ID, to find this request in the backend logs. */
+  readonly requestId?: string;
+  constructor(message: string, status: number, requestId?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.requestId = requestId;
   }
 }
 
@@ -47,9 +50,10 @@ export async function apiErrorFrom(res: Response, fallback: string = SAVE_FAILED
     /* not JSON: keep the fallback */
   }
   const status = res.status;
-  if (status === 503 || status === 504) return new ApiError('The server is busy right now. Try again in a minute.', status);
-  if (status === 429) return new ApiError(readableDetail(detail) ?? 'Too many requests. Wait a moment and try again.', status);
-  return new ApiError(readableDetail(detail) ?? fallback, status);
+  const requestId = res.headers?.get?.('x-request-id') ?? undefined;
+  if (status === 503 || status === 504) return new ApiError('The server is busy right now. Try again in a minute.', status, requestId);
+  if (status === 429) return new ApiError(readableDetail(detail) ?? 'Too many requests. Wait a moment and try again.', status, requestId);
+  return new ApiError(readableDetail(detail) ?? fallback, status, requestId);
 }
 
 /**

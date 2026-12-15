@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { Health } from '@interval-health/capacitor-health';
+import { reportError } from '$lib/clientLog';
 
 export class HealthIntegration {
   static isAvailable(): boolean {
@@ -19,7 +20,7 @@ export class HealthIntegration {
       });
       return true;
     } catch (e) {
-      console.error('Failed to request Health permissions:', e);
+      reportError(e, 'health.requestPermissions');
       return false;
     }
   }
