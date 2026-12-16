@@ -4,7 +4,7 @@ The `astraphe-api` and `astraphe-mcp` Deployments were created by hand (Portaine
 
 | Patch | What it sets |
 |---|---|
-| `astraphe-api.patch.yaml` | Prometheus scrape annotations (port 9464), resource requests and a memory limit, TCP readiness and liveness probes on 8080, and a rule that keeps the API off `k3s-x1c5` |
+| `astraphe-api.patch.yaml` | Prometheus scrape annotations (port 9464), `OTEL_EXPORTER_OTLP_ENDPOINT` pointing at Tempo, resource requests and a memory limit, TCP readiness and liveness probes on 8080, and a rule that keeps the API off `k3s-x1c5` |
 | `astraphe-mcp.patch.yaml` | The same annotations, resources and probes, on port 8090 |
 
 ## Apply
@@ -27,5 +27,6 @@ Each patch rolls its Deployment. The API has 2 replicas and surges one at a time
 - **Memory limits** are about twice the 7-day peak working set: 528 Mi for the API, 130 Mi for MCP. A leak now OOM-kills one pod instead of starving the node. The Infra "Container OOM killed" alert reports it.
 - **No CPU limits.** Throttling an async server only adds latency. The requests are there so the scheduler accounts for the pods.
 - **Scrape annotations** point Prometheus at the internal metrics port. Until an image that serves `/metrics` is running, the targets show as down, which is harmless.
+- **`OTEL_EXPORTER_OTLP_ENDPOINT`** sends the API's traces to Tempo (`infrastructure/observability`) over OTLP/HTTP on 4318. It is a plain `env` entry, which strategic merge combines by name with the container's other variables; the Secret stays in `envFrom`, and a key set in `env` wins over the same key there. An image without tracing ignores it. The MCP server has no tracing yet, so its patch doesn't set it.
 
 Re-check the numbers on the Astraphe service dashboard (Pods row) after big changes.

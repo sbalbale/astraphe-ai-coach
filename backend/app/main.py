@@ -10,6 +10,7 @@ from app.services.background import spawn
 from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
 from app.config import settings
 from app.core.log_config import configure_logging
+from app.core.tracing import configure_tracing
 
 configure_logging()
 
@@ -34,9 +35,10 @@ app = FastAPI(
 )
 
 
-def _spawn(coro) -> None:
-    # Keeps a strong reference, tags log lines with job=<loop name>, logs a crash.
-    spawn(coro)
+def _spawn(coro, *, loop: bool = False) -> None:
+    # Keeps a strong reference, tags log lines with job=<loop name>, logs a crash. A
+    # never-ending loop gets no "task" span (it would never end); its iterations are traced.
+    spawn(coro, traced=not loop)
 
 
 @app.on_event("startup")
@@ -49,7 +51,7 @@ async def start_metrics():
 async def start_token_refresh_loop():
     if not settings.BACKGROUND_LOOPS_ENABLED:
         return
-    _spawn(token_refresh_loop())
+    _spawn(token_refresh_loop(), loop=True)
 
 
 @app.on_event("startup")
@@ -77,7 +79,7 @@ async def start_garmin_poll_loop():
     # tick runs immediately, before the first sleep.
     if not settings.BACKGROUND_LOOPS_ENABLED:
         return
-    _spawn(garmin_poll_loop())
+    _spawn(garmin_poll_loop(), loop=True)
 
 
 @app.on_event("startup")
@@ -88,7 +90,7 @@ async def start_notification_loop():
         return
     from app.services.notification_scheduler import notification_loop
 
-    _spawn(notification_loop())
+    _spawn(notification_loop(), loop=True)
 
 
 @app.on_event("shutdown")
@@ -281,6 +283,12 @@ app.add_middleware(                             # outermost
     expose_headers=["X-Request-ID"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+# OpenTelemetry (on only when OTEL_EXPORTER_OTLP_ENDPOINT is set; see app/core/tracing.py).
+# Must run before the first request builds the middleware stack: it wraps that whole stack
+# (all of the middleware above) in the server span, so RequestContextMiddleware and every
+# log line inside a request see the trace id.
+configure_tracing(app)
 
 app.include_router(athlete.router)
 app.include_router(workouts.router)

@@ -1,6 +1,6 @@
-# Self-hosted observability for the astraphe k3s cluster: Loki (log storage) + Grafana
-# Alloy (collector) + Grafana (UI, dashboards, alerts), with the existing
-# monitoring/prometheus-server as the metrics source. See README.md.
+# Self-hosted observability for the astraphe k3s cluster: Loki (log storage) + Tempo
+# (trace storage) + Grafana Alloy (collector) + Grafana (UI, dashboards, alerts), with
+# the existing monitoring/prometheus-server as the metrics source. See README.md.
 #
 #   kubectl create namespace observability
 #   kubectl -n observability create secret generic grafana-admin \
@@ -16,6 +16,7 @@ namespace: observability
 resources:
   - namespace.yaml
   - loki.yaml
+  - tempo.yaml
   - alloy.yaml
   - grafana.yaml
 
@@ -28,6 +29,8 @@ patches:
 configMapGenerator:
   - name: loki-config
     files: [loki-config.yaml]
+  - name: tempo-config
+    files: [tempo-config.yaml]
   - name: alloy-config
     files: [config.alloy]
   - name: grafana-provisioning

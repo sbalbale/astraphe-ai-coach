@@ -30,6 +30,14 @@ httpx>=0.27.0
 # --- Metrics (app/core/metrics.py; /metrics on its own port, METRICS_PORT) ---
 prometheus-client>=0.20.0
 
+# --- Tracing (app/core/tracing.py; on only when OTEL_EXPORTER_OTLP_ENDPOINT is set) ---
+opentelemetry-api>=1.46.1
+opentelemetry-sdk>=1.46.1
+opentelemetry-exporter-otlp-proto-http>=1.46.1
+opentelemetry-instrumentation-fastapi>=0.67b1
+opentelemetry-instrumentation-httpx>=0.67b1
+opentelemetry-instrumentation-redis>=0.67b1
+
 # --- Redis (rate limiting, caching) ---
 redis[hiredis]>=5.0.0
 

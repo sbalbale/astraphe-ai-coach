@@ -9,6 +9,10 @@ os.environ["BACKGROUND_LOOPS_ENABLED"] = "false"
 # and pointed some tests at the live local database.
 os.environ["ASTRAPHE_IGNORE_DOTENV"] = "1"
 os.environ.setdefault("APP_ENV", "development")
+# No tracing exporter from tests, even if the shell exports one (tests/test_tracing.py
+# injects its own in-memory provider).
+for _otel_var in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
+    os.environ.pop(_otel_var, None)
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock

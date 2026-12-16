@@ -1,7 +1,9 @@
 """Structured logging for the backend.
 
 Every record carries the current request/job context (``request_id``, ``athlete_id``,
-``route``, ``job``) so one request's lines can be tied together in Loki. Production writes
+``route``, ``job``) so one request's lines can be tied together in Loki, plus ``trace_id``
+(32 hex) and ``span_id`` (16 hex) whenever an OpenTelemetry span is active (tracing on, see
+app/core/tracing.py; Grafana links "trace_id" to Tempo). Production writes
 one JSON object per line to stdout; development writes readable text.
 
 Usage:
@@ -44,9 +46,22 @@ _SENSITIVE_TEXT = (
     ),
 )
 REDACTED = "[redacted]"
+# Query-string / form parameter names that carry a secret without matching _SENSITIVE_KEY
+# (OAuth authorization codes and state, API keys, signatures). Used by tracing's URL redaction.
+_SENSITIVE_PARAMS = frozenset({"code", "key", "sig", "signature", "state", "jwt", "auth", "otp", "assertion", "credential", "credentials"})
+
+try:  # opentelemetry-api is a dependency; the guard only keeps logging alive without it
+    from opentelemetry.trace import get_current_span as _otel_current_span
+except ImportError:  # pragma: no cover
+    _otel_current_span = None
 
 # Attributes every LogRecord has; anything else on a record came from ``extra=``.
 _RESERVED = set(vars(logging.LogRecord("", 0, "", 0, "", (), None))) | {"message", "asctime", "taskName"}
+
+
+def is_sensitive_key(name: str) -> bool:
+    """True for a field / parameter name whose value must never be logged or traced."""
+    return bool(_SENSITIVE_KEY.search(name)) or name.lower() in _SENSITIVE_PARAMS
 
 
 def get_context() -> dict[str, Any]:
@@ -56,6 +71,8 @@ def get_context() -> dict[str, Any]:
 
 def bind(**fields: Any) -> None:
     """Add fields to the current request/job context in place (e.g. athlete_id after auth)."""
+    if fields.get("athlete_id") is not None:
+        _tag_enduser(fields["athlete_id"])
     ctx = _context.get()
     if ctx is None:
         _context.set({k: v for k, v in fields.items() if v is not None})
@@ -63,6 +80,16 @@ def bind(**fields: Any) -> None:
     for k, v in fields.items():
         if v is not None:
             ctx[k] = v
+
+
+def _tag_enduser(athlete_id: Any) -> None:
+    # Auth binds athlete_id here; the request's trace gets it as enduser.id.
+    try:
+        from app.core.tracing import set_enduser
+
+        set_enduser(athlete_id)
+    except Exception:  # expected: tracing must never break auth
+        pass
 
 
 @contextmanager
@@ -102,13 +129,31 @@ def redact_text(text: str) -> str:
     return text
 
 
+def trace_ids() -> tuple[str, str] | None:
+    """(trace_id, span_id) of the current OpenTelemetry span as 32 / 16 hex chars, or None
+    when no valid span is active (always the case with tracing off)."""
+    if _otel_current_span is None:
+        return None
+    try:
+        ctx = _otel_current_span().get_span_context()
+    except Exception:  # expected: a tracing bug must never cost a log line
+        return None
+    if not ctx.is_valid:
+        return None
+    return format(ctx.trace_id, "032x"), format(ctx.span_id, "016x")
+
+
 class ContextFilter(logging.Filter):
-    """Copy the current context onto each record (without overwriting explicit extras)."""
+    """Copy the current context (and trace/span ids) onto each record, without overwriting
+    explicit extras."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         for k, v in (_context.get() or {}).items():
             if not hasattr(record, k):
                 setattr(record, k, v)
+        ids = trace_ids()
+        if ids is not None and not hasattr(record, "trace_id"):
+            record.trace_id, record.span_id = ids
         return True
 
 
@@ -199,6 +244,10 @@ def configure_logging(level: str | None = None, fmt: str | None = None) -> None:
     access.handlers.clear()
     access.propagate = False
     access.disabled = True
+
+    # warnings.warn() (DeprecationWarning etc.) writes to stderr directly; route it through
+    # logging ("py.warnings") so it comes out as one JSON line instead of raw text.
+    logging.captureWarnings(True)
 
     for noisy in ("httpx", "httpcore", "hpack", "urllib3", "google_genai", "websockets", "fitdecode"):
         logging.getLogger(noisy).setLevel(max(logging.WARNING, logging.getLevelName(level)))

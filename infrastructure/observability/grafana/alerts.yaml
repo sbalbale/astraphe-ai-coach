@@ -108,7 +108,7 @@ groups:
             model:
               refId: A
               queryType: instant
-              expr: "sum(count_over_time({namespace=\"astraphe\", level=~\"ERROR|CRITICAL\"} | json | job != \"\" [15m]))"
+              expr: "sum(count_over_time({namespace=\"astraphe\", container=~\"astraphe-(api|mcp)\", level=~\"ERROR|CRITICAL\"} | json | __error__=\"\" | job != \"\" [15m]))"
           - refId: B
             datasourceUid: __expr__
             model:

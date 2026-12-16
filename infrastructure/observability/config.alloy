@@ -46,6 +46,13 @@ loki.source.kubernetes "pods" {
 }
 
 loki.process "astraphe" {
+  // When a pod is gone, the kubelet answers the log stream with its own error text
+  // ("failed to try resolving symlinks in path ...", "unable to retrieve container logs
+  // for ..."), which would otherwise be stored as log lines of that pod. Seen on rollouts.
+  stage.drop {
+    expression          = "^(failed to try resolving symlinks in path|unable to retrieve container logs for) "
+    drop_counter_reason = "kubelet_log_error"
+  }
   // Backend / MCP lines are one JSON object each (app/core/log_config.py). Lines that
   // aren't JSON (photon-bridge, crash output) pass through without these labels.
   stage.json {

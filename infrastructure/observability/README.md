@@ -1,19 +1,21 @@
-# Observability: Loki + Grafana + Prometheus
+# Observability: Loki + Tempo + Grafana + Prometheus
 
-Self-hosted logs, metrics, dashboards and alerts for the k3s cluster.
+Self-hosted logs, traces, metrics, dashboards and alerts for the k3s cluster.
 
-- **Logs:** every pod in the `astraphe`, `supabase` and `npm` namespaces, plus Kubernetes events from all namespaces, kept for **14 days** and searchable in Grafana.
-- **Metrics:** the existing `monitoring/prometheus-server` (Helm, 15-day retention) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server, plus the backend and MCP pods once they are annotated (see [Service metrics](#service-metrics)).
-- **Dashboards:** the **Astraphe service** metrics dashboard and the **Astraphe backend** log dashboard, plus five vendored cluster/node dashboards in the **Infra** folder.
+- **Logs:** every pod in the `astraphe`, `supabase` and `npm` namespaces, plus Kubernetes events from all namespaces, kept for **30 days** and searchable in Grafana.
+- **Traces:** the backend's OpenTelemetry traces, kept for **7 days** in Tempo and linked both ways with the logs (see [Traces](#traces)).
+- **Metrics:** the existing `monitoring/prometheus-server` (Helm, 30-day retention, capped at 18 GB on a 20 Gi volume) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server, plus the backend and MCP pods once they are annotated (see [Service metrics](#service-metrics)).
+- **Dashboards:** the **Astraphe service** metrics dashboard (with slow and failed traces) and the **Astraphe backend** log dashboard, plus five vendored cluster/node dashboards in the **Infra** folder.
 - **Alerts:** three log-based rules on the backend and seven metric rules on the cluster, all emailed.
 
 | Component | What it does | Kind | Memory (request / limit) |
 |---|---|---|---|
 | Loki 3.5 | Stores and indexes logs on a 10 Gi Longhorn PVC | StatefulSet, 1 replica | 128 / 384 Mi |
-| Grafana Alloy 1.9 | Streams pod logs through the Kubernetes API, parses the JSON and pushes it to Loki | Deployment, 1 replica | 64 / 256 Mi |
+| Tempo 2.10 | Receives OTLP traces and stores them on a 10 Gi Longhorn PVC; TraceQL search | StatefulSet, 1 replica | 128 / 512 Mi |
+| Grafana Alloy 1.9 | Streams pod logs through the Kubernetes API, parses the JSON and pushes it to Loki | Deployment, 1 replica, 1 Gi PVC | 64 / 256 Mi |
 | Grafana 12 | UI, dashboards, and alerts | Deployment, 1 replica, 1 Gi PVC | 96 / 256 Mi |
 
-In total it needs about 300–900 MB of RAM and a few percent of one CPU. Everything runs in its own `observability` namespace. A kustomize patch (`keep-off-x1c5.yaml`) keeps all three pods off `k3s-x1c5`, the memory-tight node.
+In total it needs about 0.4–1.4 GB of RAM and a few percent of one CPU. Everything runs in its own `observability` namespace. A kustomize patch (`keep-off-x1c5.yaml`) keeps all four pods off `k3s-x1c5`, the memory-tight node.
 
 ## What the app logs
 
@@ -23,6 +25,7 @@ In total it needs about 300–900 MB of RAM and a few percent of one CPU. Everyt
   - `route`: the route template, for example `/v1/workouts/{workout_id}`.
   - `job`: the background loop or task, for example `garmin_poll` or `coach.memory_extraction`.
   - `exc_type` and `exc`: the exception class and full traceback.
+  - `trace_id` and `span_id`: the active OpenTelemetry span (backend only). See [Traces](#traces).
   - Any `extra=` fields.
 - **Values that are redacted** before they are written:
   - Any field whose key looks like a token, secret, password, authorization header, cookie or API key.
@@ -45,7 +48,7 @@ kubectl -n observability create secret generic grafana-smtp \
   --from-literal=from="<bare address from RESEND_FROM_EMAIL>" \
   --from-literal=alert-email="<where alerts go>"
 kubectl apply --server-side -k infrastructure/observability
-kubectl -n observability rollout status statefulset/loki deploy/alloy deploy/grafana
+kubectl -n observability rollout status statefulset/loki statefulset/tempo deploy/alloy deploy/grafana
 ```
 
 Use `--server-side`: the infra dashboards ConfigMap is bigger than the 256 KiB `last-applied-configuration` annotation that client-side apply writes.
@@ -84,7 +87,7 @@ Don't expose Grafana publicly without Access in front of it.
 
 ### Dashboards
 
-- **Astraphe → Astraphe service** (`grafana/astraphe-service.json`): Prometheus RED, background work, LLM, MCP and pod panels. See [Service metrics](#service-metrics).
+- **Astraphe → Astraphe service** (`grafana/astraphe-service.json`): Prometheus RED, slow and failed traces, background work, LLM, MCP and pod panels. See [Service metrics](#service-metrics).
 - **Astraphe → Astraphe backend** (`grafana/astraphe-backend.json`): Loki-based request, error and log panels.
 - **Infra** (`grafana/dashboards/`, sources and licenses in `NOTICE.md`): Node Exporter Full, and Kubernetes Global / Namespaces / Nodes / Pods. They use the `prometheus` datasource uid.
 
@@ -140,12 +143,48 @@ Within a couple of minutes, `up{job="kubernetes-pods", namespace="astraphe"}` sh
 
 - **Overview:** request rate, 5xx ratio, p95 latency, ready API replicas, restarts in the last 24h, LLM error rate.
 - **HTTP:** rate, 5xx and p50/p95/p99 latency per route, and a per-route table. Filter with the `$route` and `$pod` variables.
+- **Traces (Tempo):** the slowest API traces over 1 s and the traces with errors in the selected range. Click a trace ID to open the trace. See [Traces](#traces).
 - **Background work:** task runs, duration and concurrency; loop errors; time since each loop last succeeded (orange at 2h, red at 4h, because `garmin_poll` runs hourly).
 - **LLM** and **MCP server:** calls by model, tool and outcome; latency; tokens per hour.
 - **Pods:** CPU and memory working set (with the limit, if one is set), restarts, process RSS.
 - **Logs:** errors by logger and the ERROR lines, with a link to the Astraphe backend dashboard.
 
 Until the scrape is enabled, only the Pods row (apart from process RSS), the replica and restart stats, and the Logs row have data.
+
+## Traces
+
+The backend exports OpenTelemetry traces over OTLP/HTTP to `http://tempo.observability.svc.cluster.local:4318`, with `service.name` `astraphe-api`. The endpoint is set by `OTEL_EXPORTER_OTLP_ENDPOINT` in `infrastructure/app-deployments/astraphe-api.patch.yaml`. The MCP server doesn't send traces yet.
+
+Tempo runs as a single binary (`tempo.yaml`, config in `tempo-config.yaml`) with local storage: the WAL and the blocks live on its 10 Gi Longhorn PVC. The compactor deletes blocks after **7 days** (`compactor.compaction.block_retention`). It listens for OTLP on 4317 (gRPC) and 4318 (HTTP), and Grafana queries it on 3200. Nothing outside the cluster can reach it.
+
+Logs and traces link both ways:
+
+- **Log → trace:** every backend line with a `trace_id` has a **View trace** link in Explore and in log panels (a derived field on the Loki datasource).
+- **Trace → logs:** in the trace view, **Logs for this span** opens Loki at `{namespace="astraphe"} |= "<trace id>" | json | trace_id="<trace id>"`, with the span's time range widened by 5 minutes each way. It returns every line of the trace, not just that span.
+- **Trace → metrics:** server spans that carry `http.route` also link to the route's request rate and p95 in Prometheus.
+
+The **Traces (Tempo)** row on Astraphe → Astraphe service lists the slowest traces over 1 s and the traces with errors. Click a trace ID to open it.
+
+### Queries (Explore → Tempo → TraceQL)
+
+```traceql
+# Slow requests
+{resource.service.name="astraphe-api" && kind=server && duration > 1s}
+
+# Requests that failed (any span with error status)
+{resource.service.name="astraphe-api" && status=error}
+
+# One route
+{resource.service.name="astraphe-api" && span.http.route="/v1/workouts/{workout_id}"}
+
+# One athlete's requests (enduser.id is the athlete_id, set on the server span)
+{resource.service.name="astraphe-api" && span.enduser.id="<athlete_id>"}
+
+# p95 latency by route, as a graph (TraceQL metrics, last hour or so only)
+{resource.service.name="astraphe-api" && kind=server} | quantile_over_time(duration, .95) by (span.http.route)
+```
+
+TraceQL metrics (`rate()`, `quantile_over_time()` and Grafana's Traces Drilldown) come from Tempo's `local-blocks` processor, which only keeps recent data (about an hour). Use the Prometheus panels for anything longer. The span-metrics and service-graph processors are off because they would need remote write into Prometheus.
 
 ## Queries (Explore → Loki)
 
@@ -183,9 +222,11 @@ A user can report the request ID shown with an error, or you can find it in a `c
 
 ## Operations
 
-- **Retention:** set `limits_config.retention_period` in `loki-config.yaml` (336h = 14 days). The compactor deletes old chunks.
-- **Disk:** both PVCs use `longhorn`, the same replicated storage as `monitoring/prometheus-server`, so the pods can reschedule to any node. The StorageClass is named explicitly because the cluster has two defaults (`local-path` and `longhorn`). Loki gets 10 Gi, which is far more than 14 days of this app needs. Longhorn volumes can be expanded in place.
-- **Upgrades:** the image tags are pinned in `loki.yaml`, `alloy.yaml` and `grafana.yaml`. Bump them deliberately.
+- **Metrics retention:** `monitoring/prometheus-server` is a Helm release (chart `prometheus-community/prometheus` 29.37.0). It keeps 30 days with an 18 GB cap on a 20 Gi Longhorn volume. Change it with `helm upgrade prometheus prometheus-community/prometheus -n monitoring --version 29.37.0 --reuse-values --set server.retention=30d --set server.retentionSize=18GB --set server.persistentVolume.size=20Gi` (`KUBECONFIG=/etc/rancher/k3s/k3s.yaml` on the k3s VM). Keep the size cap below the volume size, or the disk fills before old blocks are deleted. Longhorn grows volumes online, but only if every node's disk has room for the new replica size (Longhorn → Node → disk "Scheduled"). k3s-x1c5's Longhorn disk was grown to 120 GiB for this.
+- **Retention:** set `limits_config.retention_period` in `loki-config.yaml` (720h = 30 days). The compactor deletes old chunks. For traces, set `compactor.compaction.block_retention` in `tempo-config.yaml` (168h = 7 days).
+- **Disk:** every PVC uses `longhorn`, the same replicated storage as `monitoring/prometheus-server`, so the pods can reschedule to any node. The StorageClass is named explicitly because the cluster has two defaults (`local-path` and `longhorn`). Loki and Tempo get 10 Gi each, which is far more than this app needs. Longhorn volumes can be expanded in place.
+- **Alloy positions:** Alloy keeps its read position for each container in `--storage.path`, on the 1 Gi `alloy-data` PVC. A restart resumes where it stopped instead of re-reading whole container logs, which Loki would reject as "entry too far behind".
+- **Upgrades:** the image tags are pinned in `loki.yaml`, `tempo.yaml`, `alloy.yaml` and `grafana.yaml`. Bump them deliberately. Tempo's config keys change between versions, so read its release notes first (3.x drops the ingester and compactor).
 - **Other namespaces:** add them to `namespaces.names` in `config.alloy`. Lines that aren't JSON are kept as plain text. `npm` (nginx-proxy-manager) is collected but is mostly quiet, because it writes its access logs to files rather than stdout.
-- **Events:** `loki.source.kubernetes_events` watches every namespace (the ClusterRole grants `events` get/list/watch) and writes JSON lines under `job="kubernetes-events"`. The API server only keeps events for about an hour; Loki keeps them for 14 days.
+- **Events:** `loki.source.kubernetes_events` watches every namespace (the ClusterRole grants `events` get/list/watch) and writes JSON lines under `job="kubernetes-events"`. The API server only keeps events for about an hour; Loki keeps them for 30 days.
 - **Local development:** the backend logs readable text when `APP_ENV=development`. Set `LOG_FORMAT=json` to see exactly what Loki receives.
