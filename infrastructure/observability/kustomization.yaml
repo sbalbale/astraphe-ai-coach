@@ -1,6 +1,7 @@
 # Self-hosted observability for the astraphe k3s cluster: Loki (log storage) + Tempo
 # (trace storage) + Grafana Alloy (collector) + Grafana (UI, dashboards, alerts), with
-# the existing monitoring/prometheus-server as the metrics source. See README.md.
+# the existing monitoring/prometheus-server as the metrics source, plus the Redis and
+# Postgres exporters it scrapes. See README.md.
 #
 #   kubectl create namespace observability
 #   kubectl -n observability create secret generic grafana-admin \
@@ -19,6 +20,7 @@ resources:
   - tempo.yaml
   - alloy.yaml
   - grafana.yaml
+  - exporters.yaml
 
 patches:
   - path: keep-off-x1c5.yaml
@@ -42,7 +44,8 @@ configMapGenerator:
     files:
       - astraphe-backend.json=grafana/astraphe-backend.json
       - astraphe-service.json=grafana/astraphe-service.json
-  # ~680 KiB together, under the 1 MiB ConfigMap limit. Split if more are added.
+  # ~740 KiB together, under the 1 MiB ConfigMap limit. Split into a second ConfigMap
+  # (own mount and provider path) before this passes ~950 KiB.
   - name: grafana-dashboards-infra
     files:
       - grafana/dashboards/node-exporter-full.json
@@ -50,6 +53,9 @@ configMapGenerator:
       - grafana/dashboards/k8s-namespaces.json
       - grafana/dashboards/k8s-nodes.json
       - grafana/dashboards/k8s-pods.json
+      - grafana/dashboards/redis.json
+      - grafana/dashboards/postgres.json
+      - grafana/dashboards/longhorn.json
 
 generatorOptions:
   labels:

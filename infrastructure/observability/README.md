@@ -4,9 +4,9 @@ Self-hosted logs, traces, metrics, dashboards and alerts for the k3s cluster.
 
 - **Logs:** every pod in the `astraphe`, `supabase` and `npm` namespaces, plus Kubernetes events from all namespaces, kept for **30 days** and searchable in Grafana.
 - **Traces:** the backend's OpenTelemetry traces, kept for **7 days** in Tempo and linked both ways with the logs (see [Traces](#traces)).
-- **Metrics:** the existing `monitoring/prometheus-server` (Helm, 30-day retention, capped at 18 GB on a 20 Gi volume) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server, plus the backend and MCP pods once they are annotated (see [Service metrics](#service-metrics)).
-- **Dashboards:** the **Astraphe service** metrics dashboard (with slow and failed traces) and the **Astraphe backend** log dashboard, plus five vendored cluster/node dashboards in the **Infra** folder.
-- **Alerts:** three log-based rules on the backend and seven metric rules on the cluster, all emailed.
+- **Metrics:** the existing `monitoring/prometheus-server` (Helm, 30-day retention, capped at 18 GB on a 20 Gi volume) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server, plus the backend and MCP pods once they are annotated (see [Service metrics](#service-metrics)), the Redis and Postgres exporters and Longhorn (see [Databases and storage](#databases-and-storage)).
+- **Dashboards:** the **Astraphe service** metrics dashboard (with slow and failed traces) and the **Astraphe backend** log dashboard, plus eight vendored cluster, node, database and storage dashboards in the **Infra** folder.
+- **Alerts:** three log-based rules on the backend and fourteen metric rules on the cluster, databases and storage, all emailed.
 
 | Component | What it does | Kind | Memory (request / limit) |
 |---|---|---|---|
@@ -14,8 +14,10 @@ Self-hosted logs, traces, metrics, dashboards and alerts for the k3s cluster.
 | Tempo 2.10 | Receives OTLP traces and stores them on a 10 Gi Longhorn PVC; TraceQL search | StatefulSet, 1 replica | 128 / 512 Mi |
 | Grafana Alloy 1.9 | Streams pod logs through the Kubernetes API, parses the JSON and pushes it to Loki | Deployment, 1 replica, 1 Gi PVC | 64 / 256 Mi |
 | Grafana 12 | UI, dashboards, and alerts | Deployment, 1 replica, 1 Gi PVC | 96 / 256 Mi |
+| redis_exporter 1.100 | Redis metrics for `astraphe/astraphe-redis` | Deployment, 1 replica | 16 / 64 Mi |
+| postgres_exporter 0.21 | Postgres metrics for `supabase/supabase-db` | Deployment, 1 replica | 32 / 128 Mi |
 
-In total it needs about 0.4–1.4 GB of RAM and a few percent of one CPU. Everything runs in its own `observability` namespace. A kustomize patch (`keep-off-x1c5.yaml`) keeps all four pods off `k3s-x1c5`, the memory-tight node.
+In total it needs about 0.5–1.6 GB of RAM and a few percent of one CPU. Everything runs in its own `observability` namespace. A kustomize patch (`keep-off-x1c5.yaml`) keeps all six pods off `k3s-x1c5`, the memory-tight node.
 
 ## What the app logs
 
@@ -89,7 +91,7 @@ Don't expose Grafana publicly without Access in front of it.
 
 - **Astraphe → Astraphe service** (`grafana/astraphe-service.json`): Prometheus RED, slow and failed traces, background work, LLM, MCP and pod panels. See [Service metrics](#service-metrics).
 - **Astraphe → Astraphe backend** (`grafana/astraphe-backend.json`): Loki-based request, error and log panels.
-- **Infra** (`grafana/dashboards/`, sources and licenses in `NOTICE.md`): Node Exporter Full, and Kubernetes Global / Namespaces / Nodes / Pods. They use the `prometheus` datasource uid.
+- **Infra** (`grafana/dashboards/`, sources and licenses in `NOTICE.md`): Node Exporter Full; Kubernetes Global / Namespaces / Nodes / Pods; Redis, PostgreSQL and Longhorn (see [Databases and storage](#databases-and-storage)). They use the `prometheus` datasource uid.
 
 ### Alerts
 
@@ -112,6 +114,13 @@ Don't expose Grafana publicly without Access in front of it.
 | Container OOM killed | a container restarted in the last 10 minutes and its last termination was `OOMKilled` | – |
 | Workload has unavailable replicas | a Deployment, StatefulSet or DaemonSet has unavailable replicas | 10m |
 | Node exporter down | `up{job="host-node-exporter"}` is 0, or the series is missing | 5m |
+| Redis down | `redis_up` is 0, the exporter target is down, or there is no data | 5m |
+| Redis memory near maxmemory | `used_memory / maxmemory` > 0.9 (only when maxmemory is set) | 15m |
+| Postgres down | `pg_up` is 0, the exporter target is down, or there is no data | 5m |
+| Postgres connections above 80% | `sum(pg_stat_activity_count) / max_connections` > 0.8 | 5m |
+| Postgres long-running transaction | a client backend's transaction has been active or idle in transaction for over 15 minutes | – |
+| Longhorn volume not healthy | a volume is degraded or faulted, or attached with unknown robustness (detached volumes report unknown and are ignored) | 10m |
+| Longhorn node storage scheduling above 90% | estimated scheduled storage / (capacity − reserved) > 0.9 on a node (see below) | 15m |
 
 Notifications go by email to the `astraphe-email` contact point, sent through Resend's SMTP relay. The recipient is the `alert-email` key of the `grafana-smtp` Secret, which keeps the address out of the repo. Alerts are grouped per rule, and a rule that keeps firing is re-sent every 4 hours. To change the recipient, update the Secret and restart Grafana (`kubectl -n observability rollout restart deploy/grafana`).
 
@@ -150,6 +159,54 @@ Within a couple of minutes, `up{job="kubernetes-pods", namespace="astraphe"}` sh
 - **Logs:** errors by logger and the ERROR lines, with a link to the Astraphe backend dashboard.
 
 Until the scrape is enabled, only the Pods row (apart from process RSS), the replica and restart stats, and the Logs row have data.
+
+## Databases and storage
+
+Two exporters in `exporters.yaml` and a Longhorn scrape job give Prometheus the database and storage metrics. The exporters have no Service: the `kubernetes-pods` job scrapes them through their `prometheus.io/*` pod annotations, so their series carry `app="redis-exporter"` or `app="postgres-exporter"`.
+
+| Source | Scraped from | Metrics |
+|---|---|---|
+| Redis (`astraphe/astraphe-redis`) | `redis-exporter` pod, port 9121 (`oliver006/redis_exporter`) | `redis_*`: `redis_up`, memory against `maxmemory`, clients, keyspace hits, evictions, commands |
+| Supabase Postgres (`supabase/supabase-db`) | `postgres-exporter` pod, port 9187 (`prometheuscommunity/postgres-exporter`) | `pg_*` from the default collectors: `pg_up`, `pg_stat_activity_*`, `pg_stat_database_*`, `pg_settings_*`, locks, bgwriter, WAL, per-table stats |
+| Longhorn 1.7 | `longhorn-manager` pods (`longhorn-backend:9500/metrics`), job `longhorn` | `longhorn_volume_*`, `longhorn_node_*`, `longhorn_disk_*`, `longhorn_instance_manager_*` |
+
+- **Longhorn scrape job:** it lives in the Prometheus Helm values (`prometheus-values.yaml`), not here. Each manager reports only the volumes it owns, so a volume's series move between nodes as it moves.
+- **Postgres collectors:** the defaults. `stat_statements` is off: it errors on every scrape when the extension isn't on the role's `search_path` (Supabase installs it in `extensions`). The exporter holds two connections (it hard-codes one pool for `pg_up` and one for the collectors).
+- **Images:** pinned in `exporters.yaml`. postgres_exporter 0.22 drops the `DATA_SOURCE_URI` variable, which is why the URI is passed as `--datasource.uri`.
+
+### Postgres role
+
+The exporter logs in as `prometheus_exporter`, a login role with `pg_monitor` only (read access to the statistics views, no table data), `CONNECTION LIMIT 3` and `statement_timeout` 10s. Its password lives only in the `postgres-exporter` Secret in `observability`. To recreate it (run `psql` as `supabase_admin` or `postgres` in `supabase-db-0`):
+
+```sh
+PW="$(openssl rand -base64 24)"
+kubectl -n supabase exec -i supabase-db-0 -- psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v pw="$PW" <<'SQL'
+CREATE ROLE prometheus_exporter LOGIN PASSWORD :'pw' CONNECTION LIMIT 3;  -- or ALTER ROLE ... PASSWORD
+GRANT pg_monitor TO prometheus_exporter;
+ALTER ROLE prometheus_exporter SET statement_timeout = '10s';
+SQL
+kubectl -n observability create secret generic postgres-exporter \
+  --from-literal=username=prometheus_exporter --from-literal=password="$PW" \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n observability rollout restart deploy/postgres-exporter
+```
+
+### Dashboards
+
+All three are in the **Infra** folder; sources and licenses are in `grafana/dashboards/NOTICE.md`.
+
+- **Infra / Redis** (`redis.json`, grafana.com 763 by the redis_exporter author): memory against maxmemory, clients, commands, hit ratio, evictions, network.
+- **Infra / PostgreSQL** (`postgres.json`, the postgres_exporter mixin dashboard): transactions, row activity, buffers, cache hit ratio, deadlocks, connections per database.
+- **Infra / Longhorn** (`longhorn.json`, grafana.com 17626, linked from the Longhorn docs): node and disk usage, volume health and capacity, volume IOPS, throughput and latency, manager and instance-manager resources.
+
+### Alerts
+
+Seven rules in the `infrastructure` group cover these (see the [alert table](#alerts)):
+
+- **Redis down** and **Postgres down** also fire when the exporter isn't scraped or the series are missing (`noDataState: Alerting`), so a deleted exporter doesn't go quiet.
+- **Redis memory** compares `used_memory` with `maxmemory` (256 MB, `volatile-lru`) and is silent when no maxmemory is set.
+- **Postgres long-running transaction** uses `pg_stat_activity_max_tx_duration` for client backends (walsenders, pg_cron and other background workers are excluded) in `active` or `idle in transaction` state, over 900 s.
+- **Longhorn node storage scheduling** is an estimate, because Longhorn 1.7 exports no "scheduled" metric. It divides the sum of all volume sizes by each node's capacity minus its reservation. That matches Longhorn's own check (Node → disk "Scheduled" against `(capacity − reserved) × over-provisioning 100%`) as long as every volume has a replica on every node, which holds with 3 replicas on 3 nodes. Volumes with fewer replicas make it overestimate. Past 100%, new replicas and expansions can't be scheduled; this is the limit that blocked a recent volume resize.
 
 ## Traces
 
@@ -222,7 +279,8 @@ A user can report the request ID shown with an error, or you can find it in a `c
 
 ## Operations
 
-- **Metrics retention:** `monitoring/prometheus-server` is a Helm release (chart `prometheus-community/prometheus` 29.37.0). It keeps 30 days with an 18 GB cap on a 20 Gi Longhorn volume. Change it with `helm upgrade prometheus prometheus-community/prometheus -n monitoring --version 29.37.0 --reuse-values --set server.retention=30d --set server.retentionSize=18GB --set server.persistentVolume.size=20Gi` (`KUBECONFIG=/etc/rancher/k3s/k3s.yaml` on the k3s VM). Keep the size cap below the volume size, or the disk fills before old blocks are deleted. Longhorn grows volumes online, but only if every node's disk has room for the new replica size (Longhorn → Node → disk "Scheduled"). k3s-x1c5's Longhorn disk was grown to 120 GiB for this.
+- **Metrics retention:** `monitoring/prometheus-server` is a Helm release (chart `prometheus-community/prometheus` 29.37.0). Its complete values live in `prometheus-values.yaml`: 30 days with an 18 GB cap on a 20 Gi Longhorn volume, the host node-exporter targets and the Longhorn scrape job. Apply changes on the k3s VM with `KUBECONFIG=/etc/rancher/k3s/k3s.yaml helm upgrade prometheus prometheus-community/prometheus -n monitoring --version 29.37.0 -f - --wait < prometheus-values.yaml` (pipe it in through `qm guest exec 200 --pass-stdin 1`). Use the whole file, not `--reuse-values --set`, so the repo stays the source of truth. Keep the size cap below the volume size, or the disk fills before old blocks are deleted.
+- **Longhorn capacity:** Longhorn puts a replica of each volume on all three nodes, and it refuses to create or grow a replica once a disk's *promised* space (the sum of its replicas' full sizes) exceeds its size minus the reserved space, however little is actually written. Each node's Longhorn disk is the VM's `scsi1` (ext4 directly on the device, mounted at `/var/lib/longhorn`): 160 GiB on all three, with 10 GiB reserved on r630/r640 and 6 GiB on x1c5. To grow one: `qm resize <vmid> scsi1 +<n>G` on its Proxmox host, then in the VM rescan the device (`echo 1 > /sys/class/block/<sdX>/device/rescan`) and `resize2fs /dev/<sdX>`. Longhorn picks up the new size within a minute. The "Longhorn node storage scheduling above 90%" alert warns first.
 - **Retention:** set `limits_config.retention_period` in `loki-config.yaml` (720h = 30 days). The compactor deletes old chunks. For traces, set `compactor.compaction.block_retention` in `tempo-config.yaml` (168h = 7 days).
 - **Disk:** every PVC uses `longhorn`, the same replicated storage as `monitoring/prometheus-server`, so the pods can reschedule to any node. The StorageClass is named explicitly because the cluster has two defaults (`local-path` and `longhorn`). Loki and Tempo get 10 Gi each, which is far more than this app needs. Longhorn volumes can be expanded in place.
 - **Alloy positions:** Alloy keeps its read position for each container in `--storage.path`, on the 1 Gi `alloy-data` PVC. A restart resumes where it stopped instead of re-reading whole container logs, which Loki would reject as "entry too far behind".
