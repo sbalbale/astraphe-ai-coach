@@ -31,7 +31,7 @@ Key package versions from `mobile/package.json`:
 | `workbox-*` | `^7.4.1` | PWA caching/routing |
 | `vitest` | `3.2.4` | Tests |
 
-The frontend package requires Node 20+ and pnpm 10+ (CI pins pnpm `10.32.1` on Node 24). Android is not currently scaffolded.
+The frontend package requires Node 24+ and pnpm 10+ (CI pins pnpm `10.32.1` on Node 24). Android is not currently scaffolded.
 
 ## Backend
 

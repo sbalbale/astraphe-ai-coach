@@ -2,7 +2,7 @@
 
 The ASTRAPHE frontend: a Svelte 5 + SvelteKit app built as a static site (`@sveltejs/adapter-static`, output in `build/`, SPA fallback `index.html`). It is served as a PWA on Firebase Hosting and wrapped for iOS with Capacitor. There is no Android project yet.
 
-Use **pnpm** (10+, Node 20+). A preinstall check blocks npm and yarn.
+Use **pnpm** (10+, Node 24+). A preinstall check blocks npm and yarn.
 
 ## Setup
 
