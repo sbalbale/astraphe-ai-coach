@@ -1,0 +1,7 @@
+#!/bin/sh
+# Strip AI-agent attribution from commit messages. Enable once per clone:
+#   git config core.hooksPath .githooks
+msg="$1"; tmp="$msg.tmp"
+grep -viE '^(co-authored-by|generated-by|made-with):.*(claude|anthropic|codex|openai|copilot|gemini|antigravity|google-labs|cursor)|^claude-session:|generated with \[?(claude code|codex|antigravity|gemini)' "$msg" > "$tmp"
+sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$tmp" > "$msg"
+rm -f "$tmp"
