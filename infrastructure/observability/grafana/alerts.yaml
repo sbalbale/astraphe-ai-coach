@@ -125,3 +125,248 @@ groups:
               expression: B
               conditions:
                 - evaluator: { type: gt, params: [2] }
+  # Metric alerts on monitoring/prometheus-server. Thresholds are evaluated in Grafana
+  # (reduce + threshold) so each series resolves cleanly, one notification per node/pod.
+  - orgId: 1
+    name: infrastructure
+    folder: Infra
+    interval: 1m
+    rules:
+      - uid: infra-node-memory
+        title: Node memory above 90%
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "{{ $labels.node }} is using {{ humanizePercentage $values.B.Value }} of its memory. k3s-x1c5 is the tight one; check Infra / Kubernetes / Nodes for the biggest pods."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "max by (node) (1 - node_memory_MemAvailable_bytes{job=\"host-node-exporter\"} / node_memory_MemTotal_bytes{job=\"host-node-exporter\"})"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.9] }
+      - uid: infra-node-disk
+        title: Node disk above 85%
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "{{ $labels.mountpoint }} on {{ $labels.node }} is {{ humanizePercentage $values.B.Value }} full. / fills with container images (k3s crictl rmi --prune); /var/lib/longhorn holds volume replicas."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "max by (node, mountpoint) (1 - node_filesystem_avail_bytes{job=\"host-node-exporter\", fstype=\"ext4\"} / node_filesystem_size_bytes{job=\"host-node-exporter\", fstype=\"ext4\"})"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.85] }
+      - uid: infra-pvc-usage
+        title: PVC above 85%
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} is {{ humanizePercentage $values.B.Value }} full. Longhorn volumes can be expanded in place."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes)"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.85] }
+      - uid: infra-crashloop
+        title: Container crash looping
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }} ({{ $labels.container }}) is in CrashLoopBackOff. Logs: {namespace=\"{{ $labels.namespace }}\", container=\"{{ $labels.container }}\"}."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "max by (namespace, pod, container) (kube_pod_container_status_waiting_reason{reason=\"CrashLoopBackOff\"})"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+      - uid: infra-oom-killed
+        title: Container OOM killed
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }} ({{ $labels.container }}) was OOM killed and restarted in the last 10 minutes. Raise its memory limit or find the leak."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "max by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[10m]) > 0 and on (namespace, pod, container) kube_pod_container_status_last_terminated_reason{reason=\"OOMKilled\"} == 1)"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+      - uid: infra-unavailable-replicas
+        title: Workload has unavailable replicas
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.deployment }}{{ $labels.statefulset }}{{ $labels.daemonset }} has had {{ $values.B.Value }} unavailable replica(s) for 10 minutes."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "max by (namespace, deployment) (kube_deployment_status_replicas_unavailable) or max by (namespace, statefulset) (kube_statefulset_status_replicas - kube_statefulset_status_replicas_ready) or max by (namespace, daemonset) (kube_daemonset_status_number_unavailable)"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+      - uid: infra-node-exporter-down
+        title: Node exporter down
+        condition: C
+        for: 5m
+        noDataState: Alerting
+        execErrState: KeepLast
+        annotations:
+          summary: "node-exporter on {{ $labels.node }} ({{ $labels.instance }}) has not been scraped for 5 minutes. The host may be down; node memory and disk alerts are blind for it."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "up{job=\"host-node-exporter\"}"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: lt, params: [1] }

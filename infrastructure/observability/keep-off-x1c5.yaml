@@ -1,0 +1,9 @@
+# k3s-x1c5 is the memory-tight node (~70%+ used). Keep every observability pod off it.
+- op: add
+  path: /spec/template/spec/affinity
+  value:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - { key: kubernetes.io/hostname, operator: NotIn, values: [k3s-x1c5] }

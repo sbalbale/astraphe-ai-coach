@@ -3,14 +3,14 @@ kind: ServiceAccount
 metadata:
   name: alloy
 ---
-# Read-only: discover pods and stream their logs. Nothing else.
+# Read-only: discover pods, stream their logs, and watch events. Nothing else.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: observability-alloy
 rules:
   - apiGroups: [""]
-    resources: [pods, pods/log, namespaces]
+    resources: [pods, pods/log, namespaces, events]
     verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

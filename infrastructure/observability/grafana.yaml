@@ -1,5 +1,5 @@
-# Grafana: the log search UI.
-#   https://logs.astrapheai.com   Cloudflare Tunnel "Astraphe AI" + Access (allow-list policy)
+# Grafana: log search, infra dashboards (Prometheus) and alerts.
+#   https://logs.astrapheai.com   Cloudflare Tunnel "Astraphe AI" -> nginx (10.1.1.60) + Access
 #   http://10.1.1.60:30300   LAN: cluster VIP + NodePort (like prometheus-server on 30090)
 # Needs the Secrets grafana-admin (keys admin-user, admin-password) and grafana-smtp
 # (keys password, from, alert-email): see README.md.
@@ -91,6 +91,7 @@ spec:
             - { name: provisioning, mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml, subPath: dashboards.yaml }
             - { name: provisioning, mountPath: /etc/grafana/provisioning/alerting/alerts.yaml, subPath: alerts.yaml }
             - { name: dashboards, mountPath: /var/lib/grafana-dashboards }
+            - { name: dashboards-infra, mountPath: /var/lib/grafana-dashboards-infra }
       volumes:
         - name: data
           persistentVolumeClaim: { claimName: grafana-data }
@@ -98,3 +99,5 @@ spec:
           configMap: { name: grafana-provisioning }
         - name: dashboards
           configMap: { name: grafana-dashboards }
+        - name: dashboards-infra
+          configMap: { name: grafana-dashboards-infra }
