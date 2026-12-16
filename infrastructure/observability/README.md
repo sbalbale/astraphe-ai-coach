@@ -43,20 +43,19 @@ kubectl apply -k infrastructure/observability
 kubectl -n observability rollout status statefulset/loki deploy/alloy deploy/grafana
 ```
 
-Open Grafana:
+Open Grafana on the LAN at **http://10.1.1.200:30300** (NodePort 30300, which works on any node IP; it is not exposed to the internet). Then go to Dashboards → Astraphe → Astraphe backend. Sign in as `admin` with the password from the Secret:
 
 ```sh
-kubectl -n observability port-forward svc/grafana 3000:3000
-# http://localhost:3000 → Dashboards → Astraphe → Astraphe backend
+kubectl -n observability get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
 ```
 
 The production backend must log JSON. `LOG_FORMAT` defaults to `json` whenever `APP_ENV` is not `development`, so nothing needs to change in the `astraphe-api` Deployment. To get more detail for a while, set `LOG_LEVEL=DEBUG`.
 
-### Optional: reach Grafana without port-forward
+### Optional: reach Grafana from outside the LAN
 
 Put Grafana behind the existing Cloudflare Tunnel, protected by a Cloudflare Access policy:
 
-1. Add a public hostname such as `logs.astrapheai.com` that points to `http://grafana.observability.svc.cluster.local:3000`.
+1. Add a public hostname such as `logs.astrapheai.com` to the `astraphe-tunnel` tunnel, pointing to `http://grafana.observability.svc.cluster.local:3000`.
 2. Add an Access application for that hostname that allows only your identity.
 3. Set `GF_SERVER_ROOT_URL` in `grafana.yaml` to the public URL, then re-apply.
 
