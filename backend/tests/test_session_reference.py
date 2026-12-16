@@ -59,7 +59,7 @@ class DB(WorkoutMockDB):
 def _db():
     db = DB()
     db.plans = [
-        {"id": "dec3", "athlete_id": "a", "planned_date": "2026-12-03", "sport": "row", "status": "completed",
+        {"id": "dec3", "athlete_id": "a", "planned_date": "2026-12-03", "sport": "row", "status": "done",
          "title": "Team Tank Session – AT (6x2 static + 8x2 dynamic)", "primary_zone": "Threshold",
          "description": "Tank notes", "duration_min": 52, "target_tss": 58, "structure": _tank(Z4)},
         {"id": "dec15", "athlete_id": "a", "planned_date": "2026-12-15", "sport": "row", "status": "planned",
@@ -190,6 +190,10 @@ def _rebuild(structure):
     return _response([_fc_part("update_planned_workout", {"plan_id": "dec15", "structure": structure})])
 
 
+def _read_today():
+    return _response([_fc_part("list_planned_workouts", {"start_date": "2026-12-15", "end_date": "2026-12-15"})])
+
+
 @pytest.mark.parametrize("wrong", [
     [{"name": "Block", "duration_minutes": 26, **W227}, {"name": "Rest", "duration_minutes": 3}, {"name": "Block", "duration_minutes": 26, **W227}],
     _tank(W227, swap=False),  # 47 min, no erg swap
@@ -198,19 +202,22 @@ def _rebuild(structure):
 def test_each_wrong_rebuild_is_sent_back_and_corrected(wrong):
     db = _db()
     text, seen = _turn(db, ASK, [
+        _read_today(),
         _rebuild(wrong),
         _say("Done, rebuilt to match December 3rd."),
         _response([_fc_part("copy_planned_workout", {"source_date": "2026-12-03", "target_date": "2026-12-15"})]),
         _say("Today is now the December 3rd session."),
     ])
-    assert "does NOT match 2026-12-03" in seen[2]
+    assert "does NOT match 2026-12-03" in seen[3]
     assert text == "Today is now the December 3rd session."
     assert _plan(db, "dec15")["structure"] == _plan(db, "dec3")["structure"]
 
 
 def test_a_false_match_never_reaches_the_athlete_unmarked():
     db = _db()
-    text, _ = _turn(db, ASK, [_rebuild(_tank(W227)), _say("It matches block for block."), _say("It matches block for block.")])
+    text, _ = _turn(db, ASK, [
+        _read_today(), _rebuild(_tank(W227)), _say("It matches block for block."), _say("It matches block for block."),
+    ])
     assert "isn't identical to Dec 3" in text
     assert "30 blocks, 52 min, 58 TSS; this one is 30 blocks, 52 min, 44 TSS" in text
 
@@ -225,7 +232,7 @@ def test_false_match_is_marked_when_tool_rounds_run_out():
 def test_requested_changes_are_not_flagged_to_the_athlete():
     db = _db()
     text, _ = _turn(db, "Make today the same as the 3rd but at 81% FTP", [
-        _rebuild(_tank(W227)), _say("Same blocks, at 81%."), _say("Same blocks as the 3rd, at 81% FTP instead of threshold."),
+        _read_today(), _rebuild(_tank(W227)), _say("Same blocks, at 81%."), _say("Same blocks as the 3rd, at 81% FTP instead of threshold."),
     ])
     assert "isn't identical" not in text
 
@@ -348,3 +355,156 @@ def test_whole_session_streams_in_one_call_keep_their_place_in_time():
 
 def test_the_prompt_says_read_first():
     assert "# Read The Data Before You Coach" in ai_coach.load_coach_instructions()
+
+
+# --- review fixes (prod-model runs, 2026-12-15) ---------------------------------------------
+
+
+BLOCKS45 = [{"name": "Main", "duration_minutes": 45, "target_hr_zone": 4}]
+
+
+def test_a_held_edit_is_not_reported_as_saved():
+    """The held edit saved nothing; "Done" must not go out as if it had (no disclaimer before)."""
+    db = _db()
+    before = copy.deepcopy(_plan(db, "dec15"))
+    text, _ = _turn(db, "make tonight's tank 45 min", [
+        _rebuild(BLOCKS45), _say("Done, I've trimmed tonight to 45 min."), _say("Done, I've trimmed tonight to 45 min."),
+    ])
+    assert _plan(db, "dec15")["structure"] == before["structure"]
+    assert ai_coach._UNSAVED_CLAIM_DISCLAIMER in text
+
+
+def test_every_blind_edit_in_one_hop_is_held():
+    db = _db()
+    db.plans.append({**copy.deepcopy(_plan(db, "dec15")), "id": "dec16", "planned_date": "2026-12-16"})
+    before = {p: copy.deepcopy(_plan(db, p)["structure"]) for p in ("dec15", "dec16")}
+    _turn(db, "make tonight and tomorrow 45 min", [
+        _response([_fc_part("update_planned_workout", {"plan_id": "dec15", "structure": BLOCKS45}),
+                   _fc_part("update_planned_workout", {"plan_id": "dec16", "structure": BLOCKS45})]),
+        _say("Both are 45 min now."), _say("Both are 45 min now."),
+    ])
+    assert {p: _plan(db, p)["structure"] for p in before} == before
+
+
+def test_an_empty_read_does_not_count_as_reading():
+    db = _db()
+    db.workouts = []
+    _, seen = _turn(db, "how did my erg go?", [
+        _response([_fc_part("list_workouts", {"start_date": "2020-01-01", "end_date": "2020-01-02"})]),
+        _say("You held 227W on the 6x2."),
+        _response([_fc_part("list_workouts", {"limit": 1})]),
+        _say("I couldn't find that erg."),
+    ])
+    assert any("did not read any session" in s for s in seen)
+
+
+def test_copy_onto_a_day_nobody_named_is_held():
+    """Prod model: "Same as December 4th" copied that swim onto tomorrow and said done."""
+    db = _db()
+    text, seen = _turn(db, "Same as December 3rd", [
+        _response([_fc_part("copy_planned_workout", {"source_date": "2026-12-03", "target_date": "2026-12-17"})]),
+        _say("Which day should I put it on?"),
+    ])
+    assert len(db.plans) == 2 and text == "Which day should I put it on?"
+
+
+@pytest.mark.parametrize("message,target", [
+    ("Same as December 3rd", "2026-12-15"),  # today has a row session to replace
+    ("put the Dec 3 session on Thursday", "2026-12-17"),
+    ("copy Dec 3 to tomorrow", "2026-12-16"),
+    ("same as the 3rd on 12/18", "2026-12-18"),
+])
+def test_copy_onto_a_named_day_or_todays_session_goes_through(message, target):
+    db = _db()
+    _turn(db, message, [
+        _response([_fc_part("copy_planned_workout", {"source_date": "2026-12-03", "target_date": target})]),
+        _say("Done."),
+    ])
+    assert any(p["planned_date"] == target and p["structure"] == _plan(db, "dec3")["structure"] for p in db.plans)
+
+
+def test_a_requested_change_that_was_never_made_is_caught():
+    """Prod model: copied unchanged and said "adjusted to 52 minutes as requested"."""
+    db = _db()
+    copy_call = _response([_fc_part("copy_planned_workout", {"source_date": "2026-12-03", "target_date": "2026-12-15"})])
+    text, seen = _turn(db, "Make today the same as the 3rd but 10 minutes shorter", [
+        copy_call, _say("Done, 10 minutes shorter."), _say("Done, 10 minutes shorter."),
+    ])
+    assert "WITH a change" in seen[2] and "Don't copy it again" in seen[2]
+    assert "the change you asked for wasn't saved" in text
+
+
+def test_a_requested_change_is_not_nudged_back_to_a_copy():
+    db = _db()
+    shorter = _tank(Z4)[:-2]  # last rep and rest dropped
+    _, seen = _turn(db, "Make today the same as the 3rd but 3 minutes shorter", [
+        _response([_fc_part("copy_planned_workout", {"source_date": "2026-12-03", "target_date": "2026-12-15"})]),
+        _rebuild(shorter), _say("Copied, then 3 minutes off."),
+    ])
+    assert not any("call copy_planned_workout now" in s or "WITH a change" in s for s in seen)
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("the 2nd half felt heavy", []),
+    ("the 1st 10 minutes were rough", []),
+    ("the 4th quarter", []),
+    ("since the 1st of the month", []),
+    ("how did the 3rd go", ["2026-12-03"]),
+])
+def test_ordinary_phrases_are_not_dates(message, expected):
+    assert [d.isoformat() for d in sr.referenced_past_dates(message, TODAY)] == expected
+
+
+@pytest.mark.parametrize("message", ["repeat Dec 3", "copy Dec 3 to today", "make it like Dec 3", "mirror the 3rd"])
+def test_more_ways_to_ask_for_a_match(message):
+    assert sr.template_date(message, TODAY) == date(2026, 12, 3)
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("same as the 3rd, no more mistakes", False),
+    ("match Dec 3 exactly please", False),
+    ("same as the 3rd but 10 min shorter", True),
+    ("same as Dec 3 and cut the swap", True),
+    ("same as Dec 3 at 85%", True),
+    ("same as Dec 3, add a rep", True),
+])
+def test_what_counts_as_asking_for_a_change(message, expected):
+    assert sr.wants_changes(message) is expected
+
+
+@pytest.mark.parametrize("message,reply,expected", [
+    ("how did my run go", "You held 4:30 min/km on the reps.", True),
+    ("how did my erg go", "Splits held at 1:52 splits through rep 6.", True),
+    ("how was the ride", "HR averaged 165 bpm.", True),
+    ("i ran out of time", "Try 3x10 min next time", False),
+])
+def test_session_figures_detection(message, reply, expected):
+    assert ai_coach._unread_session_figures(message, reply) is expected
+
+
+def _with_team_lift(db):
+    lift = {"sport": "strength", "status": "planned", "title": "Team ST", "primary_zone": "Recovery", "description": "",
+            "duration_min": 60, "target_tss": 20, "athlete_id": "a",
+            "structure": [{"name": "Lift", "duration_minutes": 60, "target_hr_zone": 1}]}
+    db.plans += [{**copy.deepcopy(lift), "id": "lift3", "planned_date": "2026-12-03", "status": "done"},
+                 {**copy.deepcopy(lift), "id": "lift15", "planned_date": "2026-12-15"}]
+    return db
+
+
+def test_a_recurring_session_does_not_mask_a_wrong_rebuild():
+    """Prod data: Dec 3 and Dec 15 both hold the same team lift, identical without being touched."""
+    db = _with_team_lift(_db())
+    text, _ = _turn(db, ASK, [
+        _read_today(), _rebuild(_tank(W227)), _say("It matches block for block."), _say("It matches block for block."),
+    ])
+    assert "isn't identical to Dec 3" in text
+
+
+def test_a_recurring_session_is_not_taken_for_an_unmade_change():
+    """Prod model: the shortened tank was flagged "still identical" because of the untouched lift."""
+    db = _with_team_lift(_db())
+    text, seen = _turn(db, "Make today the same as the 3rd but 3 minutes shorter", [
+        _response([_fc_part("copy_planned_workout", {"source_date": "2026-12-03", "target_date": "2026-12-15", "sport": "row"})]),
+        _rebuild(_tank(Z4)[:-2]), _say("Copied, then 3 minutes off."),
+    ])
+    assert text == "Copied, then 3 minutes off."

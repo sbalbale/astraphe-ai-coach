@@ -107,13 +107,15 @@ The tool list also enables Google Search grounding through `types.Tool(google_se
 
 The prompt tells the coach to read a session before describing, judging or changing it, and the tool loop enforces it:
 
-- A reply that quotes session figures (watts, sets, paces) when no session was read this turn is sent back once, and the next call can only be a read tool.
-- `update_planned_workout` with new blocks for a session that wasn't read this turn saves nothing the first time; it returns the current blocks to edit.
+- A reply that quotes session figures (watts, sets, paces, splits, HR) when no session was read this turn is sent back once, and the next call can only be a read tool. A read that returned an error or nothing doesn't count. The forced call reaches the self-hosted model as OpenAI `tool_choice` (`llm_provider._gemini_tool_choice_to_openai`); before, it was only a request there.
+- `update_planned_workout` with new blocks, before any planned session's blocks were read this turn (`list_planned_workouts`, or a copy or update result), saves nothing the first time and returns the current blocks to edit. Every such edit in the same round is held. A held edit doesn't count as a write, so a reply that says it was saved gets the usual "nothing was saved" check.
 - Questions about sessions get at least 8 tool rounds.
 
 ### Matching an earlier session
 
-When a message names a past day ("same as December 3rd", "12/3", "the 3rd", "last Thursday"), `session_reference.py` reads that day's planned sessions and recorded workouts and puts both in front of the model. The model copies them with `copy_planned_workout` instead of rebuilding them. If the message asks for a match and the model changed the calendar some other way, the backend compares the saved blocks (length, %FTP, HR zone) with the source: on a difference the model gets one chance to correct it, and a reply that still doesn't match carries a line saying so.
+When a message names a past day ("same as December 3rd", "12/3", "the 3rd", "last Thursday"), `session_reference.py` reads that day's planned sessions and recorded workouts and puts both in front of the model. The model copies them with `copy_planned_workout` instead of rebuilding them. If the message asks for a match and the model changed the calendar some other way, the backend compares the saved blocks (length, %FTP, HR zone) with the source: on a difference the model gets one chance to correct it, and a reply that still doesn't match carries a line saying so. If the athlete asked for the session with a change ("but 10 min shorter", "at 85%"), the check is reversed: a saved session still identical to the source means the change was never made.
+
+`copy_planned_workout` only goes through onto a day the athlete named (in this message or one of their last two), or onto today when today has an open session of the same sport to replace. Otherwise the model is told to ask which day (`ai_coach._unnamed_copy_target`).
 
 ## Memory Pipeline
 

@@ -1778,7 +1778,8 @@ def _wrap_up_after_tool_budget(
 _PLAN_CHANGE_CLAIM_RE = re.compile(
     r"\b(i(?:'| ha)ve|i just|i)\s+(?:\w+\s+){0,6}?"
     r"(scheduled|added|cleared|populated|loaded|moved|swapped|replaced|updated|built|mapped out|put|deleted|"
-    r"removed|logged|rescheduled|copied|rebuilt|pushed|integrated|programmed|set up|locked in|uploaded|created)\b"
+    r"removed|logged|rescheduled|copied|rebuilt|trimmed|shortened|lengthened|adjusted|edited|changed|modified|"
+    r"pushed|integrated|programmed|set up|locked in|uploaded|created)\b"
     r"|\b(synced|saved|added|scheduled|loaded|populated|pushed|integrated|locked in|uploaded)\s+(?:\w+\s+){0,3}?"
     r"(to|into|in|on)\s+(your\s+)?(app\s+)?(calendar|plan|app|training plan)\b"
     r"|\b(now\s+)?live (on|in) your\b"
@@ -2043,6 +2044,52 @@ def _unread_plan(db: Any, athlete_id: str, args: dict[str, Any]) -> dict[str, An
     }
 
 
+def _plan_ids_written(result: Any) -> list[str]:
+    """Ids of the planned sessions a calendar write returned (copy, update, schedule)."""
+    if not isinstance(result, dict) or result.get("error"):
+        return []
+    out = [result.get("plan_id"), result.get("id")]
+    if isinstance(result.get("plan"), dict):
+        out.append(result["plan"].get("id"))
+    return [str(x) for x in out if x]
+
+
+def _read_found_data(result: Any) -> bool:
+    """A read tool's result that has something in it: no error, and not an empty list."""
+    if not isinstance(result, dict) or result.get("error"):
+        return False
+    if result.get("count") == 0:
+        return False
+    return not any(isinstance(result.get(k), list) and not result[k] for k in ("plans", "workouts"))
+
+
+def _unnamed_copy_target(
+    db: Any, athlete_id: str, args: dict[str, Any], message: str, today: date, history: list[dict]
+) -> dict[str, Any] | None:
+    """copy_planned_workout onto a day the athlete never named: hold it and have the model ask.
+    Prod-model runs of "Same as December 4th" copied that swim onto tomorrow unasked. Allowed:
+    a day named in this message or the last two athlete messages, or today when today has an
+    open session of the same sport to replace (the "make today the same as the 3rd" case)."""
+    try:
+        target = date.fromisoformat(str(args.get("target_date") or "")[:10])
+    except ValueError:
+        return None  # the tool reports a bad date itself
+    recent = [message] + [
+        str(r.get("content") or "") for r in reversed(history or []) if r.get("role") == "user"
+    ][:2]
+    if any(session_reference.names_day(m, target, today) for m in recent):
+        return None
+    if target == today and session_reference.replaces_same_sport(db, athlete_id, args, today):
+        return None
+    return {
+        "error": "target_day_not_named",
+        "detail": (
+            f"Nothing copied: the athlete didn't say which day to put it on ({target.isoformat()} was your guess). "
+            "Ask them which day, then call copy_planned_workout again."
+        ),
+    }
+
+
 def _calendar_today(calendar: dict[str, Any]) -> date | None:
     try:
         return date.fromisoformat(str(calendar.get("current_local_date"))[:10])
@@ -2056,13 +2103,15 @@ _SESSION_READ_TOOLS = frozenset({
     "compare_workouts", "list_planned_workouts",
 })
 _SESSION_TALK_RE = re.compile(
-    r"\b(workouts?|sessions?|intervals?|pieces?|reps?|splits?|tank|erg(?:ed)?|rides?|rode|runs?|ran|swims?|swam|"
-    r"row(?:ed|ing)?|bike|training|plan(?:ned)?)\b",
+    r"\b(workouts?|sessions?|intervals?|pieces?|reps?|splits?|tank|erg(?:ed)?|rides?|rode|runs?|swims?|swam|"
+    r"row(?:ed|ing)?|bike|training|plan(?:ned)?)\b|\bran\b(?!\s+out)",
     re.IGNORECASE,
 )
 # Watts, sets or a pace: figures that belong to a particular session.
 _SESSION_FIGURES_RE = re.compile(
-    r"\b\d{2,4}\s?(?:w|watts)\b|\b\d{1,2}\s?[x×]\s?\d|\b\d:\d{2}\s?/\s?(?:km|mi|500|100)", re.IGNORECASE
+    r"\b\d{2,4}\s?(?:w|watts)\b|\b\d{1,2}\s?[x×]\s?\d|\b\d:\d{2}(?:\.\d)?\s?(?:min\s?)?/\s?(?:km|mi|500|100)"
+    r"|\b\d:\d{2}(?:\.\d)?\s+(?:avg\s+)?splits?\b|\b(?:1[0-9]{2}|2[0-2][0-9])\s?bpm\b",
+    re.IGNORECASE
 )
 _READ_FIRST_NOTE = (
     "[SYSTEM] Your reply quotes session figures, but you did not read any session this turn. Read it now: "
@@ -2082,7 +2131,9 @@ def _unread_session_figures(message: str, reply: str) -> bool:
 
 
 def _claims_plan_change(text: str) -> bool:
-    return bool(_PLAN_CHANGE_CLAIM_RE.search(text or ""))
+    # Questions aren't claims: "Which day should I put it on?" matched "I ... put".
+    statements = re.sub(r"[^.!?\n]*\?", " ", text or "")
+    return bool(_PLAN_CHANGE_CLAIM_RE.search(statements))
 
 
 _MUTATING_TOOL_NAMES = frozenset({
@@ -2231,6 +2282,7 @@ def _get_coach_response_agentic(
     # The note above only covers this week on, so the model used to fall back on its memories.
     today = _calendar_today(calendar)
     match_day = session_reference.template_date(message, today) if (tools_enabled and today) else None
+    match_changes = bool(match_day) and session_reference.wants_changes(message)
     has_reference = False
     if tools_enabled and today:
         referenced = session_reference.referenced_sessions_note(db, athlete_id, message, today)
@@ -2310,9 +2362,13 @@ def _get_coach_response_agentic(
     claim_nudged = False
     # Days changed this turn, and whether the model was already told they don't match match_day.
     changed_dates: list[str] = []
+    changed_ids: list[str] = []  # the sessions those writes touched (a day can hold several)
     match_nudged = False
-    # Whether session data is in front of the model: read by a tool, or put there above.
+    # Whether session data is in front of the model: read by a tool (with a result), or put there
+    # above. plans_read is narrower: a planned session's blocks came back from a tool this turn,
+    # which is what an edit of those blocks needs (the note above shows other days, not this one).
     sessions_read = has_reference
+    plans_read = False
     read_nudged = False
     # clear_training_plans the athlete didn't ask for: held until sessions are scheduled, then
     # applied only to the days that get new sessions (so a partial reschedule can't wipe a plan).
@@ -2496,26 +2552,32 @@ def _get_coach_response_agentic(
 
             fr_parts: list[types.Part] = []
             hop_dates: list[str] = []
+            blocked_this_hop = False
             for fc in fcs:
                 if fc is None or not fc.name:
                     continue
                 name = fc.name
-                if name in _MUTATING_TOOL_NAMES:
-                    mutations_run.append(name)
                 _coach_progress(progress_callback, "tool", tool=name)
                 args = coach_tools.parse_function_args(fc)
                 args = _normalize_relative_tool_dates(name, args, message=message, calendar=calendar)
                 handler = coach_tools.TOOL_HANDLERS.get(name)
                 tool_t0 = time.perf_counter()
+                # Set when the backend answers instead of the tool (nothing was written).
+                held: dict[str, Any] | None = None
                 try:
-                    unread = (
-                        _unread_plan(db, athlete_id, args)
-                        if name == "update_planned_workout" and not sessions_read and isinstance(args.get("structure"), list)
-                        else None
-                    )
-                    if unread:
-                        result = unread
-                        sessions_read = True
+                    if (
+                        name == "update_planned_workout"
+                        and isinstance(args.get("structure"), list)
+                        and (not plans_read or blocked_this_hop)
+                    ):
+                        held = _unread_plan(db, athlete_id, args)
+                    elif name == "copy_planned_workout" and today:
+                        held = _unnamed_copy_target(db, athlete_id, args, message, today, history)
+                    if held:
+                        result = held
+                        if name == "update_planned_workout":
+                            # Every blind edit in this hop gets its blocks back, not just the first.
+                            blocked_this_hop = True
                     elif name == "clear_training_plans" and not explicit_clear:
                         result = _defer_clear(args, pending_clears)
                     elif name == "import_plan":
@@ -2558,10 +2620,19 @@ def _get_coach_response_agentic(
                     _hop, name, round((time.perf_counter() - tool_t0) * 1000),
                     not (isinstance(result, dict) and result.get("error")),
                 )
-                if name in _SESSION_READ_TOOLS:
+                if name in _MUTATING_TOOL_NAMES and not held:
+                    mutations_run.append(name)
+                if name in _SESSION_READ_TOOLS and _read_found_data(result):
                     sessions_read = True
-                if name in _CALENDAR_CHANGE_TOOLS:
+                    if name == "list_planned_workouts":
+                        plans_read = True
+                if name in ("update_planned_workout", "copy_planned_workout") and _read_found_data(result):
+                    plans_read = True  # the result carries the session's current blocks
+                if held and name == "update_planned_workout":
+                    plans_read = True  # it now has the current blocks (next hop's edit goes through)
+                if name in _CALENDAR_CHANGE_TOOLS and not held:
                     hop_dates.extend(_dates_touched(args, result))
+                    changed_ids.extend(_plan_ids_written(result))
                 # Durations also as text ("90 min", "7h 29m") so replies never say "449 minutes".
                 fr_parts.append(types.Part.from_function_response(name=name, response=with_duration_text(result)))
             if fr_parts:
@@ -2613,21 +2684,23 @@ def _get_coach_response_agentic(
                     force_read_next = True
                     continue
                 # "Same as the 3rd": compare the saved blocks with the 3rd's before saying so.
+                # With changes asked for, the check is the other way round: still identical = not done.
                 mismatch = (
-                    session_reference.template_mismatch(db, athlete_id, match_day, changed_dates, today)
+                    session_reference.template_mismatch(
+                        db, athlete_id, match_day, changed_dates, today, changes=match_changes, plan_ids=changed_ids
+                    )
                     if match_day and today and changed_dates
                     else None
                 )
                 if mismatch:
                     if not match_nudged and _hop < max_hops - 1:
                         match_nudged = True
-                        logger.warning("[coach] saved session differs from the one it should match; nudging")
+                        logger.warning("[coach] saved session isn't what was asked (match=%s); nudging", not match_changes)
                         contents.append(cand.content)
                         contents.append(types.Content(role="user", parts=[types.Part.from_text(text=mismatch["note"])]))
                         continue
-                    if not session_reference.wants_changes(message):
-                        logger.warning("[coach] saved session still differs from the one it should match")
-                        final_text = f"{final_text}\n\n{mismatch['short']}"
+                    logger.warning("[coach] saved session still isn't what was asked (match=%s)", not match_changes)
+                    final_text = f"{final_text}\n\n{mismatch['short']}"
                 return (
                     _correct_relative_date_language(final_text, planned_dates_from_tools, calendar),
                     _extract_grounding_sources(last_response),
@@ -2656,10 +2729,12 @@ def _get_coach_response_agentic(
     ):
         logger.warning("[coach] fallback reply claims a plan change without tool calls")
         final = f"{final}\n\n{_UNSAVED_CLAIM_DISCLAIMER}"
-    if final and match_day and today and changed_dates and not session_reference.wants_changes(message):
-        mismatch = session_reference.template_mismatch(db, athlete_id, match_day, changed_dates, today)
+    if final and match_day and today and changed_dates:
+        mismatch = session_reference.template_mismatch(
+            db, athlete_id, match_day, changed_dates, today, changes=match_changes, plan_ids=changed_ids
+        )
         if mismatch:
-            logger.warning("[coach] out of tool rounds with a session that differs from the one it should match")
+            logger.warning("[coach] out of tool rounds with a session that isn't what was asked")
             final = f"{final}\n\n{mismatch['short']}"
     final = _correct_relative_date_language(final, planned_dates_from_tools, calendar)
     grounding = _extract_grounding_sources(last_response) if last_response else []

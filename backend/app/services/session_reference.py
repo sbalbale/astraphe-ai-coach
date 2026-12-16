@@ -53,7 +53,10 @@ _DATE_RE = re.compile(
     rf"|\b(?P<day2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<mon2>{_MONTH})(?!\w)"
     # 12/3 as month/day; not 6x2'/1', 8/10 effort or 24/26/24/26 spm.
     r"|(?<![\d/.'’])(?P<mon3>\d{1,2})/(?P<day3>\d{1,2})(?![\d/'’])(?!\s*(?:rpe|effort|mile|spm|min|pain))"
-    r"|\bthe\s+(?P<day4>\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:rep|set|interval|block|piece|round|week|time|one|place|mile|km|minute|lap)s?\b)"
+    # "the 3rd", but not "the 3rd rep", "the 2nd half", "the 1st 10 minutes", "the 1st of the month".
+    r"|\bthe\s+(?P<day4>\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:rep|set|interval|block|piece|round|week|time|one|place|mile|km|"
+    r"minute|min|lap|half|halve|quarter|part|stroke|length|hill|attempt|effort|try|of\s+the\s+month)s?\b)"
+    r"(?!\s+\d)"
     r"|\b(?P<yesterday>yesterday)\b"
     rf"|\blast\s+(?P<weekday>{'|'.join(_WEEKDAYS)})\b",
     re.IGNORECASE,
@@ -61,15 +64,25 @@ _DATE_RE = re.compile(
 # The words just before a date that make that day the template: "same as on <date>",
 # "match <date>", "copy the session from <date>".
 _TEMPLATE_BEFORE_RE = re.compile(
-    r"(?:\bsame\b[^.?!\n]{0,60}\bas|\bmatch(?:es|ing)?|\bidentical to|\b(?:copy|repeat|redo|duplicate)\b[^.?!\n]{0,40}\bfrom)"
+    r"(?:\bsame\b[^.?!\n]{0,60}\bas|\bmatch(?:es|ing)?|\bidentical to|\blike|\bmirror(?:s|ing)?"
+    r"|\b(?:copy|repeat|redo|duplicate|reuse)\b(?:[^.?!\n]{0,40}\bfrom)?)"
     r"(?:\s+[\w'’]+){0,4}\s*$",
     re.IGNORECASE,
 )
-# The athlete wants that session, but changed: a difference is then expected.
+# The athlete wants that session, but changed: a difference is then expected. Words only count
+# as a change where they say one ("10 min shorter", "add a rep", "at 85%"), not "no more mistakes".
 _WITH_CHANGES_RE = re.compile(
-    r"\b(but|except|instead|without|longer|shorter|harder|easier|add|fewer|less|more|plus|minus|drop|skip|extra)\b",
+    r"\b(?:but|except|instead|without|longer|shorter|harder|easier|fewer|plus|minus|drop|skip|extra|cut|trim|"
+    r"shorten|lengthen|remove|swap\s+(?:the|out|in)|replace|change)\b"
+    r"|\badd(?:ing)?\s+(?:a|an|one|two|three|\d+|some|another|more)\b"
+    r"|\b(?:more|less)\s+(?:reps?|sets?|time|rest|minutes?|work|volume|intensity)\b"
+    r"|\bat\s+\d{2,3}\s?(?:%|w\b|watts|bpm)"
+    r"|\bz(?:one)?\s?[1-7]\b",
     re.IGNORECASE,
 )
+_WEEKDAY_RE = re.compile(r"\b(?:(?P<next>next|this)\s+)?(?P<wd>" + "|".join(_WEEKDAYS) + r")\b", re.IGNORECASE)
+_TODAY_RE = re.compile(r"\b(today|tonight|this (?:morning|afternoon|evening))\b|\btoday'?s\b", re.IGNORECASE)
+_TOMORROW_RE = re.compile(r"\btomorrow(?:'?s)?\b", re.IGNORECASE)
 
 
 def _most_recent(today: date, month: int, day: int) -> date | None:
@@ -132,6 +145,61 @@ def template_date(message: str, today: date) -> date | None:
 
 def wants_changes(message: str) -> bool:
     return bool(_WITH_CHANGES_RE.search(message or ""))
+
+
+def _nearest(today: date, month: int, day: int) -> list[date]:
+    out = []
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            out.append(date(year, month, day))
+        except ValueError:
+            pass
+    return out
+
+
+def names_day(message: str, day: date, today: date) -> bool:
+    """Whether the message names `day`: "today"/"tonight", "tomorrow", a weekday in the coming
+    week, or a date ("Dec 18", "12/18", "the 18th", 2026-12-18), past or future."""
+    m = message or ""
+    if day == today and _TODAY_RE.search(m):
+        return True
+    if day == today + timedelta(days=1) and _TOMORROW_RE.search(m):
+        return True
+    for w in _WEEKDAY_RE.finditer(m):
+        ahead = (_WEEKDAYS.index(w.group("wd").lower()) - today.weekday()) % 7
+        if 0 < (day - today).days <= 14 and (day - today).days % 7 == ahead % 7:
+            return True
+    for x in _DATE_RE.finditer(m):
+        g = x.groupdict()
+        if g["iso"] and g["iso"] == day.isoformat():
+            return True
+        for mon, d in ((g["mon1"], g["day1"]), (g["mon2"], g["day2"])):
+            if mon and d and day in _nearest(today, _MONTHS[mon.lower().rstrip(".")], int(d)):
+                return True
+        if g["mon3"] and day in _nearest(today, int(g["mon3"]), int(g["day3"])):
+            return True
+        if g["day4"] and int(g["day4"]) == day.day and abs((day - today).days) <= 31:
+            return True
+    return False
+
+
+def replaces_same_sport(db: Any, athlete_id: str, args: dict[str, Any], day: date) -> bool:
+    """Whether `day` has an open session of the source session's sport (what the copy replaces)."""
+    try:
+        if args.get("source_plan_id"):
+            src = [_row_by_id(db, athlete_id, args["source_plan_id"])]
+        else:
+            src = query_planned_workouts(db, athlete_id, parse_coach_date(str(args.get("source_date"))), parse_coach_date(str(args.get("source_date"))))
+        sports = {r.get("sport") for r in src if isinstance(r, dict)}
+        if args.get("sport"):
+            sports = {normalize_coach_sport(str(args["sport"]))}
+        return any(
+            r.get("sport") in sports and _plan_status(r) in _EDITABLE_PLAN_STATUSES
+            for r in query_planned_workouts(db, athlete_id, day, day)
+            if isinstance(r, dict)
+        )
+    except Exception:
+        return False
 
 
 def _blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -213,10 +281,14 @@ def referenced_sessions_note(db: Any, athlete_id: str, message: str, today: date
 
 
 def template_mismatch(
-    db: Any, athlete_id: str, source_day: date, changed_dates: list[str], today: date
+    db: Any, athlete_id: str, source_day: date, changed_dates: list[str], today: date, *, changes: bool = False,
+    plan_ids: list[str] | None = None,
 ) -> dict[str, str] | None:
-    """After this turn's changes: {"note", "short"} when no session on the changed days has the
-    same blocks as the one on `source_day`. None when one does, or there is nothing to compare."""
+    """After this turn's changes, {"note", "short"} when the saved session isn't what was asked:
+    - a plain match ("same as the 3rd"): no session on the changed days has the source's blocks;
+    - a match with changes ("... but 10 min shorter"): a saved session is still identical to the
+      source, so the change was never made (prod-model runs copied, said "adjusted as requested").
+    None when it is what was asked, or there is nothing to compare."""
     try:
         sources = [r for r in query_planned_workouts(db, athlete_id, source_day, source_day) if isinstance(r, dict)]
         days = sorted({date.fromisoformat(d) for d in changed_dates if date.fromisoformat(d) >= today})
@@ -227,12 +299,36 @@ def template_mismatch(
     except Exception:
         return None
     sources = [r for r in sources if _blocks(r)]
-    sports = {r.get("sport") for r in sources}
-    saved = [r for r in saved if r.get("sport") in sports]
+    if plan_ids:
+        # Only the sessions written this turn: a recurring session (the same team lift on both
+        # days) is identical without anyone touching it, and must not count either way.
+        saved = [r for r in saved if str(r.get("id")) in set(plan_ids)]
+    sports = {r.get("sport") for r in saved}
+    sources = [r for r in sources if r.get("sport") in sports]
+    saved = [r for r in saved if r.get("sport") in {r.get("sport") for r in sources}]
     if not sources or not saved:
         return None
     wanted = [block_signature(r) for r in sources]
-    if any(block_signature(r) in wanted for r in saved):
+    same = [r for r in saved if block_signature(r) in wanted]
+    if changes:
+        if not same:
+            return None
+        row = same[0]
+        source = next(r for r in sources if block_signature(r) == block_signature(row))
+        minutes, tss = plan_row_length_and_tss(db, athlete_id, row)
+        return {
+            "note": (
+                f"[SYSTEM] The athlete asked for {source_day.isoformat()}'s session WITH a change, but what is saved "
+                f"on {row.get('planned_date')} is still identical to it ({len(_blocks(row))} blocks, {minutes} min, "
+                f"{tss} TSS). Make the change they asked for with update_planned_workout (keep everything else), "
+                "then say exactly what differs from the original. Don't copy it again."
+            ),
+            "short": (
+                f"_Check: this is still identical to {source_day:%b} {source_day.day} ({minutes} min, {tss} TSS); "
+                "the change you asked for wasn't saved._"
+            ),
+        }
+    if same:
         return None
     source = next(r for r in sources if r.get("sport") == saved[0].get("sport"))
     (s_min, s_tss), (n_min, n_tss) = (plan_row_length_and_tss(db, athlete_id, r) for r in (source, saved[0]))
@@ -241,8 +337,7 @@ def template_mismatch(
             f"[SYSTEM] Compared block by block, what you saved does NOT match {source_day.isoformat()}.\n\n"
             f"PLANNED ON {source_day.isoformat()}:\n{describe_session(db, athlete_id, source)}\n\n"
             f"SAVED NOW ({saved[0].get('planned_date')}):\n{describe_session(db, athlete_id, saved[0])}\n\n"
-            "If the athlete wants the same session, call copy_planned_workout now. If they asked for "
-            "specific changes, keep only those and say exactly what differs. Never call it a match."
+            "The athlete asked for the same session: call copy_planned_workout now. Never call it a match."
         ),
         "short": (
             f"_Check: this isn't identical to {source_day:%b} {source_day.day}. That plan was "

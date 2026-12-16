@@ -1947,10 +1947,12 @@ _copy_planned_workout_decl = types.FunctionDeclaration(
     name="copy_planned_workout",
     description=(
         "Copy a planned session from one day to another exactly: same blocks, targets, notes, title and "
-        "length. ALWAYS use this when the athlete wants a session to be the same as, match or repeat one "
-        "from another day; never rebuild it with schedule_workout or update_planned_workout. The source "
-        "may be past or completed. An open session of the same sport on target_date is replaced. If the "
-        "athlete also wants a change, copy first, then update_planned_workout with just that change."
+        "length. Use this when the athlete wants a session to be the same as, match or repeat one from "
+        "another day; don't rebuild it with schedule_workout or update_planned_workout. The source may be "
+        "past or completed. target_date must be a day the athlete named (or today when today has a session "
+        "of that sport to replace); if they didn't say which day, ask instead of guessing. An open session "
+        "of the same sport on target_date is replaced. If the athlete also wants a change, copy first, then "
+        "update_planned_workout with just that change, and say what differs from the original."
     ),
     parameters=types.Schema(
         type=types.Type.OBJECT,
