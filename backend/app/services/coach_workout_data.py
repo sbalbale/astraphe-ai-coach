@@ -44,7 +44,9 @@ WORKOUT_LIST_COLUMNS = (
 )
 
 LIST_WORKOUTS_MAX = 25
-STREAM_WINDOW_MAX_MIN = 15
+STREAM_WINDOW_MAX_MIN = 300  # a whole session in one call (it was 15 min, so the coach gave up halfway)
+STREAM_RAW_WINDOW_MIN = 15  # up to here: sampled points; longer: averages per time bucket
+STREAM_MAX_BUCKETS = 180
 STREAM_TARGET_POINTS = 45
 TRAINING_LOAD_DEFAULT_DAYS = 42
 BIOMETRICS_DATES_MAX = 7
@@ -344,6 +346,16 @@ def _downsample(values: list[float], target: int) -> list[float]:
     return out
 
 
+def _bucket_means(window: list[Any], buckets: int) -> list[float | None]:
+    """Averages of equal time slices, in order. An empty slice stays None so that the ones
+    after it keep their place in time."""
+    out: list[float | None] = []
+    for i in range(buckets):
+        part = [float(v) for v in window[i * len(window) // buckets : (i + 1) * len(window) // buckets] if v is not None]
+        out.append(round(sum(part) / len(part), 1) if part else None)
+    return out
+
+
 def slice_stream_window(
     db: Client,
     athlete_id: str,
@@ -391,6 +403,19 @@ def slice_stream_window(
         window = series[start_idx : end_idx + 1]
         nums = [float(v) for v in window if v is not None]
         if not nums:
+            continue
+        # What the recording really covers: a window may run past its end.
+        seconds = len(window) * max(1, resolution)
+        if seconds > STREAM_RAW_WINDOW_MIN * 60 + resolution:
+            buckets = min(STREAM_MAX_BUCKETS, max(1, seconds // 30), len(window))
+            result["metrics"][metric] = {
+                "unit": unit,
+                "min": round(min(nums), 2),
+                "max": round(max(nums), 2),
+                "avg": round(sum(nums) / len(nums), 2),
+                "seconds_per_point": round(seconds / buckets, 1),
+                "points": _bucket_means(window, buckets),
+            }
             continue
         ds = _downsample(nums, STREAM_TARGET_POINTS)
         result["metrics"][metric] = {
@@ -950,6 +975,12 @@ def update_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any
         update["primary_zone"] = str(args["focus_zone"])
     if isinstance(args.get("structure"), list):
         update["structure"] = args["structure"]
+        if any(isinstance(b, dict) and (b.get("repeat") or b.get("repeats")) for b in args["structure"]):
+            # Same shorthand as schedule_workout ("repeat": 6 + sub_intervals). Saved as sent, the
+            # reps counted for nothing: a 52-min session became 10 min.
+            from app.services.coach_tools import _sanitize_workout_structure
+
+            update["structure"] = _sanitize_workout_structure(args["structure"])
         update["status"] = "modified"
 
     if not update:

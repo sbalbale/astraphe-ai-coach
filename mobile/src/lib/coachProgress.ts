@@ -18,6 +18,7 @@ const TOOL_LABELS: Record<string, string> = {
   get_athlete_zones: 'Looked up your zones',
   update_profile: 'Updated your settings',
   list_planned_workouts: 'Checked your plan',
+  copy_planned_workout: 'Copied a planned workout',
   schedule_workout: 'Scheduled a workout',
   update_planned_workout: 'Updated a planned workout',
   delete_planned_workout: 'Removed a planned workout',

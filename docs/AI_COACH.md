@@ -81,7 +81,7 @@ The coach exposes custom Python tools through Gemini function declarations:
 | `clear_training_plans` | Replace planned workouts in a date range; unless the athlete asked to clear, only days that then get new sessions are cleared. |
 | `list_workouts` | List completed activities by athlete-local date range or sport. |
 | `get_workout_summary` | Fetch TSS, zones, duration, and load metrics for one workout. |
-| `get_workout_streams_window` | Downsampled HR/power/pace for a specific time segment. |
+| `get_workout_streams_window` | HR/power/pace through a segment or the whole session (averages of about 30 s past 15 min). |
 | `log_workout` | Record a completed session the athlete reports in chat. |
 | `update_workout` | Correct duration, power, or date on an existing workout. |
 | `log_biometrics` | Save manual sleep, HRV, resting HR, or weight. |
@@ -89,7 +89,8 @@ The coach exposes custom Python tools through Gemini function declarations:
 | `update_profile` | Change FTP, threshold pace/HR, max/resting HR, zone method, weight, height, units, time format or notification settings (same validation, anchor history and re-scoring as Settings). |
 | `update_planned_workout` | Reschedule or edit one future planned workout. |
 | `delete_planned_workout` | Remove one future planned workout. |
-| `list_planned_workouts` | List future planned workouts for a date range. |
+| `copy_planned_workout` | Copy a planned session (past, completed or upcoming) to another day, block for block. |
+| `list_planned_workouts` | List planned workouts, past or future, with their blocks for a date range. |
 | `get_training_load_series` | PMC history (daily TSS, CTL, ATL, TSB) for a date range. |
 | `get_biometrics_for_dates` | Sleep/HRV/recovery for up to 7 specific dates. |
 | `summarize_workouts` | Week/month or range rollup: TSS, hours, sport mix, hardest session. |
@@ -101,6 +102,20 @@ The coach exposes custom Python tools through Gemini function declarations:
 | `web_search` | SearXNG search; added only when Google Search grounding is unavailable and `SEARXNG_URL` is set. |
 
 The tool list also enables Google Search grounding through `types.Tool(google_search=types.GoogleSearch())`. Models that can't use it (the self-hosted chat model on the OpenAI-compatible endpoint, and Gemini 3+ while `GEMINI_FREE_TIER` is on) get `web_search` instead (`coach_tools.tools_for_models`).
+
+### Reading before answering
+
+The prompt tells the coach to read a session before describing, judging or changing it, and the tool loop enforces it:
+
+- A reply that quotes session figures (watts, sets, paces, splits, HR) when no session was read this turn is sent back once, and the next call can only be a read tool. A read that returned an error or nothing doesn't count. The forced call reaches the self-hosted model as OpenAI `tool_choice` (`llm_provider._gemini_tool_choice_to_openai`); before, it was only a request there.
+- `update_planned_workout` with new blocks, before any planned session's blocks were read this turn (`list_planned_workouts`, or a copy or update result), saves nothing the first time and returns the current blocks to edit. Every such edit in the same round is held. A held edit doesn't count as a write, so a reply that says it was saved gets the usual "nothing was saved" check.
+- Questions about sessions get at least 8 tool rounds.
+
+### Matching an earlier session
+
+When a message names a past day ("same as December 3rd", "12/3", "the 3rd", "last Thursday"), `session_reference.py` reads that day's planned sessions and recorded workouts and puts both in front of the model. The model copies them with `copy_planned_workout` instead of rebuilding them. If the message asks for a match and the model changed the calendar some other way, the backend compares the saved blocks (length, %FTP, HR zone) with the source: on a difference the model gets one chance to correct it, and a reply that still doesn't match carries a line saying so. If the athlete asked for the session with a change ("but 10 min shorter", "at 85%"), the check is reversed: a saved session still identical to the source means the change was never made.
+
+`copy_planned_workout` only goes through onto a day the athlete named (in this message or one of their last two), or onto today when today has an open session of the same sport to replace. Otherwise the model is told to ask which day (`ai_coach._unnamed_copy_target`).
 
 ## Memory Pipeline
 

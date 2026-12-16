@@ -178,6 +178,22 @@ def _gemini_tools_to_openai(tools: list[types.Tool] | None) -> list[dict] | None
     return out or None
 
 
+def _gemini_tool_choice_to_openai(config: Any) -> str | dict | None:
+    """Gemini's function_calling_config as OpenAI tool_choice: mode ANY → "required" (or the one
+    allowed function), NONE → "none". Without it a forced call (e.g. "the next call must be a
+    read") was only a request to the self-hosted model, which could answer in text instead."""
+    fcc = getattr(getattr(config, "tool_config", None), "function_calling_config", None)
+    mode = str(getattr(fcc, "mode", "") or "").upper().rsplit(".", 1)[-1]
+    if mode == "ANY":
+        allowed = list(getattr(fcc, "allowed_function_names", None) or [])
+        if len(allowed) == 1:
+            return {"type": "function", "function": {"name": allowed[0]}}
+        return "required"
+    if mode == "NONE":
+        return "none"
+    return None
+
+
 def _gemini_contents_to_openai_messages(
     contents: str | list[types.Content],
     system_instruction: str | None,
@@ -264,6 +280,9 @@ class _OpenAICompatModels:
             kwargs["max_tokens"] = max_tokens
         if tools:
             kwargs["tools"] = tools
+            tool_choice = _gemini_tool_choice_to_openai(config)
+            if tool_choice is not None:
+                kwargs["tool_choice"] = tool_choice
 
         client = self._client.with_options(timeout=timeout) if timeout else self._client
         resp = client.chat.completions.create(model=model, messages=messages, **kwargs)

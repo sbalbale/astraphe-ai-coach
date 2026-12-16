@@ -221,3 +221,24 @@ def test_generate_content_passes_a_per_request_timeout():
     llm_provider._OpenAICompatModels(raw).generate_content(model="m", contents="hi", timeout=42.0)
     raw.with_options.assert_called_once_with(timeout=42.0)
     raw.chat.completions.create.assert_not_called()
+
+
+def test_forced_function_calling_is_sent_as_tool_choice():
+    """mode ANY used to be dropped for the self-hosted model, so "must call a tool" wasn't enforced."""
+    from google.genai import types
+
+    from app.services.llm_provider import _gemini_tool_choice_to_openai
+
+    def cfg(**kw):
+        return types.GenerateContentConfig(
+            tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig(**kw))
+        )
+
+    assert _gemini_tool_choice_to_openai(cfg(mode="ANY")) == "required"
+    assert _gemini_tool_choice_to_openai(cfg(mode="ANY", allowed_function_names=["list_workouts"])) == {
+        "type": "function", "function": {"name": "list_workouts"},
+    }
+    assert _gemini_tool_choice_to_openai(cfg(mode="NONE")) == "none"
+    assert _gemini_tool_choice_to_openai(cfg(mode="AUTO")) is None
+    assert _gemini_tool_choice_to_openai(types.GenerateContentConfig()) is None
+    assert _gemini_tool_choice_to_openai(None) is None
