@@ -1,0 +1,31 @@
+# App Deployment settings
+
+The `astraphe-api` and `astraphe-mcp` Deployments were created by hand (Portainer and `kubectl`), and CI only runs `kubectl set image` on them. Settings that CI doesn't manage live here as strategic-merge patches, applied by hand. `kubectl set image` leaves them in place.
+
+| Patch | What it sets |
+|---|---|
+| `astraphe-api.patch.yaml` | Prometheus scrape annotations (port 9464), resource requests and a memory limit, TCP readiness and liveness probes on 8080, and a rule that keeps the API off `k3s-x1c5` |
+| `astraphe-mcp.patch.yaml` | The same annotations, resources and probes, on port 8090 |
+
+## Apply
+
+There is no kubeconfig on the dev machine, so pipe each patch to the k3s VM:
+
+```sh
+for d in astraphe-api astraphe-mcp; do
+  ssh root@10.1.1.20 "qm guest exec 200 --pass-stdin 1 -- k3s kubectl -n astraphe patch deploy $d --patch-file=/dev/stdin" \
+    < infrastructure/app-deployments/$d.patch.yaml
+done
+ssh root@10.1.1.20 'qm guest exec 200 --timeout 300 -- k3s kubectl -n astraphe rollout status deploy/astraphe-api deploy/astraphe-mcp --timeout=280s'
+```
+
+Each patch rolls its Deployment. The API has 2 replicas and surges one at a time, so it stays up. The MCP server has 1 replica, which now waits for readiness before the old pod stops.
+
+## Why these values
+
+- **Probes are TCP, not `/health`.** `/health` pings Supabase with a 10 s timeout. An HTTP probe would pull every replica out of the Service, or restart them, during a Supabase slowdown. uvicorn binds its port only after startup finishes, so a TCP check still keeps traffic off a pod that isn't ready.
+- **Memory limits** are about twice the 7-day peak working set: 528 Mi for the API, 130 Mi for MCP. A leak now OOM-kills one pod instead of starving the node. The Infra "Container OOM killed" alert reports it.
+- **No CPU limits.** Throttling an async server only adds latency. The requests are there so the scheduler accounts for the pods.
+- **Scrape annotations** point Prometheus at the internal metrics port. Until an image that serves `/metrics` is running, the targets show as down, which is harmless.
+
+Re-check the numbers on the Astraphe service dashboard (Pods row) after big changes.

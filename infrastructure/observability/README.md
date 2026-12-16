@@ -128,18 +128,9 @@ The backend and the MCP server each serve Prometheus metrics at `/metrics` on po
 
 The `_duration_seconds` metrics are histograms. Prometheus's `kubernetes-pods` job adds `namespace`, `pod` and the pod labels, including `app`.
 
-### Enabling the scrape (once, by hand)
+### Scrape annotations
 
-The `kubernetes-pods` job only scrapes pods annotated with `prometheus.io/scrape`. The `astraphe-api` and `astraphe-mcp` Deployment manifests aren't in this repo, and CI only runs `kubectl set image`, so add the annotations to the live Deployments once. They then persist across deploys.
-
-Do this only after an image that serves `/metrics` is deployed. Otherwise the target is just down. Each patch changes the pod template, so it rolls the pods:
-
-```sh
-ssh root@10.1.1.20 'qm guest exec 200 -- k3s kubectl -n astraphe patch deploy astraphe-api --type merge -p '"'"'{"spec":{"template":{"metadata":{"annotations":{"prometheus.io/scrape":"true","prometheus.io/port":"9464","prometheus.io/path":"/metrics"}}}}}'"'"''
-ssh root@10.1.1.20 'qm guest exec 200 -- k3s kubectl -n astraphe patch deploy astraphe-mcp --type merge -p '"'"'{"spec":{"template":{"metadata":{"annotations":{"prometheus.io/scrape":"true","prometheus.io/port":"9464","prometheus.io/path":"/metrics"}}}}}'"'"''
-```
-
-The `'"'"'` sequences hand the JSON to the VM's shell in single quotes; on a machine with a kubeconfig it is just `kubectl -n astraphe patch deploy astraphe-api --type merge -p '{"spec":...}'`. The patch keeps the existing template annotations.
+The `kubernetes-pods` job only scrapes pods annotated with `prometheus.io/scrape`. The `astraphe-api` and `astraphe-mcp` Deployment manifests aren't in this repo, and CI only runs `kubectl set image`, so the annotations are part of the hand-applied patches in `infrastructure/app-deployments/` (with resources and probes). They were applied on 2026-12-15 and persist across deploys. Until an image that serves `/metrics` is running, the targets show as down.
 
 Within a couple of minutes, `up{job="kubernetes-pods", namespace="astraphe"}` should show three targets at 1 (Grafana → Explore → Prometheus, or http://10.1.1.60:30090/targets).
 
