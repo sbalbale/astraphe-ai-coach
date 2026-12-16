@@ -43,7 +43,7 @@ kubectl apply -k infrastructure/observability
 kubectl -n observability rollout status statefulset/loki deploy/alloy deploy/grafana
 ```
 
-Open Grafana at **https://logs.astrapheai.com**, which sits behind Cloudflare Access, or on the LAN at **http://10.1.1.200:30300** (NodePort 30300, which works on any node IP). Then go to Dashboards → Astraphe → Astraphe backend. Sign in as `admin` with the password from the Secret:
+Open Grafana at **https://logs.astrapheai.com**, which sits behind Cloudflare Access, or on the LAN at **http://10.1.1.60:30300** (the cluster VIP, which moves to a healthy node; NodePort 30300 also answers on each node IP). Then go to Dashboards → Astraphe → Astraphe backend. Sign in as `admin` with the password from the Secret:
 
 ```sh
 kubectl -n observability get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d

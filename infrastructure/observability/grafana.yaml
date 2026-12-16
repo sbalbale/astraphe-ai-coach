@@ -1,6 +1,6 @@
 # Grafana: the log search UI.
 #   https://logs.astrapheai.com   Cloudflare Tunnel "Astraphe AI" + Access (allow-list policy)
-#   http://<any k3s node IP>:30300   LAN NodePort, like prometheus-server on 30090
+#   http://10.1.1.60:30300   LAN: cluster VIP + NodePort (like prometheus-server on 30090)
 # Needs the Secrets grafana-admin (keys admin-user, admin-password) and grafana-smtp
 # (keys password, from, alert-email): see README.md.
 apiVersion: v1
