@@ -1,0 +1,103 @@
+# Prometheus exporters for the databases: Redis (astraphe/astraphe-redis) and Supabase
+# Postgres (supabase/supabase-db). No Service: monitoring/prometheus-server's
+# kubernetes-pods job scrapes the pods directly through the prometheus.io/* annotations.
+# The Postgres login comes from the Secret postgres-exporter (keys username, password),
+# created by hand; see README.md, "Databases and storage".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-exporter
+  labels: { app: redis-exporter }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: redis-exporter }
+  template:
+    metadata:
+      labels: { app: redis-exporter }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9121"
+        prometheus.io/path: /metrics
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 59000   # the image's USER
+        runAsGroup: 59000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: redis-exporter
+          image: oliver006/redis_exporter:v1.100.0
+          ports:
+            - { name: metrics, containerPort: 9121 }
+          env:
+            # No password on astraphe-redis; add REDIS_PASSWORD from a Secret if one is set.
+            - { name: REDIS_ADDR, value: "redis://astraphe-redis.astraphe.svc.cluster.local:6379" }
+          readinessProbe:
+            httpGet: { path: /health, port: metrics }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 5m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-exporter
+  labels: { app: postgres-exporter }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: postgres-exporter }
+  template:
+    metadata:
+      labels: { app: postgres-exporter }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9187"
+        prometheus.io/path: /metrics
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534   # the image's USER is "nobody", which kubelet can't check as non-root
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: postgres-exporter
+          image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+          args:
+            # v0.21 deprecates the DATA_SOURCE_URI env var in favour of this flag.
+            - --datasource.uri=supabase-db.supabase.svc.cluster.local:5432/postgres?sslmode=disable
+            # No config file: there are no auth modules (single target).
+            - --config.file=
+            # Connections: the exporter hard-codes one pooled connection for pg_up and the
+            # legacy metrics and one for the collectors, so it holds 2 (no flag to change
+            # it). The role allows 3. --auto-discover-databases stays off, which would
+            # open one more per database.
+            # Default collectors only. stat_statements stays off: it errors on every
+            # scrape if the extension is missing or not on the role's search_path
+            # (Supabase installs it in the "extensions" schema).
+          ports:
+            - { name: metrics, containerPort: 9187 }
+          env:
+            - name: DATA_SOURCE_USER
+              valueFrom: { secretKeyRef: { name: postgres-exporter, key: username } }
+            - name: DATA_SOURCE_PASS
+              valueFrom: { secretKeyRef: { name: postgres-exporter, key: password } }
+          readinessProbe:
+            # The landing page; /metrics would query Postgres on every probe.
+            httpGet: { path: /, port: metrics }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 5m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }

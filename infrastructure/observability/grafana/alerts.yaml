@@ -370,3 +370,241 @@ groups:
               expression: B
               conditions:
                 - evaluator: { type: lt, params: [1] }
+      - uid: infra-redis-down
+        title: Redis down
+        condition: C
+        for: 5m
+        noDataState: Alerting
+        execErrState: KeepLast
+        annotations:
+          summary: "astraphe-redis has been unreachable for 5 minutes: redis_up is 0, or the redis-exporter pod in observability is not being scraped. Check the astraphe-redis pod in namespace astraphe, then the exporter's logs."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "min(redis_up{app=\"redis-exporter\"}) or min(up{app=\"redis-exporter\"})"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+      - uid: infra-redis-memory
+        title: Redis memory near maxmemory
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "astraphe-redis is using {{ humanizePercentage $values.B.Value }} of its maxmemory. At the limit, volatile-lru evicts keys that have a TTL and rejects writes once none are left. Raise maxmemory and the pod memory limit together, or find the keys without a TTL."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "max(redis_memory_used_bytes{app=\"redis-exporter\"} / (redis_memory_max_bytes{app=\"redis-exporter\"} > 0))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.9] }
+      - uid: infra-postgres-down
+        title: Postgres down
+        condition: C
+        for: 5m
+        noDataState: Alerting
+        execErrState: KeepLast
+        annotations:
+          summary: "Supabase Postgres (supabase/supabase-db) has been unreachable for 5 minutes: pg_up is 0, or the postgres-exporter pod in observability is not being scraped. Check supabase-db-0, then the exporter's logs (a changed password in the postgres-exporter Secret also shows up here)."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "min(pg_up{app=\"postgres-exporter\"}) or min(up{app=\"postgres-exporter\"})"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+      - uid: infra-postgres-connections
+        title: Postgres connections above 80%
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "Supabase Postgres is using {{ humanizePercentage $values.B.Value }} of max_connections. New connections fail at the limit. Look at pg_stat_activity by usename and application_name (Infra / PostgreSQL)."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "sum(pg_stat_activity_count{app=\"postgres-exporter\"}) / max(pg_settings_max_connections{app=\"postgres-exporter\"})"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.8] }
+      - uid: infra-postgres-long-tx
+        title: Postgres long-running transaction
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "A transaction by {{ $labels.usename }} ({{ $labels.application_name }}) on database {{ $labels.datname }} has been open for {{ humanizeDuration $values.B.Value }} in state \"{{ $labels.state }}\". It holds locks and blocks vacuum; find it in pg_stat_activity and pg_terminate_backend() it if it is stuck."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "max by (datname, usename, application_name, state) (pg_stat_activity_max_tx_duration{app=\"postgres-exporter\", backend_type=\"client backend\", state=~\"active|idle in transaction.*\"})"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [900] }
+      - uid: infra-longhorn-volume
+        title: Longhorn volume not healthy
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "Longhorn volume {{ $labels.volume }} (PVC {{ $labels.pvc_namespace }}/{{ $labels.pvc }}) has not been healthy for 10 minutes: degraded, faulted, or attached with unknown robustness. Check Longhorn → Volume for the missing or failed replica."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness{job=\"longhorn\"} != bool 1 unless on (volume) (longhorn_volume_robustness{job=\"longhorn\"} == 0 and on (volume) longhorn_volume_state{job=\"longhorn\"} != 2))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+      - uid: infra-longhorn-scheduling
+        title: Longhorn node storage scheduling above 90%
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "Estimated Longhorn scheduling on {{ $labels.node }} is {{ humanizePercentage $values.B.Value }} of its schedulable space (capacity minus reserved). Estimate: the sum of all volume sizes, assuming every volume has a replica on every node (3 replicas, 3 nodes); Longhorn 1.7 exports no scheduled-storage metric. Past 100%, new replicas and volume expansions can't be scheduled. Check Longhorn → Node → Scheduled, then grow the disk or shrink or delete volumes."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "scalar(sum(max by (volume) (longhorn_volume_capacity_bytes{job=\"longhorn\"}))) / max by (node) (longhorn_node_storage_capacity_bytes{job=\"longhorn\"} - longhorn_node_storage_reservation_bytes{job=\"longhorn\"})"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.9] }
