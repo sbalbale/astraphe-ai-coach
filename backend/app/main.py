@@ -45,6 +45,11 @@ def _spawn(coro, *, loop: bool = False) -> None:
 async def start_metrics():
     # Own port (METRICS_PORT), never a route on this app; see app/core/metrics.py.
     start_metrics_server()
+    # Known label sets at 0, so the first LLM call / loop error isn't invisible to rate().
+    from app.core.metrics import init_known_series
+    from app.services.llm_provider import known_llm_models
+
+    init_known_series(known_llm_models())
 
 
 @app.on_event("startup")

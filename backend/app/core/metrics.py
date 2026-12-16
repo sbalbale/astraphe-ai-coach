@@ -118,6 +118,34 @@ LLM_TOKENS = Counter(
 )
 
 
+# --- Series initialisation ---------------------------------------------------------------
+
+# The long-running loops started from main.py (each calls loop_iteration with one of these).
+KNOWN_LOOPS = ("token_refresh", "garmin_poll", "notification")
+
+
+def init_known_series(llm_models: Iterable[tuple[str, str | None]] = ()) -> None:
+    """Create the label sets we know about up front, at 0.
+
+    prometheus_client only creates a labelled series on first use, so a counter's first
+    increments happen before Prometheus has ever seen it: the series first appears at N, not
+    0, and rate()/increase() read 0 until it moves again. For rare events (an LLM call, a
+    loop error) that hides most of the data. ``llm_models`` is (provider, model) pairs, from
+    llm_provider.known_llm_models().
+    """
+    for loop in KNOWN_LOOPS:
+        for outcome in ("success", "error"):
+            LOOP_ITERATIONS.labels(loop=loop, outcome=outcome)
+    for provider, model in llm_models:
+        if not model:
+            continue
+        for outcome in ("success", "error"):
+            LLM_REQUESTS.labels(provider=provider, model=model, outcome=outcome)
+        LLM_REQUEST_DURATION.labels(provider=provider, model=model)
+        for kind in ("prompt", "completion"):
+            LLM_TOKENS.labels(provider=provider, model=model, kind=kind)
+
+
 # --- Recording helpers ---------------------------------------------------------------------
 
 _HTTP_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
