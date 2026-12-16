@@ -330,3 +330,39 @@ def test_start_metrics_server_port_in_use_only_warns(monkeypatch, caplog):
     monkeypatch.setattr(metrics, "_server_started", False)
     assert metrics.start_metrics_server(19465) is False
     assert any("could not serve /metrics" in r.getMessage() for r in caplog.records)
+
+
+def test_init_known_series_creates_label_sets_at_zero():
+    # A series that first appears already at N reads as rate 0; known ones must exist at 0.
+    metrics.init_known_series([("openai", "test-init-model"), ("gemini", None)])
+    for outcome in ("success", "error"):
+        assert REGISTRY.get_sample_value(
+            "astraphe_llm_requests_total", {"provider": "openai", "model": "test-init-model", "outcome": outcome}
+        ) == 0.0
+    for kind in ("prompt", "completion"):
+        assert REGISTRY.get_sample_value(
+            "astraphe_llm_tokens_total", {"provider": "openai", "model": "test-init-model", "kind": kind}
+        ) == 0.0
+    assert REGISTRY.get_sample_value(
+        "astraphe_llm_request_duration_seconds_count", {"provider": "openai", "model": "test-init-model"}
+    ) == 0.0
+    for loop in metrics.KNOWN_LOOPS:
+        assert REGISTRY.get_sample_value("astraphe_loop_iterations_total", {"loop": loop, "outcome": "error"}) is not None
+
+
+def test_known_llm_models_covers_chat_and_gemini_models(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "GEMINI_MODEL", "g-main")
+    monkeypatch.setattr(settings, "GEMINI_FALLBACK_MODEL", "g-fallback")
+    monkeypatch.setattr(settings, "GEMINI_ANALYSIS_MODEL", "g-fallback")
+    monkeypatch.setattr(settings, "GEMINI_IMPORT_MODELS", "g-imp1, g-imp2")
+    monkeypatch.setattr(settings, "CHAT_LLM_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "CHAT_MODEL", "local-chat")
+    monkeypatch.setattr(settings, "OPENAI_API_BASE_URL", "http://llm.invalid/v1")
+    assert llm_provider.known_llm_models() == [
+        ("gemini", "g-fallback"), ("gemini", "g-imp1"), ("gemini", "g-imp2"), ("gemini", "g-main"), ("openai", "local-chat"),
+    ]
+    monkeypatch.setattr(settings, "CHAT_LLM_PROVIDER", None)
+    assert ("openai", "local-chat") not in llm_provider.known_llm_models()

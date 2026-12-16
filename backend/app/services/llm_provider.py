@@ -422,6 +422,19 @@ def client_for_chat_model(model: str | None, default_client: Any) -> Any:
     return get_chat_openai_client() if is_chat_openai_model(model) else default_client
 
 
+def known_llm_models() -> list[tuple[str, str]]:
+    """(provider, model) for every model this process is configured to call, labelled the way
+    _MeteredModels records them. Used to create their metric series at startup
+    (metrics.init_known_series)."""
+    base = "openai" if (settings.LLM_PROVIDER or "gemini").strip().lower() == "openai" else "gemini"
+    pairs = {(base, m) for m in (settings.GEMINI_MODEL, settings.GEMINI_FALLBACK_MODEL, settings.GEMINI_ANALYSIS_MODEL) if m}
+    # plan_import.py always uses its own Gemini client for these.
+    pairs |= {("gemini", m.strip()) for m in (settings.GEMINI_IMPORT_MODELS or "").split(",") if m.strip()}
+    if chat_uses_openai():
+        pairs.add(("openai", settings.CHAT_MODEL.strip()))
+    return sorted(pairs)
+
+
 @lru_cache(maxsize=1)
 def get_llm_client() -> Any:
     """
