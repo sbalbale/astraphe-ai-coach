@@ -1,0 +1,6 @@
+# Orca worktree hooks.
+# Setup runs after Orca creates a worktree: copies .env files from the main
+# checkout and installs root, mobile and backend dependencies.
+scripts:
+  setup: |
+    node scripts/orca-setup.mjs
