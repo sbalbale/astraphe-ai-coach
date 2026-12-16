@@ -7,7 +7,7 @@ Thank you for your interest in contributing! This guide covers what you need to 
 See [docs/SETUP.md](./docs/SETUP.md) for the complete local development setup guide. The TL;DR:
 
 ```bash
-# 1. Prerequisites: Docker, Node.js 20+, Python 3.12, pnpm 10+
+# 1. Prerequisites: Docker, Node.js 24+, Python 3.12, pnpm 10+
 # 2. Install the Supabase CLI and start the local stack (applies migrations)
 npm install
 npx supabase start
