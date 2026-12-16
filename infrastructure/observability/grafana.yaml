@@ -1,7 +1,8 @@
 # Grafana: the log search UI. Not exposed outside the cluster by default; reach it with
 #   kubectl -n observability port-forward svc/grafana 3000:3000
 # (README.md shows an optional Cloudflare Access route.)
-# Needs the Secret grafana-admin (keys admin-user, admin-password): see kustomization.yaml.
+# Needs the Secrets grafana-admin (keys admin-user, admin-password) and grafana-smtp
+# (keys password, from, alert-email): see README.md.
 apiVersion: v1
 kind: Service
 metadata:
@@ -59,6 +60,18 @@ spec:
             - { name: GF_ANALYTICS_REPORTING_ENABLED, value: "false" }
             - { name: GF_ANALYTICS_CHECK_FOR_UPDATES, value: "false" }
             - { name: GF_NEWS_NEWS_FEED_ENABLED, value: "false" }
+            # Alert email goes out through Resend's SMTP relay (same account as the backend).
+            - { name: GF_SMTP_ENABLED, value: "true" }
+            - { name: GF_SMTP_HOST, value: "smtp.resend.com:587" }
+            - { name: GF_SMTP_USER, value: "resend" }
+            - name: GF_SMTP_PASSWORD
+              valueFrom: { secretKeyRef: { name: grafana-smtp, key: password } }
+            - name: GF_SMTP_FROM_ADDRESS
+              valueFrom: { secretKeyRef: { name: grafana-smtp, key: from } }
+            - { name: GF_SMTP_FROM_NAME, value: "Astraphe alerts" }
+            # Read by grafana/alerts.yaml ($ALERT_EMAIL), so the address isn't in the repo.
+            - name: ALERT_EMAIL
+              valueFrom: { secretKeyRef: { name: grafana-smtp, key: alert-email } }
             # Set this to the public URL if you expose Grafana (README.md).
             - { name: GF_SERVER_ROOT_URL, value: "http://localhost:3000" }
           readinessProbe:

@@ -34,6 +34,11 @@ kubectl create namespace observability
 kubectl -n observability create secret generic grafana-admin \
   --from-literal=admin-user=admin \
   --from-literal=admin-password="$(openssl rand -base64 24)"
+# Alert email: Resend SMTP, reusing the backend's key and sender (copied on-cluster)
+kubectl -n observability create secret generic grafana-smtp \
+  --from-literal=password="$(kubectl -n astraphe get secret astraphe-env -o jsonpath='{.data.RESEND_API_KEY}' | base64 -d)" \
+  --from-literal=from="<bare address from RESEND_FROM_EMAIL>" \
+  --from-literal=alert-email="<where alerts go>"
 kubectl apply -k infrastructure/observability
 kubectl -n observability rollout status statefulset/loki deploy/alloy deploy/grafana
 ```
@@ -65,7 +70,7 @@ Don't expose Grafana publicly without Access in front of it.
 - **API 5xx responses:** more than 10 in 5 minutes.
 - **Background job errors:** 3 or more ERROR lines carrying a `job` in 15 minutes.
 
-Firing rules show under **Alerting** in Grafana. To be notified, add a contact point in the UI (email over SMTP, Discord, Slack, an ntfy webhook and so on) and set it on the default notification policy.
+Notifications go by email to the `astraphe-email` contact point, sent through Resend's SMTP relay. The recipient is the `alert-email` key of the `grafana-smtp` Secret, which keeps the address out of the repo. Alerts are grouped per rule, and a rule that keeps firing is re-sent every 4 hours. To change the recipient, update the Secret and restart Grafana (`kubectl -n observability rollout restart deploy/grafana`).
 
 ## Queries (Explore → Loki)
 

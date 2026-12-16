@@ -1,7 +1,22 @@
-# Alert rules, provisioned. They show as Firing in Grafana > Alerting either way; to be
-# notified, add a contact point (email/Discord/Slack/ntfy webhook...) in the UI and point
-# the default notification policy at it. See README.md.
+# Alert rules, an email contact point and the notification policy, provisioned.
+# $ALERT_EMAIL comes from the grafana-smtp Secret (see grafana.yaml), not the repo.
 apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: astraphe-email
+    receivers:
+      - uid: astraphe-email
+        type: email
+        settings:
+          addresses: $ALERT_EMAIL
+          singleEmail: true
+policies:
+  - orgId: 1
+    receiver: astraphe-email
+    group_by: [grafana_folder, alertname]
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 4h
 groups:
   - orgId: 1
     name: astraphe-backend
