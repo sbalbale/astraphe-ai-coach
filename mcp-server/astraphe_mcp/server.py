@@ -18,6 +18,13 @@ def build_mcp_server() -> MCPServer:
         auth=AuthSettings(
             issuer_url=str(settings.MCP_ISSUER_URL),
             resource_server_url=str(settings.MCP_RESOURCE_URL),
+            # False, explicitly: GoTrue's OAuth Server doesn't bind tokens to an RFC 8707
+            # resource (aud is always "authenticated"), so there is no per-resource claim to
+            # check. AstrapheTokenVerifier checks the audience, role, client_id and live
+            # session itself, and reports resource=MCP_RESOURCE_URL for every token it
+            # accepts, so True would only compare that constant with itself. Unset, the SDK
+            # warns on every start and 3.0 flips the default to True.
+            validate_token_resource=False,
             # Must be a scope GoTrue's OAuth Server actually supports (openid/profile/
             # email/phone only — see docs/MCP_SERVER.md). This gets published in RFC 9728
             # protected-resource metadata AND enforced against the token's own scopes by
