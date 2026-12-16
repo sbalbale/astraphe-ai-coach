@@ -8,6 +8,7 @@ handler from backend/app/services/coach_tools.py.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from fastapi import HTTPException
@@ -16,6 +17,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from astraphe_mcp.config import settings
 from astraphe_mcp.db import AthleteProfileNotFound, get_scoped_db, resolve_athlete_id
+from astraphe_mcp.metrics import TOOL_CALL_DURATION, TOOL_CALLS
 
 # Reused unmodified from the backend (see backend/app/core/rate_limiter.py) — Redis
 # sorted-set sliding window when REDIS_URL is configured, in-process fallback
@@ -52,10 +54,36 @@ def _clean(args: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in args.items() if v is not None}
 
 
+class _ToolFailure(ToolError):
+    """A ToolError that also says which metrics outcome it was (see call_handler)."""
+
+    def __init__(self, message: str, outcome: str):
+        super().__init__(message)
+        self.outcome = outcome
+
+
 async def call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Dispatch one tool call, recording astraphe_mcp_tool_calls_total{tool, outcome} and
+    astraphe_mcp_tool_call_duration_seconds{tool}. tool_name is always a literal from
+    read_tools.py (the registered tool name), so the label set stays bounded."""
+    outcome = "error"
+    start = time.perf_counter()
+    try:
+        result = await _call_handler(tool_name, args)
+        outcome = "success"
+        return result
+    except _ToolFailure as e:
+        outcome = e.outcome
+        raise
+    finally:
+        TOOL_CALL_DURATION.labels(tool=tool_name).observe(time.perf_counter() - start)
+        TOOL_CALLS.labels(tool=tool_name, outcome=outcome).inc()
+
+
+async def _call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     access_token_info = get_access_token()
     if access_token_info is None or not access_token_info.subject:
-        raise ToolError("Not authenticated")
+        raise _ToolFailure("Not authenticated", "unauthenticated")
 
     from app.dependencies import run_supabase_call  # backend/app on PYTHONPATH, see docs/MCP_SERVER.md
     from app.services.coach_tools import TOOL_HANDLERS  # same import boundary
@@ -67,7 +95,7 @@ async def call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         # second auth.get_user() round trip inside resolve_athlete_id.
         athlete_id = await resolve_athlete_id(db, access_token_info.token, access_token_info.subject)
     except AthleteProfileNotFound as e:
-        raise ToolError(str(e)) from e
+        raise _ToolFailure(str(e), "not_found") from e
 
     try:
         await _rate_limiter().require(
@@ -78,11 +106,11 @@ async def call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         )
     except HTTPException as e:
         logger.info("[mcp] tool rate limit hit athlete_id=%s tool=%s", athlete_id, tool_name)
-        raise ToolError(str(e.detail)) from e
+        raise _ToolFailure(str(e.detail), "rate_limited") from e
 
     handler = TOOL_HANDLERS.get(tool_name)
     if handler is None:
-        raise ToolError(f"Unknown tool: {tool_name}")
+        raise _ToolFailure(f"Unknown tool: {tool_name}", "error")
 
     cleaned = _clean(args)
     try:
@@ -94,4 +122,4 @@ async def call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         # framework-specific exception type.
         detail = getattr(e, "detail", None) or str(e)
         logger.warning("[mcp] tool %s failed athlete_id=%s", tool_name, athlete_id, exc_info=True)
-        raise ToolError(f"{tool_name} failed: {detail}") from e
+        raise _ToolFailure(f"{tool_name} failed: {detail}", "error") from e

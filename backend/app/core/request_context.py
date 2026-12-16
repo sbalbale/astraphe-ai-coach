@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core import metrics
 from app.core.log_config import log_context
 
 logger = logging.getLogger("app.access")
@@ -43,6 +44,11 @@ def _route_template(scope: Scope) -> str:
     return path or scope.get("path", "")
 
 
+def _metrics_route(scope: Scope) -> str:
+    # Never the raw path: unmatched requests (scanners, typos) would each mint a series.
+    return getattr(scope.get("route"), "path", None) or metrics.UNMATCHED_ROUTE
+
+
 class RequestContextMiddleware:
     def __init__(self, app: ASGIApp, client_ip: Callable[[Request], str] | None = None) -> None:
         self.app = app
@@ -66,6 +72,7 @@ class RequestContextMiddleware:
                 message = {**message, "headers": headers}
             await send(message)
 
+        metrics.HTTP_IN_PROGRESS.inc()
         with log_context(request_id=request_id) as ctx:
             try:
                 await self.app(scope, receive, send_wrapper)
@@ -82,7 +89,18 @@ class RequestContextMiddleware:
                 )
                 await response(scope, receive, send_wrapper)
             finally:
+                metrics.HTTP_IN_PROGRESS.dec()
+                self._record_metrics(scope, status["code"], start)
                 self._access_log(scope, ctx, status["code"], start)
+
+    @staticmethod
+    def _record_metrics(scope: Scope, code: int, start: float) -> None:
+        try:
+            metrics.record_http_request(
+                str(scope.get("method") or ""), _metrics_route(scope), code, time.perf_counter() - start
+            )
+        except Exception:  # expected: metrics must never break a response
+            error_logger.debug("recording request metrics failed", exc_info=True)
 
     def _access_log(self, scope: Scope, ctx: dict, code: int, start: float) -> None:
         ctx["route"] = _route_template(scope)

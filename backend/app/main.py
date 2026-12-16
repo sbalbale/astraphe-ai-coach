@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
+from app.core.metrics import start_metrics_server
 from app.core.request_context import RequestContextMiddleware
 from app.services.background import spawn
 from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
@@ -36,6 +37,12 @@ app = FastAPI(
 def _spawn(coro) -> None:
     # Keeps a strong reference, tags log lines with job=<loop name>, logs a crash.
     spawn(coro)
+
+
+@app.on_event("startup")
+async def start_metrics():
+    # Own port (METRICS_PORT), never a route on this app; see app/core/metrics.py.
+    start_metrics_server()
 
 
 @app.on_event("startup")

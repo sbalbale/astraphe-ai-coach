@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from app.core.log_config import log_context
+from app.core.metrics import loop_iteration
 from app.services import coach_notifications as cn
 from app.services import notification_prefs as np
 from app.services import tiers
@@ -85,7 +86,8 @@ async def notification_loop() -> None:
     await asyncio.sleep(30)  # let startup finish
     while True:
         try:
-            await asyncio.to_thread(run_tick)
+            with loop_iteration("notification"):
+                await asyncio.to_thread(run_tick)
         except Exception:
             logger.exception("[notify] tick failed")
         await asyncio.sleep(TICK_SECONDS)

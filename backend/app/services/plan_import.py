@@ -27,6 +27,7 @@ from google.genai import types
 from app.config import settings
 from app.services import gemini_quota
 from app.services.coach_tools import FOCUS_ZONES, handle_schedule_workout
+from app.services.llm_provider import meter_gemini_client
 
 logger = logging.getLogger(__name__)
 
@@ -62,10 +63,10 @@ def _import_client() -> Any:
     global _client
     with _client_lock:
         if _client is None:
-            _client = genai.Client(
+            _client = meter_gemini_client(genai.Client(
                 api_key=settings.GEMINI_API_KEY,
                 http_options=types.HttpOptions(timeout=int(settings.PLAN_IMPORT_TIMEOUT_SEC) * 1000),
-            )
+            ))
         return _client
 
 

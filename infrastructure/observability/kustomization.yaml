@@ -38,6 +38,7 @@ configMapGenerator:
   - name: grafana-dashboards
     files:
       - astraphe-backend.json=grafana/astraphe-backend.json
+      - astraphe-service.json=grafana/astraphe-service.json
   # ~680 KiB together, under the 1 MiB ConfigMap limit. Split if more are added.
   - name: grafana-dashboards-infra
     files:
