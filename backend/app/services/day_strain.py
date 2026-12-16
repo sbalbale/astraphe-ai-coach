@@ -41,7 +41,7 @@ def _parse_ts(value: Any) -> datetime | None:
         return None
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+    except ValueError:  # expected: unparseable timestamp reads as missing
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
@@ -62,7 +62,7 @@ def _source_rank(source: Any) -> int:
 
     try:
         return SOURCE_PRIORITY.index(str(source or "manual"))
-    except ValueError:
+    except ValueError:  # expected: unknown source ranks last
         return len(SOURCE_PRIORITY)
 
 

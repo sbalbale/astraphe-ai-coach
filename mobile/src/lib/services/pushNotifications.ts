@@ -5,6 +5,7 @@ import { api } from '$lib/api';
 import { isStandaloneDisplayMode } from '$lib/utils/pwa';
 import { isIosUserAgent } from '$lib/utils/notificationUi';
 import { notificationTarget } from '$lib/utils/coachThreads';
+import { reportError } from '$lib/clientLog';
 
 /**
  * Request push permission without registering.
@@ -100,7 +101,7 @@ async function _initNativePush(): Promise<void> {
     });
 
     await PushNotifications.addListener('registrationError', (err) => {
-      console.error('[Push] Registration error:', err.error);
+      reportError(err.error, 'push.registration');
     });
 
     // Foreground notification — just log; the OS handles lock-screen display

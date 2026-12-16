@@ -106,6 +106,6 @@ def decrypt_oauth_row(row: dict | None) -> dict | None:
         if isinstance(value, str) and value:
             try:
                 out[field] = decrypt_token(value)
-            except InvalidToken:
+            except InvalidToken:  # expected: decrypt_token already logged; treat as missing
                 out[field] = None
     return out

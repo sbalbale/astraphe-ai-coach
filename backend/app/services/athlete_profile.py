@@ -52,7 +52,7 @@ def normalize_profile_update(update_data: dict[str, Any]) -> dict[str, Any]:
         try:
             if int(data["threshold_hr"]) > 0:
                 data["threshold_hr_source"] = "manual"
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: validation reports the bad value elsewhere
             pass
 
     # Supabase client JSON-encodes request bodies; normalize non-JSON types.
@@ -90,7 +90,7 @@ def normalize_profile_update(update_data: dict[str, Any]) -> dict[str, Any]:
     if data.get("hr_zone_method") is not None:
         try:
             data["hr_zone_method"] = optional_canonical_hr_zone_method(data["hr_zone_method"])
-        except ValueError:
+        except ValueError:  # expected: re-raised as a 422-style ProfileValueError
             raise ProfileValueError("hr_zone_method must be lthr, hrr, or max_hr")
 
     return data
@@ -186,14 +186,14 @@ def _invalidate_profile_caches_sync(athlete_id: str) -> None:
 
         invalidate_context_cache(athlete_id)
     except Exception:  # noqa: BLE001
-        pass
+        logger.warning("coach context cache invalidation failed for athlete_id=%s", athlete_id, exc_info=True)
     try:
         # Weight and the coach's body context are cached under body_version.
         from app.core.body_cache import bump_body_cache_sync
 
         bump_body_cache_sync(athlete_id)
     except Exception:  # noqa: BLE001
-        pass
+        logger.warning("body cache bump failed for athlete_id=%s", athlete_id, exc_info=True)
     try:
         from app.config import settings
 
@@ -208,7 +208,7 @@ def _invalidate_profile_caches_sync(athlete_id: str) -> None:
         finally:
             r.close()
     except Exception as e:  # noqa: BLE001
-        logger.warning("profile cache invalidation failed for athlete_id=%s: %s", athlete_id, e)
+        logger.warning("profile cache invalidation failed for athlete_id=%s: %s", athlete_id, e, exc_info=True)
 
 
 def _rescore_from(athlete_id: str, since: date) -> None:
@@ -218,7 +218,7 @@ def _rescore_from(athlete_id: str, since: date) -> None:
     try:
         rescore_and_rebuild(get_admin_db(), athlete_id, since)
     except Exception as e:  # noqa: BLE001
-        logger.error("rescore after coach profile change failed for athlete_id=%s: %s", athlete_id, e)
+        logger.exception("rescore after coach profile change failed for athlete_id=%s: %s", athlete_id, e)
 
 
 def update_profile_from_coach(db: Any, athlete_id: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -237,6 +237,7 @@ def update_profile_from_coach(db: Any, athlete_id: str, args: dict[str, Any]) ->
         current_res = db.table("athletes").select("*").eq("id", athlete_id).maybe_single().execute()
         current = (getattr(current_res, "data", None) if current_res else None) or {}
     except Exception as e:
+        logger.warning("coach profile update: profile query failed for athlete_id=%s", athlete_id, exc_info=True)
         return {"error": f"profile_query_failed: {e}"}
     if not current:
         return {"error": "athlete_not_found"}
@@ -249,12 +250,12 @@ def update_profile_from_coach(db: Any, athlete_id: str, args: dict[str, Any]) ->
     try:
         validated = AthleteProfileUpdate(**fields).model_dump(exclude_unset=True)
         update = normalize_profile_update(validated)
-    except ValidationError as e:
+    except ValidationError as e:  # expected: reported back to the coach as invalid input
         problems = "; ".join(
             f"{'.'.join(str(p) for p in err.get('loc', ()))}: {err.get('msg')}" for err in e.errors()
         )
         return {"error": f"invalid_value: {problems}"}
-    except ProfileValueError as e:
+    except ProfileValueError as e:  # expected: reported back to the coach as invalid input
         return {"error": f"invalid_value: {e}"}
 
     try:
@@ -262,6 +263,7 @@ def update_profile_from_coach(db: Any, athlete_id: str, args: dict[str, Any]) ->
         fresh_res = db.table("athletes").select("*").eq("id", athlete_id).single().execute()
         fresh = getattr(fresh_res, "data", None) or {}
     except Exception as e:
+        logger.warning("coach profile update: update failed for athlete_id=%s", athlete_id, exc_info=True)
         return {"error": f"profile_update_failed: {e}"}
 
     weight = update.get("weight_kg")
@@ -269,7 +271,7 @@ def update_profile_from_coach(db: Any, athlete_id: str, args: dict[str, Any]) ->
         try:
             record_manual_weight_sync(db, athlete_id, float(weight))
         except Exception as e:  # noqa: BLE001
-            logger.warning("manual weight reading failed for athlete_id=%s: %s", athlete_id, e)
+            logger.warning("manual weight reading failed for athlete_id=%s: %s", athlete_id, e, exc_info=True)
 
     from app.services.anchor_history import ANCHOR_FIELDS, record_change
 
@@ -286,7 +288,7 @@ def update_profile_from_coach(db: Any, athlete_id: str, args: dict[str, Any]) ->
             threading.Thread(target=_rescore_from, args=(athlete_id, today), daemon=True).start()
             rescoring = True
         except Exception as e:  # noqa: BLE001
-            logger.error("anchor history update failed for athlete_id=%s: %s", athlete_id, e)
+            logger.error("anchor history update failed for athlete_id=%s: %s", athlete_id, e, exc_info=True)
 
     _invalidate_profile_caches_sync(athlete_id)
 

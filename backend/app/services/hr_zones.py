@@ -160,7 +160,7 @@ def compute_hr_zones(
     if hr_zone_method is not None and str(hr_zone_method).strip() != "":
         try:
             pref = optional_canonical_hr_zone_method(hr_zone_method)
-        except ValueError:
+        except ValueError:  # expected: unknown method falls back to auto-selection
             pref = None
 
     if pref == "lthr":
@@ -264,7 +264,7 @@ def _sample_weights(n: int, time_stream: list | None) -> list[float]:
         return [1.0] * n
     try:
         t = [float(x) for x in time_stream]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: bad time stream -> equal weights
         return [1.0] * n
     weights = []
     for i in range(n):

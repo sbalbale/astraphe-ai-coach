@@ -4,6 +4,7 @@ import json
 import urllib.parse
 import secrets
 import asyncio
+import logging
 from typing import Any
 from html import escape
 from urllib.parse import urlparse
@@ -12,6 +13,7 @@ from fastapi.responses import RedirectResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from app.core.cache_invalidation import invalidate_athlete_caches
+from app.core.log_config import bind
 from app.services.background import spawn as spawn_background
 from app.dependencies import get_current_athlete, get_user_db, get_admin_db, action_rate_limit, get_user_config, UserConfig
 from app.services import whoop
@@ -44,6 +46,8 @@ from app.services.oauth_state import (
 from fastapi import status
 from typing import Optional, Tuple
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix=f"{settings.API_PREFIX}/sync", tags=["Sync & Webhooks"])
 
 # Allowlist of hosts that may be used as a post-OAuth web_return redirect target.
@@ -70,7 +74,7 @@ def _safe_web_return(url: str | None) -> str | None:
         return None
     try:
         p = urlparse(url)
-    except Exception:
+    except Exception:  # expected: malformed return URL is simply rejected
         return None
     if p.username or p.password:
         return None
@@ -109,7 +113,7 @@ async def _athlete_from_oauth_state(state: str | None, provider: str) -> tuple[s
     try:
         parsed = verify_state(state, provider)
     except OAuthStateError as exc:
-        print(f"[{provider}.oauth.callback] rejected state: {exc}")
+        logger.warning("[%s.oauth.callback] rejected state: %s", provider, exc)
         raise HTTPException(status_code=400, detail="This connect link is invalid or has expired. Please try again.")
     if not await consume_nonce(parsed.nonce):
         raise HTTPException(status_code=400, detail="This connect link was already used. Please try again.")
@@ -429,6 +433,7 @@ async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db
     try:
         payload = json.loads(body)
     except Exception:
+        logger.warning("[garmin.webhook] invalid JSON body — 400")
         return Response(status_code=400)
     
     if "activities" in payload:
@@ -457,8 +462,12 @@ async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db
                 )
                 # Ensure the workout payload date (if used) is local
                 background_tasks.add_task(process_and_save_workout, workout_payload, athlete_id, db)
-            except Exception as e:
-                print(f"Failed to process Garmin activity: {e}")
+            except Exception:
+                logger.warning(
+                    "[garmin.webhook] failed to process activity",
+                    extra={"activity_id": activity.get("activityId") if isinstance(activity, dict) else None},
+                    exc_info=True,
+                )
 
     if "bodyComps" in payload:
         for comp in payload["bodyComps"]:
@@ -474,8 +483,8 @@ async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db
                         }).eq("id", athlete_id).execute
                     )
                     await invalidate_athlete_caches(athlete_id, profile=True)
-            except Exception as e:
-                print(f"Failed to process Garmin body comp: {e}")
+            except Exception:
+                logger.warning("[garmin.webhook] failed to process body comp", exc_info=True)
 
     return Response(status_code=200)
 
@@ -491,7 +500,7 @@ def _coerce_float(v) -> float | None:
             return None
         f = float(v)
         return f if f > 0 else None
-    except Exception:
+    except Exception:  # expected: non-numeric provider value
         return None
 
 
@@ -574,7 +583,7 @@ def _whoop_local_date_from_iso(iso_ts: str | None, offset_min: int) -> date | No
     try:
         dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
         return (dt + timedelta(minutes=offset_min)).date()
-    except Exception:
+    except Exception:  # expected: unparseable timestamp
         return None
 
 
@@ -591,6 +600,7 @@ def _whoop_biometrics_weight_kg_missing(db, athlete_id: str, bio_date: date) -> 
         )
         row = res.data if res else None
     except Exception:
+        logger.warning("[whoop.body] biometrics weight lookup failed; assuming missing", exc_info=True)
         return True
     if not row:
         return True
@@ -648,11 +658,16 @@ async def _whoop_sync_whoop_body_measurements(
             if e.status_code == status.HTTP_401_UNAUTHORIZED:
                 new_access = await _refresh()
                 if not new_access:
+                    logger.info("[whoop.body] 401 and no refresh token; skipping athlete_id=%s", athlete_id)
                     return
                 token = new_access
                 profile = await whoop.fetch_profile(token)
                 body = await whoop.fetch_body_measurement(token)
             else:
+                logger.warning(
+                    "[whoop.body] profile/body fetch failed status=%s athlete_id=%s",
+                    e.status_code, athlete_id, exc_info=True,
+                )
                 return
 
         height_cm = None if have_height else _parse_whoop_height_cm(profile, body)
@@ -667,13 +682,15 @@ async def _whoop_sync_whoop_body_measurements(
             height_cm=height_cm if not have_height else None,
         )
         if fields:
-            print(f"[whoop.body] biometrics athlete_id={athlete_id} date={bio_date.isoformat()} fields={fields}")
+            logger.info(
+                "[whoop.body] biometrics athlete_id=%s date=%s fields=%s", athlete_id, bio_date.isoformat(), fields
+            )
 
         if height_cm is not None and not have_height:
             await asyncio.to_thread(db.table("athletes").update({"height_cm": round(float(height_cm), 1)}).eq("id", athlete_id).execute)
         await invalidate_athlete_caches(athlete_id, profile=True)
-    except Exception as e:
-        print(f"[whoop.body] sync failed athlete_id={athlete_id}: {repr(e)}")
+    except Exception:
+        logger.exception("[whoop.body] sync failed athlete_id=%s", athlete_id)
 
 
 def _apply_whoop_recovery_vitals(bio_payload: DailyBiometrics, recovery_data: dict) -> None:
@@ -706,12 +723,12 @@ async def _whoop_fetch_recovery_with_refresh(
             if sleep_data is not None and not str(event_id).isdigit():
                 return await whoop.fetch_recovery_for_sleep(token, event_id, sleep_data=sleep_data)
             return await whoop.fetch_recovery_for_event_id(token, event_id)
-        except HTTPException as e:
+        except HTTPException as e:  # expected: 401 -> refresh once, 404 -> not scored yet; others re-raised
             if e.status_code == status.HTTP_401_UNAUTHORIZED and attempt == 0:
                 try:
                     new_access = await refresh_fn()
-                except Exception as refresh_err:
-                    print(f"[whoop.recovery] token refresh failed, skipping recovery merge: {refresh_err}")
+                except Exception:
+                    logger.warning("[whoop.recovery] token refresh failed, skipping recovery merge", exc_info=True)
                     return None
                 if not new_access:
                     return None
@@ -752,6 +769,7 @@ async def _whoop_retry_recovery_vitals(
             )
             cur_data = decrypt_oauth_row(cur.data) or {}
         except Exception:
+            logger.warning("[whoop.token] couldn't re-read current token; using the one in hand", exc_info=True)
             cur_data = {}
         cur_access = cur_data.get("access_token")
         cur_refresh = cur_data.get("refresh_token") or refresh_token
@@ -784,27 +802,29 @@ async def _whoop_retry_recovery_vitals(
                     if retry_e.status_code == 404:
                         recovery_data = None
                     else:
-                        print(f"[whoop.recovery.retry] error athlete_id={athlete_id}: {retry_e}")
+                        logger.warning(
+                            "[whoop.recovery.retry] error athlete_id=%s status=%s: %s",
+                            athlete_id, retry_e.status_code, retry_e.detail,
+                        )
                         continue
             elif e.status_code == 404:
                 recovery_data = None
             else:
-                print(f"[whoop.recovery.retry] error athlete_id={athlete_id}: {e}")
+                logger.warning(
+                    "[whoop.recovery.retry] error athlete_id=%s status=%s: %s", athlete_id, e.status_code, e.detail
+                )
                 continue
         if not recovery_data:
             continue
         bio_payload = DailyBiometrics(date=bio_date, source="whoop")
         _apply_whoop_recovery_vitals(bio_payload, recovery_data)
         process_and_save_biometrics(bio_payload, athlete_id, db)
-        print(
-            f"[whoop.recovery.retry] success after {delay_sec}s "
-            f"athlete_id={athlete_id} sleep_id={sleep_id}"
+        logger.info(
+            "[whoop.recovery.retry] success after %ss athlete_id=%s sleep_id=%s", delay_sec, athlete_id, sleep_id
         )
         return
 
-    print(
-        f"[whoop.recovery.retry] exhausted retries athlete_id={athlete_id} sleep_id={sleep_id}"
-    )
+    logger.warning("[whoop.recovery.retry] exhausted retries athlete_id=%s sleep_id=%s", athlete_id, sleep_id)
 
 
 @router.post("/whoop/webhook")
@@ -812,7 +832,7 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
     """Webhook receiver for WHOOP data push events."""
     try:
         body = await request.body()
-    except ClientDisconnect:
+    except ClientDisconnect:  # expected: sender hung up; nothing to process
         return Response(status_code=200)
 
     signature = request.headers.get("X-WHOOP-Signature", "")
@@ -831,16 +851,18 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
         try:
             raw = body.decode("utf-8", errors="replace")
             # Avoid flooding logs — WHOOP payloads can be large.
-            print(f"[whoop.webhook.raw] {raw[:4000]}")
-        except Exception as e:
-            print(f"[whoop.webhook.raw] <failed to decode body>: {repr(e)}")
+            # Opt-in (WHOOP_WEBHOOK_LOG_RAW); WHOOP bodies are small id/type envelopes.
+            logger.info("[whoop.webhook.raw] %s", raw[:4000])
+        except Exception:
+            logger.warning("[whoop.webhook.raw] <failed to decode body>", exc_info=True)
         
     try:
         payload = await request.json()
-    except ClientDisconnect:
+    except ClientDisconnect:  # expected: sender hung up; nothing to process
         return Response(status_code=200)
     except Exception:
         # Bad payload should not trigger retries if the sender is flaky.
+        logger.warning("[whoop.webhook] invalid JSON — dropping", exc_info=True)
         return Response(status_code=200)
     event_type = payload.get("type")
     user_id = payload.get("user_id")
@@ -849,8 +871,11 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
 
     # Lightweight debug line to confirm delivery + shape
     try:
-        print(f"[whoop.webhook] type={event_type} user_id={user_id} event_id={event_id} keys={list(payload.keys())}")
-    except Exception:
+        logger.info(
+            "[whoop.webhook] type=%s user_id=%s event_id=%s keys=%s",
+            event_type, user_id, event_id, list(payload.keys()),
+        )
+    except Exception:  # expected: a log line must never break webhook handling
         pass
     
     token_record = (
@@ -863,13 +888,14 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
         )
     )
     if not token_record.data:
-        print(f"[whoop.webhook] unknown user_id={user_id} — dropping")
+        logger.info("[whoop.webhook] unknown user_id=%s — dropping", user_id)
         return Response(status_code=200)
         
     token_row = decrypt_oauth_row(token_record.data[0])
     access_token = token_row.get("access_token")
     refresh_token = token_row.get("refresh_token")
     athlete_id = token_row.get("athlete_id")
+    bind(athlete_id=athlete_id)
     if athlete_id:
         invalidate_context_cache(athlete_id)  # bust 5-min coach context cache on any data event
 
@@ -893,6 +919,7 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
             )
             cur_data = decrypt_oauth_row(cur.data) or {}
         except Exception:
+            logger.warning("[whoop.token] couldn't re-read current token; using the one in hand", exc_info=True)
             cur_data = {}
         if cur_data.get("access_token") and cur_data["access_token"] != access_token:
             return cur_data["access_token"]
@@ -924,7 +951,7 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
                         new_access = await _refresh_and_persist_token()
                         if new_access:
                             sleep_data_for_date = await whoop.fetch_sleep_data(new_access, event_id)
-                    elif e.status_code != 404:
+                    elif e.status_code != 404:  # expected: 404 = sleep gone; fall back to recovery created_at
                         raise
 
             recovery_data = await _whoop_fetch_recovery_with_refresh(
@@ -1049,9 +1076,9 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
                     db,
                 )
             if not is_nap and not recovery_merged:
-                print(
-                    f"[whoop.sleep] recovery pending — scheduled retries "
-                    f"athlete_id={athlete_id} sleep_id={sleep_data.get('id') or event_id}"
+                logger.info(
+                    "[whoop.sleep] recovery pending — scheduled retries sleep_id=%s",
+                    sleep_data.get("id") or event_id,
                 )
             
         elif event_type == "workout.updated":
@@ -1077,7 +1104,7 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
                     duration_seconds = int(
                         (datetime.fromisoformat(end.replace("Z", "+00:00")) - datetime.fromisoformat(start.replace("Z", "+00:00"))).total_seconds()
                     )
-            except Exception:
+            except Exception:  # expected: unparseable start/end leaves duration unknown
                 duration_seconds = None
 
             score = workout_data.get("score") if isinstance(workout_data.get("score"), dict) else {}
@@ -1133,8 +1160,8 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
                         db=db,
                     )
             
-    except Exception as e:
-        print(f"Error processing WHOOP webhook: {e}")
+    except Exception:
+        logger.exception("[whoop.webhook] error processing type=%s event_id=%s", event_type, event_id)
         return Response(status_code=200)
 
     return Response(status_code=200)
@@ -1148,7 +1175,7 @@ def _webhook_int(value) -> int | None:
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric id is treated as missing
         return None
 
 
@@ -1181,9 +1208,8 @@ async def _lookup_strava_owner_token(db, owner_strava_id: int):
         except Exception as e:
             last_err = e
             if attempt == 0:
-                print(
-                    f"[strava.webhook] oauth_tokens lookup failed strava_id={owner_strava_id} "
-                    f"(retrying): {e}"
+                logger.warning(
+                    "[strava.webhook] oauth_tokens lookup failed strava_id=%s (retrying): %r", owner_strava_id, e
                 )
                 await asyncio.sleep(0.5)
     raise last_err  # type: ignore[misc]
@@ -1199,12 +1225,12 @@ async def strava_webhook(
     try:
         payload = await request.json()
     except Exception:
-        print("[strava.webhook] invalid JSON — dropping")
+        logger.warning("[strava.webhook] invalid JSON — dropping")
         return Response(status_code=200)
 
-    print(
-        f"[strava.webhook] aspect={payload.get('aspect_type')} "
-        f"object={payload.get('object_type')} id={payload.get('object_id')}"
+    logger.info(
+        "[strava.webhook] aspect=%s object=%s id=%s",
+        payload.get("aspect_type"), payload.get("object_type"), payload.get("object_id"),
     )
 
     aspect = payload.get("aspect_type")
@@ -1218,36 +1244,33 @@ async def strava_webhook(
     # Fail closed: with no subscription id configured, no event can be verified.
     expected_sub = int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0)
     if not expected_sub:
-        print("[strava.webhook] STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset — dropping event")
+        logger.error("[strava.webhook] STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset — dropping event")
         return Response(status_code=200)
     if _webhook_int(payload.get("subscription_id")) != expected_sub:
-        print("[strava.webhook] subscription_id mismatch — dropping")
+        logger.warning("[strava.webhook] subscription_id mismatch — dropping")
         return Response(status_code=200)
 
     # Strava does not sign webhook payloads, so we verify ownership against our
     # own database before acting on any event. This prevents unauthenticated
     # callers from triggering ingestion or corrupting workout data.
     if owner_strava_id is None:
-        print(
-            f"[strava.webhook] missing owner_id — dropping payload keys={list(payload.keys())}"
-        )
+        logger.warning("[strava.webhook] missing owner_id — dropping payload keys=%s", list(payload.keys()))
         return Response(status_code=200)
 
     try:
         owner_token = await _lookup_strava_owner_token(db, owner_strava_id)
-    except Exception as e:
-        print(
-            f"[strava.webhook] oauth_tokens lookup failed strava_id={owner_strava_id}: {e}"
-        )
+    except Exception:
+        logger.exception("[strava.webhook] oauth_tokens lookup failed strava_id=%s", owner_strava_id)
         raise HTTPException(status_code=500, detail="Database lookup failed")
 
     # maybe_single() returns None (not a response with data=None) when no row matches: an
     # unknown or disconnected owner was an AttributeError -> 500, and Strava kept retrying.
     if not owner_token or not owner_token.data:
-        print(f"[strava.webhook] unknown owner strava_id={owner_strava_id} — dropping")
+        logger.info("[strava.webhook] unknown owner strava_id=%s — dropping", owner_strava_id)
         return Response(status_code=200)
 
     athlete_id = owner_token.data["athlete_id"]
+    bind(athlete_id=athlete_id)
 
     # Strava sends ``create`` on first upload and ``update`` when metadata/streams change.
     # WHOOP often creates the canonical row first; Strava enrichment usually arrives as ``update``.
@@ -1307,8 +1330,8 @@ async def whoop_oauth_callback(
         try:
             profile = await whoop.fetch_profile(access_token)
             whoop_user_id = profile.get("user_id")
-        except Exception as e:
-            print(f"[whoop.oauth.callback] Could not fetch WHOOP profile: {e}")
+        except Exception:
+            logger.warning("[whoop.oauth.callback] Could not fetch WHOOP profile", exc_info=True)
 
         result = await stash_pending_link(
             athlete_id,
@@ -1321,8 +1344,8 @@ async def whoop_oauth_callback(
             },
         )
         return _oauth_return_response("whoop", result, web_return)
-    except Exception as e:
-        print(f"[whoop.oauth.callback] ERROR: {repr(e)}")
+    except Exception:
+        logger.exception("[whoop.oauth.callback] ERROR")
         return {"status": "error", "message": "WHOOP connection failed. Please try again."}
 
 
@@ -1365,7 +1388,7 @@ async def strava_oauth_callback(
         if strava_athlete_id is not None:
             try:
                 strava_athlete_id = int(strava_athlete_id)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError):  # expected: non-numeric id treated as unresolved
                 strava_athlete_id = None
 
         result = await stash_pending_link(
@@ -1381,8 +1404,8 @@ async def strava_oauth_callback(
         return _oauth_return_response("strava", result, web_return)
     except HTTPException:
         raise
-    except Exception as e:
-        print(f"[strava.oauth.callback] ERROR: {repr(e)}")
+    except Exception:
+        logger.exception("[strava.oauth.callback] ERROR")
         return {"status": "error", "message": "Strava connection failed. Please try again."}
 
 
@@ -1451,14 +1474,11 @@ async def _link_strava(athlete_id: str, data: dict, db, background_tasks: Backgr
                     .eq("id", athlete_id)
                     .execute
                 )
-            except Exception as e:  # noqa: BLE001
-                print(f"[strava.oauth.complete] couldn't restore strava_athlete_id athlete_id={athlete_id}: {e!r}")
+            except Exception:  # noqa: BLE001
+                logger.warning("[strava.oauth.complete] couldn't restore strava_athlete_id", exc_info=True)
         raise
     if strava_athlete_id is None:
-        print(
-            f"[strava.oauth.complete] Strava athlete id unresolved; "
-            f"tokens saved, skipping backfill athlete_id={athlete_id}"
-        )
+        logger.warning("[strava.oauth.complete] Strava athlete id unresolved; tokens saved, skipping backfill")
         return
     await invalidate_athlete_caches(athlete_id, profile=True)
     background_tasks.add_task(strava_backfill, athlete_id, strava_athlete_id, access_token, db, 90)
@@ -1486,11 +1506,11 @@ async def oauth_complete(
     try:
         pending = await take_pending_link(payload.result, provider)
     except OAuthStateError as exc:
-        print(f"[{provider}.oauth.complete] rejected result code: {exc}")
+        logger.warning("[%s.oauth.complete] rejected result code: %s", provider, exc)
         raise HTTPException(status_code=400, detail="This connection has expired. Please connect again.")
     if pending.athlete_id != athlete_id:
         # Single use: the code is gone now, so the athlete who started it can't use it either.
-        print(f"[{provider}.oauth.complete] athlete mismatch; not linking")
+        logger.warning("[%s.oauth.complete] athlete mismatch; not linking", provider)
         raise HTTPException(
             status_code=403,
             detail="This connection was started from a different account. Connect again from this account.",
@@ -1501,7 +1521,7 @@ async def oauth_complete(
         else:
             await _link_strava(athlete_id, pending.data, db, background_tasks)
     except Exception as exc:
-        print(f"[{provider}.oauth.complete] ERROR: {exc!r}")
+        logger.exception("[%s.oauth.complete] ERROR", provider)
         if _is_unique_violation(exc):
             raise HTTPException(
                 status_code=409, detail="That account is already linked to another ASTRAPHE account."
@@ -1592,8 +1612,8 @@ async def _deauthorize_strava(db, athlete_id: str) -> bool:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(STRAVA_DEAUTHORIZE_URL, data={"access_token": token})
         return resp.status_code < 300
-    except Exception as e:  # noqa: BLE001
-        print(f"[strava.unlink] deauthorize failed athlete_id={athlete_id}: {e!r}")
+    except Exception:  # noqa: BLE001
+        logger.warning("[strava.unlink] deauthorize failed", exc_info=True)
         return False
 
 
@@ -1686,7 +1706,7 @@ async def reprocess_metrics_now(
     try:
         counts = await reprocess_athlete_metrics(athlete_id, admin_db)
     except Exception as e:
-        print(f"[sync.reprocess] full reprocess failed athlete={athlete_id}: {e!r}")
+        logger.exception("[sync.reprocess] full reprocess failed")
         raise HTTPException(
             status_code=500,
             detail="Full reprocess failed. Run backend/scripts/reprocess_athlete_data.py for this athlete.",
@@ -1789,7 +1809,7 @@ async def strava_backfill_now(
 
     try:
         owner_strava_id = int(strava_athlete_id)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: surfaced to the caller as a 400
         raise HTTPException(status_code=400, detail=f"Invalid Strava athlete ID: {strava_athlete_id}")
 
     spawn_background(strava_backfill(athlete_id, owner_strava_id, access_token, admin_db, d))

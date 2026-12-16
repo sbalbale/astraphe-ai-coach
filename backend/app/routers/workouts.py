@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Query
 from app.core.body_cache import LIST_TTL, bump_body_cache_sync, get_cached_sync, set_cached_sync
 from app.core.cache_invalidation import invalidate_athlete_caches
@@ -20,6 +22,8 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 from uuid import UUID
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/v1/workouts", tags=["Workouts"])
 
 _WORKOUT_LIST_COLUMNS = WORKOUT_LIST_COLUMNS
@@ -36,7 +40,7 @@ def _parse_dt(v):
             if v.endswith("Z"):
                 v = v[:-1] + "+00:00"
             return datetime.fromisoformat(v)
-        except Exception:
+        except Exception:  # expected: unparseable timestamp -> None
             return None
     return None
 
@@ -53,7 +57,7 @@ def _duration_secs(row: dict) -> int | None:
                 val = int(row.get(k))
                 if val >= 0:
                     return val
-            except Exception:
+            except Exception:  # expected: non-numeric duration, try the next field
                 pass
     start = _parse_dt(row.get("started_at"))
     end = _parse_dt(row.get("ended_at"))
@@ -121,7 +125,7 @@ def _workout_update_data(payload: WorkoutUpdatePayload, existing: dict) -> dict:
     if duration is not None:
         try:
             duration = int(duration)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: re-raised as 400
             raise HTTPException(status_code=400, detail="duration_seconds must be an integer")
         if duration < 0:
             raise HTTPException(status_code=400, detail="duration_seconds cannot be negative")
@@ -324,8 +328,10 @@ def update_workout(
         return {"status": "success", "workout": updated}
     except HTTPException:
         raise
-    except Exception as e:
-        print(f"[workouts] Failed to update workout: {e!r}")
+    except Exception:
+        logger.exception(
+            "[workouts] Failed to update workout %s", workout_id, extra={"workout_id": str(workout_id)}
+        )
         raise HTTPException(status_code=500, detail="Failed to update workout")
 
 @router.delete("/{workout_id}")
@@ -342,7 +348,7 @@ def delete_workout(
     """
     try:
         UUID(workout_id)
-    except ValueError:
+    except ValueError:  # expected: malformed id is a 404
         raise HTTPException(status_code=404, detail="Workout not found")
     try:
         existing = (
@@ -365,8 +371,13 @@ def delete_workout(
             # must still run and the client must not see a failure.
             try:
                 dismiss_detection(db, athlete_id, existing.data)
-            except Exception as e:
-                print(f"[workouts] Failed to record dismissed detection: {e!r}")
+            except Exception:
+                logger.warning(
+                    "[workouts] Failed to record dismissed detection for workout %s",
+                    workout_id,
+                    exc_info=True,
+                    extra={"workout_id": workout_id},
+                )
         # Like PATCH: the deleted TSS must leave CTL/ATL/TSB and that day's strain
         # (a deleted duplicate otherwise kept counting until some later sync).
         background_tasks.add_task(recalculate_tss_history, athlete_id, db)
@@ -377,8 +388,8 @@ def delete_workout(
         return {"status": "success", "deleted_id": workout_id}
     except HTTPException:
         raise
-    except Exception as e:
-        print(f"[workouts] Failed to delete workout: {e!r}")
+    except Exception:
+        logger.exception("[workouts] Failed to delete workout %s", workout_id, extra={"workout_id": workout_id})
         raise HTTPException(status_code=500, detail="Failed to delete workout")
 
 @router.post("/calculate-tss")

@@ -95,7 +95,7 @@ async def verify_oauth_jwt_locally(token: str) -> dict | None:
     algorithms, and makes no network call except the throttled JWKS fetch."""
     try:
         header = jwt.get_unverified_header(token)
-    except Exception:
+    except Exception:  # expected: not a JWT at all
         return None
     alg = header.get("alg")
     if alg not in _ASYMMETRIC_ALGS:
@@ -112,7 +112,8 @@ async def verify_oauth_jwt_locally(token: str) -> dict | None:
             leeway=_CLOCK_SKEW_SECONDS,
             options={"require": ["exp", "sub", "aud"]},
         )
-    except Exception:
+    except Exception as e:  # expected: bad signature / expired / wrong audience
+        logger.debug("MCP: local JWT decode rejected token: %s", type(e).__name__)
         return None
     if claims.get("role") != "authenticated" or not claims.get("sub"):
         return None

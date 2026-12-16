@@ -126,13 +126,18 @@ def test_ensure_valid_access_token_raises_502_when_refresh_has_no_access_token()
     assert exc_info.value.status_code == 502
 
 
-def test_backfill_historical_data_swallows_impl_errors(capsys):
+def test_backfill_historical_data_swallows_impl_errors(caplog):
+    from app.core.log_config import ContextFilter
+
+    caplog.handler.addFilter(ContextFilter())
     with patch.object(
         whoop_backfill, "_backfill_historical_data_impl", AsyncMock(side_effect=RuntimeError("boom"))
     ):
         _run_async(whoop_backfill.backfill_historical_data("athlete-1", "tok"))  # should not raise
 
-    assert "FAILED athlete_id=athlete-1" in capsys.readouterr().out
+    failed = [r for r in caplog.records if "[whoop.backfill] FAILED" in r.getMessage()]
+    assert failed and failed[0].exc_info is not None
+    assert failed[0].athlete_id == "athlete-1"
 
 
 def test_backfill_biometrics_only_delegates_without_workouts():
@@ -142,17 +147,20 @@ def test_backfill_biometrics_only_delegates_without_workouts():
     mock_bf.assert_awaited_once_with("athlete-1", "tok", None, 30, include_workouts=False)
 
 
-def test_backfill_recent_swallows_token_listing_error(capsys):
+def test_backfill_recent_swallows_token_listing_error(caplog):
     db = MagicMock()
     db.table.return_value.select.return_value.eq.return_value.execute.side_effect = RuntimeError("db down")
 
     with patch.object(whoop_backfill, "get_admin_db", return_value=db):
         _run_async(whoop_backfill.backfill_recent(hours=12))  # should not raise
 
-    assert "failed to list WHOOP tokens" in capsys.readouterr().out
+    assert any("failed to list WHOOP tokens" in r.getMessage() for r in caplog.records)
 
 
-def test_backfill_recent_swallows_per_athlete_error(capsys):
+def test_backfill_recent_swallows_per_athlete_error(caplog):
+    from app.core.log_config import ContextFilter
+
+    caplog.handler.addFilter(ContextFilter())
     db = MagicMock()
     db.table.return_value.select.return_value.eq.return_value.execute.return_value = SimpleNamespace(
         data=[{"athlete_id": "w1", "access_token": "tok-1"}]
@@ -163,7 +171,8 @@ def test_backfill_recent_swallows_per_athlete_error(capsys):
     ):
         _run_async(whoop_backfill.backfill_recent(hours=12))  # should not raise
 
-    assert "failed athlete_id=w1" in capsys.readouterr().out
+    failed = [r for r in caplog.records if "[whoop.startup_backfill] failed" in r.getMessage()]
+    assert failed and failed[0].athlete_id == "w1"
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +361,7 @@ def test_backfill_historical_data_impl_covers_main_flow():
     mock_invalidate.assert_called_once_with("athlete-1")
 
 
-def test_backfill_historical_data_impl_continues_when_profile_fetch_fails(capsys):
+def test_backfill_historical_data_impl_continues_when_profile_fetch_fails(caplog):
     db = _ImplDb()
 
     # First fetch_profile call is the token-validity check (must succeed so we
@@ -376,7 +385,7 @@ def test_backfill_historical_data_impl_continues_when_profile_fetch_fails(capsys
             )
         )
 
-    assert "Failed to update profile/measurements" in capsys.readouterr().out
+    assert any("Failed to update profile/measurements" in r.getMessage() for r in caplog.records)
 
 
 def test_backfill_historical_data_impl_uses_provided_stored_tokens():

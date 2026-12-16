@@ -1,9 +1,13 @@
 """Strava push subscription helpers (dev drift detection + registration)."""
 from __future__ import annotations
 
+import logging
+
 import httpx
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 STRAVA_PUSH_SUBS_URL = "https://www.strava.com/api/v3/push_subscriptions"
 
@@ -44,6 +48,7 @@ def subscription_matches_app_base() -> tuple[bool, str]:
     try:
         subs = fetch_push_subscriptions()
     except Exception as e:
+        logger.warning("[strava] could not query push subscriptions", exc_info=True)
         return True, f"Could not query Strava subscriptions: {e}"
 
     if not subs:

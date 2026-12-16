@@ -70,6 +70,7 @@ def load_coach_instructions() -> str:
         with open(prompt_file, "r", encoding="utf-8") as f:
             return f.read()
     except FileNotFoundError:
+        logger.warning("[coach] prompt file %s not found; using built-in default", prompt_file)
         return "You are ASTRAPHE, an elite, data-driven performance coach."
 
 def _safe_float(v: object) -> float | None:
@@ -77,7 +78,7 @@ def _safe_float(v: object) -> float | None:
         if v is None:
             return None
         return float(v)
-    except Exception:
+    except Exception:  # expected: coercion helper
         return None
 
 def _safe_int(v: object) -> int | None:
@@ -85,7 +86,7 @@ def _safe_int(v: object) -> int | None:
         if v is None:
             return None
         return int(v)
-    except Exception:
+    except Exception:  # expected: coercion helper
         return None
 
 def _summarize_biometrics(db: Client, athlete_id: str, units: str = "metric") -> dict:
@@ -108,6 +109,7 @@ def _summarize_biometrics(db: Client, athlete_id: str, units: str = "metric") ->
         )
         rows = bio_res.data or []
     except Exception as e:
+        logger.warning("[coach] biometrics query failed", exc_info=True)
         return {"error": f"biometrics_query_failed: {str(e)}"}
 
     if not rows:
@@ -179,6 +181,7 @@ def _summarize_training_load(db: Client, athlete_id: str, current_tss: float = 0
         )
         latest = tss_res.data[0] if (tss_res and tss_res.data) else None
     except Exception as e:
+        logger.warning("[coach] tss_history query failed", exc_info=True)
         latest = None
         err = str(e)
     else:
@@ -207,6 +210,7 @@ def _summarize_athlete_profile(db: Client, athlete_id: str) -> dict:
         )
         row = (res.data if res else None) or {}
     except Exception as e:
+        logger.warning("[coach] athlete profile query failed", exc_info=True)
         return {"error": f"athlete_profile_query_failed: {str(e)}"}
 
     return {
@@ -263,6 +267,7 @@ def _load_conversation_history(db: Client, athlete_id: str, conversation_id: str
             })
         return out
     except Exception as e:
+        logger.warning("[coach] conversation history load failed", exc_info=True, extra={"conversation_id": conversation_id})
         return [{"role": "system", "content": f"history_load_failed: {str(e)}", "image_urls": []}]
 
 # Per-athlete context cache — avoids 3 repeated DB queries across chat messages.
@@ -285,6 +290,7 @@ def _data_version(athlete_id: str) -> str | None:
     try:
         return str(r.get(f"body_version:{athlete_id}") or 0)
     except Exception:
+        logger.debug("[coach] body_version read from Redis failed", exc_info=True)
         return None
 _TIME_OF_DAY_GREETING_RE = re.compile(r"^\s*good\s+(morning|afternoon|evening)\b[\s,!.:-]*", re.IGNORECASE)
 
@@ -415,12 +421,12 @@ def _normalize_relative_tool_dates(
     model_date: date | None
     try:
         model_date = date.fromisoformat(str(args.get("date") or "").strip()[:10])
-    except ValueError:
+    except ValueError:  # expected: model gave no/invalid date
         model_date = None
     claimed_weekday = str(args.get("weekday") or "").strip().lower()
     try:
         today = date.fromisoformat(str(calendar.get("current_local_date"))[:10])
-    except ValueError:
+    except ValueError:  # expected: calendar date missing
         today = None
     model_date_usable = model_date is not None and (today is None or model_date >= today)
     if model_date_usable and claimed_weekday and model_date.strftime("%A").lower().startswith(claimed_weekday[:3]):
@@ -451,7 +457,7 @@ def _normalize_relative_tool_dates(
 def _month_day_labels(iso_date: str) -> list[str]:
     try:
         d = date.fromisoformat(iso_date)
-    except ValueError:
+    except ValueError:  # expected: not an ISO date
         return []
     suffix = "th" if 11 <= (d.day % 100) <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(d.day % 10, "th")
     base = f"{d.strftime('%B')} {d.day}"
@@ -563,6 +569,7 @@ def detect_anomalies(db: Client, athlete_id: str) -> dict[str, Any] | None:
         )
         window_rows = list(reversed(bio_window_res.data or []))
     except Exception:
+        logger.warning("[coach] biometrics window query for anomalies failed", exc_info=True)
         window_rows = []
 
     def _series(field: str) -> np.ndarray:
@@ -576,7 +583,7 @@ def detect_anomalies(db: Client, athlete_id: str) -> dict[str, Any] | None:
                 if fv == 0 and field == "hrv_rmssd":
                     continue
                 vals.append(fv)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError):  # expected: skip non-numeric sample
                 continue
         return np.array(vals, dtype=float) if vals else np.array([], dtype=float)
 
@@ -740,6 +747,7 @@ def build_initialization_message(
                     last_err = None
                     break
                 except Exception as e:
+                    logger.warning("[coach] init message call failed model=%s attempt=%s: %r", model, attempt + 1, e)
                     last_err = e
                     err_str = str(e)
                     is_transient = any(
@@ -760,6 +768,7 @@ def build_initialization_message(
                 continue
             break
     except Exception as e:
+        logger.warning("[coach] initialization message failed", exc_info=True)
         # Never surface provider errors directly in the UI.
         text = ""
     text = _strip_leading_time_of_day_greeting(text)
@@ -812,7 +821,7 @@ def _url_host(url: str | None) -> str:
 
     try:
         return (urlsplit(url or "").hostname or "").lower()
-    except ValueError:
+    except ValueError:  # expected: malformed URL
         return ""
 
 
@@ -845,7 +854,7 @@ def parse_coach_upload_url(url: Any, owner_uid: str | None = None) -> CoachUploa
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
         has_userinfo = parts.username is not None or parts.password is not None
-    except ValueError:
+    except ValueError:  # expected: malformed URL
         return None
     scheme = parts.scheme.lower()
     if scheme != "https" and not (scheme == "http" and settings.APP_ENV == "development"):
@@ -1046,6 +1055,7 @@ def _extract_grounding_sources(response: Any) -> list[dict[str, str]]:
             seen.add(uri)
             sources.append({"title": str(title).strip(), "url": uri})
     except Exception:
+        logger.warning("[coach] parsing grounding sources failed", exc_info=True)
         return sources
     return sources
 
@@ -1084,6 +1094,7 @@ def _extract_non_thought_text_from_response(
                 continue
             text_parts.append(str(text))
     except Exception:
+        logger.warning("[coach] extracting text parts from response failed", exc_info=True)
         text_parts = []
 
     joined = "".join(text_parts).strip()
@@ -1566,7 +1577,7 @@ def _coach_progress(
     try:
         progress_callback({"status": status, **extra})
     except Exception:
-        pass
+        logger.warning("[coach] progress callback failed status=%s", status, exc_info=True)
 
 # Tool names whose handlers actually write data (see coach_tools.TOOL_HANDLERS).
 # Used only to word the post-tool-call failure fallback honestly — claiming
@@ -1817,7 +1828,7 @@ def _calendar_now_note(db: Any, athlete_id: str, dates: list[str]) -> str | None
     'strength on Mon/Wed/Thu' when Wednesday never had one)."""
     try:
         ds = sorted({date.fromisoformat(d) for d in dates})
-    except ValueError:
+    except ValueError:  # expected: invalid date strings
         return None
     if not ds:
         return None
@@ -1834,6 +1845,7 @@ def _calendar_now_note(db: Any, athlete_id: str, dates: list[str]) -> str | None
             .execute()
         ).data or []
     except Exception:
+        logger.warning("[coach] planned sessions lookup for calendar note failed", exc_info=True)
         return None
     if not isinstance(rows, list):
         return None
@@ -1842,7 +1854,7 @@ def _calendar_now_note(db: Any, athlete_id: str, dates: list[str]) -> str | None
     for r in rows:
         try:
             d = date.fromisoformat(str(r.get("planned_date"))[:10])
-        except ValueError:
+        except ValueError:  # expected: skip row with bad date
             continue
         title = str(r.get("title") or "Session")
         wd = d.strftime("%A")
@@ -1897,7 +1909,7 @@ def _defer_clear(args: dict[str, Any], pending: list[tuple[str, str]]) -> dict[s
     try:
         if date.fromisoformat(end) < date.fromisoformat(start):
             return {"error": "end_date must be >= start_date"}
-    except ValueError:
+    except ValueError:  # expected: invalid tool arg, reported to the model
         return {"error": "start_date and end_date must be YYYY-MM-DD"}
     pending.append((start, end))
     return {
@@ -1997,7 +2009,7 @@ def _calendar_before_note(db: Any, athlete_id: str, calendar: dict[str, Any], me
         return None
     try:
         today = date.fromisoformat(str(calendar.get("current_local_date"))[:10])
-    except ValueError:
+    except ValueError:  # expected: calendar date missing
         return None
     week_start = today - timedelta(days=(today.weekday() + 1) % 7)  # Sunday
     note = _calendar_now_note(db, athlete_id, [week_start.isoformat(), (week_start + timedelta(days=34)).isoformat()])
@@ -2096,7 +2108,7 @@ def _get_coach_response_agentic(
     if db:
         try:
             asyncio.get_running_loop()
-        except RuntimeError:
+        except RuntimeError:  # expected: no running loop, run the coroutine here
             context_block = asyncio.run(
                 _assemble_agentic_context_async(
                     db,
@@ -2419,12 +2431,14 @@ def _get_coach_response_agentic(
                             try:
                                 result = handler(args, athlete_id, db)
                             except Exception as e:
+                                logger.warning("[coach] tool %s failed", name, exc_info=True)
                                 result = {"error": str(e)}
                             if removed:
                                 _restore_unreplaced(db, removed, _scheduled_day_sports(args, name, result))
                         else:
                             result = handler(args, athlete_id, db) if handler else {"error": f"unknown_tool:{name}"}
                 except Exception as e:
+                    logger.warning("[coach] tool %s failed", name, exc_info=True)
                     result = {"error": str(e)}
                 if name == "schedule_workout" and isinstance(result, dict):
                     planned_date = result.get("planned_date")
@@ -2525,7 +2539,7 @@ def _get_coach_response_agentic(
                     part_kinds.append("text")
                 else:
                     part_kinds.append(type(p).__name__)
-        except Exception:
+        except Exception:  # expected: diagnostic only, part shapes vary by SDK
             part_kinds = ["unknown"]
         logger.warning(
             "[coach] empty athlete reply after %s hop(s); part_kinds=%s",
@@ -2897,4 +2911,5 @@ def generate_coach_conversation_title(
             return _fallback_title_from_history(rows)
         return title
     except Exception:
+        logger.warning("[coach] title generation failed; using fallback title", exc_info=True)
         return _fallback_title_from_history(rows)

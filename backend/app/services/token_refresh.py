@@ -18,8 +18,10 @@ permanently revoke the grant (this is what happened 2026-07-04).
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 
+from app.core.log_config import log_context
 from app.dependencies import get_admin_db
 from app.services import whoop
 from app.services.token_crypto import decrypt_oauth_row, encrypt_oauth_fields
@@ -28,13 +30,15 @@ _REFRESH_INTERVAL_SEC = 30 * 60   # check every 30 minutes
 _EXPIRY_BUFFER_SEC    = 10 * 60   # refresh when < 10 minutes remain
 _LOCK_DURATION_SEC    = 5 * 60    # claim duration; generous vs. a single HTTP round trip
 
+logger = logging.getLogger(__name__)
+
 
 def token_expires_at(token_data: dict) -> str | None:
     """Return an ISO-8601 UTC timestamp for when this token expires, or None."""
     expires_in = token_data.get("expires_in")
     try:
         secs = int(expires_in)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: provider omitted/garbled expires_in
         return None
     return (datetime.now(timezone.utc) + timedelta(seconds=secs)).isoformat()
 
@@ -54,30 +58,31 @@ async def _refresh_expiring_whoop_tokens() -> None:
             )
         )
         rows = [decrypt_oauth_row(r) for r in (res.data or [])]
-    except Exception as e:
-        print(f"[token_refresh] failed to query expiring tokens: {e}")
+    except Exception:
+        logger.warning("[token_refresh] failed to query expiring tokens", exc_info=True)
         return
 
     if not rows:
         return
 
-    print(f"[token_refresh] found {len(rows)} expiring WHOOP token(s)")
+    logger.info("[token_refresh] found %d expiring WHOOP token(s)", len(rows))
     for row in rows:
-        if not row.get("refresh_token"):
-            # Decrypt failed under the current key (rotated/corrupted) — skip
-            # rather than call WHOOP's refresh endpoint with a bad value.
-            print(f"[token_refresh] undecryptable refresh_token for athlete_id={row.get('athlete_id')}; skipping")
-            continue
-        try:
-            token_data = await claim_and_refresh_whoop_token(
-                db, row["athlete_id"], row["refresh_token"]
-            )
-            if token_data is None:
-                print(f"[token_refresh] skipping athlete_id={row['athlete_id']} — another replica holds the lock")
-            else:
-                print(f"[token_refresh] refreshed token for athlete_id={row['athlete_id']}")
-        except Exception as e:
-            print(f"[token_refresh] failed to refresh token for athlete_id={row.get('athlete_id')}: {e}")
+        with log_context(athlete_id=row.get("athlete_id")):
+            if not row.get("refresh_token"):
+                # Decrypt failed under the current key (rotated/corrupted) — skip
+                # rather than call WHOOP's refresh endpoint with a bad value.
+                logger.warning("[token_refresh] undecryptable refresh_token; skipping")
+                continue
+            try:
+                token_data = await claim_and_refresh_whoop_token(
+                    db, row["athlete_id"], row["refresh_token"]
+                )
+                if token_data is None:
+                    logger.info("[token_refresh] skipping — another replica holds the lock")
+                else:
+                    logger.info("[token_refresh] refreshed token")
+            except Exception:
+                logger.warning("[token_refresh] failed to refresh token", exc_info=True)
 
 
 async def claim_and_refresh_whoop_token(db, athlete_id: str, refresh_token: str) -> dict | None:
@@ -145,6 +150,6 @@ async def token_refresh_loop() -> None:
     while True:
         try:
             await _refresh_expiring_whoop_tokens()
-        except Exception as e:
-            print(f"[token_refresh] unexpected error in refresh loop: {e}")
+        except Exception:
+            logger.exception("[token_refresh] unexpected error in refresh loop")
         await asyncio.sleep(_REFRESH_INTERVAL_SEC)

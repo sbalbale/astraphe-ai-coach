@@ -1,12 +1,17 @@
-import asyncio
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
-from app.routers import workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
+from app.core.request_context import RequestContextMiddleware
+from app.services.background import spawn
+from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
 from app.config import settings
+from app.core.log_config import configure_logging
+
+configure_logging()
+
 from app.core.rate_limiter import RateLimiter
 from app.core.redis import close_redis, describe_redis_url, ping_redis
 from app.core.supabase_health import ping_supabase
@@ -28,14 +33,9 @@ app = FastAPI(
 )
 
 
-# Strong references so the event loop can't garbage-collect running loops.
-_background_tasks: set[asyncio.Task] = set()
-
-
 def _spawn(coro) -> None:
-    task = asyncio.create_task(coro)
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+    # Keeps a strong reference, tags log lines with job=<loop name>, logs a crash.
+    spawn(coro)
 
 
 @app.on_event("startup")
@@ -91,7 +91,7 @@ async def shutdown_redis():
 
 @app.on_event("startup")
 async def validate_production_config():
-    logger.warning(
+    logger.info(
         "[startup] APP_ENV=%s SUPABASE_URL=%s REDIS_URL=%s",
         settings.APP_ENV,
         settings.SUPABASE_URL,
@@ -125,10 +125,8 @@ async def validate_production_config():
     # WHOOP uses the OAuth client secret as the HMAC key for webhook signatures.
     # WHOOP_WEBHOOK_SECRET must equal WHOOP_CLIENT_SECRET — this is correct by design.
     if settings.APP_ENV == "production" and not settings.WHOOP_WEBHOOK_SECRET:
-        import warnings
-        warnings.warn(
-            "WHOOP_WEBHOOK_SECRET is not set. Webhook signature verification will reject all WHOOP events.",
-            stacklevel=1,
+        logger.warning(
+            "[startup] WHOOP_WEBHOOK_SECRET is not set. Webhook signature verification will reject all WHOOP events."
         )
 
     # Diagnostic: log which secret is used for WHOOP HMAC so misconfigs are obvious at startup.
@@ -187,7 +185,7 @@ def _valid_ip(value: str | None) -> str | None:
 
     try:
         return str(ipaddress.ip_address((value or "").strip()))
-    except ValueError:
+    except ValueError:  # expected: missing/forged header is ignored
         return None
 
 
@@ -228,6 +226,7 @@ class IPRateLimitMiddleware(BaseHTTPMiddleware):
 
         allowed = await _ip_rate_limiter.check(ip, settings.IP_RATE_LIMIT_RPM, 60)
         if not allowed:
+            logger.info("[ratelimit] per-IP limit hit ip=%s path=%s", ip, path)
             return JSONResponse(
                 status_code=429,
                 content={"detail": "Too many requests. Please slow down and try again."},
@@ -256,11 +255,13 @@ if _DEV_CORS:
 
 # Middleware order matters — Starlette wraps in reverse add order, so the last
 # add_middleware call becomes the outermost layer (first to see incoming requests).
-# Desired request flow: CORS → IPRateLimit → SecurityHeaders → app routes
+# Desired request flow: CORS → RequestContext → IPRateLimit → SecurityHeaders → app routes
 # This ensures 429 responses still carry CORS headers, and OPTIONS preflights
-# are resolved by CORS before they ever reach the rate limiter.
+# are resolved by CORS before they ever reach the rate limiter. RequestContext sits
+# inside CORS so its last-resort 500 (with request_id) is still readable by the app.
 app.add_middleware(SecurityHeadersMiddleware)   # innermost
 app.add_middleware(IPRateLimitMiddleware)        # middle
+app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s
 app.add_middleware(                             # outermost
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -269,7 +270,8 @@ app.add_middleware(                             # outermost
     allow_origin_regex=r'https?://(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?' if _DEV_CORS else None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
@@ -290,6 +292,7 @@ app.include_router(admin.router)
 app.include_router(account.router)
 app.include_router(notifications.router)
 app.include_router(messaging.router)
+app.include_router(client_log.router)
 
 @app.get("/health")
 async def health_check():

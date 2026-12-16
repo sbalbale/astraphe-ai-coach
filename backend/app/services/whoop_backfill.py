@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import traceback
+import logging
 from datetime import datetime, timedelta, timezone, date as date_type
 from typing import Any, Optional
 
 from fastapi import HTTPException, status
 
 from app.core.cache_invalidation import invalidate_athlete_caches
+from app.core.log_config import log_context
 from app.services import whoop
 from app.models.biometrics import DailyBiometrics
 from app.models.workout import WorkoutPayload
@@ -17,6 +18,7 @@ from app.dependencies import get_admin_db
 from app.services.token_crypto import decrypt_oauth_row
 from app.services.token_refresh import claim_and_refresh_whoop_token
 
+logger = logging.getLogger(__name__)
 
 _WHOOP_SPORT_NAMES: dict[str, tuple[str, ...]] = {
     "strength": (
@@ -93,7 +95,7 @@ async def _ensure_valid_whoop_access_token(
     try:
         await whoop.fetch_profile(access_token)
         return access_token
-    except HTTPException as e:
+    except HTTPException as e:  # expected: 401 falls through to the refresh path below
         if e.status_code != status.HTTP_401_UNAUTHORIZED:
             raise
 
@@ -119,7 +121,7 @@ async def _ensure_valid_whoop_access_token(
                 try:
                     await whoop.fetch_profile(access_token)
                     return access_token
-                except HTTPException as e:
+                except HTTPException as e:  # expected: 401 = other replica's token not landed yet; keep polling
                     if e.status_code != status.HTTP_401_UNAUTHORIZED:
                         raise
         raise HTTPException(
@@ -133,7 +135,7 @@ async def _ensure_valid_whoop_access_token(
             status_code=502,
             detail="WHOOP token refresh returned no access_token",
         )
-    print(f"[whoop.backfill] refreshed access token athlete_id={athlete_id}")
+    logger.info("[whoop.backfill] refreshed access token")
     return new_access
 
 
@@ -152,17 +154,18 @@ async def backfill_historical_data(
 
     When ``hours`` is set it takes precedence over ``days`` (startup self-heal window).
     """
-    try:
-        await _backfill_historical_data_impl(
-            athlete_id,
-            access_token,
-            db,
-            days,
-            hours=hours,
-            include_workouts=include_workouts,
-        )
-    except Exception as e:
-        print(f"[whoop.backfill] FAILED athlete_id={athlete_id}: {e!r}\n{traceback.format_exc()}")
+    with log_context(athlete_id=athlete_id):
+        try:
+            await _backfill_historical_data_impl(
+                athlete_id,
+                access_token,
+                db,
+                days,
+                hours=hours,
+                include_workouts=include_workouts,
+            )
+        except Exception:
+            logger.exception("[whoop.backfill] FAILED")
 
 
 async def backfill_biometrics_only(
@@ -196,7 +199,7 @@ async def _backfill_historical_data_impl(
     )
 
     # 0) Fetch Profile & Update Athlete (moved from sync.py for speed)
-    print(f"[whoop.backfill] Fetching profile for athlete_id={athlete_id}")
+    logger.info("[whoop.backfill] Fetching profile")
     try:
         profile = await whoop.fetch_profile(access_token)
         measurements = await whoop.fetch_body_measurement(access_token)
@@ -249,9 +252,9 @@ async def _backfill_historical_data_impl(
         today = await asyncio.to_thread(athlete_local_date, db, athlete_id)
         fields = write_body_metrics(db, athlete_id, today, "whoop", weight_kg=weight_kg, height_cm=height_cm)
         if fields:
-            print(f"[whoop.backfill] wrote body metrics date={today.isoformat()} fields={fields}")
-    except Exception as e:
-        print(f"[whoop.backfill] Failed to update profile/measurements: {e}")
+            logger.info("[whoop.backfill] wrote body metrics date=%s fields=%s", today.isoformat(), fields)
+    except Exception:
+        logger.warning("[whoop.backfill] Failed to update profile/measurements", exc_info=True)
 
     end = datetime.now(timezone.utc)
     if hours is not None:
@@ -261,7 +264,7 @@ async def _backfill_historical_data_impl(
     start_s = start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     end_s = end.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
-    print(f"[whoop.backfill] start={start_s} end={end_s} athlete_id={athlete_id}")
+    logger.info("[whoop.backfill] start=%s end=%s", start_s, end_s)
 
     # Fetch athlete timezone for correct date mapping
     try:
@@ -276,16 +279,19 @@ async def _backfill_historical_data_impl(
         )
         offset = (athlete_res.data.get("timezone_offset_min") or 0) if (athlete_res and athlete_res.data) else 0
     except Exception:
+        logger.warning("[whoop.backfill] couldn't read timezone offset; using UTC", exc_info=True)
         offset = 0
 
     # Biometrics first (sleep + recovery) so the dashboard has HRV/sleep even if the
     # workout loop is slow or the Cloud Run instance times out later.
     sleeps = await whoop.fetch_collection(access_token, "activity/sleep", start_s, end_s)
-    print(f"[whoop.backfill] sleeps={len(sleeps)}")
+    logger.info("[whoop.backfill] sleeps=%d", len(sleeps))
 
     cycle_wake_dates: dict[Any, date_type] = {}
     sleeps_saved = 0
     sleeps_skipped = 0
+    sleeps_failed = 0
+    first_sleep_err: BaseException | None = None
 
     for slp in sleeps:
         start_time = slp.get("start")
@@ -345,16 +351,24 @@ async def _backfill_historical_data_impl(
             )
             sleeps_saved += 1
         except Exception as e:
-            print(
-                f"[whoop.backfill] sleep_upsert_failed date={d} external_id={external_id}: {e}\n"
-                f"{traceback.format_exc()}"
+            sleeps_failed += 1
+            first_sleep_err = first_sleep_err or e
+            logger.debug(
+                "[whoop.backfill] sleep_upsert_failed date=%s external_id=%s", d, external_id, exc_info=True
             )
+    if sleeps_failed:
+        logger.warning(
+            "[whoop.backfill] sleep_upsert_failed count=%d of %d (first error attached)",
+            sleeps_failed, len(sleeps), exc_info=first_sleep_err,
+        )
 
     recoveries = await whoop.fetch_collection(access_token, "recovery", start_s, end_s)
-    print(f"[whoop.backfill] recoveries={len(recoveries)}")
+    logger.info("[whoop.backfill] recoveries=%d", len(recoveries))
 
     recoveries_saved = 0
     recoveries_skipped = 0
+    recoveries_failed = 0
+    first_recovery_err: BaseException | None = None
 
     for rec in recoveries:
         score = (rec.get("score") or {}) if isinstance(rec.get("score"), dict) else {}
@@ -393,10 +407,14 @@ async def _backfill_historical_data_impl(
             )
             recoveries_saved += 1
         except Exception as e:
-            print(
-                f"[whoop.backfill] recovery_upsert_failed date={d}: {e}\n"
-                f"{traceback.format_exc()}"
-            )
+            recoveries_failed += 1
+            first_recovery_err = first_recovery_err or e
+            logger.debug("[whoop.backfill] recovery_upsert_failed date=%s", d, exc_info=True)
+    if recoveries_failed:
+        logger.warning(
+            "[whoop.backfill] recovery_upsert_failed count=%d of %d (first error attached)",
+            recoveries_failed, len(recoveries), exc_info=first_recovery_err,
+        )
 
     bio_count_res = (
         await asyncio.to_thread(
@@ -407,19 +425,21 @@ async def _backfill_historical_data_impl(
         )
     )
     bio_rows = bio_count_res.count if bio_count_res else 0
-    print(
-        f"[whoop.backfill] biometrics sleeps_saved={sleeps_saved} sleeps_skipped={sleeps_skipped} "
-        f"recoveries_saved={recoveries_saved} recoveries_skipped={recoveries_skipped} "
-        f"biometrics_rows={bio_rows}"
+    logger.info(
+        "[whoop.backfill] biometrics sleeps_saved=%d sleeps_skipped=%d "
+        "recoveries_saved=%d recoveries_skipped=%d biometrics_rows=%s",
+        sleeps_saved, sleeps_skipped, recoveries_saved, recoveries_skipped, bio_rows,
     )
 
     if include_workouts:
         workouts = await whoop.fetch_collection(access_token, "activity/workout", start_s, end_s)
-        print(f"[whoop.backfill] workouts={len(workouts)}")
+        logger.info("[whoop.backfill] workouts=%d", len(workouts))
     else:
         workouts = []
-        print("[whoop.backfill] skipping workout ingest (biometrics-only mode)")
+        logger.info("[whoop.backfill] skipping workout ingest (biometrics-only mode)")
 
+    workouts_failed = 0
+    first_workout_err: BaseException | None = None
     for idx, w in enumerate(workouts, start=1):
         w_start = w.get("start")
         w_end = w.get("end")
@@ -461,10 +481,20 @@ async def _backfill_historical_data_impl(
             await process_and_save_workout(payload, athlete_id, db, skip_tss_recalc=True)
         except Exception as e:
             # Don't let a single bad record kill the whole backfill.
-            print(f"[whoop.backfill] workout_upsert_failed external_id={external_id} sport={sport_name}: {e}")
+            workouts_failed += 1
+            first_workout_err = first_workout_err or e
+            logger.debug(
+                "[whoop.backfill] workout_upsert_failed external_id=%s sport=%s",
+                external_id, sport_name, exc_info=True,
+            )
             continue
         if idx % 25 == 0 or idx == len(workouts):
-            print(f"[whoop.backfill] workouts progress {idx}/{len(workouts)}")
+            logger.info("[whoop.backfill] workouts progress %d/%d", idx, len(workouts))
+    if workouts_failed:
+        logger.warning(
+            "[whoop.backfill] workout_upsert_failed count=%d of %d (first error attached)",
+            workouts_failed, len(workouts), exc_info=first_workout_err,
+        )
 
     await asyncio.to_thread(recalculate_tss_history, athlete_id, db)
 
@@ -478,6 +508,8 @@ async def _backfill_historical_data_impl(
             .gte("date", start.date().isoformat()),
             "date",
         )
+        readiness_failed = 0
+        first_readiness_err: BaseException | None = None
         for row in bio_dates:
             try:
                 d_raw = row.get("date")
@@ -495,10 +527,17 @@ async def _backfill_historical_data_impl(
                     process_and_save_biometrics, refresh, athlete_id, db, skip_pmc_recalc=True
                 )
             except Exception as e:
-                print(f"[whoop.backfill] readiness_refresh_failed date={row.get('date')}: {e}")
+                readiness_failed += 1
+                first_readiness_err = first_readiness_err or e
+                logger.debug("[whoop.backfill] readiness_refresh_failed date=%s", row.get("date"), exc_info=True)
+        if readiness_failed:
+            logger.warning(
+                "[whoop.backfill] readiness_refresh_failed count=%d of %d (first error attached)",
+                readiness_failed, len(bio_dates), exc_info=first_readiness_err,
+            )
 
     invalidate_context_cache(athlete_id)
-    print(f"[whoop.backfill] complete athlete_id={athlete_id}")
+    logger.info("[whoop.backfill] complete")
 
 
 async def backfill_recent(hours: int = 24) -> None:
@@ -514,29 +553,30 @@ async def backfill_recent(hours: int = 24) -> None:
             )
         )
         rows = [decrypt_oauth_row(r) for r in (res.data or [])]
-    except Exception as e:
-        print(f"[whoop.startup_backfill] failed to list WHOOP tokens: {e}")
+    except Exception:
+        logger.exception("[whoop.startup_backfill] failed to list WHOOP tokens")
         return
 
-    print(f"[whoop.startup_backfill] starting hours={hours} athletes={len(rows)}")
+    logger.info("[whoop.startup_backfill] starting hours=%d athletes=%d", hours, len(rows))
     processed = 0
     for row in rows:
         athlete_id = row.get("athlete_id")
         access_token = row.get("access_token")
         if not athlete_id:
             continue
-        if not access_token:
-            print(f"[whoop.startup_backfill] skip athlete_id={athlete_id} (no access_token)")
-            continue
-        try:
-            await backfill_historical_data(
-                athlete_id, access_token, db, hours=hours, include_workouts=True
-            )
-            processed += 1
-        except Exception as e:
-            print(f"[whoop.startup_backfill] failed athlete_id={athlete_id}: {e!r}")
+        with log_context(athlete_id=athlete_id):
+            if not access_token:
+                logger.info("[whoop.startup_backfill] skip (no access_token)")
+                continue
+            try:
+                await backfill_historical_data(
+                    athlete_id, access_token, db, hours=hours, include_workouts=True
+                )
+                processed += 1
+            except Exception:
+                logger.exception("[whoop.startup_backfill] failed")
 
-    print(
-        f"[whoop.startup_backfill] complete hours={hours} "
-        f"athletes={len(rows)} processed={processed}"
+    logger.info(
+        "[whoop.startup_backfill] complete hours=%d athletes=%d processed=%d",
+        hours, len(rows), processed,
     )

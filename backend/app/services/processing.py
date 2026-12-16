@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta, datetime, timezone
 from types import SimpleNamespace
@@ -31,6 +32,8 @@ from app.services.algorithms import (
     calculate_weekly_tss_target,
     calculate_threshold_hr_est
 )
+
+logger = logging.getLogger(__name__)
 
 # Strava / vendor aliases → ``workouts.sport`` CHECK values (run, bike, swim, strength, row, mobility, other).
 # Keys are matched case-insensitively via ``_SPORT_CANONICAL_LOOKUP``; unknown inputs → ``other``.
@@ -195,7 +198,7 @@ def _source_quality_rank(field: str, source: str | None) -> int:
     order = _QUALITY_FIELD_SOURCES.get(field, tuple(SOURCE_PRIORITY))
     try:
         return order.index(source or "manual")
-    except ValueError:
+    except ValueError:  # expected: unranked source sorts last
         return len(order)
 
 
@@ -277,7 +280,7 @@ def _biometric_source_quality_rank(field: str, source: str | None) -> int:
     order = _BIOMETRIC_FIELD_SOURCES.get(field, ("manual",))
     try:
         return order.index(source or "manual")
-    except ValueError:
+    except ValueError:  # expected: unranked source sorts last
         return len(order)
 
 
@@ -316,7 +319,7 @@ def _awake_share(value: Any) -> float:
     """
     try:
         pct = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: missing awake % -> 0
         return 0.0
     if pct != pct:  # NaN
         return 0.0
@@ -406,6 +409,9 @@ def _upsert_biometrics_sync(db: Any, payload: dict[str, Any]) -> None:
         msg = str(exc)
         if "metric_sources" not in msg and "schema cache" not in msg:
             raise
+        logger.warning(
+            "[biometrics] upsert rejected metric_sources (schema cache?); retrying without it: %s", msg
+        )
     fallback = dict(payload)
     fallback.pop("metric_sources", None)
     db.table("biometrics").upsert(fallback, on_conflict="athlete_id,date").execute()
@@ -425,7 +431,7 @@ def _parse_workout_dt(val: Any) -> datetime | None:
             if s.endswith("Z"):
                 s = s[:-1] + "+00:00"
             return datetime.fromisoformat(s)
-        except ValueError:
+        except ValueError:  # expected: unparseable timestamp -> None
             return None
     return None
 
@@ -438,7 +444,7 @@ def _workout_duration_seconds_from_row(row: dict) -> int:
                 val = int(row[k])
                 if val >= 0:
                     return val
-            except (TypeError, ValueError):
+            except (TypeError, ValueError):  # expected: try the next field
                 pass
     start = _parse_workout_dt(row.get("started_at"))
     end = _parse_workout_dt(row.get("ended_at"))
@@ -944,7 +950,7 @@ SAME_DISTANCE_TOLERANCE = 0.05
 def _same_distance(a: Any, b: Any) -> bool:
     try:
         x, y = float(a or 0), float(b or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric distance
         return False
     if x <= 0 or y <= 0:
         return False
@@ -1096,14 +1102,14 @@ def _parse_pace_to_sec_per_km(pace: object, units: str | None = None) -> float:
         if len(parts) == 2:
             try:
                 total = float(int(parts[0]) * 60 + int(parts[1]))
-            except Exception:
+            except Exception:  # expected: unparseable pace string -> 0
                 return 0.0
         else:
             return 0.0
     else:
         try:
             total = float(s)
-        except Exception:
+        except Exception:  # expected: unparseable pace string -> 0
             return 0.0
     if total <= 0:
         return 0.0
@@ -1214,7 +1220,7 @@ def workout_ftp(given: Any, profile: Any) -> int | None:
     for v in (given, profile):
         try:
             n = int(v)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: missing FTP, try the next
             continue
         if n > 0:
             return n
@@ -1521,12 +1527,15 @@ def _process_and_save_biometrics(
         }
         try:
             db.table("sleep_periods").upsert(session_data, on_conflict="athlete_id,source,external_id").execute()
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             # Don't let one sleep-period write sink the whole day (HRV, RHR, recovery).
             # The night still counts below via the payload's own totals.
-            print(
-                f"[biometrics] sleep_periods upsert failed athlete_id={athlete_id} "
-                f"date={payload.date} external_id={session_data.get('external_id')}: {e!r}"
+            logger.warning(
+                "[biometrics] sleep_periods upsert failed athlete_id=%s date=%s external_id=%s",
+                athlete_id,
+                payload.date,
+                session_data.get("external_id"),
+                exc_info=True,
             )
 
     # 2. Fetch All Sleep Periods for the biological day to aggregate

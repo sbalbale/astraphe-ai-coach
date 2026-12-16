@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+
+logger = logging.getLogger(__name__)
 
 MIN_TIMEZONE_OFFSET_MIN = -14 * 60
 MAX_TIMEZONE_OFFSET_MIN = 14 * 60
@@ -13,7 +16,7 @@ def coerce_timezone_offset_min(value: Any) -> int:
     """Return a sane fixed UTC offset in minutes."""
     try:
         offset = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: missing/bad offset means UTC
         return 0
     return max(MIN_TIMEZONE_OFFSET_MIN, min(MAX_TIMEZONE_OFFSET_MIN, offset))
 
@@ -55,6 +58,7 @@ def fetch_athlete_timezone_offset_min(db: Any, athlete_id: str) -> int:
         row = (res.data if res else None) or {}
         return coerce_timezone_offset_min(row.get("timezone_offset_min"))
     except Exception:
+        logger.warning("timezone offset lookup failed for athlete_id=%s; using UTC", athlete_id, exc_info=True)
         return 0
 
 
@@ -79,7 +83,7 @@ def format_duration_min(minutes: Any, style: str = "workout") -> str | None:
     sleep (sleep, time in bed, naps): always "Xh Ym" ("0h 45m", "7h 29m", "8h 0m")."""
     try:
         total = float(minutes)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric duration has no label
         return None
     if total != total or total < 0:  # NaN / negative
         return None

@@ -10,7 +10,6 @@ import asyncio
 import json
 import logging
 import time
-import traceback
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -54,7 +53,12 @@ def claim_inbound(db: Any, message_id: str) -> bool:
     try:
         db.table("messaging_events").insert({"provider": PROVIDER, "message_id": message_id}).execute()
         return True
-    except Exception:
+    except Exception as e:  # expected: the PK rejects a re-delivered message id
+        msg = str(e).lower()
+        if "23505" in msg or "duplicate" in msg:
+            logger.debug("[photon] message %s already claimed", message_id)
+        else:
+            logger.warning("[photon] claim_inbound insert failed for %s; treating as duplicate", message_id, exc_info=True)
         return False
 
 
@@ -91,7 +95,7 @@ async def _opening_message(db: Any, athlete_id: str) -> Optional[str]:
         )
         return (message or "").strip() or None
     except Exception:
-        traceback.print_exc()
+        logger.warning("[photon] opening message failed", exc_info=True)
         return None
 
 
@@ -155,7 +159,7 @@ def _parse_ts(value: Any) -> Optional[datetime]:
         return None
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+    except ValueError:  # expected: unparseable timestamp reads as missing
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
@@ -189,7 +193,7 @@ def _release_workout(db: Any, workout_id: str) -> None:
     try:
         db.table("workouts").update({"notified_at": None}).eq("id", workout_id).execute()
     except Exception:
-        traceback.print_exc()
+        logger.warning("[photon] releasing workout %s claim failed", workout_id, exc_info=True)
 
 
 async def maybe_text_workout(db: Any, athlete_id: str, workout_id: str) -> bool:
@@ -218,7 +222,7 @@ async def maybe_text_workout(db: Any, athlete_id: str, workout_id: str) -> bool:
         async with _workout_text_lock:
             return await _compose_and_send_workout_text(db, athlete_id, workout_id, rows[0].get("sport"))
     except Exception:
-        traceback.print_exc()
+        logger.exception("[photon] post-workout text failed for workout %s", workout_id)
         return False
 
 
@@ -232,7 +236,7 @@ def _lookup_workout_summary(db: Any, athlete_id: str, workout_id: str) -> Option
             return None
         return json.dumps(res, default=str, separators=(",", ":"))[:6000]
     except Exception:
-        traceback.print_exc()
+        logger.warning("[photon] workout summary lookup failed for %s", workout_id, exc_info=True)
         return None
 
 
@@ -277,7 +281,7 @@ async def _compose_and_send_workout_text(db: Any, athlete_id: str, workout_id: s
                 tools_enabled=not summary,
             )
         except Exception:
-            traceback.print_exc()
+            logger.warning("[photon] coach response failed for workout %s; releasing for retry", workout_id, exc_info=True)
             await asyncio.to_thread(_release_workout, db, workout_id)  # allow a retry
             return False
 
@@ -296,5 +300,5 @@ async def _compose_and_send_workout_text(db: Any, athlete_id: str, workout_id: s
             logger.warning("[photon] post-workout text for %s was stored but not delivered", workout_id)
         return sent
     except Exception:
-        traceback.print_exc()
+        logger.exception("[photon] composing post-workout text failed for workout %s", workout_id)
         return False

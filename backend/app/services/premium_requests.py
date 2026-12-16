@@ -88,13 +88,13 @@ def start_trial(admin_db: Any, user: Any) -> dict:
     try:
         admin_db.table("athletes").update({"tier": "trial"}).eq("user_id", user.id).execute()
     except Exception as e:  # noqa: BLE001 - only a mirror; app_metadata is the source of truth
-        logger.warning("trial start: athletes.tier sync failed user_id=%s: %s", user.id, e)
+        logger.warning("trial start: athletes.tier sync failed user_id=%s: %s", user.id, e, exc_info=True)
     try:  # a write-back of an earlier expiry must not undo the new trial
         from app.dependencies import _trial_expiry_written
 
         _trial_expiry_written.discard(user.id)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception:  # noqa: BLE001 - expected: in-process cache only, best effort
+        logger.debug("trial start: clearing trial-expiry marker failed", exc_info=True)
     updated = _user_of(res)
     if getattr(updated, "app_metadata", None) is None:
         updated = user
@@ -148,6 +148,7 @@ def create_request(
         # Two requests at once: the unique pending index lets one through.
         existing = _pending_request(admin_db, user.id)
         if existing:
+            logger.info("premium request insert raced an existing pending request user_id=%s: %r", user.id, e)
             return existing, False
         raise e
     data = res.data or []
@@ -172,7 +173,7 @@ def set_user_tier(admin_db: Any, user_id: str, tier: str) -> Any:
     try:
         admin_db.table("athletes").update({"tier": tier}).eq("user_id", user_id).execute()
     except Exception as e:  # noqa: BLE001
-        logger.warning("athletes.tier sync failed for %s: %s", user_id, e)
+        logger.warning("athletes.tier sync failed for %s: %s", user_id, e, exc_info=True)
     return _user_of(res)
 
 
@@ -276,9 +277,9 @@ async def notify_admin_of_request(admin_db: Any, req: dict, user: Any) -> None:
             )
             rows = res.data or []
             display_name = rows[0].get("display_name") if rows else None
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:  # noqa: BLE001 - expected: the email works without a name
+            logger.debug("premium request email: display_name lookup failed", exc_info=True)
         subject, text, body_html = admin_email(req, user, display_name)
         await send_admin_email(subject, text, body_html)
     except Exception as e:  # noqa: BLE001
-        logger.warning("premium request email failed id=%s: %s", req.get("id"), e)
+        logger.warning("premium request email failed id=%s: %s", req.get("id"), e, exc_info=True)

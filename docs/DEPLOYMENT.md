@@ -295,6 +295,10 @@ Expected shape:
 
 `status` is `degraded` when Supabase is unreachable, and `redis` is `unavailable` when Redis is not configured or down. `/health` is exempt from IP rate limiting.
 
+### Logs
+
+The backend and MCP server write one JSON object per log line. Each line carries a `request_id`, which is also returned as the `X-Request-ID` header and included in every 500 body, plus `athlete_id`, `route`, `job` and a traceback where there is one. [`infrastructure/observability`](../infrastructure/observability/README.md) deploys Loki, Grafana Alloy and Grafana into the cluster to search them, with a dashboard and alerts.
+
 ## Production Backend Behavior
 
 When `APP_ENV=production` (also the default when `APP_ENV` is unset):
