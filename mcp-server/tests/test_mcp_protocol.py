@@ -107,3 +107,15 @@ def test_garbage_bearer_token_also_gets_401(app, monkeypatch):
         },
     )
     assert resp.status_code == 401
+
+
+def test_build_mcp_server_emits_no_deprecation_warnings():
+    """validate_token_resource is set explicitly (see server.py); the SDK's
+    MCPDeprecationWarning would otherwise be logged on every start."""
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        mcp = build_mcp_server()
+    assert not [w for w in caught if "Deprecation" in w.category.__name__], [str(w.message) for w in caught]
+    assert mcp.settings.auth.validate_token_resource is False
