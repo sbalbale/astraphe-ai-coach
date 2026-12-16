@@ -1,4 +1,4 @@
-// Grafana Alloy: tail pod logs in the astraphe, supabase and npm namespaces through the
+// Grafana Alloy: tail pod logs in the astraphe and supabase namespaces through the
 // Kubernetes API, plus cluster-wide Kubernetes events, and push them to Loki. One
 // replica is enough at this scale and needs no hostPath.
 //
@@ -13,9 +13,10 @@ logging {
 discovery.kubernetes "pods" {
   role = "pod"
   namespaces {
-    // astraphe: backend, MCP. supabase: GoTrue (auth), PostgREST (rest), Kong, Postgres...
-    // npm: nginx-proxy-manager, the LAN/tunnel reverse proxy.
-    names = ["astraphe", "supabase", "npm"]
+    // Astraphe only (the rest of the homelab is out of scope for this stack).
+    // astraphe: backend, MCP, Redis, tunnel. supabase: GoTrue (auth), PostgREST (rest),
+    // Kong, Postgres...
+    names = ["astraphe", "supabase"]
   }
 }
 
@@ -88,9 +89,10 @@ loki.process "astraphe" {
 }
 
 // Kubernetes events (scheduling failures, OOM kills, probe failures, evictions, image
-// pulls) from every namespace. Kept around 1h by the API server; Loki keeps them 14 days.
-// Query: {job="kubernetes-events"} | json | type="Warning"
+// pulls) for the Astraphe namespaces. Kept around 1h by the API server; Loki keeps them
+// 30 days. Query: {job="kubernetes-events"} | json | type="Warning"
 loki.source.kubernetes_events "cluster" {
+  namespaces = ["astraphe", "supabase", "observability"]
   job_name   = "kubernetes-events"
   log_format = "json"
   forward_to = [loki.write.default.receiver]
