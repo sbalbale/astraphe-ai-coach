@@ -131,6 +131,10 @@ def configure_logging(level: str | None = None, fmt: str | None = None, stream: 
         lg.handlers.clear()
         lg.propagate = True
 
+    # warnings.warn() (DeprecationWarning etc.) writes to stderr directly; route it through
+    # logging ("py.warnings") so it comes out as one JSON line instead of raw text.
+    logging.captureWarnings(True)
+
     numeric = logging.getLevelName(level)
     floor = numeric if isinstance(numeric, int) else logging.INFO
     for noisy in ("httpx", "httpcore", "hpack", "urllib3", "google_genai", "websockets"):

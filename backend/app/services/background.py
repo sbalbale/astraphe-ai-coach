@@ -7,7 +7,7 @@ import logging
 import time
 from typing import Any, Awaitable, Coroutine
 
-from app.core import metrics
+from app.core import metrics, tracing
 from app.core.log_config import context_with
 
 logger = logging.getLogger(__name__)
@@ -26,13 +26,19 @@ def _done(task: asyncio.Task) -> None:
         logger.error("background task %s failed", task.get_name(), exc_info=exc)
 
 
-async def _measured(coro: Awaitable[Any], task: str) -> Any:
-    """Await ``coro``, recording its run time and outcome under ``task``."""
+async def _measured(coro: Awaitable[Any], task: str, traced: bool = True) -> Any:
+    """Await ``coro``, recording its run time and outcome under ``task`` (and, if ``traced``,
+    inside a "task <task>" span: a child of the spawning request's span, since the task runs
+    in a copy of the spawner's context)."""
     metrics.BACKGROUND_TASKS_IN_PROGRESS.labels(task=task).inc()
     start = time.perf_counter()
     outcome = "error"
     try:
-        result = await coro
+        if traced:
+            with tracing.task_span(task):
+                result = await coro
+        else:
+            result = await coro
         outcome = "success"
         return result
     except asyncio.CancelledError:
@@ -44,13 +50,20 @@ async def _measured(coro: Awaitable[Any], task: str) -> Any:
         metrics.BACKGROUND_TASK_RUNS.labels(task=task, outcome=outcome).inc()
 
 
-def spawn(coro: Coroutine[Any, Any, Any], *, name: str | None = None, job: str | None = None) -> asyncio.Task:
+def spawn(
+    coro: Coroutine[Any, Any, Any],
+    *,
+    name: str | None = None,
+    job: str | None = None,
+    traced: bool = True,
+) -> asyncio.Task:
     """Run ``coro`` in the background. Its log lines carry ``job`` (default: the task name,
     else the coroutine's name) plus whatever request context it was spawned from; the same
-    value labels its metrics (``task``)."""
+    value labels its metrics (``task``). ``traced=False`` skips the "task" span: for
+    never-ending loops, whose span would never end (each iteration traces itself)."""
     job = job or name or getattr(coro, "__qualname__", None) or "unknown"
     ctx = context_with(job=job)
-    wrapped = _measured(coro, job)
+    wrapped = _measured(coro, job, traced)
     task = (
         asyncio.create_task(wrapped, context=ctx)
         if name is None

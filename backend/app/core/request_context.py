@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.core import metrics
+from app.core import metrics, tracing
 from app.core.log_config import log_context
 
 logger = logging.getLogger("app.access")
@@ -73,10 +73,14 @@ class RequestContextMiddleware:
             await send(message)
 
         metrics.HTTP_IN_PROGRESS.inc()
+        # Runs inside the FastAPI server span (FastAPIInstrumentor is outermost), so log lines
+        # from here on carry its trace_id.
+        span_token = tracing.start_request(request_id)
         with log_context(request_id=request_id) as ctx:
             try:
                 await self.app(scope, receive, send_wrapper)
             except Exception as exc:
+                tracing.record_exception(exc)
                 ctx["route"] = _route_template(scope)
                 error_logger.exception(
                     "unhandled %s on %s %s", type(exc).__name__, scope.get("method"), ctx["route"]
@@ -92,6 +96,7 @@ class RequestContextMiddleware:
                 metrics.HTTP_IN_PROGRESS.dec()
                 self._record_metrics(scope, status["code"], start)
                 self._access_log(scope, ctx, status["code"], start)
+                tracing.end_request(span_token)
 
     @staticmethod
     def _record_metrics(scope: Scope, code: int, start: float) -> None:

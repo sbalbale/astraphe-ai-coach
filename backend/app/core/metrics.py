@@ -21,7 +21,8 @@ Background tasks (spawn(), app/services/background.py; task = the log "job" fiel
   astraphe_background_task_duration_seconds{task}            Histogram
   astraphe_background_tasks_in_progress{task}                Gauge
 
-Long-running loops (token_refresh, garmin_poll, notification)
+Long-running loops (token_refresh, garmin_poll, notification; each iteration is also its
+own root trace "loop <name>", see app/core/tracing.py)
   astraphe_loop_iterations_total{loop, outcome}              Counter  outcome: success|error
   astraphe_loop_last_success_timestamp_seconds{loop}         Gauge (unix seconds)
 
@@ -40,6 +41,8 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
+
+from app.core import tracing
 
 logger = logging.getLogger(__name__)
 
@@ -131,9 +134,10 @@ def record_http_request(method: str, route: str, status: int, duration_sec: floa
 def loop_iteration(loop: str) -> Iterator[None]:
     """Wrap one iteration of a long-running loop: counts success or error (an exception is
     re-raised for the loop's own handler) and stamps the last success time. Cancellation
-    (BaseException) is not counted."""
+    (BaseException) is not counted. Each iteration is its own trace (root span "loop <loop>")."""
     try:
-        yield
+        with tracing.loop_span(loop):
+            yield
     except Exception:
         LOOP_ITERATIONS.labels(loop=loop, outcome="error").inc()
         raise

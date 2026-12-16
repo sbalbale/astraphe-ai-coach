@@ -405,7 +405,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{namespace=\"astraphe\"} |~ \"$search\" | json | job!=\"\" | line_format \"{{.level}} [{{.job}}] {{.msg}}\"",
+          "expr": "{namespace=\"astraphe\", container=~\"astraphe-(api|mcp)\"} |~ \"$search\" | json | __error__=\"\" | job!=\"\" | line_format \"{{.level}} [{{.job}}] {{.msg}}\"",
           "queryType": "range"
         }
       ]

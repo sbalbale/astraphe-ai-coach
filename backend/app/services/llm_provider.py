@@ -37,7 +37,7 @@ from google import genai
 from google.genai import types
 
 from app.config import settings
-from app.core import metrics
+from app.core import metrics, tracing
 
 logger = logging.getLogger(__name__)
 
@@ -302,38 +302,63 @@ class _MeteredModels:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
+    # Each call is also an "llm <model>" CLIENT span (app/core/tracing.py) with gen_ai.* metadata
+    # and token counts only; prompts and completions are never put on a span.
+
     def generate_content(self, *args: Any, **kwargs: Any) -> Any:
         model = kwargs.get("model")
         started = time.perf_counter()
+        span = tracing.start_llm_span(self._provider, model)
         try:
-            resp = self._inner.generate_content(*args, **kwargs)
-        except Exception:
+            with tracing.use_llm_span(span):
+                resp = self._inner.generate_content(*args, **kwargs)
+        except Exception as exc:
             metrics.record_llm_call(self._provider, model, time.perf_counter() - started, ok=False)
+            tracing.finish_llm_span(span, error=exc)
             raise
         prompt, completion = metrics.llm_token_counts(resp)
         metrics.record_llm_call(
             self._provider, model, time.perf_counter() - started, ok=True,
             prompt_tokens=prompt, completion_tokens=completion,
         )
+        tracing.finish_llm_span(span, input_tokens=prompt, output_tokens=completion)
         return resp
 
     def generate_content_stream(self, *args: Any, **kwargs: Any) -> Any:
         model = kwargs.get("model")
         started = time.perf_counter()
         last = None
+        span = tracing.start_llm_span(self._provider, model, stream=True)
+        settled = False  # span ended (error) or about to be (completed)
         try:
-            for chunk in self._inner.generate_content_stream(*args, **kwargs):
+            # The span is current only while the SDK produces a chunk, never across a yield
+            # (the consumer's code between chunks isn't part of the call).
+            with tracing.use_llm_span(span):
+                chunks = iter(self._inner.generate_content_stream(*args, **kwargs))
+            while True:
+                with tracing.use_llm_span(span):
+                    try:
+                        chunk = next(chunks)
+                    except StopIteration:
+                        break
                 last = chunk
                 yield chunk
-        except Exception:
+            settled = True
+        except Exception as exc:
+            settled = True
             metrics.record_llm_call(self._provider, model, time.perf_counter() - started, ok=False)
+            tracing.finish_llm_span(span, error=exc)
             raise
+        finally:
+            if not settled:  # the consumer stopped early (generator closed)
+                tracing.finish_llm_span(span)
         # Gemini reports cumulative usage on the stream's last chunk.
         prompt, completion = metrics.llm_token_counts(last)
         metrics.record_llm_call(
             self._provider, model, time.perf_counter() - started, ok=True,
             prompt_tokens=prompt, completion_tokens=completion,
         )
+        tracing.finish_llm_span(span, input_tokens=prompt, output_tokens=completion)
 
 
 def meter_gemini_client(client: Any) -> Any:

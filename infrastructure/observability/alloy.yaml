@@ -26,6 +26,19 @@ subjects:
     name: alloy
     namespace: observability
 ---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: alloy-data
+spec:
+  # --storage.path: read positions per container, so a restart resumes where it left off
+  # instead of re-reading whole logs (which Loki then rejects as "entry too far behind").
+  # RWO is fine: one replica, Recreate.
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests: { storage: 1Gi }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -76,4 +89,5 @@ spec:
         - name: config
           configMap: { name: alloy-config }
         - name: data
-          emptyDir: {}
+          # fsGroup 473 (above) makes the volume writable by Alloy.
+          persistentVolumeClaim: { claimName: alloy-data }

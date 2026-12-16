@@ -1,0 +1,50 @@
+# Tempo 2.10, monolithic (-target=all, the default): distributor, ingester, querier,
+# query-frontend, compactor and metrics-generator in one process, local disk storage.
+# Schema: https://grafana.com/docs/tempo/v2.10.x/configuration/
+server:
+  http_listen_port: 3200
+  log_level: warn
+
+# Same choice as Grafana (GF_ANALYTICS_REPORTING_ENABLED=false).
+usage_report:
+  reporting_enabled: false
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        # The receivers bind to localhost unless given an address.
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+ingester:
+  # Cut a block every 30 minutes (the default) or 500 MB; the WAL on the PVC covers restarts.
+  max_block_duration: 30m
+
+compactor:
+  compaction:
+    block_retention: 168h   # 7 days
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+# Only the local-blocks processor, for TraceQL metrics queries ({ } | rate(), Traces
+# Drilldown) over roughly the last hour. It needs no remote write. The span-metrics
+# and service-graph processors are off: they would need Prometheus remote write.
+metrics_generator:
+  storage:
+    path: /var/tempo/generator/wal
+  traces_storage:
+    path: /var/tempo/generator/traces
+
+overrides:
+  defaults:
+    metrics_generator:
+      processors: [local-blocks]

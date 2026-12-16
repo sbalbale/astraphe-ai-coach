@@ -1,0 +1,75 @@
+# Grafana Tempo: trace storage. The backend sends OTLP/HTTP to
+# http://tempo.observability.svc.cluster.local:4318. Grafana queries port 3200.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tempo
+  labels: { app: tempo }
+spec:
+  selector: { app: tempo }
+  ports:
+    - name: http
+      port: 3200
+      targetPort: http
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tempo
+  labels: { app: tempo }
+spec:
+  serviceName: tempo
+  replicas: 1
+  selector:
+    matchLabels: { app: tempo }
+  template:
+    metadata:
+      labels: { app: tempo }
+    spec:
+      # The image runs as tempo (10001:10001).
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        runAsNonRoot: true
+      containers:
+        - name: tempo
+          image: grafana/tempo:2.10.11
+          args: ["-config.file=/etc/tempo/tempo-config.yaml"]
+          ports:
+            - { name: http, containerPort: 3200 }
+            - { name: otlp-grpc, containerPort: 4317 }
+            - { name: otlp-http, containerPort: 4318 }
+          # /ready turns 200 about 15 s after the ingester joins its ring.
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/tempo }
+            - { name: data, mountPath: /var/tempo }
+      volumes:
+        - name: config
+          configMap: { name: tempo-config }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        # WAL + blocks. Longhorn, like Loki, so Tempo can move between nodes.
+        storageClassName: longhorn
+        resources:
+          requests: { storage: 10Gi }
