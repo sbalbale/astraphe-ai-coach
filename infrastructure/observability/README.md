@@ -3,8 +3,8 @@
 Self-hosted logs, metrics, dashboards and alerts for the k3s cluster.
 
 - **Logs:** every pod in the `astraphe`, `supabase` and `npm` namespaces, plus Kubernetes events from all namespaces, kept for **14 days** and searchable in Grafana.
-- **Metrics:** the existing `monitoring/prometheus-server` (Helm, 15-day retention) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server.
-- **Dashboards:** the **Astraphe backend** log dashboard, plus five vendored cluster/node dashboards in the **Infra** folder.
+- **Metrics:** the existing `monitoring/prometheus-server` (Helm, 15-day retention) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server, plus the backend and MCP pods once they are annotated (see [Service metrics](#service-metrics)).
+- **Dashboards:** the **Astraphe service** metrics dashboard and the **Astraphe backend** log dashboard, plus five vendored cluster/node dashboards in the **Infra** folder.
 - **Alerts:** three log-based rules on the backend and seven metric rules on the cluster, all emailed.
 
 | Component | What it does | Kind | Memory (request / limit) |
@@ -84,6 +84,7 @@ Don't expose Grafana publicly without Access in front of it.
 
 ### Dashboards
 
+- **Astraphe → Astraphe service** (`grafana/astraphe-service.json`): Prometheus RED, background work, LLM, MCP and pod panels. See [Service metrics](#service-metrics).
 - **Astraphe → Astraphe backend** (`grafana/astraphe-backend.json`): Loki-based request, error and log panels.
 - **Infra** (`grafana/dashboards/`, sources and licenses in `NOTICE.md`): Node Exporter Full, and Kubernetes Global / Namespaces / Nodes / Pods. They use the `prometheus` datasource uid.
 
@@ -110,6 +111,50 @@ Don't expose Grafana publicly without Access in front of it.
 | Node exporter down | `up{job="host-node-exporter"}` is 0, or the series is missing | 5m |
 
 Notifications go by email to the `astraphe-email` contact point, sent through Resend's SMTP relay. The recipient is the `alert-email` key of the `grafana-smtp` Secret, which keeps the address out of the repo. Alerts are grouped per rule, and a rule that keeps firing is re-sent every 4 hours. To change the recipient, update the Secret and restart Grafana (`kubectl -n observability rollout restart deploy/grafana`).
+
+## Service metrics
+
+The backend and the MCP server each serve Prometheus metrics at `/metrics` on port **9464**, on a separate listener inside the pod. The port is in neither Service, so it can't be reached through the API, the MCP endpoint or the tunnel; only Prometheus scrapes it, by pod IP. The port defaults to 9464 outside development; `METRICS_PORT=0` turns it off.
+
+| App | Metrics |
+|---|---|
+| Backend (`app=astraphe-api`) | `astraphe_http_requests_total{method,route,status}`, `astraphe_http_request_duration_seconds{method,route}`, `astraphe_http_requests_in_progress`. The route is the template, or `unmatched` for unknown paths. |
+| | `astraphe_background_task_runs_total{task,outcome}`, `astraphe_background_task_duration_seconds{task}`, `astraphe_background_tasks_in_progress{task}` |
+| | `astraphe_loop_iterations_total{loop,outcome}`, `astraphe_loop_last_success_timestamp_seconds{loop}` |
+| | `astraphe_llm_requests_total{provider,model,outcome}`, `astraphe_llm_request_duration_seconds{provider,model}`, `astraphe_llm_tokens_total{provider,model,kind}` |
+| | `process_*` and `python_gc_*` from prometheus_client |
+| MCP (`app=astraphe-mcp`) | `astraphe_mcp_http_requests_total{method,status}`, `astraphe_mcp_http_request_duration_seconds{method}` |
+| | `astraphe_mcp_tool_calls_total{tool,outcome}`, `astraphe_mcp_tool_call_duration_seconds{tool}` |
+
+The `_duration_seconds` metrics are histograms. Prometheus's `kubernetes-pods` job adds `namespace`, `pod` and the pod labels, including `app`.
+
+### Enabling the scrape (once, by hand)
+
+The `kubernetes-pods` job only scrapes pods annotated with `prometheus.io/scrape`. The `astraphe-api` and `astraphe-mcp` Deployment manifests aren't in this repo, and CI only runs `kubectl set image`, so add the annotations to the live Deployments once. They then persist across deploys.
+
+Do this only after an image that serves `/metrics` is deployed. Otherwise the target is just down. Each patch changes the pod template, so it rolls the pods:
+
+```sh
+ssh root@10.1.1.20 'qm guest exec 200 -- k3s kubectl -n astraphe patch deploy astraphe-api --type merge -p '"'"'{"spec":{"template":{"metadata":{"annotations":{"prometheus.io/scrape":"true","prometheus.io/port":"9464","prometheus.io/path":"/metrics"}}}}}'"'"''
+ssh root@10.1.1.20 'qm guest exec 200 -- k3s kubectl -n astraphe patch deploy astraphe-mcp --type merge -p '"'"'{"spec":{"template":{"metadata":{"annotations":{"prometheus.io/scrape":"true","prometheus.io/port":"9464","prometheus.io/path":"/metrics"}}}}}'"'"''
+```
+
+The `'"'"'` sequences hand the JSON to the VM's shell in single quotes; on a machine with a kubeconfig it is just `kubectl -n astraphe patch deploy astraphe-api --type merge -p '{"spec":...}'`. The patch keeps the existing template annotations.
+
+Within a couple of minutes, `up{job="kubernetes-pods", namespace="astraphe"}` should show three targets at 1 (Grafana → Explore → Prometheus, or http://10.1.1.60:30090/targets).
+
+### Dashboard
+
+**Astraphe → Astraphe service** (`grafana/astraphe-service.json`) is built on these metrics, plus cAdvisor and kube-state-metrics for the pods. Its rows:
+
+- **Overview:** request rate, 5xx ratio, p95 latency, ready API replicas, restarts in the last 24h, LLM error rate.
+- **HTTP:** rate, 5xx and p50/p95/p99 latency per route, and a per-route table. Filter with the `$route` and `$pod` variables.
+- **Background work:** task runs, duration and concurrency; loop errors; time since each loop last succeeded (orange at 2h, red at 4h, because `garmin_poll` runs hourly).
+- **LLM** and **MCP server:** calls by model, tool and outcome; latency; tokens per hour.
+- **Pods:** CPU and memory working set (with the limit, if one is set), restarts, process RSS.
+- **Logs:** errors by logger and the ERROR lines, with a link to the Astraphe backend dashboard.
+
+Until the scrape is enabled, only the Pods row (apart from process RSS), the replica and restart stats, and the Logs row have data.
 
 ## Queries (Explore → Loki)
 

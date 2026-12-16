@@ -29,5 +29,8 @@ RUN useradd --system --uid 10001 --no-create-home app && chown -R app /app
 USER app
 
 EXPOSE 8090
+# Prometheus /metrics (astraphe_mcp/metrics.py, METRICS_PORT). prometheus-client comes in via
+# mcp-requirements.txt above. Scraped in-cluster only; not part of the Service.
+EXPOSE 9464
 
 CMD ["uvicorn", "astraphe_mcp.asgi:app", "--host", "0.0.0.0", "--port", "8090"]

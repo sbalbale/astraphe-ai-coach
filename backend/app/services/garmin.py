@@ -36,6 +36,7 @@ from garminconnect.exceptions import (
 from app.services.background import spawn as spawn_background
 from app.config import settings
 from app.core.log_config import log_context
+from app.core.metrics import loop_iteration
 from app.dependencies import get_admin_db
 from app.models.biometrics import DailyBiometrics
 from app.models.workout import WorkoutPayload
@@ -1908,8 +1909,9 @@ async def poll_loop() -> None:
     while True:
         interval_sec = _poll_interval_sec()
         try:
-            db = get_admin_db()
-            processed = await poll_tick(db)
+            with loop_iteration("garmin_poll"):
+                db = get_admin_db()
+                processed = await poll_tick(db)
             if processed:
                 logger.info("garmin poll tick complete athletes=%s", processed)
         except Exception as exc:

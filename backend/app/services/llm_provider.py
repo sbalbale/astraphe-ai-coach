@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from functools import lru_cache
 from typing import Any
 
@@ -36,6 +37,7 @@ from google import genai
 from google.genai import types
 
 from app.config import settings
+from app.core import metrics
 
 logger = logging.getLogger(__name__)
 
@@ -289,6 +291,60 @@ class _OpenAICompatModels:
         return _wrap_chat_completion(resp)
 
 
+class _MeteredModels:
+    """Wraps a client's ``.models`` so every generate call records the astraphe_llm_* metrics
+    (app/core/metrics.py). Everything else (embed_content, ...) passes straight through."""
+
+    def __init__(self, inner: Any, provider: str):
+        self._inner = inner
+        self._provider = provider
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def generate_content(self, *args: Any, **kwargs: Any) -> Any:
+        model = kwargs.get("model")
+        started = time.perf_counter()
+        try:
+            resp = self._inner.generate_content(*args, **kwargs)
+        except Exception:
+            metrics.record_llm_call(self._provider, model, time.perf_counter() - started, ok=False)
+            raise
+        prompt, completion = metrics.llm_token_counts(resp)
+        metrics.record_llm_call(
+            self._provider, model, time.perf_counter() - started, ok=True,
+            prompt_tokens=prompt, completion_tokens=completion,
+        )
+        return resp
+
+    def generate_content_stream(self, *args: Any, **kwargs: Any) -> Any:
+        model = kwargs.get("model")
+        started = time.perf_counter()
+        last = None
+        try:
+            for chunk in self._inner.generate_content_stream(*args, **kwargs):
+                last = chunk
+                yield chunk
+        except Exception:
+            metrics.record_llm_call(self._provider, model, time.perf_counter() - started, ok=False)
+            raise
+        # Gemini reports cumulative usage on the stream's last chunk.
+        prompt, completion = metrics.llm_token_counts(last)
+        metrics.record_llm_call(
+            self._provider, model, time.perf_counter() - started, ok=True,
+            prompt_tokens=prompt, completion_tokens=completion,
+        )
+
+
+def meter_gemini_client(client: Any) -> Any:
+    """Meter a genai.Client in place (it stays a genai.Client; ``models`` is a read-only
+    property over ``_models``). If the SDK ever changes that, calls just go unmetered."""
+    inner = getattr(client, "_models", None)
+    if inner is not None and not isinstance(inner, _MeteredModels):
+        client._models = _MeteredModels(inner, "gemini")
+    return client
+
+
 # Local OpenAI-compatible servers (llama-swap in particular) can take a while
 # on a cold request — swapping/loading a model that was "stopped" into VRAM
 # before it can even start inferring — so this needs to be generous, not the
@@ -309,7 +365,7 @@ class _OpenAICompatClient:
             # failure — don't let the SDK silently retry underneath it too.
             max_retries=0,
         )
-        self.models = _OpenAICompatModels(self._raw)
+        self.models = _MeteredModels(_OpenAICompatModels(self._raw), "openai")
 
 
 def chat_uses_openai() -> bool:
@@ -359,7 +415,7 @@ def get_llm_client() -> Any:
             )
         logger.info("[llm_provider] using OpenAI-compatible endpoint %s", settings.OPENAI_API_BASE_URL)
         return _OpenAICompatClient(settings.OPENAI_API_BASE_URL, settings.OPENAI_API_KEY)
-    return genai.Client(
+    return meter_gemini_client(genai.Client(
         api_key=settings.GEMINI_API_KEY,
         http_options=types.HttpOptions(timeout=int(settings.GEMINI_REQUEST_TIMEOUT_SEC) * 1000),
-    )
+    ))

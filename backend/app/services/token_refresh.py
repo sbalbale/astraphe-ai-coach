@@ -22,6 +22,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from app.core.log_config import log_context
+from app.core.metrics import loop_iteration
 from app.dependencies import get_admin_db
 from app.services import whoop
 from app.services.token_crypto import decrypt_oauth_row, encrypt_oauth_fields
@@ -149,7 +150,8 @@ async def token_refresh_loop() -> None:
     """Long-running asyncio task started at FastAPI startup."""
     while True:
         try:
-            await _refresh_expiring_whoop_tokens()
+            with loop_iteration("token_refresh"):
+                await _refresh_expiring_whoop_tokens()
         except Exception:
             logger.exception("[token_refresh] unexpected error in refresh loop")
         await asyncio.sleep(_REFRESH_INTERVAL_SEC)

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import AnyHttpUrl
+from pydantic import AnyHttpUrl, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 MCP_DIR = Path(__file__).resolve().parent.parent
@@ -23,6 +23,12 @@ class Settings(BaseSettings):
     # --- Logging (astraphe_mcp/log_config.py): JSON lines by default, "text" for dev. ---
     LOG_LEVEL: str = "INFO"
     LOG_FORMAT: str = "json"
+
+    # --- Prometheus (astraphe_mcp/metrics.py): /metrics on its own port, never through
+    # the MCP app on PORT (the Service only exposes 8090). 0 disables. Unset picks 0 (off)
+    # in development and 9464 everywhere else, the same APP_ENV-derived default the
+    # backend uses for its LOG_FORMAT. ---
+    METRICS_PORT: int | None = None
 
     # --- Supabase (same project as the backend; RLS scopes every call by the caller's JWT) ---
     SUPABASE_URL: str = "http://127.0.0.1:54321"
@@ -54,6 +60,12 @@ class Settings(BaseSettings):
     # Supabase Auth. Generous on purpose: claude.ai connectors call from a few shared
     # Anthropic IPs, so every Astraphe user connected through Claude shares one bucket.
     MCP_IP_RATE_LIMIT_RPM: int = 600
+
+    @model_validator(mode="after")
+    def _default_metrics_port(self) -> "Settings":
+        if self.METRICS_PORT is None:
+            self.METRICS_PORT = 0 if self.APP_ENV == "development" else 9464
+        return self
 
     model_config = SettingsConfigDict(
         env_file=MCP_DIR / ".env",

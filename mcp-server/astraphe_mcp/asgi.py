@@ -15,6 +15,7 @@ configure_logging(settings.LOG_LEVEL, settings.LOG_FORMAT)
 
 from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
 
+from astraphe_mcp.metrics import HTTPMetricsMiddleware, start_metrics_server  # noqa: E402
 from astraphe_mcp.server import build_mcp_server  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -117,5 +118,9 @@ mcp = build_mcp_server()
 _mcp_app = mcp.streamable_http_app(transport_security=transport_security_for(str(settings.MCP_RESOURCE_URL)))
 # Starlette's lifespan (it runs the MCP session manager) passes straight through the
 # wrapper: only "http" scopes are inspected.
-app = BearerIPRateLimit(_mcp_app)
+# HTTPMetricsMiddleware is outermost so the per-IP 429s above are counted too.
+app = HTTPMetricsMiddleware(BearerIPRateLimit(_mcp_app))
+# /metrics lives on its own port (METRICS_PORT), never on this app. One uvicorn worker,
+# so starting it at import time means once per process.
+start_metrics_server()
 logger.info("[mcp] app ready env=%s resource=%s", settings.APP_ENV, settings.MCP_RESOURCE_URL)

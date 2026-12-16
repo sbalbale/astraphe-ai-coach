@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     # Loki) or "text"; empty picks text in development and json everywhere else.
     LOG_LEVEL: str = "INFO"
     LOG_FORMAT: str = ""
+    # Prometheus /metrics (app/core/metrics.py), served on its own port so it is never
+    # reachable through the API or its Service. 0 disables; unset picks 0 in development
+    # and 9464 everywhere else.
+    METRICS_PORT: Optional[int] = None
     PORT: int = 8000
     APP_BASE_URL: str = "http://localhost:8000"
     API_PREFIX: str = "/v1"
