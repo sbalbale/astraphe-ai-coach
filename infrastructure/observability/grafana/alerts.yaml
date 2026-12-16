@@ -10,6 +10,26 @@ contactPoints:
         settings:
           addresses: $ALERT_EMAIL
           singleEmail: true
+          # Templates below. They replace Grafana's default body, whose "Values A=3 B=3 C=1"
+          # line is the rule's internal query refs, not something a reader can act on.
+          subject: '{{ template "astraphe.subject" . }}'
+          message: '{{ template "astraphe.message" . }}'
+templates:
+  - orgId: 1
+    name: astraphe-email
+    template: |
+      {{ define "astraphe.subject" }}{{ if eq .Status "firing" }}[Alert]{{ else }}[Resolved]{{ end }} {{ .CommonLabels.alertname }}{{ if gt (len .Alerts) 1 }} ({{ len .Alerts }}){{ end }}{{ end }}
+
+      {{ define "astraphe.message" }}{{ range .Alerts.Firing }}FIRING since {{ .StartsAt.UTC.Format "2006-01-02 15:04 UTC" }}: {{ .Labels.alertname }}
+      {{ .Annotations.summary }}
+      {{ if .Annotations.description }}{{ .Annotations.description }}
+      {{ end }}View: {{ .GeneratorURL }}
+      Silence: {{ .SilenceURL }}
+
+      {{ end }}{{ range .Alerts.Resolved }}RESOLVED at {{ .EndsAt.UTC.Format "2006-01-02 15:04 UTC" }}: {{ .Labels.alertname }}{{ if .Labels.job }} ({{ .Labels.job }}){{ end }}{{ if .Labels.node }} ({{ .Labels.node }}){{ end }}{{ if .Labels.pod }} ({{ .Labels.namespace }}/{{ .Labels.pod }}){{ end }}
+      It was firing from {{ .StartsAt.UTC.Format "15:04" }} to {{ .EndsAt.UTC.Format "15:04 UTC" }} and is back to normal. Nothing to do unless it keeps coming back.
+
+      {{ end }}{{ end }}
 policies:
   - orgId: 1
     receiver: astraphe-email
@@ -98,7 +118,8 @@ groups:
         noDataState: OK
         execErrState: KeepLast
         annotations:
-          summary: "A background loop or task (garmin poll, token refresh, notifications, backfills) logged 3+ errors in 15 minutes."
+          summary: "The background job {{ $labels.job }} logged {{ $values.B.Value }} errors in the last 15 minutes (alerts at 3)."
+          description: "Background jobs are the API's own loops and tasks (notifications, Garmin polling, token refresh, backfills), not user requests. Each loop retries on its next tick, so a short burst during a database or DNS blip clears by itself; one known cause is the nightly PBS backup (about 05:00-05:45 UTC) slowing the k3s nodes. If it keeps firing, read the errors in Grafana Explore, Loki: {namespace=\"astraphe\", level=~\"ERROR|CRITICAL\"} | json | job=\"{{ $labels.job }}\""
         labels:
           team: astraphe
         data:
@@ -108,7 +129,7 @@ groups:
             model:
               refId: A
               queryType: instant
-              expr: "sum(count_over_time({namespace=\"astraphe\", container=~\"astraphe-(api|mcp)\", level=~\"ERROR|CRITICAL\"} | json | __error__=\"\" | job != \"\" [15m]))"
+              expr: "sum by (job) (count_over_time({namespace=\"astraphe\", container=~\"astraphe-(api|mcp)\", level=~\"ERROR|CRITICAL\"} | json | __error__=\"\" | job != \"\" [15m]))"
           - refId: B
             datasourceUid: __expr__
             model:
