@@ -33,7 +33,7 @@ TSS_SCORING_COLUMNS = frozenset(
 def _num(v: Any) -> float | None:
     try:
         n = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric reads as missing
         return None
     return n
 
@@ -106,7 +106,7 @@ def recomputed_tss_for_edit(db: Any, athlete_id: str, existing: dict[str, Any], 
         history = load_history(db, athlete_id)
         tss = compute_workout_tss({**existing, **update}, athlete, history)
     except Exception as e:  # noqa: BLE001 - the edit itself still saves
-        logger.warning("workout TSS recompute failed athlete=%s: %r", athlete_id, e)
+        logger.warning("workout TSS recompute failed athlete=%s: %r", athlete_id, e, exc_info=True)
         return None
     if not tss and existing.get("tss"):
         return None

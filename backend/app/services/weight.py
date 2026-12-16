@@ -26,7 +26,7 @@ def _parse_ts(value: Any) -> datetime | None:
         return None
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+    except ValueError:  # expected: unparseable timestamp reads as missing
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
@@ -38,7 +38,7 @@ def _iso_z(dt: datetime) -> str:
 def valid_weight(kg: Any) -> float | None:
     try:
         v = round(float(kg), 2)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric weight is invalid
         return None
     return v if WEIGHT_RANGE_KG[0] <= v <= WEIGHT_RANGE_KG[1] else None
 
@@ -49,7 +49,7 @@ def valid_weight(kg: Any) -> float | None:
 def _source_rank(source: str | None) -> int:
     try:
         return DAILY_SOURCE_PRIORITY.index(source or "")
-    except ValueError:
+    except ValueError:  # expected: unknown source ranks last
         return len(DAILY_SOURCE_PRIORITY)
 
 
@@ -217,12 +217,12 @@ def parse_garmin_weigh_ins(payload: dict[str, Any] | None) -> list[dict[str, Any
             try:
                 measured = datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=timezone.utc)
                 d = date.fromisoformat(str(cal)[:10])
-            except (TypeError, ValueError, OverflowError, OSError):
+            except (TypeError, ValueError, OverflowError, OSError):  # expected: skip malformed reading
                 continue
             fat = m.get("bodyFat")
             try:
                 fat = round(float(fat), 1) if fat is not None and 2 <= float(fat) <= 75 else None
-            except (TypeError, ValueError):
+            except (TypeError, ValueError):  # expected: body fat is optional
                 fat = None
             out.append({
                 "date": d.isoformat(),

@@ -163,7 +163,7 @@ Windows:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-.\dev.ps1   # uvicorn on port 8000 with timestamped logs (uvicorn-log-config.json)
+.\dev.ps1   # uvicorn on port 8000; readable logs (LOG_FORMAT=text in development)
 ```
 
 Health check:

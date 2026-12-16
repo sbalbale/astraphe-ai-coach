@@ -35,6 +35,7 @@ from garminconnect.exceptions import (
 
 from app.services.background import spawn as spawn_background
 from app.config import settings
+from app.core.log_config import log_context
 from app.dependencies import get_admin_db
 from app.models.biometrics import DailyBiometrics
 from app.models.workout import WorkoutPayload
@@ -138,7 +139,9 @@ def _store_pending_mfa(state_token: str, client: Garmin, client_state: Any = Non
     try:
         r.setex(_mfa_redis_key(state_token), _MFA_TTL_SECONDS, encrypt_token(json.dumps(client_state)))
     except Exception as exc:
-        logger.warning("garmin MFA state not shared via Redis (same-replica resume only): %s", exc)
+        logger.warning(
+            "garmin MFA state not shared via Redis (same-replica resume only): %s", exc, exc_info=True
+        )
 
 
 def _pop_pending_mfa(state_token: str) -> tuple[Garmin, dict[str, Any]] | None:
@@ -156,7 +159,7 @@ def _pop_pending_mfa(state_token: str) -> tuple[Garmin, dict[str, Any]] | None:
         try:
             raw = r.getdel(_mfa_redis_key(state_token))  # one use, whichever replica
         except Exception as exc:
-            logger.warning("garmin MFA state lookup failed: %s", exc)
+            logger.warning("garmin MFA state lookup failed: %s", exc, exc_info=True)
     if pending is not None:
         return pending[0], {}
     if not raw:
@@ -166,7 +169,7 @@ def _pop_pending_mfa(state_token: str) -> tuple[Garmin, dict[str, Any]] | None:
     try:
         state = json.loads(decrypt_token(raw))
     except Exception as exc:
-        logger.warning("garmin MFA state unreadable: %s", exc)
+        logger.warning("garmin MFA state unreadable: %s", exc, exc_info=True)
         return None
     return Garmin(return_on_mfa=True), state
 
@@ -269,7 +272,9 @@ def get_client_for_athlete(athlete_id: str, db: Any) -> Garmin | None:
     try:
         return restore_session(blob)
     except Exception as exc:
-        logger.warning("garmin.restore_session failed athlete_id=%s: %s", athlete_id, exc)
+        logger.warning(
+            "garmin.restore_session failed athlete_id=%s: %s", athlete_id, exc, exc_info=True
+        )
         return None
 
 
@@ -473,7 +478,7 @@ def _round_int(value: Any) -> int | None:
         return None
     try:
         return int(round(float(value)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric -> None
         return None
 
 
@@ -484,7 +489,7 @@ def _parse_garmin_datetime(value: str | None) -> datetime | None:
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
         try:
             return datetime.strptime(value, fmt).replace(tzinfo=timezone.utc)
-        except ValueError:
+        except ValueError:  # expected: try the next format
             continue
     return None
 
@@ -495,7 +500,7 @@ MAX_PACE_SEC_KM = 3600
 def _avg_pace_sec_km_from_speed(average_speed_mps: Any) -> int | None:
     try:
         speed = float(average_speed_mps)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: missing speed -> no pace
         return None
     if speed <= 0:
         return None
@@ -520,7 +525,7 @@ def _garmin_rpe(activity: dict[str, Any]) -> float | None:
                 continue
             try:
                 v = float(raw) / 10.0
-            except (TypeError, ValueError):
+            except (TypeError, ValueError):  # expected: non-numeric RPE
                 continue
             if 1.0 <= v <= 10.0:
                 return round(v, 1)
@@ -561,7 +566,7 @@ def build_workout_payload(activity: dict[str, Any]) -> WorkoutPayload | None:
 
     try:
         garmin_id = int(activity_id)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric activity id
         garmin_id = None
     rpe = _garmin_rpe(activity)
 
@@ -609,7 +614,7 @@ def _extract_fit_bytes(original_zip_bytes: bytes) -> bytes | None:
                 logger.warning("garmin FIT entry too large (%s bytes): skipped", zf.getinfo(fit_names[0]).file_size)
                 return None
             return zf.read(fit_names[0])
-    except zipfile.BadZipFile:
+    except zipfile.BadZipFile:  # expected: bare .fit or no device file
         # Some activities (e.g. manually-entered, no device file) return a
         # bare .fit or nothing usable; treat unrecognized bytes as "no FIT
         # data". FIT's file header puts the ".FIT" data-type signature at
@@ -802,7 +807,13 @@ def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | No
                         }
                     )
     except Exception as exc:
-        logger.warning("garmin FIT parse failed activity_id=%s: %s", activity_id, exc)
+        logger.warning(
+            "garmin FIT parse failed activity_id=%s: %s",
+            activity_id,
+            exc,
+            exc_info=True,
+            extra={"activity_id": activity_id},
+        )
         return None
 
     # Laps with a start time and elapsed time index the records by time. A multisport file
@@ -944,6 +955,12 @@ def _streams_already_stored(db: Any, workout_id: str) -> bool:
             .execute()
         )
     except Exception:
+        logger.warning(
+            "garmin streams-stored check failed workout_id=%s; refetching",
+            workout_id,
+            exc_info=True,
+            extra={"workout_id": workout_id},
+        )
         return False
     data = getattr(res, "data", None)
     return isinstance(data, list) and len(data) > 0
@@ -990,7 +1007,7 @@ def _hr_samples_from_streams(streams: dict[str, Any]) -> list[int]:
             continue
         try:
             bpm = int(round(float(value)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: skip non-numeric samples
             continue
         if 20 <= bpm <= 260:
             samples.append(bpm)
@@ -1228,6 +1245,8 @@ async def sync_activities_for_athlete(
             logger.warning(
                 "garmin activity %s skipped athlete=%s: %r",
                 activity.get("activityId"), athlete_id, exc,
+                exc_info=True,
+                extra={"activity_id": activity.get("activityId")},
             )
             continue
         if saved_workout:
@@ -1296,7 +1315,7 @@ def _daily_biometrics_from_garmin(
     def _pct(part: Any, whole: Any) -> float | None:
         try:
             p, w = float(part), float(whole)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: missing stage seconds
             return None
         return round((p / w) * 100.0, 1) if w > 0 else None
 
@@ -1314,7 +1333,7 @@ def _daily_biometrics_from_garmin(
         spo2_source = sleep_dto.get("avgSpO2")
     try:
         spo2_raw = float(spo2_source)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: absent SpO2
         spo2_raw = None
     spo2_pct = spo2_raw if spo2_raw and spo2_raw > 0 else None
 
@@ -1364,7 +1383,7 @@ def _parse_epoch_ms(value: Any) -> datetime | None:
         return None
     try:
         return datetime.fromtimestamp(float(value) / 1000.0, tz=timezone.utc)
-    except (TypeError, ValueError, OSError):
+    except (TypeError, ValueError, OSError):  # expected: bad epoch -> None
         return None
 
 
@@ -1378,7 +1397,7 @@ def _parse_garmin_naive_utc(value: Any) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+    except ValueError:  # expected: unparseable timestamp
         return None
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
@@ -1398,7 +1417,7 @@ def parse_sleep_stage_segments(sleep: dict[str, Any] | None) -> list[dict[str, A
             continue
         try:
             stage = _SLEEP_STAGE_BY_LEVEL.get(int(float(seg.get("activityLevel"))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: logged as unknown stage below
             stage = None
         if stage is None:
             logger.info("garmin sleepLevels: skipping unknown activityLevel=%r", seg.get("activityLevel"))
@@ -1439,12 +1458,12 @@ def parse_garmin_naps(payload: Any) -> list[dict[str, Any]]:
         start = _parse_garmin_ts(n.get("napStartTimestampGMT") or n.get("startTimestampGMT") or n.get("startGMT"))
         end = _parse_garmin_ts(n.get("napEndTimestampGMT") or n.get("endTimestampGMT") or n.get("endGMT"))
         if start is None or end is None or end <= start:
-            logger.info("garmin naps: skipping nap with bad timestamps %r", n)
+            logger.debug("garmin naps: skipping nap with bad timestamps %r", n)
             continue
         window_s = (end - start).total_seconds()
         try:
             dur_s = float(n.get("napTimeSec") or n.get("napTimeSeconds") or n.get("durationInSeconds") or window_s)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: fall back to the window length
             dur_s = window_s
         dur_s = min(max(dur_s, 0.0), window_s)
         if dur_s < 60:
@@ -1478,6 +1497,7 @@ def _athlete_offset_min(db: Any, athlete_id: str) -> int:
         row = getattr(res, "data", None) if res else None
         return int((row or {}).get("timezone_offset_min") or 0)
     except Exception:
+        logger.warning("garmin: timezone offset lookup failed athlete_id=%s; using UTC", athlete_id, exc_info=True)
         return 0
 
 
@@ -1497,7 +1517,7 @@ def save_garmin_naps(
         cal = nap.get("calendar_date")
         try:
             day = date.fromisoformat(str(cal)[:10]) if cal else None
-        except ValueError:
+        except ValueError:  # expected: derive the day from the wake time
             day = None
         if day is None:
             day = (end + timedelta(minutes=timezone_offset_min or 0)).date()
@@ -1557,7 +1577,7 @@ async def sync_weigh_ins(athlete_id: str, db: Any, client: Garmin, start_date: d
         payload = await asyncio.to_thread(client.get_weigh_ins, start_date.isoformat(), end_date.isoformat())
         return await asyncio.to_thread(save_garmin_weigh_ins, db, athlete_id, parse_garmin_weigh_ins(payload))
     except Exception as exc:  # a 429 here waits for the next pass like any other
-        logger.info("garmin weigh-ins sync failed athlete=%s: %s", athlete_id, exc)
+        logger.info("garmin weigh-ins sync failed athlete=%s: %s", athlete_id, exc, exc_info=True)
         return 0
 
 
@@ -1577,21 +1597,27 @@ async def store_heart_rate_series_and_detect(
             _plausible_resting_hr((heart_rates or {}).get("restingHeartRate")),
         )
     except Exception as exc:
-        logger.warning("garmin heart rate series save failed athlete=%s date=%s: %s", athlete_id, day, exc)
+        logger.warning(
+            "garmin heart rate series save failed athlete=%s date=%s: %s", athlete_id, day, exc, exc_info=True
+        )
         return 0
     changed = 0
     try:
         res = await detect_and_save_for_day(db, athlete_id, day)
         changed = res["saved"] + res["removed"]
     except Exception as exc:
-        logger.warning("hr activity detection failed athlete=%s date=%s: %s", athlete_id, day, exc)
+        logger.warning(
+            "hr activity detection failed athlete=%s date=%s: %s", athlete_id, day, exc, exc_info=True
+        )
     try:
         # Day strain counts all-day heart rate, and today's series grows each pass.
         from app.services.processing import _refresh_daily_strain_for_day_sync
 
         await asyncio.to_thread(_refresh_daily_strain_for_day_sync, db, athlete_id, day)
     except Exception as exc:
-        logger.warning("day strain refresh failed athlete=%s date=%s: %s", athlete_id, day, exc)
+        logger.warning(
+            "day strain refresh failed athlete=%s date=%s: %s", athlete_id, day, exc, exc_info=True
+        )
     return changed
 
 
@@ -1633,7 +1659,11 @@ async def fetch_and_store_biometrics_for_day(
             save_sleep_stage_segments, athlete_id, db, day, parse_sleep_stage_segments(sleep)
         )
     except Exception as exc:
-        logger.warning("garmin sleep stage segments save failed athlete=%s date=%s: %s", athlete_id, cdate, exc)
+        logger.warning(
+            "garmin sleep stage segments save failed athlete=%s date=%s: %s",
+            athlete_id, cdate, exc,
+            exc_info=True,
+        )
 
     # Naps. Saved before the day's summary so the summary's sleep aggregation includes
     # them (as it does for WHOOP naps). Usually they ride on the sleep response; only
@@ -1653,7 +1683,9 @@ async def fetch_and_store_biometrics_for_day(
                 save_garmin_naps, athlete_id, db, naps, _athlete_offset_min(db, athlete_id)
             )
         except Exception as exc:
-            logger.warning("garmin naps save failed athlete=%s date=%s: %s", athlete_id, cdate, exc)
+            logger.warning(
+                "garmin naps save failed athlete=%s date=%s: %s", athlete_id, cdate, exc, exc_info=True
+            )
 
     # All-day heart rate (2-minute averages) rides on the get_heart_rates response we
     # already fetched; workouts are then detected from it. Activities sync before
@@ -1788,6 +1820,11 @@ def _read_poll_cursor(db: Any, athlete_id: str) -> date | None:
         raw = ((getattr(res, "data", None) if res else None) or {}).get("last_synced_on")
         return date.fromisoformat(str(raw)[:10]) if raw else None
     except Exception:
+        logger.warning(
+            "garmin poll: cursor read failed athlete_id=%s; using the short window",
+            athlete_id,
+            exc_info=True,
+        )
         return None
 
 
@@ -1797,7 +1834,9 @@ def _write_poll_cursor(db: Any, athlete_id: str, day: date) -> None:
             "athlete_id", athlete_id
         ).eq("provider", PROVIDER).execute()
     except Exception as exc:  # the next poll just uses the short window
-        logger.warning("garmin poll: cursor write failed athlete_id=%s: %s", athlete_id, exc)
+        logger.warning(
+            "garmin poll: cursor write failed athlete_id=%s: %s", athlete_id, exc, exc_info=True
+        )
 
 
 def poll_window(end_date: date, cursor: date | None) -> date:
@@ -1830,7 +1869,7 @@ async def _poll_one_athlete(athlete_id: str, db: Any) -> None:
             athlete_id, GARMIN_RATE_LIMIT_COOLDOWN_SEC,
         )
     except Exception as exc:
-        logger.warning("garmin poll: sync failed athlete_id=%s: %s", athlete_id, exc)
+        logger.exception("garmin poll: sync failed athlete_id=%s: %s", athlete_id, exc)
     finally:
         if rate_limited:
             # Held past the normal lock duration so the *next* poll tick
@@ -1852,7 +1891,8 @@ async def poll_tick(db: Any) -> int:
     )
     athlete_ids = [row["athlete_id"] for row in (getattr(res, "data", None) or [])]
     for athlete_id in athlete_ids:
-        await _poll_one_athlete(athlete_id, db)
+        with log_context(athlete_id=athlete_id):
+            await _poll_one_athlete(athlete_id, db)
     return len(athlete_ids)
 
 
@@ -1873,5 +1913,5 @@ async def poll_loop() -> None:
             if processed:
                 logger.info("garmin poll tick complete athletes=%s", processed)
         except Exception as exc:
-            logger.warning("garmin poll tick failed: %s", exc)
+            logger.exception("garmin poll tick failed: %s", exc)
         await asyncio.sleep(interval_sec)

@@ -4,12 +4,20 @@ Streamable HTTP only (see docs/MCP_SERVER.md for why) — no stdio/SSE transport
 """
 import ipaddress
 import json
+import logging
 from urllib.parse import urlsplit
 
-from mcp.server.transport_security import TransportSecuritySettings
-
 from astraphe_mcp.config import settings
-from astraphe_mcp.server import build_mcp_server
+from astraphe_mcp.log_config import configure_logging
+
+# Before anything else logs: this module is the process entry point (uvicorn imports it).
+configure_logging(settings.LOG_LEVEL, settings.LOG_FORMAT)
+
+from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
+
+from astraphe_mcp.server import build_mcp_server  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 
 def transport_security_for(resource_url: str) -> TransportSecuritySettings:
@@ -32,7 +40,7 @@ def transport_security_for(resource_url: str) -> TransportSecuritySettings:
 def _valid_ip(value: str | None) -> str | None:
     try:
         return str(ipaddress.ip_address((value or "").strip()))
-    except ValueError:
+    except ValueError:  # expected: missing/forged header is ignored
         return None
 
 
@@ -89,6 +97,7 @@ class BearerIPRateLimit:
         )
         if allowed:
             return await self.app(scope, receive, send)
+        logger.info("[mcp] per-IP bearer rate limit hit ip=%s", client_ip(scope))
         body = json.dumps({"error": "rate_limited", "error_description": "Too many requests"}).encode()
         await send(
             {
@@ -109,3 +118,4 @@ _mcp_app = mcp.streamable_http_app(transport_security=transport_security_for(str
 # Starlette's lifespan (it runs the MCP session manager) passes straight through the
 # wrapper: only "http" scopes are inspected.
 app = BearerIPRateLimit(_mcp_app)
+logger.info("[mcp] app ready env=%s resource=%s", settings.APP_ENV, settings.MCP_RESOURCE_URL)

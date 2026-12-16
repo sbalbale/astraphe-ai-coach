@@ -7,6 +7,7 @@ handler from backend/app/services/coach_tools.py.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import HTTPException
@@ -24,6 +25,8 @@ from astraphe_mcp.db import AthleteProfileNotFound, get_scoped_db, resolve_athle
 # (":mcp:" instead of dependencies.py's ":ai:") so a user's MCP tool-call budget is
 # tracked separately from their in-app coach quota, matching the ":ai:minute"/":ai:hour"
 # key-shape convention there.
+logger = logging.getLogger(__name__)
+
 _RATE_LIMIT_WINDOW_SECONDS = 60
 _rate_limiter_instance = None
 
@@ -74,6 +77,7 @@ async def call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             detail=f"Rate limit exceeded: max {settings.MCP_RATE_LIMIT_RPM} tool calls per minute.",
         )
     except HTTPException as e:
+        logger.info("[mcp] tool rate limit hit athlete_id=%s tool=%s", athlete_id, tool_name)
         raise ToolError(str(e.detail)) from e
 
     handler = TOOL_HANDLERS.get(tool_name)
@@ -89,4 +93,5 @@ async def call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         # propagate — the MCP client should see a clean error message, not a
         # framework-specific exception type.
         detail = getattr(e, "detail", None) or str(e)
+        logger.warning("[mcp] tool %s failed athlete_id=%s", tool_name, athlete_id, exc_info=True)
         raise ToolError(f"{tool_name} failed: {detail}") from e

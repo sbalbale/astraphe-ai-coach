@@ -29,7 +29,8 @@ async def _cache_get(key: str) -> dict | list | None:
     try:
         raw = await r.get(key)
         return json.loads(raw) if raw else None
-    except Exception:
+    except Exception:  # expected: best-effort cache read, falls through to the DB
+        logger.debug("[activity_detail] cache get failed key=%s", key, exc_info=True)
         return None
 
 
@@ -39,8 +40,8 @@ async def _cache_set(key: str, data: dict | list, ttl: int) -> None:
         return
     try:
         await r.setex(key, ttl, json.dumps(data, default=str))
-    except Exception:
-        pass
+    except Exception:  # expected: best-effort cache write
+        logger.debug("[activity_detail] cache set failed key=%s", key, exc_info=True)
 
 
 async def _cache_del(key: str) -> None:
@@ -49,8 +50,8 @@ async def _cache_del(key: str) -> None:
         return
     try:
         await r.delete(key)
-    except Exception:
-        pass
+    except Exception:  # expected: best-effort cache delete
+        logger.debug("[activity_detail] cache delete failed key=%s", key, exc_info=True)
 
 
 async def _get_zones_version(athlete_id: str) -> str:
@@ -60,7 +61,8 @@ async def _get_zones_version(athlete_id: str) -> str:
     try:
         v = await r.get(f"zones_version:{athlete_id}")
         return v.decode() if isinstance(v, bytes) else (v or "0")
-    except Exception:
+    except Exception:  # expected: best-effort cache read
+        logger.debug("[activity_detail] zones_version read failed", exc_info=True)
         return "0"
 
 

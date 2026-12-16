@@ -33,7 +33,7 @@ def get_scoped_db(access_token: str) -> Client:
     db = create_client(settings.SUPABASE_URL, settings.SUPABASE_KEY)
     try:
         db.postgrest.auth(access_token)
-    except Exception:
+    except Exception:  # expected: older postgrest clients lack .auth(); set the header directly
         db.postgrest.session.headers.update({"Authorization": f"Bearer {access_token}"})
     return db
 

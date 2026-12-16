@@ -41,7 +41,7 @@ def web_push_endpoint_allowed(endpoint: object) -> bool:
     try:
         parts = urlsplit(endpoint)
         port = parts.port
-    except ValueError:
+    except ValueError:  # expected: malformed endpoint is not allowed
         return False
     if parts.scheme != "https" or parts.username or parts.password:
         return False
@@ -58,7 +58,7 @@ def parse_web_subscription(token: str) -> dict | None:
     """
     try:
         sub = json.loads(token)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: not a web push subscription JSON
         return None
     if not isinstance(sub, dict) or not web_push_endpoint_allowed(sub.get("endpoint")):
         return None
@@ -106,7 +106,7 @@ def _init_firebase() -> bool:
         _firebase_ready = True
         return True
     except Exception as exc:
-        logger.warning("Firebase init failed: %s", exc)
+        logger.warning("Firebase init failed: %s", exc, exc_info=True)
         return False
 
 
@@ -129,7 +129,7 @@ def _send_fcm(token: str, title: str, body: str, data: dict) -> bool:
         messaging.send(message)
         return True
     except Exception as exc:
-        logger.warning("FCM send failed (token=...%s): %s", token[-6:], exc)
+        logger.warning("FCM send failed (token=...%s): %s", token[-6:], exc, exc_info=True)
         return False
 
 
@@ -161,7 +161,7 @@ def _send_web_push(subscription_json: str, title: str, body: str, data: dict) ->
             session.close()
         return True
     except Exception as exc:
-        logger.warning("Web push failed: %s", exc)
+        logger.warning("Web push failed: %s", exc, exc_info=True)
         return False
 
 
@@ -229,7 +229,7 @@ def send_push_to_athlete(
                     try:
                         db.table("push_tokens").delete().eq("athlete_id", athlete_id).eq("token", token).execute()
                     except Exception as exc:
-                        logger.warning("could not remove disallowed web push token: %s", exc)
+                        logger.warning("could not remove disallowed web push token: %s", exc, exc_info=True)
                     continue
                 ok = _send_web_push(token, title, body, data or {})
             else:
@@ -239,5 +239,5 @@ def send_push_to_athlete(
 
         return sent
     except Exception as exc:
-        logger.error("send_push_to_athlete failed for %s: %s", athlete_id, exc)
+        logger.exception("send_push_to_athlete failed for %s: %s", athlete_id, exc)
         return 0

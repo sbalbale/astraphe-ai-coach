@@ -151,6 +151,7 @@ class _LlmBudget:
         try:
             return bool(asyncio.run_coroutine_threadsafe(_check(), self.loop).result(timeout=5))
         except Exception:
+            logger.warning("[analysis] LLM budget check failed, allowing the call", exc_info=True)
             return True
 
 
@@ -169,7 +170,7 @@ def _baseline_30d(rows: list[dict], field: str) -> Optional[float]:
             if fv == 0:
                 continue
             vals.append(fv)
-        except Exception:
+        except Exception:  # expected: non-numeric value, skip it
             continue
     if not vals:
         return None
@@ -190,7 +191,7 @@ def _zscore_for(rows: list[dict], field: str, latest: Optional[float], span: int
             if fv == 0:
                 continue
             vals.append(fv)
-        except Exception:
+        except Exception:  # expected: non-numeric value, skip it
             continue
     if not vals:
         return None, None, None
@@ -216,7 +217,7 @@ def _finite_recovery_score(row: Optional[dict]) -> Optional[float]:
             return None
         fv = float(v)
         return fv if np.isfinite(fv) else None
-    except Exception:
+    except Exception:  # expected: non-numeric recovery_score -> None
         return None
 
 
@@ -231,7 +232,7 @@ def _fetch_timezone_offset_min(db: Client, athlete_id: str) -> int:
     if res and res.data:
         try:
             return int(res.data.get("timezone_offset_min") or 0)
-        except Exception:
+        except Exception:  # expected: bad timezone_offset_min -> 0
             pass
     return 0
 
@@ -244,7 +245,7 @@ def _row_wake_epoch_s(row: dict, timezone_offset_min: int) -> Optional[float]:
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt.timestamp()
-        except Exception:
+        except Exception:  # expected: unparseable sleep_wakeup, fall back to date
             pass
     date_str = str(row.get("date") or "")[:10]
     if not date_str:
@@ -252,7 +253,7 @@ def _row_wake_epoch_s(row: dict, timezone_offset_min: int) -> Optional[float]:
     try:
         midnight_utc = datetime.fromisoformat(f"{date_str}T00:00:00").replace(tzinfo=timezone.utc)
         return midnight_utc.timestamp() - (timezone_offset_min * 60)
-    except Exception:
+    except Exception:  # expected: bad date -> None
         return None
 
 
@@ -467,7 +468,7 @@ def _load_training_load_context(db: Client, athlete_id: str, end_day: date) -> D
     for r in rows:
         try:
             weekly_tss += float(r.get("daily_tss") or 0.0)
-        except Exception:
+        except Exception:  # expected: non-numeric daily_tss, skip it
             pass
 
     first = rows[0] if rows else {}
@@ -478,7 +479,7 @@ def _load_training_load_context(db: Client, athlete_id: str, end_day: date) -> D
             if v is None:
                 return None
             return float(v)
-        except Exception:
+        except Exception:  # expected: non-numeric -> None
             return None
 
     trend = {
@@ -527,7 +528,7 @@ def _load_zones_context(db: Client, athlete_id: str, window_start: str, window_e
             if s.endswith("Z"):
                 s = s[:-1] + "+00:00"
             return datetime.fromisoformat(s)
-        except Exception:
+        except Exception:  # expected: unparseable timestamp -> None
             return None
 
     sport_norm = (sport or "all").strip().lower()
@@ -699,7 +700,7 @@ def _day_label(day: Any) -> str:
     """'Mon 7 Dec' for an ISO day, as the app names days; 'the selected day' without one."""
     try:
         d = date.fromisoformat(str(day)[:10])
-    except Exception:
+    except Exception:  # expected: bad/missing day -> generic label
         return "the selected day"
     return f"{d:%a} {d.day} {d:%b}"
 
@@ -709,7 +710,7 @@ def _n(v: Any) -> Optional[float]:
         if v is None:
             return None
         return float(v)
-    except Exception:
+    except Exception:  # expected: non-numeric -> None
         return None
 
 
@@ -844,7 +845,7 @@ def _fallback_content(analysis_type: str, context: Dict[str, Any]) -> str:
                 if v is None:
                     return None
                 return int(v)
-            except Exception:
+            except Exception:  # expected: non-numeric -> None
                 return None
 
         sport = ctx.get("sport")
@@ -1156,10 +1157,9 @@ def _get_or_compute(
     try:
         text, used_model = generate_gemini_analysis(_prompt(analysis_type, context), model_name=model_name)
     except Exception as e:
-        try:
-            print(f"[analysis] gemini_error type={analysis_type} scope={scope_key} err={e}")
-        except Exception:
-            pass
+        logger.warning(
+            "[analysis] gemini_error type=%s scope=%s", analysis_type, scope_key, exc_info=True
+        )
         fb = _fallback_content(analysis_type, context)
         failed_model = format_analysis_failure_model(model_name, "error_fallback", e)
         upsert_analysis(
@@ -1285,11 +1285,8 @@ def _compute_and_store(
     """Synchronous worker for background regeneration. Errors are swallowed."""
     try:
         _get_or_compute(db, athlete_id, tier, analysis_type, scope_key, context, model_name=model_name, budget=budget)
-    except Exception as e:
-        try:
-            print(f"[analysis] background_regen_error type={analysis_type} scope={scope_key} err={e}")
-        except Exception:
-            pass
+    except Exception:
+        logger.exception("[analysis] background_regen_error type=%s scope=%s", analysis_type, scope_key)
 
 
 @router.get("/dashboard-summary")

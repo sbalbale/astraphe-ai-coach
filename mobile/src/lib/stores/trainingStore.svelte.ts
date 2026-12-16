@@ -4,6 +4,7 @@ import type { Interval, Workout } from '../types/training';
 import { api } from '../api';
 import { ApiError, isPremiumRequired } from '../apiError';
 import { compareWorkouts } from '../utils/sessionOrder';
+import { reportError } from '$lib/clientLog';
 
 function parseIsoLocal(yyyyMmDd: string): Date {
   // Create a local-time Date at noon to avoid timezone/DST edge shifting.
@@ -95,7 +96,7 @@ export class TrainingState {
         this.premiumRequired = true;
         return;
       }
-      console.error('Failed to fetch workouts:', error);
+      reportError(error, 'trainingStore.fetchWorkouts');
       this.loadError = true;
     } finally {
       if (generation === this.fetchGeneration) {

@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta
 from typing import Optional, List
 import asyncio
 import json
+import logging
 
 import numpy as np
 from pydantic import ValidationError
@@ -33,6 +34,8 @@ from app.core.cache_invalidation import invalidate_athlete_caches
 from app.core.redis import get_redis
 from app.services.time_utils import athlete_local_date
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/v1/athlete", tags=["Athlete"])
 
 def _calc_biometrics_streak_days(bio_rows: list) -> int:
@@ -51,7 +54,7 @@ def _calc_biometrics_streak_days(bio_rows: list) -> int:
         try:
             # Supabase can return YYYY-MM-DD or full ISO datetime strings
             dates.append(date.fromisoformat(str(d)[:10]))
-        except Exception:
+        except Exception:  # expected: skip rows with an unparseable date
             continue
 
     if not dates:
@@ -92,6 +95,7 @@ async def _cache_get(key: str) -> dict | None:
         raw = await r.get(key)
         return json.loads(raw) if raw else None
     except Exception:
+        logger.debug("[athlete] cache get failed key=%s", key, exc_info=True)
         return None
 
 
@@ -102,7 +106,7 @@ async def _cache_set(key: str, data: dict) -> None:
     try:
         await r.setex(key, _CACHE_TTL, json.dumps(data, default=str))
     except Exception:
-        pass
+        logger.debug("[athlete] cache set failed key=%s", key, exc_info=True)
 
 
 async def _cache_del(key: str) -> None:
@@ -112,7 +116,7 @@ async def _cache_del(key: str) -> None:
     try:
         await r.delete(key)
     except Exception:
-        pass
+        logger.warning("[athlete] cache delete failed key=%s (stale value until TTL)", key, exc_info=True)
 
 
 async def _cache_set_state(key: str, data: dict) -> None:
@@ -122,7 +126,7 @@ async def _cache_set_state(key: str, data: dict) -> None:
     try:
         await r.setex(key, _STATE_CACHE_TTL, json.dumps(data, default=str))
     except Exception:
-        pass
+        logger.debug("[athlete] state cache set failed key=%s", key, exc_info=True)
 
 
 async def _increment_zones_version(athlete_id: str) -> None:
@@ -132,7 +136,7 @@ async def _increment_zones_version(athlete_id: str) -> None:
     try:
         await r.incr(f"zones_version:{athlete_id}")
     except Exception:
-        pass
+        logger.warning("[athlete] zones_version increment failed", exc_info=True)
 
 
 def _fetch_athlete_name_sync(db, athlete_id: str) -> str | None:
@@ -164,7 +168,7 @@ def _fetch_profile_weight_sync(db, athlete_id: str) -> float | None:
     raw = rows[0].get("weight_kg") if rows and isinstance(rows[0], dict) else None
     try:
         return float(raw) if raw is not None else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric stored weight reads as unset
         return None
 
 
@@ -241,7 +245,7 @@ async def get_athlete_state(athlete_id: str = Depends(get_current_athlete), db =
                 if fv == 0:
                     continue
                 vals.append(fv)
-            except Exception:
+            except Exception:  # expected: skip non-numeric values
                 continue
         return np.array(vals, dtype=float) if vals else np.array([], dtype=float)
 
@@ -362,6 +366,7 @@ async def get_athlete_profile(
             db.table("athletes").select("*").eq("id", athlete_id).maybe_single().execute
         )
     except Exception:
+        logger.exception("[athlete.profile.get] profile load failed")
         raise HTTPException(status_code=500, detail="Failed to load athlete profile")
     if not res or not res.data:
         raise HTTPException(status_code=404, detail="Athlete not found")
@@ -405,7 +410,7 @@ def _build_athlete_zones_update(payload: dict) -> dict:
     try:
         validated = AthleteProfileUpdate(**fields).model_dump(exclude_unset=True)
         out = normalize_profile_update(validated)
-    except ValidationError as e:
+    except ValidationError as e:  # expected: client input error -> 422
         first = e.errors()[0] if e.errors() else {}
         loc = ".".join(str(x) for x in first.get("loc", ()))
         raise HTTPException(status_code=422, detail=f"{loc}: {first.get('msg', 'invalid value')}".strip(": "))
@@ -466,8 +471,7 @@ async def update_zones(
             db.table("athletes").update(update).eq("id", athlete_id).execute
         )
     except Exception as e:
-        print(f"[athlete.zones.put] update failed: {repr(e)}")
-        print(f"[athlete] Failed to update zones: {e!r}")
+        logger.exception("[athlete.zones.put] update failed: %r", e)
         raise HTTPException(status_code=500, detail="Failed to update zones")
     if getattr(update_res, "data", None) == []:
         raise HTTPException(status_code=403, detail="Zones update was not permitted")
@@ -508,7 +512,7 @@ async def update_athlete_profile(
         try:
             previous_weight = await asyncio.to_thread(_stored_weight_sync, db, athlete_id)
         except Exception as e:
-            print(f"[athlete.profile.patch] previous weight lookup failed: {repr(e)}")
+            logger.warning("[athlete.profile.patch] previous weight lookup failed: %r", e, exc_info=True)
             previous_weight = None
         weight_changed = _weight_differs(previous_weight, float(new_weight))
 
@@ -522,8 +526,7 @@ async def update_athlete_profile(
             .execute
         )
     except Exception as e:
-        print(f"[athlete.profile.patch] update failed: {repr(e)}")
-        print(f"[athlete] Failed to update athlete profile: {e!r}")
+        logger.exception("[athlete.profile.patch] update failed: %r", e)
         raise HTTPException(status_code=500, detail="Failed to update athlete profile")
 
     # If RLS blocks the update, some clients won't raise but data may be empty.
@@ -535,11 +538,11 @@ async def update_athlete_profile(
             db.table("athletes").select("*").eq("id", athlete_id).single().execute
         )
     except Exception as e:
-        print(f"[athlete.profile.patch] fetch after update failed: {repr(e)}")
-        print(f"[athlete] Updated profile but failed to re-fetch: {e!r}")
+        logger.exception("[athlete.profile.patch] fetch after update failed: %r", e)
         raise HTTPException(status_code=500, detail="Updated profile but failed to re-fetch")
 
     if not getattr(fresh, "data", None):
+        logger.error("[athlete.profile.patch] re-fetch after update returned no row")
         raise HTTPException(status_code=500, detail="Updated profile but could not load updated record")
 
     if update_data.get("resting_hr_source") == "measured":
@@ -552,7 +555,7 @@ async def update_athlete_profile(
                 fresh.data["resting_hr"] = rhr
         except Exception as e:
             # Saved as 'measured'; the next synced day sets the value.
-            print(f"[athlete.profile.patch] measured resting HR refresh failed: {repr(e)}")
+            logger.warning("[athlete.profile.patch] measured resting HR refresh failed: %r", e, exc_info=True)
 
     if weight_changed:
         try:
@@ -560,7 +563,7 @@ async def update_athlete_profile(
             await _cache_del(f"state:{athlete_id}")
         except Exception as e:
             # The profile is saved; a failed reading only means the old scale value still shows.
-            print(f"[athlete.profile.patch] manual weight reading failed: {repr(e)}")
+            logger.warning("[athlete.profile.patch] manual weight reading failed: %r", e, exc_info=True)
 
     if any(k in update_data for k in ANCHOR_FIELDS):
         try:
@@ -570,7 +573,7 @@ async def update_athlete_profile(
             spawn_background(asyncio.to_thread(rescore_and_rebuild, admin, athlete_id, today))
         except Exception as e:
             # The profile is saved; history / re-scoring catch up on the next change.
-            print(f"[athlete.profile.patch] anchor history update failed: {repr(e)}")
+            logger.warning("[athlete.profile.patch] anchor history update failed: %r", e, exc_info=True)
 
     await _cache_del(f"zones:{athlete_id}")
     await _increment_zones_version(athlete_id)
@@ -630,20 +633,20 @@ async def delete_athlete_account(
 
     revoked = await revoke_provider_grants(admin_db, athlete_id)
     if revoked:
-        print(f"[athlete.delete] provider revocation athlete_id={athlete_id}: {revoked}")
+        logger.info("[athlete.delete] provider revocation athlete_id=%s: %s", athlete_id, revoked)
 
     try:
         await asyncio.to_thread(admin_db.auth.admin.delete_user, user_id)
     except Exception as e:
-        print(f"[athlete.delete] auth delete failed user_id={user_id}: {e!r}")
+        logger.exception("[athlete.delete] auth delete failed user_id=%s: %r", user_id, e)
         raise HTTPException(status_code=500, detail="Couldn't delete the account. Please try again.")
 
     # Normally already gone via ON DELETE CASCADE; make sure.
     try:
         await asyncio.to_thread(admin_db.table("athletes").delete().eq("id", athlete_id).execute)
     except Exception as e:
-        print(f"[athlete.delete] athlete row cleanup failed athlete_id={athlete_id}: {e!r}")
+        logger.warning("[athlete.delete] athlete row cleanup failed athlete_id=%s: %r", athlete_id, e, exc_info=True)
     removed = await asyncio.to_thread(delete_storage_objects, admin_db, athlete_id, user_id)
-    print(f"[athlete.delete] storage cleanup athlete_id={athlete_id}: {removed}")
+    logger.info("[athlete.delete] storage cleanup athlete_id=%s: %s", athlete_id, removed)
     await clear_account_caches(athlete_id, user_id)
     return {"status": "success", "message": "Account deleted successfully"}

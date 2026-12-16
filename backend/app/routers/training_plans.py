@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from datetime import date
 from datetime import date as _Date
@@ -15,6 +16,8 @@ from app.services import plan_matching
 from app.services.coach_tools import consistent_plan_fields
 from app.services.planned_tss_rates import gym_rate_for
 from app.services.tiers import has_premium_access
+
+logger = logging.getLogger(__name__)
 
 
 async def require_plan_premium(tier: str = Depends(get_current_user_tier)) -> None:
@@ -91,7 +94,7 @@ def _plain_description(raw: Any) -> str:
         try:
             if isinstance(json.loads(text), dict):
                 return ""
-        except ValueError:
+        except ValueError:  # expected: plain-text notes that start with '{'
             pass
     return text
 
@@ -144,8 +147,8 @@ def _with_linked_workouts(db, athlete_id: str, rows: list[dict]) -> list[dict]:
     if ids:
         try:
             by_id = plan_matching.linked_workouts_by_id(db, athlete_id, ids)
-        except Exception as e:  # never fail the plan list over the summaries
-            print(f"[training_plans] linked workout lookup failed: {e!r}")
+        except Exception:  # never fail the plan list over the summaries
+            logger.warning("[training_plans] linked workout lookup failed", exc_info=True)
             by_id = {}
         for o in out:
             o["linked_workout"] = by_id.get(o.get("completed_workout_id") or "")
@@ -173,8 +176,8 @@ def get_training_plans(
         res = q.execute()
         rows = res.data or []
         return _with_linked_workouts(db, athlete_id, rows)
-    except Exception as e:
-        print(f"[training_plans] Failed to fetch training plans: {e!r}")
+    except Exception:
+        logger.exception("[training_plans] Failed to fetch training plans")
         raise HTTPException(status_code=500, detail="Failed to fetch training plans")
 
 
@@ -216,8 +219,8 @@ def create_training_plan(
         )
         row = (ins.data or [{}])[0]
         return _to_workout_row(row, db, athlete_id)
-    except Exception as e:
-        print(f"[training_plans] Failed to create training plan: {e!r}")
+    except Exception:
+        logger.exception("[training_plans] Failed to create training plan")
         raise HTTPException(status_code=500, detail="Failed to create training plan")
 
 
@@ -277,8 +280,8 @@ def update_training_plan(
         return _with_linked_workouts(db, athlete_id, [row])[0]
     except HTTPException:
         raise
-    except Exception as e:
-        print(f"[training_plans] Failed to update training plan: {e!r}")
+    except Exception:
+        logger.exception("[training_plans] Failed to update training plan", extra={"training_plan_id": training_plan_id})
         raise HTTPException(status_code=500, detail="Failed to update training plan")
 
 
@@ -306,8 +309,8 @@ def delete_training_plan(
         return {"status": "success", "id": training_plan_id}
     except HTTPException:
         raise
-    except Exception as e:
-        print(f"[training_plans] Failed to delete training plan: {e!r}")
+    except Exception:
+        logger.exception("[training_plans] Failed to delete training plan", extra={"training_plan_id": training_plan_id})
         raise HTTPException(status_code=500, detail="Failed to delete training plan")
 
 
@@ -335,8 +338,8 @@ def delete_training_plans(
         res = q.execute()
         deleted = len(res.data or [])
         return {"status": "success", "deleted": deleted}
-    except Exception as e:
-        print(f"[training_plans] Failed to delete training plans: {e!r}")
+    except Exception:
+        logger.exception("[training_plans] Failed to delete training plans")
         raise HTTPException(status_code=500, detail="Failed to delete training plans")
 
 
@@ -363,7 +366,7 @@ def _link_error(e: Exception):
         )
     if isinstance(e, LookupError):
         raise HTTPException(status_code=404, detail=str(e))
-    print(f"[training_plans] link failed: {e!r}")
+    logger.error("[training_plans] link failed", exc_info=e)
     raise HTTPException(status_code=500, detail="Failed to update the link")
 
 

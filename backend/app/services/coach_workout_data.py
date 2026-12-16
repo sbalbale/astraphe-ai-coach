@@ -4,6 +4,7 @@ Shared workout query/format helpers for coach tools and routers.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -30,6 +31,8 @@ from app.services.time_utils import (
     athlete_local_datetime,
     fetch_athlete_timezone_offset_min,
 )
+
+logger = logging.getLogger(__name__)
 
 WORKOUT_LIST_COLUMNS = (
     "id, athlete_id, source, sport, title, started_at, ended_at, duration_seconds, "
@@ -123,7 +126,7 @@ def _parse_dt(v: Any) -> datetime | None:
             if v.endswith("Z"):
                 v = v[:-1] + "+00:00"
             return datetime.fromisoformat(v)
-        except Exception:
+        except Exception:  # expected: unparseable timestamp -> None
             return None
     return None
 
@@ -135,7 +138,7 @@ def _duration_secs(row: dict[str, Any]) -> int | None:
                 val = int(row.get(k))
                 if val >= 0:
                     return val
-            except Exception:
+            except Exception:  # expected: non-numeric duration, try the next field
                 pass
     start = _parse_dt(row.get("started_at"))
     end = _parse_dt(row.get("ended_at"))
@@ -319,6 +322,7 @@ def _count_laps(db: Client, athlete_id: str, workout_id: str) -> int | None:
         )
         return len(res.data or [])
     except Exception:
+        logger.warning("[coach_workout_data] lap count query failed workout=%s", workout_id, exc_info=True)
         return None
 
 
@@ -453,6 +457,7 @@ def fetch_athlete_ftp(db: Client, athlete_id: str) -> int | None:
         ftp = (res.data or {}).get("ftp_watts") if res else None
         return int(ftp) if ftp else None
     except Exception:
+        logger.warning("[coach_workout_data] FTP lookup failed", exc_info=True)
         return None
 
 def parse_coach_rpe(value: Any) -> float | None:
@@ -594,12 +599,13 @@ async def save_logged_workout(
 def log_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> dict[str, Any]:
     try:
         payload = build_log_workout_payload(db, athlete_id, args)
-    except ValueError as e:
+    except ValueError as e:  # expected: bad tool args, returned to the model
         return {"error": str(e)}
 
     try:
         workout_id, is_new = asyncio.run(save_logged_workout(db, athlete_id, payload))
     except Exception as e:
+        logger.warning("[coach_workout_data] log_workout failed", exc_info=True)
         return {"error": f"log_workout_failed: {e}"}
 
     saved = fetch_workout_by_id(db, athlete_id, workout_id)
@@ -631,7 +637,7 @@ def list_workouts_compact(
 ) -> dict[str, Any]:
     try:
         limit = int(args.get("limit", 10))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: bad tool arg, returned as error
         return {"error": "limit must be an integer"}
 
     on_date = None
@@ -644,7 +650,7 @@ def list_workouts_compact(
             start_date = parse_coach_date(str(args["start_date"]))
         if args.get("end_date"):
             end_date = parse_coach_date(str(args["end_date"]))
-    except ValueError as e:
+    except ValueError as e:  # expected: bad tool date, returned to the model
         return {"error": f"invalid date: {e}"}
 
     rows = query_workouts(
@@ -731,7 +737,7 @@ def update_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> di
 
     try:
         update_data = _workout_patch_from_args(db, athlete_id, row, args)
-    except ValueError as e:
+    except ValueError as e:  # expected: bad tool args, returned to the model
         return {"error": str(e)}
     if not update_data:
         return {"error": "no_fields_to_update"}
@@ -754,6 +760,7 @@ def update_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> di
         )
         edited = set(((prev.data or [{}])[0] or {}).get("user_edited_fields") or [])
     except Exception:  # noqa: BLE001
+        logger.warning("[coach_workout_data] user_edited_fields read failed workout=%s", workout_id, exc_info=True)
         edited = set()
     edited |= set(update_data) - {"rpe", "rpe_source"}
     update_data["user_edited_fields"] = sorted(edited)
@@ -764,6 +771,7 @@ def update_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> di
         if started:
             _refresh_daily_strain_for_instant_sync(db, athlete_id, started)
     except Exception as e:
+        logger.warning("[coach_workout_data] update_workout failed workout=%s", workout_id, exc_info=True)
         return {"error": f"update_workout_failed: {e}"}
 
     saved = fetch_workout_by_id(db, athlete_id, workout_id)
@@ -801,6 +809,7 @@ def log_biometrics_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> di
         payload = DailyBiometrics(**fields)
         process_and_save_biometrics(payload, athlete_id, db)
     except Exception as e:
+        logger.warning("[coach_workout_data] log_biometrics failed", exc_info=True)
         return {"error": f"log_biometrics_failed: {e}"}
 
     return {"status": "saved", "date": on_date.isoformat(), "fields": list(fields.keys())}
@@ -819,6 +828,7 @@ def get_athlete_zones_payload(db: Client, athlete_id: str) -> dict[str, Any]:
         )
         athlete = (res.data if res else None) or {}
     except Exception as e:
+        logger.warning("[coach_workout_data] athlete zones query failed", exc_info=True)
         return {"error": f"athlete_query_failed: {e}"}
 
     zones = get_athlete_zones(athlete)
@@ -1023,6 +1033,7 @@ def update_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any
         )
         saved = (upd.data or [row])[0]
     except Exception as e:
+        logger.warning("[coach_workout_data] update_plan failed plan=%s", plan_id, exc_info=True)
         return {"error": f"update_plan_failed: {e}"}
 
     return {"status": "updated", "plan_id": plan_id, "plan": saved}
@@ -1037,6 +1048,7 @@ def delete_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any
     try:
         db.table("training_plans").delete().eq("id", plan_id).eq("athlete_id", athlete_id).execute()
     except Exception as e:
+        logger.warning("[coach_workout_data] delete_plan failed plan=%s", plan_id, exc_info=True)
         return {"error": f"delete_plan_failed: {e}"}
 
     return {"status": "deleted", "plan_id": plan_id, "planned_date": row.get("planned_date")}
@@ -1085,7 +1097,8 @@ def plan_row_length_and_tss(db: Any, athlete_id: str, row: dict[str, Any]) -> tu
             row.get("structure") or [], row.get("duration_min"), row.get("primary_zone"), sport,
             gym_rate_for(db, athlete_id, sport),
         )
-    except Exception:
+    except Exception:  # per plan row: debug only, falls back to the stored columns
+        logger.debug("[coach_workout_data] plan length/TSS recompute failed plan=%s", row.get("id"), exc_info=True)
         return int(row.get("duration_min") or 0), int(row.get("target_tss") or 0)
 
 
@@ -1116,7 +1129,7 @@ def list_planned_workouts_compact(db: Client, athlete_id: str, args: dict[str, A
         end = parse_coach_date(args.get("end_date"), default=today + timedelta(days=7))
         if end < start:
             return {"error": "end_date must be on or after start_date"}
-    except ValueError as e:
+    except ValueError as e:  # expected: bad tool date, returned to the model
         return {"error": f"invalid date: {e}"}
 
     rows = query_planned_workouts(db, athlete_id, start, end)
@@ -1138,7 +1151,7 @@ def get_training_load_series(db: Client, athlete_id: str, args: dict[str, Any]) 
         )
         if end < start:
             return {"error": "end_date must be on or after start_date"}
-    except ValueError as e:
+    except ValueError as e:  # expected: bad tool date, returned to the model
         return {"error": f"invalid date: {e}"}
 
     try:
@@ -1151,6 +1164,7 @@ def get_training_load_series(db: Client, athlete_id: str, args: dict[str, Any]) 
             "date",
         )
     except Exception as e:
+        logger.warning("[coach_workout_data] tss_history query failed", exc_info=True)
         return {"error": f"tss_history_query_failed: {e}"}
 
     series = [
@@ -1180,7 +1194,7 @@ def get_biometrics_for_dates(db: Client, athlete_id: str, args: dict[str, Any]) 
 
     try:
         dates = [parse_coach_date(str(d)) for d in raw_dates]
-    except ValueError as e:
+    except ValueError as e:  # expected: bad tool date, returned to the model
         return {"error": f"invalid date: {e}"}
 
     iso_dates = [d.isoformat() for d in dates]
@@ -1198,6 +1212,7 @@ def get_biometrics_for_dates(db: Client, athlete_id: str, args: dict[str, Any]) 
         )
         rows = list(res.data or [])
     except Exception as e:
+        logger.warning("[coach_workout_data] biometrics query failed", exc_info=True)
         return {"error": f"biometrics_query_failed: {e}"}
 
     by_date = {str(r.get("date"))[:10]: r for r in rows}
@@ -1231,7 +1246,7 @@ def summarize_workouts(db: Client, athlete_id: str, args: dict[str, Any]) -> dic
             start, end = _period_bounds(db, athlete_id, str(args["period"]))
         else:
             start, end = _resolve_date_range(db, athlete_id, args, default_days_back=6)
-    except ValueError as e:
+    except ValueError as e:  # expected: bad tool args, returned to the model
         return {"error": str(e)}
 
     rows = query_workouts(
@@ -1276,7 +1291,7 @@ def _numeric_delta(a: Any, b: Any) -> float | None:
         if a is None or b is None:
             return None
         return round(float(b) - float(a), 2)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric field -> no delta
         return None
 
 

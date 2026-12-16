@@ -38,7 +38,7 @@ RHR_MAX_DEVIATION = 25
 def _in_rhr_range(value: Any) -> float | None:
     try:
         v = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: non-numeric value is out of range
         return None
     return v if RHR_PLAUSIBLE[0] <= v <= RHR_PLAUSIBLE[1] else None
 
@@ -93,7 +93,7 @@ def refresh_measured_resting_hr(db: Any, athlete_id: str, today: date | None = N
 def age_on(dob: Any, today: date) -> int | None:
     try:
         d = date.fromisoformat(str(dob)[:10])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: missing/bad date of birth
         return None
     age = today.year - d.year - ((today.month, today.day) < (d.month, d.day))
     return age if 10 <= age <= 100 else None
@@ -109,7 +109,7 @@ def estimated_max_hr(dob: Any, observed_peak: Any, today: date) -> int | None:
         peak = int(observed_peak)
         if PLAUSIBLE_PEAK[0] <= peak <= PLAUSIBLE_PEAK[1]:
             candidates.append(peak)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: no observed peak
         pass
     return max(candidates) if candidates else None
 
@@ -161,5 +161,5 @@ def ensure_hr_anchors(db: Any, athlete_id: str, today: date | None = None) -> di
             logger.info("hr anchors estimated athlete=%s %s", athlete_id, updates)
         return updates
     except Exception as exc:  # scoring falls back to what the profile has
-        logger.warning("hr anchor estimate failed athlete=%s: %s", athlete_id, exc)
+        logger.warning("hr anchor estimate failed athlete=%s: %s", athlete_id, exc, exc_info=True)
         return {}

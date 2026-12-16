@@ -6,7 +6,7 @@ from typing import Any, Literal, Optional, List
 from uuid import UUID
 import asyncio
 import json
-import traceback
+import logging
 from datetime import date, datetime, timezone
 
 from app.services.ai_coach import (
@@ -38,6 +38,10 @@ _MAX_DOCS_PER_MESSAGE = 3
 _MAX_DOC_BYTES = 10 * 1024 * 1024  # 10 MB
 _stream_bg_tasks: set[asyncio.Task] = set()
 
+from app.services.background import spawn
+
+logger = logging.getLogger(__name__)
+
 
 async def _run_memory_extraction(
     athlete_id: str,
@@ -64,7 +68,7 @@ async def _run_conversation_title(
         )
         await asyncio.to_thread(_force_set_conversation_title, db, athlete_id, conversation_id, new_title)
     except Exception:
-        pass
+        logger.warning("[coach.title] title generation failed", extra={"conversation_id": conversation_id}, exc_info=True)
 
 
 class ChatDocument(BaseModel):
@@ -252,10 +256,12 @@ def _maybe_set_conversation_title(db, athlete_id: str, conversation_id: str, tit
         if current and str(current).strip():
             return
     except Exception:
+        logger.warning("[coach.title] title read failed", extra={"conversation_id": conversation_id}, exc_info=True)
         return
     try:
         db.table("coach_conversations").update({"title": title, "updated_at": _now_iso()}).eq("id", conversation_id).eq("athlete_id", athlete_id).execute()
     except Exception:
+        logger.warning("[coach.title] title write failed", extra={"conversation_id": conversation_id}, exc_info=True)
         return
 
 def _force_set_conversation_title(db, athlete_id: str, conversation_id: str, title: str):
@@ -265,6 +271,7 @@ def _force_set_conversation_title(db, athlete_id: str, conversation_id: str, tit
     try:
         db.table("coach_conversations").update({"title": t, "updated_at": _now_iso()}).eq("id", conversation_id).eq("athlete_id", athlete_id).execute()
     except Exception:
+        logger.warning("[coach.title] title write failed", extra={"conversation_id": conversation_id}, exc_info=True)
         return
 
 def _ai_message_writer(db):
@@ -425,8 +432,8 @@ async def update_memory(
 
         try:
             update["embedding"] = await asyncio.to_thread(_extract_embedding, update["content"])
-        except Exception as e:  # noqa: BLE001
-            print(f"[coach.memories] re-embedding failed memory_id={memory_id}: {e!r}")
+        except Exception:  # noqa: BLE001
+            logger.warning("[coach.memories] re-embedding failed memory_id=%s", memory_id, exc_info=True)
             raise HTTPException(status_code=503, detail="Couldn't update the memory right now. Try again.")
     update["updated_at"] = _now_iso()
     res = await asyncio.to_thread(
@@ -557,7 +564,7 @@ async def upload_document(
     # read at most one byte past the cap.
     try:
         declared = int(request.headers.get("content-length") or 0)
-    except ValueError:
+    except ValueError:  # expected: malformed header, the read cap still applies
         declared = 0
     if declared > _MAX_DOC_BYTES + 64 * 1024:  # multipart overhead
         raise HTTPException(status_code=413, detail="File too large (max 10 MB)")
@@ -568,8 +575,8 @@ async def upload_document(
     try:
         from app.services.file_parser import parse_document
         text = await asyncio.to_thread(parse_document, file_bytes, filename)
-    except Exception as e:
-        print(f"[coach.upload] parse failed file={filename!r}: {e!r}")
+    except Exception:
+        logger.warning("[coach.upload] parse failed file=%r", filename, exc_info=True)
         raise HTTPException(status_code=422, detail="Couldn't read this document. Try a PDF, Word (.docx), Excel or CSV file.")
 
     if not (text or "").strip():
@@ -629,9 +636,9 @@ async def initialize_coach(
             "is_proactive": is_proactive,
             "memories": memory_strings
         }
-    except Exception as e:
+    except Exception:
         # Log error but don't 500 if initialization fails; allow the chat to load with fallbacks
-        print(f"[coach.initialize] Failed: {e}")
+        logger.exception("[coach.initialize] Failed")
         return {
             "status": "partial_success",
             "message": None,
@@ -675,14 +682,14 @@ async def _run_coach_response_and_notify(
                     coach_progress.append(athlete_id, conversation_id, event), loop
                 )
             )
-        except Exception:
-            pass
+        except Exception:  # per event: debug only, progress is best-effort
+            logger.debug("[coach.progress] could not queue progress event", exc_info=True)
 
     try:
         await coach_progress.reset(athlete_id, conversation_id)
         await coach_progress.append(athlete_id, conversation_id, {"status": "started"})
     except Exception:
-        pass
+        logger.warning("[coach.progress] progress reset failed", extra={"conversation_id": conversation_id}, exc_info=True)
 
     try:
         coach_reply, coach_sources = await asyncio.to_thread(
@@ -708,7 +715,7 @@ async def _run_coach_response_and_notify(
         )
         coach_sources = []
     except Exception:
-        traceback.print_exc()
+        logger.exception("[coach.async] coach response failed", extra={"conversation_id": conversation_id})
         coach_reply = "Sorry, I ran into an error putting that response together. Please try asking again."
         coach_sources = []
 
@@ -719,13 +726,13 @@ async def _run_coach_response_and_notify(
     try:
         _insert_message(db, athlete_id, conversation_id, role="ai", content=coach_reply, image_urls=None)
     except Exception:
-        traceback.print_exc()
+        logger.exception("[coach.async] saving the coach reply failed", extra={"conversation_id": conversation_id})
         return  # Nothing to notify/extract from if the reply itself never landed.
 
     try:
         await coach_progress.append(athlete_id, conversation_id, {"status": "done"})
     except Exception:
-        pass
+        logger.warning("[coach.progress] progress done event failed", extra={"conversation_id": conversation_id}, exc_info=True)
 
     # Deliver the reply first. Memory extraction and title generation are each a model call
     # (~10-30s together) that the athlete shouldn't have to wait on before being notified.
@@ -733,7 +740,7 @@ async def _run_coach_response_and_notify(
         try:
             await reply_sink(coach_reply)
         except Exception:
-            traceback.print_exc()
+            logger.warning("[coach.async] reply delivery failed", extra={"conversation_id": conversation_id}, exc_info=True)
     elif not await coach_progress.is_watching(athlete_id, conversation_id):
         try:
             from app.services.push import send_push_to_athlete
@@ -749,7 +756,7 @@ async def _run_coach_response_and_notify(
                 notification_type="reply",
             )
         except Exception:
-            pass
+            logger.warning("[coach.async] reply push failed", extra={"conversation_id": conversation_id}, exc_info=True)
 
     try:
         recent_history = await asyncio.to_thread(
@@ -757,7 +764,7 @@ async def _run_coach_response_and_notify(
         )
         await _run_memory_extraction(athlete_id, recent_history, db, analysis_model_name)
     except Exception:
-        pass
+        logger.warning("[coach.async] memory extraction failed", extra={"conversation_id": conversation_id}, exc_info=True)
 
     await _run_conversation_title(db, athlete_id, conversation_id, model_name)
 
@@ -875,7 +882,7 @@ async def chat_with_coach(
                     notification_type="reply",
                 )
         except Exception:
-            pass
+            logger.warning("[coach.message] reply push failed", extra={"conversation_id": conversation_id}, exc_info=True)
         return {
             "status": "success",
             "conversation_id": conversation_id,
@@ -889,9 +896,7 @@ async def chat_with_coach(
             detail=f"AI model request limit reached — try again in about {retry_min} minute{'s' if retry_min != 1 else ''}.",
         )
     except Exception as e:
-        print("--- AI COACH CRASH LOG ---")
-        traceback.print_exc()
-        print("--------------------------")
+        logger.exception("[coach.message] AI coach crash")
         raise HTTPException(status_code=500, detail="The coach couldn't reply. Please try again.") from e
 
 
@@ -1030,7 +1035,7 @@ async def stream_chat_with_coach(
 
             try:
                 disconnected = await request.is_disconnected()
-            except Exception:
+            except Exception:  # expected: treat an unreadable connection state as connected
                 disconnected = False
 
             if not disconnected:
@@ -1040,27 +1045,31 @@ async def stream_chat_with_coach(
                     yield f"data: {json.dumps({'text': chunk})}\n\n"
                 yield f"data: {json.dumps({'sources': ai_sources or []})}\n\n"
                 recent_history = await asyncio.to_thread(_load_conversation_history, db, athlete_id, conversation_id, limit=10)
-                mem_task = asyncio.create_task(
+                # spawn(): a crash is logged with this request's context, not lost as
+                # "Task exception was never retrieved".
+                mem_task = spawn(
                     _run_memory_extraction(
                         athlete_id,
                         recent_history,
                         db,
                         config.gemini_analysis_model,
-                    )
+                    ),
+                    job="coach.memory_extraction",
                 )
-                title_task = asyncio.create_task(
+                title_task = spawn(
                     _run_conversation_title(
                         db,
                         athlete_id,
                         conversation_id,
                         config.gemini_model,
-                    )
+                    ),
+                    job="coach.conversation_title",
                 )
                 _stream_bg_tasks.update({mem_task, title_task})
                 mem_task.add_done_callback(_stream_bg_tasks.discard)
                 title_task.add_done_callback(_stream_bg_tasks.discard)
-        except Exception as e:
-            print(f"[coach.stream] failed: {e!r}")
+        except Exception:
+            logger.exception("[coach.stream] failed")
             yield f"data: {json.dumps({'error': 'The coach could not reply. Please try again.'})}\n\n"
         yield "data: [DONE]\n\n"
 

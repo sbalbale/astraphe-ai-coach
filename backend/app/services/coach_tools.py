@@ -4,6 +4,7 @@ Gemini function-calling tool schemas and handlers for the ASTRAPHE agentic coach
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import date, timedelta
 from typing import Any, Callable
@@ -20,6 +21,8 @@ from app.services import session_reference
 from app.services.planned_tss_rates import DEFAULT_GYM_TSS_PER_HOUR, gym_rate_for, is_gym_sport
 from app.services.text_format import normalize_markdown_notes
 from app.services.time_utils import athlete_local_date
+
+logger = logging.getLogger(__name__)
 
 # Zone-derived intensity factors for TSS estimation (IF^2 * duration_h * 100)
 ZONE_IF: dict[str, float] = {
@@ -56,7 +59,7 @@ def planned_tss(
     if is_gym_sport(sport):
         try:
             mins = float(duration_minutes or 0) or float(blocks_total_minutes(structure) if isinstance(structure, list) else 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: bad duration, treat as 0
             mins = 0.0
         rate = DEFAULT_GYM_TSS_PER_HOUR if gym_rate is None else max(float(gym_rate), 0.0)
         return round((max(mins, 0.0) / 60.0) * rate, 1)
@@ -68,7 +71,7 @@ def planned_tss(
             continue
         try:
             mins = float(b.get("duration_minutes") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: skip block with bad duration
             continue
         if mins <= 0:
             continue
@@ -86,7 +89,7 @@ def planned_tss(
         return round(total, 1)
     try:
         dur = float(duration_minutes or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: bad duration, treat as 0
         dur = 0.0
     return round((dur / 60.0) * fallback * fallback * 100.0, 1)
 DEFAULT_SPORT = "other"
@@ -103,7 +106,7 @@ def _safe_float(v: Any) -> float | None:
         if v is None:
             return None
         return float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: coercion helper
         return None
 
 
@@ -112,7 +115,7 @@ def _safe_int(v: Any) -> int | None:
         if v is None:
             return None
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: coercion helper
         return None
 
 
@@ -132,6 +135,7 @@ def _fetch_tss_history_rows(
             "date",
         )
     except Exception as e:
+        logger.warning("[coach_tools] tss_history query failed", exc_info=True)
         return [{"_error": str(e)}]
 
 
@@ -146,14 +150,14 @@ def handle_simulate_training_impact(
     """
     try:
         target_tss = int(args.get("target_tss", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: invalid tool arg, reported to the model
         return {"error": "target_tss must be an integer"}
     if target_tss < 0:
         return {"error": "target_tss must be non-negative"}
 
     try:
         target_date = _parse_iso_date(str(args.get("target_date", "")))
-    except ValueError as e:
+    except ValueError as e:  # expected: invalid tool arg, reported to the model
         return {"error": f"invalid target_date: {e}"}
 
     today = athlete_local_date(db, athlete_id)
@@ -172,7 +176,7 @@ def handle_simulate_training_impact(
     for r in rows:
         try:
             rd = date.fromisoformat(str(r.get("date"))[:10])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: skip row with bad date
             continue
         c, a = _safe_float(r.get("ctl")), _safe_float(r.get("atl"))
         if rd < today and c is not None and a is not None and (anchor is None or rd > anchor[0]):
@@ -183,7 +187,7 @@ def handle_simulate_training_impact(
             continue
         try:
             d = date.fromisoformat(str(d_raw)[:10])
-        except ValueError:
+        except ValueError:  # expected: skip row with bad date
             continue
         v = _safe_float(r.get("daily_tss"))
         by_day[d] = float(v or 0.0)
@@ -489,7 +493,7 @@ def _sanitize_workout_structure(raw_structure: Any) -> list[dict[str, Any]]:
             if key in block:
                 try:
                     clean_block[key] = int(block[key])
-                except (TypeError, ValueError):
+                except (TypeError, ValueError):  # expected: drop non-integer field from model-built block
                     pass
 
         raw_subs = block.get("sub_intervals") or block.get("intervals") or []
@@ -509,7 +513,7 @@ def _sanitize_workout_structure(raw_structure: Any) -> list[dict[str, Any]]:
                     if key in sub:
                         try:
                             clean_sub[key] = int(sub[key])
-                        except (TypeError, ValueError):
+                        except (TypeError, ValueError):  # expected: drop non-integer field from model-built block
                             pass
                 clean_block["sub_intervals"].append(clean_sub)
 
@@ -518,7 +522,7 @@ def _sanitize_workout_structure(raw_structure: Any) -> list[dict[str, Any]]:
         subs = clean_block["sub_intervals"]
         try:
             repeat = int(block.get("repeat") or block.get("repeats") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: bad repeat count, treat as 0
             repeat = 0
         if subs and (repeat > 1 or len(subs) > 1):
             reps = max(1, min(repeat or 1, 50))
@@ -579,7 +583,7 @@ def consistent_plan_fields(
     blocks_min = blocks_total_minutes(structure) if isinstance(structure, list) else 0
     try:
         duration = blocks_min or int(round(float(duration_minutes or 0)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: bad duration, use block total
         duration = blocks_min
     if not blocks_min and str(sport or "").lower() in ("strength", "mobility"):
         focus_zone = "Recovery"
@@ -688,11 +692,11 @@ def _minutes_value(v: Any) -> float | int:
         try:
             m, s = v.split(":", 1)
             v = int(m) + int(s) / 60
-        except ValueError:
+        except ValueError:  # expected: unparseable pace
             return 0
     try:
         f = round(float(v), 2)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: unparseable pace
         return 0
     if f <= 0:
         return 0
@@ -711,7 +715,7 @@ def handle_schedule_workout(
 
     try:
         duration_minutes = int(args.get("duration_minutes", 45))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: invalid tool arg, reported to the model
         return {"error": "duration_minutes must be an integer"}
     # Allow 0-min entries for rest days / guideline notes that must persist in the plan.
     if duration_minutes < 0 or duration_minutes > 600:
@@ -719,7 +723,7 @@ def handle_schedule_workout(
 
     try:
         planned_date = _parse_iso_date(str(args.get("date", "")))
-    except ValueError as e:
+    except ValueError as e:  # expected: invalid tool arg, reported to the model
         return {"error": f"invalid date: {e}"}
     claimed_weekday = str(args.get("weekday") or "").strip().lower()
     actual_weekday = planned_date.strftime("%A")
@@ -760,6 +764,7 @@ def handle_schedule_workout(
         )
         row = (res.data if res else None) or {}
     except Exception as e:
+        logger.warning("[coach_tools] schedule_workout athlete query failed", exc_info=True)
         return {"error": f"athlete_query_failed: {e}"}
 
     ftp = _safe_int(row.get("ftp_watts")) or 250
@@ -832,6 +837,7 @@ def handle_schedule_workout(
             .execute()
         ).data or []
     except Exception:
+        logger.warning("[coach_tools] duplicate planned-workout check failed", exc_info=True)
         dup = []
     if isinstance(dup, list) and dup and isinstance(dup[0], dict):
         return {
@@ -878,6 +884,7 @@ def handle_schedule_workout(
         )
         row_id = (ins.data or [{}])[0].get("id") if ins.data else None
     except Exception as e:
+        logger.warning("[coach_tools] training_plans insert failed", exc_info=True)
         return {"error": f"training_plans_insert_failed: {e}"}
 
     workout_strict = {
@@ -943,11 +950,11 @@ def handle_calculate_nutrition(
 ) -> dict[str, Any]:
     try:
         est_duration = int(args.get("estimated_duration_minutes", 60))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: invalid tool arg, reported to the model
         return {"error": "estimated_duration_minutes must be an integer"}
     try:
         est_tss = int(args.get("estimated_tss", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: invalid tool arg, reported to the model
         return {"error": "estimated_tss must be an integer"}
 
     if est_duration <= 0:
@@ -968,7 +975,7 @@ def handle_calculate_nutrition(
         if tss_res.data:
             ctl = float(_safe_float(tss_res.data[0].get("ctl")) or 0.0)
     except Exception:
-        pass
+        logger.warning("[coach_tools] CTL lookup for nutrition estimate failed; using 0", exc_info=True)
 
     # kJ proxy from TSS; small CTL-based correction (engine size)
     ctl_factor = 1.0 + min(0.15, max(0.0, ctl / 500.0) * 0.05)
@@ -1026,6 +1033,7 @@ def handle_save_memory(
         save_coach_memory(athlete_id, content, db)
         return {"status": "saved", "content": content}
     except Exception as e:
+        logger.warning("[coach_tools] save_memory failed", exc_info=True)
         return {"error": str(e)}
 
 
@@ -1058,7 +1066,7 @@ def handle_update_memory(
     if args.get("event_date") is not None:
         try:
             update["event_date"] = _parse_iso_date(str(args["event_date"])).isoformat()
-        except ValueError:
+        except ValueError:  # expected: invalid tool arg, reported to the model
             return {"error": "event_date must be YYYY-MM-DD"}
     if not update:
         return {"error": "No fields to update"}
@@ -1076,6 +1084,7 @@ def handle_update_memory(
         res = _try_update(update)
         return {"status": "success", "memory": (res.data or [{}])[0] if res else None}
     except Exception as e:
+        logger.warning("[coach_tools] memory update failed", exc_info=True, extra={"memory_id": memory_id})
         err = str(e)
         # Common failure while local DB hasn't applied the new migration yet.
         if "does not exist" in err and "coach_memories." in err:
@@ -1092,6 +1101,7 @@ def handle_update_memory(
                     "memory": (res2.data or [{}])[0] if res2 else None,
                 }
             except Exception as e2:
+                logger.warning("[coach_tools] memory update retry without new columns failed", exc_info=True, extra={"memory_id": memory_id})
                 return {"error": str(e2)}
         return {"error": err}
 
@@ -1119,7 +1129,7 @@ def handle_web_search(
         return {"error": "web search is not configured"}
     try:
         limit = max(1, min(int(args.get("max_results") or 5), 8))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # expected: bad max_results, use default
         limit = 5
     params: dict[str, str] = {"q": query, "format": "json"}
     if args.get("time_range") in ("day", "week", "month", "year"):
@@ -1129,6 +1139,7 @@ def handle_web_search(
         res.raise_for_status()
         data = res.json()
     except Exception as exc:
+        logger.warning("[coach_tools] web search failed", exc_info=True)
         return {"error": f"web search failed ({type(exc).__name__})"}
 
     results: list[dict[str, str]] = []
@@ -1191,11 +1202,11 @@ def handle_clear_training_plans(
     """
     try:
         start_date = _parse_iso_date(str(args.get("start_date", "")))
-    except ValueError as e:
+    except ValueError as e:  # expected: invalid tool arg, reported to the model
         return {"error": f"invalid start_date: {e}"}
     try:
         end_date = _parse_iso_date(str(args.get("end_date", "")))
-    except ValueError as e:
+    except ValueError as e:  # expected: invalid tool arg, reported to the model
         return {"error": f"invalid end_date: {e}"}
     if end_date < start_date:
         return {"error": "end_date must be >= start_date"}
@@ -1218,6 +1229,7 @@ def handle_clear_training_plans(
         deleted = len(res.data or [])
         return {"status": "success", "deleted": deleted, "start_date": start_date.isoformat(), "end_date": end_date.isoformat()}
     except Exception as e:
+        logger.warning("[coach_tools] training_plans delete failed", exc_info=True)
         return {"error": f"training_plans_delete_failed: {e}"}
 
 
@@ -1261,7 +1273,7 @@ def handle_get_workout_streams_window(
         try:
             start_off = float(args.get("start_offset_min", 0))
             end_off = float(args.get("end_offset_min", start_off + 5))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # expected: invalid tool arg, reported to the model
             return {"error": "invalid offset minutes"}
 
     metrics = args.get("metrics")
@@ -2074,7 +2086,7 @@ def handle_internal_scratchpad(
     """
     Sinks internal AI reasoning and planning into a tool call to hide it from the user.
     """
-    print("--- [AI SCRATCHPAD RECORDED] ---")
+    logger.debug("[coach_tools] scratchpad recorded")
     return {"status": "success", "message": "Thought recorded in scratchpad."}
 
 
@@ -2255,10 +2267,10 @@ def parse_function_args(fc: types.FunctionCall) -> dict[str, Any]:
     if isinstance(raw, str):
         try:
             return json.loads(raw)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError:  # expected: malformed tool args from the model
             return {}
     # Some SDK versions expose mapping-like objects
     try:
         return dict(raw)  # type: ignore[arg-type]
-    except Exception:
+    except Exception:  # expected: args object not mapping-like
         return {}

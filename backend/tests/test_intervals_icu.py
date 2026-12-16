@@ -615,7 +615,7 @@ def test_intervals_backfill_route_schedules_authenticated_athlete(monkeypatch):
         def __init__(self, coro):
             self.coro = coro
 
-    def fake_create_task(coro):
+    def fake_create_task(coro, **_kwargs):
         calls["task"] = _FakeTask(coro)
         return calls["task"]
 

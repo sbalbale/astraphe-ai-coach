@@ -104,7 +104,7 @@ async def garmin_connect(
         # unexpected exception's message to the client — unlike the typed
         # errors above (whose messages we control), this branch can catch
         # anything, including internals we don't want to leak.
-        logger.warning("garmin_connect failed athlete_id=%s: %s", athlete_id, exc)
+        logger.exception("garmin_connect failed athlete_id=%s: %s", athlete_id, exc)
         raise HTTPException(status_code=502, detail="Garmin connect failed")
 
     return _persist_and_schedule(client, athlete_id, admin_db, background_tasks, payload.days)
@@ -139,7 +139,7 @@ async def garmin_connect_mfa(
         )
     except Exception as exc:
         # See the equivalent comment in garmin_connect() above.
-        logger.warning("garmin_connect_mfa failed athlete_id=%s: %s", athlete_id, exc)
+        logger.exception("garmin_connect_mfa failed athlete_id=%s: %s", athlete_id, exc)
         raise HTTPException(status_code=502, detail="Garmin MFA failed")
 
     return _persist_and_schedule(client, athlete_id, admin_db, background_tasks, payload.days)

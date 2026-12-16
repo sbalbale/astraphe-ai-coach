@@ -55,7 +55,7 @@ def test_sync_marketing_contact_posts_upsert_payload(monkeypatch):
     assert kwargs["headers"]["Authorization"] == "Bearer key-1"
 
 
-def test_sync_marketing_contact_swallows_http_errors(monkeypatch, capsys):
+def test_sync_marketing_contact_swallows_http_errors(monkeypatch, caplog):
     monkeypatch.setattr(settings, "RESEND_API_KEY", "key-1")
     monkeypatch.setattr(settings, "RESEND_AUDIENCE_ID", "audience-1")
 
@@ -70,5 +70,7 @@ def test_sync_marketing_contact_swallows_http_errors(monkeypatch, capsys):
         # Should not raise despite the underlying request failing.
         _run_async(resend_service.sync_marketing_contact("a@example.com", subscribed=False))
 
-    captured = capsys.readouterr()
-    assert "Failed to sync contact" in captured.out
+    failures = [r for r in caplog.records if "Failed to sync contact" in r.getMessage()]
+    assert failures and failures[0].levelname == "WARNING"
+    # The full address never reaches the logs, only its domain.
+    assert "a@example.com" not in failures[0].getMessage()

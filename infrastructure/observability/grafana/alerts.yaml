@@ -1,0 +1,127 @@
+# Alert rules, an email contact point and the notification policy, provisioned.
+# $ALERT_EMAIL comes from the grafana-smtp Secret (see grafana.yaml), not the repo.
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: astraphe-email
+    receivers:
+      - uid: astraphe-email
+        type: email
+        settings:
+          addresses: $ALERT_EMAIL
+          singleEmail: true
+policies:
+  - orgId: 1
+    receiver: astraphe-email
+    group_by: [grafana_folder, alertname]
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 4h
+groups:
+  - orgId: 1
+    name: astraphe-backend
+    folder: Astraphe
+    interval: 1m
+    rules:
+      - uid: astraphe-error-spike
+        title: Backend error spike
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "More than 20 ERROR lines in the last 5 minutes. Open the Astraphe backend dashboard, Top exceptions."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 300, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              expr: "sum(count_over_time({namespace=\"astraphe\", level=~\"ERROR|CRITICAL\"}[5m]))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: { mode: replaceNN, replaceWithValue: 0 }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [20] }
+      - uid: astraphe-5xx
+        title: API 5xx responses
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "More than 10 API requests answered 5xx in 5 minutes. Filter the dashboard logs by a request_id from app.errors."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 300, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              expr: "sum(count_over_time({namespace=\"astraphe\", logger=\"app.access\", level=\"ERROR\"}[5m]))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: { mode: replaceNN, replaceWithValue: 0 }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [10] }
+      - uid: astraphe-background-errors
+        title: Background job errors
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "A background loop or task (garmin poll, token refresh, notifications, backfills) logged 3+ errors in 15 minutes."
+        labels:
+          team: astraphe
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 900, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              expr: "sum(count_over_time({namespace=\"astraphe\", level=~\"ERROR|CRITICAL\"} | json | job != \"\" [15m]))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: { mode: replaceNN, replaceWithValue: 0 }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [2] }

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from typing import Optional
 import asyncio
+import logging
 from datetime import date, datetime, timedelta, timezone
 import math
 from uuid import UUID
@@ -9,6 +10,8 @@ from app.core.cache_invalidation import invalidate_athlete_caches
 from app.models.biometrics import ClientDailyBiometrics, DailyBiometrics
 from app.services.processing import fetch_rows_newest_first, process_and_save_biometrics
 from app.dependencies import action_rate_limit, get_current_athlete, get_user_db
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/biometrics", tags=["Biometrics"])
 
@@ -29,7 +32,7 @@ def _attach_running_zscores(rows: list[dict], field: str, z_field: str, span: in
         raw = row.get(field)
         try:
             v = float(raw) if raw is not None else None
-        except Exception:
+        except Exception:  # expected: non-numeric value is skipped
             v = None
         if v is None or v == 0:
             row[z_field] = None
@@ -54,7 +57,7 @@ def _iso_utc(value) -> str:
     """Normalise a PostgREST timestamptz string (e.g. '...+00:00') to ISO UTC with 'Z'."""
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+    except ValueError:  # expected: pass the raw value through
         return str(value)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
@@ -288,8 +291,8 @@ async def ingest_daily_biometrics(
     payload.source = "manual"  # a client can't claim to be Garmin / WHOOP
     try:
         await asyncio.to_thread(_save_client_biometrics_sync, payload, athlete_id, db)
-    except Exception as e:  # noqa: BLE001
-        print(f"[biometrics] Failed to save daily biometrics athlete_id={athlete_id}: {e!r}")
+    except Exception:  # noqa: BLE001
+        logger.exception("[biometrics] Failed to save daily biometrics date=%s", payload.date)
         raise HTTPException(status_code=500, detail="Failed to save biometrics")
     await invalidate_athlete_caches(athlete_id)
     return {"status": "success", "message": "Biometrics recorded", "date": payload.date}
@@ -342,8 +345,10 @@ async def delete_sleep_period(
     """Delete one of the athlete's sleep periods (a night or a nap) and rebuild that day."""
     try:
         day = await asyncio.to_thread(_delete_sleep_period_sync, str(period_id), athlete_id, db)
-    except Exception as e:  # noqa: BLE001
-        print(f"[biometrics] Failed to delete sleep period {period_id}: {e!r}")
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "[biometrics] Failed to delete sleep period %s", period_id, extra={"period_id": str(period_id)}
+        )
         raise HTTPException(status_code=500, detail="Failed to delete sleep period")
     if day is None:
         raise HTTPException(status_code=404, detail="Sleep period not found")

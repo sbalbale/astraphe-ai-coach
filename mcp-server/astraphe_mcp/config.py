@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     APP_ENV: str = "development"
     PORT: int = 8090
 
+    # --- Logging (astraphe_mcp/log_config.py): JSON lines by default, "text" for dev. ---
+    LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: str = "json"
+
     # --- Supabase (same project as the backend; RLS scopes every call by the caller's JWT) ---
     SUPABASE_URL: str = "http://127.0.0.1:54321"
     SUPABASE_KEY: str = "test-anon-key"

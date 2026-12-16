@@ -40,7 +40,7 @@ async def revoke_provider_grants(admin_db: Any, athlete_id: str) -> dict[str, bo
         )
         rows = res.data or []
     except Exception as e:  # noqa: BLE001
-        logger.warning("account deletion: couldn't read tokens for athlete_id=%s: %s", athlete_id, e)
+        logger.warning("account deletion: couldn't read tokens for athlete_id=%s: %s", athlete_id, e, exc_info=True)
         return {}
 
     out: dict[str, bool] = {}
@@ -56,8 +56,13 @@ async def revoke_provider_grants(admin_db: Any, athlete_id: str) -> dict[str, bo
                 else:
                     resp = await client.delete(_whoop_revoke_url(), headers={"Authorization": f"Bearer {token}"})
                 out[provider] = resp.status_code < 300
+                if resp.status_code >= 300:
+                    logger.warning(
+                        "account deletion: %s revoke returned HTTP %s for athlete_id=%s",
+                        provider, resp.status_code, athlete_id,
+                    )
             except Exception as e:  # noqa: BLE001
-                logger.warning("account deletion: %s revoke failed for athlete_id=%s: %s", provider, athlete_id, e)
+                logger.warning("account deletion: %s revoke failed for athlete_id=%s: %s", provider, athlete_id, e, exc_info=True)
                 out[provider] = False
     return out
 
@@ -109,7 +114,7 @@ def delete_storage_objects(admin_db: Any, athlete_id: str, user_id: str) -> dict
                 bucket.remove(paths[i : i + _REMOVE_CHUNK])
             out[bucket_id] = len(paths)
         except Exception as e:  # noqa: BLE001
-            logger.warning("account deletion: %s cleanup failed for athlete_id=%s: %s", bucket_id, athlete_id, e)
+            logger.warning("account deletion: %s cleanup failed for athlete_id=%s: %s", bucket_id, athlete_id, e, exc_info=True)
             out[bucket_id] = -1
     return out
 
@@ -128,7 +133,7 @@ async def clear_account_caches(athlete_id: str, user_id: str) -> int:
 
         invalidate_context_cache(athlete_id)
     except Exception:  # noqa: BLE001
-        pass
+        logger.warning("account deletion: coach context cache clear failed", exc_info=True)
     r = get_redis()
     if r is None or not athlete_id:
         return 0
@@ -143,5 +148,5 @@ async def clear_account_caches(athlete_id: str, user_id: str) -> int:
         if batch:
             deleted += await r.delete(*batch)
     except Exception as e:  # noqa: BLE001 - keys expire on their TTLs anyway
-        logger.warning("account deletion: cache cleanup failed for athlete_id=%s: %s", athlete_id, e)
+        logger.warning("account deletion: cache cleanup failed for athlete_id=%s: %s", athlete_id, e, exc_info=True)
     return deleted

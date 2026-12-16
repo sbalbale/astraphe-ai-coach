@@ -30,4 +30,6 @@ EXPOSE 8000
 
 # Command to run the application using uvicorn
 # We use 0.0.0.0 to allow the container to accept external traffic
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--log-config", "uvicorn-log-config.json"]
+# Logging is configured in app/core/log_config.py (JSON to stdout); the request
+# middleware writes the access line, so uvicorn's own access log is off.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]

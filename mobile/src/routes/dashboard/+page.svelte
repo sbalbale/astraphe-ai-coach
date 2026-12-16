@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import { reportError } from '$lib/clientLog';
   import { readinessLabel } from '$lib/readiness';
 </script>
 
@@ -330,7 +331,7 @@
         if (activeAnalysisKey !== requestKey) return;
         if (next) analysisText = next;
       } catch (e) {
-        console.error(e);
+        reportError(e, 'dashboard');
         if (activeAnalysisKey !== requestKey) return;
         // Keep placeholder text while loading/failing.
       }

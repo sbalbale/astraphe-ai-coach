@@ -28,7 +28,7 @@ async def invalidate_athlete_caches(
 
         invalidate_context_cache(athlete_id)
     except Exception:  # noqa: BLE001
-        pass
+        logger.warning("coach context cache invalidation failed for athlete_id=%s", athlete_id, exc_info=True)
     r = get_redis()
     if r is None:
         return
@@ -42,4 +42,4 @@ async def invalidate_athlete_caches(
         # Any change can show on the Body screens (workouts, weight, profile anchors).
         await r.incr(f"body_version:{athlete_id}")
     except Exception as e:  # noqa: BLE001
-        logger.warning("cache invalidation failed for athlete_id=%s: %s", athlete_id, e)
+        logger.warning("cache invalidation failed for athlete_id=%s: %s", athlete_id, e, exc_info=True)

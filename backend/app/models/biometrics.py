@@ -69,7 +69,7 @@ class DailyBiometrics(BaseModel):
         if bed is not None and wake is not None:
             try:
                 ordered = bed < wake
-            except TypeError:  # naive vs aware: compare as UTC
+            except TypeError:  # expected: naive vs aware, compare as UTC
                 from datetime import timezone
 
                 ordered = bed.replace(tzinfo=bed.tzinfo or timezone.utc) < wake.replace(tzinfo=wake.tzinfo or timezone.utc)
@@ -77,7 +77,7 @@ class DailyBiometrics(BaseModel):
                 # in_bed_min is a smallint and no night (or nap) runs past a day.
                 try:
                     ordered = (wake - bed).total_seconds() <= 24 * 3600
-                except TypeError:
+                except TypeError:  # expected: naive vs aware, compare as UTC
                     from datetime import timezone
 
                     ordered = (

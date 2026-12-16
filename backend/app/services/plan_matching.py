@@ -56,7 +56,7 @@ def _parse_ts(v: Any) -> Optional[datetime]:
     elif isinstance(v, str) and v:
         try:
             dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
-        except ValueError:
+        except ValueError:  # expected: unparseable timestamp -> None
             return None
     else:
         return None
@@ -73,7 +73,7 @@ def local_day(started_at: Any, offset_min: int) -> Optional[date]:
 def _plan_date(plan: dict) -> Optional[date]:
     try:
         return date.fromisoformat(str(plan.get("planned_date"))[:10])
-    except ValueError:
+    except ValueError:  # expected: missing/bad planned_date -> None
         return None
 
 
@@ -363,8 +363,8 @@ def _restore_link(db: Any, athlete_id: str, prior: dict) -> None:
             "completed_workout_id": prior.get("completed_workout_id"),
             "link_source": prior.get("link_source"),
         }).eq("id", prior["id"]).eq("athlete_id", athlete_id).execute()
-    except Exception as e:
-        logger.warning("[plan_matching] could not restore link plan=%s: %r", prior.get("id"), e)
+    except Exception:
+        logger.warning("[plan_matching] could not restore link plan=%s", prior.get("id"), exc_info=True)
 
 
 def _clear_link(
@@ -423,7 +423,10 @@ def auto_match_workout(db: Any, athlete_id: str, workout_id: str, offset_min: Op
     try:
         link(db, athlete_id, best[1]["id"], workout_id, source="auto")
     except Exception as e:  # e.g. a concurrent sync linked it first (unique index)
-        logger.info("[plan_matching] auto-match skipped workout=%s: %r", workout_id, e)
+        if isinstance(e, (LinkConflict, LookupError)):
+            logger.info("[plan_matching] auto-match skipped workout=%s: %r", workout_id, e)
+        else:
+            logger.warning("[plan_matching] auto-match link failed workout=%s", workout_id, exc_info=True)
         return None
     return best[1]["id"]
 
@@ -432,8 +435,8 @@ def auto_match_safe(db: Any, athlete_id: str, workout_id: str) -> Optional[str]:
     """auto_match_workout that never raises (called from the sync path)."""
     try:
         return auto_match_workout(db, athlete_id, workout_id)
-    except Exception as e:
-        logger.warning("[plan_matching] auto-match failed workout=%s: %r", workout_id, e)
+    except Exception:
+        logger.warning("[plan_matching] auto-match failed workout=%s", workout_id, exc_info=True)
         return None
 
 
