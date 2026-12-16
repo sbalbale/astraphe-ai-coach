@@ -85,3 +85,8 @@ Determine which areas changed and keep feedback separated by area:
 - Missing **timeouts** on outbound network calls.
 - Unbounded reads/writes that may cause incidents or high cost (including LLM calls
   outside the shared quota/rate limits).
+
+## Commits and PRs
+Never add AI-agent attribution (`Co-authored-by:` trailers for AI agents,
+`Claude-Session:` links, "Generated with ..." footers) to commits or PR
+descriptions. See `AGENTS.md`.

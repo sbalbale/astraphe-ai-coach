@@ -1,0 +1,3 @@
+# Project-scoped Codex settings.
+# No AI-agent attribution in commits (see AGENTS.md, "Commits and PRs").
+commit_attribution = ""
