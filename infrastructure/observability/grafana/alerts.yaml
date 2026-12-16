@@ -218,7 +218,7 @@ groups:
               refId: A
               instant: true
               range: false
-              expr: "max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes)"
+              expr: "max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace=~\"astraphe|supabase|observability\"} / kubelet_volume_stats_capacity_bytes{namespace=~\"astraphe|supabase|observability\"})"
           - refId: B
             datasourceUid: __expr__
             model:
@@ -252,7 +252,7 @@ groups:
               refId: A
               instant: true
               range: false
-              expr: "max by (namespace, pod, container) (kube_pod_container_status_waiting_reason{reason=\"CrashLoopBackOff\"})"
+              expr: "max by (namespace, pod, container) (kube_pod_container_status_waiting_reason{reason=\"CrashLoopBackOff\", namespace=~\"astraphe|supabase|observability\"})"
           - refId: B
             datasourceUid: __expr__
             model:
@@ -286,7 +286,7 @@ groups:
               refId: A
               instant: true
               range: false
-              expr: "max by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[10m]) > 0 and on (namespace, pod, container) kube_pod_container_status_last_terminated_reason{reason=\"OOMKilled\"} == 1)"
+              expr: "max by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{namespace=~\"astraphe|supabase|observability\"}[10m]) > 0 and on (namespace, pod, container) kube_pod_container_status_last_terminated_reason{reason=\"OOMKilled\"} == 1)"
           - refId: B
             datasourceUid: __expr__
             model:
@@ -320,7 +320,7 @@ groups:
               refId: A
               instant: true
               range: false
-              expr: "max by (namespace, deployment) (kube_deployment_status_replicas_unavailable) or max by (namespace, statefulset) (kube_statefulset_status_replicas - kube_statefulset_status_replicas_ready) or max by (namespace, daemonset) (kube_daemonset_status_number_unavailable)"
+              expr: "max by (namespace, deployment) (kube_deployment_status_replicas_unavailable{namespace=~\"astraphe|supabase|observability\"}) or max by (namespace, statefulset) (kube_statefulset_status_replicas{namespace=~\"astraphe|supabase|observability\"} - kube_statefulset_status_replicas_ready{namespace=~\"astraphe|supabase|observability\"}) or max by (namespace, daemonset) (kube_daemonset_status_number_unavailable{namespace=~\"astraphe|supabase|observability\"})"
           - refId: B
             datasourceUid: __expr__
             model:
@@ -558,7 +558,7 @@ groups:
               refId: A
               instant: true
               range: false
-              expr: "max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness{job=\"longhorn\"} != bool 1 unless on (volume) (longhorn_volume_robustness{job=\"longhorn\"} == 0 and on (volume) longhorn_volume_state{job=\"longhorn\"} != 2))"
+              expr: "max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness{job=\"longhorn\", pvc_namespace=~\"astraphe|supabase|observability\"} != bool 1 unless on (volume) (longhorn_volume_robustness{job=\"longhorn\"} == 0 and on (volume) longhorn_volume_state{job=\"longhorn\"} != 2))"
           - refId: B
             datasourceUid: __expr__
             model:

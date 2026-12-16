@@ -2,7 +2,8 @@
 
 Self-hosted logs, traces, metrics, dashboards and alerts for the k3s cluster.
 
-- **Logs:** every pod in the `astraphe`, `supabase` and `npm` namespaces, plus Kubernetes events from all namespaces, kept for **30 days** and searchable in Grafana.
+- **Logs:** every pod in the `astraphe` and `supabase` namespaces, plus Kubernetes events from those and `observability`, kept for **30 days** and searchable in Grafana.
+- **Scope:** this stack covers Astraphe only, not the rest of the homelab. Logs, events and the workload and volume alerts are limited to the `astraphe`, `supabase` and `observability` namespaces. Node, disk and Longhorn-capacity alerts stay cluster-wide, because Astraphe runs on that hardware.
 - **Traces:** the backend's OpenTelemetry traces, kept for **7 days** in Tempo and linked both ways with the logs (see [Traces](#traces)).
 - **Metrics:** the existing `monitoring/prometheus-server` (Helm, 30-day retention, capped at 18 GB on a 20 Gi volume) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server, plus the backend and MCP pods once they are annotated (see [Service metrics](#service-metrics)), the Redis and Postgres exporters and Longhorn (see [Databases and storage](#databases-and-storage)).
 - **Dashboards:** the **Astraphe service** metrics dashboard (with slow and failed traces) and the **Astraphe backend** log dashboard, plus eight vendored cluster, node, database and storage dashboards in the **Infra** folder.
@@ -285,6 +286,6 @@ A user can report the request ID shown with an error, or you can find it in a `c
 - **Disk:** every PVC uses `longhorn`, the same replicated storage as `monitoring/prometheus-server`, so the pods can reschedule to any node. The StorageClass is named explicitly because the cluster has two defaults (`local-path` and `longhorn`). Loki and Tempo get 10 Gi each, which is far more than this app needs. Longhorn volumes can be expanded in place.
 - **Alloy positions:** Alloy keeps its read position for each container in `--storage.path`, on the 1 Gi `alloy-data` PVC. A restart resumes where it stopped instead of re-reading whole container logs, which Loki would reject as "entry too far behind".
 - **Upgrades:** the image tags are pinned in `loki.yaml`, `tempo.yaml`, `alloy.yaml` and `grafana.yaml`. Bump them deliberately. Tempo's config keys change between versions, so read its release notes first (3.x drops the ingester and compactor).
-- **Other namespaces:** add them to `namespaces.names` in `config.alloy`. Lines that aren't JSON are kept as plain text. `npm` (nginx-proxy-manager) is collected but is mostly quiet, because it writes its access logs to files rather than stdout.
-- **Events:** `loki.source.kubernetes_events` watches every namespace (the ClusterRole grants `events` get/list/watch) and writes JSON lines under `job="kubernetes-events"`. The API server only keeps events for about an hour; Loki keeps them for 30 days.
+- **Namespaces:** logs come from `namespaces.names` in `config.alloy`, events from `loki.source.kubernetes_events` `namespaces`, and the workload and volume alerts filter on `namespace=~"astraphe|supabase|observability"` (`pvc_namespace` for Longhorn). Keep the three in step if Astraphe gains a namespace. Lines that aren't JSON are kept as plain text.
+- **Events:** `loki.source.kubernetes_events` watches the Astraphe namespaces (the ClusterRole grants `events` get/list/watch) and writes JSON lines under `job="kubernetes-events"`. The API server only keeps events for about an hour; Loki keeps them for 30 days.
 - **Local development:** the backend logs readable text when `APP_ENV=development`. Set `LOG_FORMAT=json` to see exactly what Loki receives.
