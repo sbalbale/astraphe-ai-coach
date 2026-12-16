@@ -57,7 +57,7 @@ The production backend must log JSON. `LOG_FORMAT` defaults to `json` whenever `
 
 1. **Access application** "AstrapheAI Grafana (logs)" for `logs.astrapheai.com`. It uses the same reusable allow-list policy as Supabase Studio and has a 24h session. Create it first, so the hostname is never reachable unprotected.
 2. **DNS:** a proxied CNAME `logs` pointing to `<tunnel id>.cfargotunnel.com` for the "Astraphe AI" tunnel.
-3. **Tunnel public hostname:** `logs.astrapheai.com` pointing to `http://grafana.observability.svc.cluster.local:3000`. Both connectors are the in-cluster `astraphe-tunnel` pods, so cluster DNS resolves.
+3. **Tunnel public hostname:** `logs.astrapheai.com` pointing to `https://10.1.1.60:443` with `matchSNItoHost`, like the other astrapheai.com hosts. Nginx Proxy Manager at 10.1.1.60 holds the matching proxy host and certificate, and forwards to Grafana.
 4. **Grafana:** `GF_SERVER_ROOT_URL` in `grafana.yaml` is set to the public URL.
 
 Don't expose Grafana publicly without Access in front of it.
