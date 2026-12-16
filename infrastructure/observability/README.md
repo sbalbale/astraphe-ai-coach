@@ -43,7 +43,7 @@ kubectl apply -k infrastructure/observability
 kubectl -n observability rollout status statefulset/loki deploy/alloy deploy/grafana
 ```
 
-Open Grafana on the LAN at **http://10.1.1.200:30300** (NodePort 30300, which works on any node IP; it is not exposed to the internet). Then go to Dashboards → Astraphe → Astraphe backend. Sign in as `admin` with the password from the Secret:
+Open Grafana at **https://logs.astrapheai.com**, which sits behind Cloudflare Access, or on the LAN at **http://10.1.1.200:30300** (NodePort 30300, which works on any node IP). Then go to Dashboards → Astraphe → Astraphe backend. Sign in as `admin` with the password from the Secret:
 
 ```sh
 kubectl -n observability get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
@@ -51,13 +51,14 @@ kubectl -n observability get secret grafana-admin -o jsonpath='{.data.admin-pass
 
 The production backend must log JSON. `LOG_FORMAT` defaults to `json` whenever `APP_ENV` is not `development`, so nothing needs to change in the `astraphe-api` Deployment. To get more detail for a while, set `LOG_LEVEL=DEBUG`.
 
-### Optional: reach Grafana from outside the LAN
+### Public route (Cloudflare Access)
 
-Put Grafana behind the existing Cloudflare Tunnel, protected by a Cloudflare Access policy:
+`logs.astrapheai.com` is set up as follows; recreate it the same way if needed:
 
-1. Add a public hostname such as `logs.astrapheai.com` to the `astraphe-tunnel` tunnel, pointing to `http://grafana.observability.svc.cluster.local:3000`.
-2. Add an Access application for that hostname that allows only your identity.
-3. Set `GF_SERVER_ROOT_URL` in `grafana.yaml` to the public URL, then re-apply.
+1. **Access application** "AstrapheAI Grafana (logs)" for `logs.astrapheai.com`. It uses the same reusable allow-list policy as Supabase Studio and has a 24h session. Create it first, so the hostname is never reachable unprotected.
+2. **DNS:** a proxied CNAME `logs` pointing to `<tunnel id>.cfargotunnel.com` for the "Astraphe AI" tunnel.
+3. **Tunnel public hostname:** `logs.astrapheai.com` pointing to `http://grafana.observability.svc.cluster.local:3000`. Both connectors are the in-cluster `astraphe-tunnel` pods, so cluster DNS resolves.
+4. **Grafana:** `GF_SERVER_ROOT_URL` in `grafana.yaml` is set to the public URL.
 
 Don't expose Grafana publicly without Access in front of it.
 

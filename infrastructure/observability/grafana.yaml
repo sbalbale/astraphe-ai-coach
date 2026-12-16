@@ -1,6 +1,6 @@
-# Grafana: the log search UI. LAN-only on NodePort 30300 (like prometheus-server on 30090):
-#   http://<any k3s node IP>:30300
-# Not on the internet; README.md shows the optional Cloudflare Access route.
+# Grafana: the log search UI.
+#   https://logs.astrapheai.com   Cloudflare Tunnel "Astraphe AI" + Access (allow-list policy)
+#   http://<any k3s node IP>:30300   LAN NodePort, like prometheus-server on 30090
 # Needs the Secrets grafana-admin (keys admin-user, admin-password) and grafana-smtp
 # (keys password, from, alert-email): see README.md.
 apiVersion: v1
@@ -74,8 +74,8 @@ spec:
             # Read by grafana/alerts.yaml ($ALERT_EMAIL), so the address isn't in the repo.
             - name: ALERT_EMAIL
               valueFrom: { secretKeyRef: { name: grafana-smtp, key: alert-email } }
-            # Set this to the public URL if you expose Grafana (README.md).
-            - { name: GF_SERVER_ROOT_URL, value: "http://10.1.1.200:30300" }
+            # Public URL: alert emails link here.
+            - { name: GF_SERVER_ROOT_URL, value: "https://logs.astrapheai.com" }
           readinessProbe:
             httpGet: { path: /api/health, port: http }
             periodSeconds: 10
