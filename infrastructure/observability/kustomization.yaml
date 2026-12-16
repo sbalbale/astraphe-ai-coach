@@ -1,10 +1,14 @@
-# Self-hosted log search for the astraphe k3s cluster: Loki (storage) + Grafana Alloy
-# (collector) + Grafana (UI, dashboard, alerts). See README.md.
+# Self-hosted observability for the astraphe k3s cluster: Loki (log storage) + Grafana
+# Alloy (collector) + Grafana (UI, dashboards, alerts), with the existing
+# monitoring/prometheus-server as the metrics source. See README.md.
 #
 #   kubectl create namespace observability
 #   kubectl -n observability create secret generic grafana-admin \
 #     --from-literal=admin-user=admin --from-literal=admin-password="$(openssl rand -base64 24)"
-#   kubectl apply -k infrastructure/observability
+#   kubectl apply --server-side -k infrastructure/observability
+#
+# --server-side: the infra dashboards ConfigMap is larger than the 256 KiB
+# last-applied annotation that client-side apply needs.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: observability
@@ -14,6 +18,12 @@ resources:
   - loki.yaml
   - alloy.yaml
   - grafana.yaml
+
+patches:
+  - path: keep-off-x1c5.yaml
+    target: { kind: Deployment }
+  - path: keep-off-x1c5.yaml
+    target: { kind: StatefulSet }
 
 configMapGenerator:
   - name: loki-config
@@ -28,6 +38,14 @@ configMapGenerator:
   - name: grafana-dashboards
     files:
       - astraphe-backend.json=grafana/astraphe-backend.json
+  # ~680 KiB together, under the 1 MiB ConfigMap limit. Split if more are added.
+  - name: grafana-dashboards-infra
+    files:
+      - grafana/dashboards/node-exporter-full.json
+      - grafana/dashboards/k8s-global.json
+      - grafana/dashboards/k8s-namespaces.json
+      - grafana/dashboards/k8s-nodes.json
+      - grafana/dashboards/k8s-pods.json
 
 generatorOptions:
   labels:

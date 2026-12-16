@@ -8,3 +8,14 @@ datasources:
     isDefault: true
     jsonData:
       maxLines: 2000
+  # The existing Helm-installed Prometheus (namespace monitoring, 15-day retention).
+  # Vendored dashboards and the infrastructure alerts reference uid "prometheus".
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus-server.monitoring.svc.cluster.local:80
+    jsonData:
+      timeInterval: 1m        # matches the server's global scrape_interval
+      httpMethod: POST
+      prometheusType: Prometheus

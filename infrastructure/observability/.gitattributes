@@ -1,0 +1,3 @@
+# LF everywhere: kustomize hashes ConfigMap contents, so a CRLF checkout on Windows would
+# rename (and roll) every ConfigMap on apply.
+* text eol=lf

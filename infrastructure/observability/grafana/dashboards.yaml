@@ -7,3 +7,11 @@ providers:
     allowUiUpdates: false
     options:
       path: /var/lib/grafana-dashboards
+  # Vendored cluster / node dashboards (see dashboards/NOTICE.md), on Prometheus.
+  - name: infra
+    folder: Infra
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana-dashboards-infra
