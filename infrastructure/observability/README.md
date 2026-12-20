@@ -18,7 +18,7 @@ Self-hosted logs, traces, metrics, dashboards and alerts for the k3s cluster.
 | redis_exporter 1.100 | Redis metrics for `astraphe/astraphe-redis` | Deployment, 1 replica | 16 / 64 Mi |
 | postgres_exporter 0.21 | Postgres metrics for `supabase/supabase-db` | Deployment, 1 replica | 32 / 128 Mi |
 
-In total it needs about 0.5–1.6 GB of RAM and a few percent of one CPU. Everything runs in its own `observability` namespace. A kustomize patch (`keep-off-x1c5.yaml`) keeps all six pods off `k3s-x1c5`, the memory-tight node.
+In total it needs about 0.5–1.6 GB of RAM and a few percent of one CPU. Everything runs in its own `observability` namespace. A kustomize patch (`keep-off-4ls2.yaml`) keeps all six pods off `k3s-4ls2`, the smallest node.
 
 ## What the app logs
 
@@ -108,7 +108,7 @@ Don't expose Grafana publicly without Access in front of it.
 
 | Rule | Fires when | For |
 |---|---|---|
-| Node memory above 90% | `1 - MemAvailable/MemTotal` > 0.9 (k3s-x1c5 normally sits around 70–76%) | 10m |
+| Node memory above 90% | `1 - MemAvailable/MemTotal` > 0.9 (k3s-4ls2 is the smallest node) | 10m |
 | Node disk above 85% | an ext4 filesystem (`/`, `/var/lib/longhorn`) is > 85% full | 15m |
 | PVC above 85% | `kubelet_volume_stats_used_bytes / capacity` > 0.85 | 15m |
 | Container crash looping | a container is waiting in `CrashLoopBackOff` | 5m |
@@ -281,7 +281,7 @@ A user can report the request ID shown with an error, or you can find it in a `c
 ## Operations
 
 - **Metrics retention:** `monitoring/prometheus-server` is a Helm release (chart `prometheus-community/prometheus` 29.37.0). Its complete values live in `prometheus-values.yaml`: 30 days with an 18 GB cap on a 20 Gi Longhorn volume, the host node-exporter targets and the Longhorn scrape job. Apply changes on the k3s VM with `KUBECONFIG=/etc/rancher/k3s/k3s.yaml helm upgrade prometheus prometheus-community/prometheus -n monitoring --version 29.37.0 -f - --wait < prometheus-values.yaml` (pipe it in through `qm guest exec 200 --pass-stdin 1`). Use the whole file, not `--reuse-values --set`, so the repo stays the source of truth. Keep the size cap below the volume size, or the disk fills before old blocks are deleted.
-- **Longhorn capacity:** Longhorn puts a replica of each volume on all three nodes, and it refuses to create or grow a replica once a disk's *promised* space (the sum of its replicas' full sizes) exceeds its size minus the reserved space, however little is actually written. Each node's Longhorn disk is the VM's `scsi1` (ext4 directly on the device, mounted at `/var/lib/longhorn`): 160 GiB on all three, with 10 GiB reserved on r630/r640 and 6 GiB on x1c5. To grow one: `qm resize <vmid> scsi1 +<n>G` on its Proxmox host, then in the VM rescan the device (`echo 1 > /sys/class/block/<sdX>/device/rescan`) and `resize2fs /dev/<sdX>`. Longhorn picks up the new size within a minute. The "Longhorn node storage scheduling above 90%" alert warns first.
+- **Longhorn capacity:** Longhorn puts a replica of each volume on all three nodes, and it refuses to create or grow a replica once a disk's *promised* space (the sum of its replicas' full sizes) exceeds its size minus the reserved space, however little is actually written. Each node's Longhorn disk is the VM's `scsi1` (ext4 directly on the device, mounted at `/var/lib/longhorn`): 160 GiB on all three, with 10 GiB reserved on k3s-5082/k3s-5h03 and 6 GiB on k3s-4ls2. To grow one: `qm resize <vmid> scsi1 +<n>G` on its Proxmox host, then in the VM rescan the device (`echo 1 > /sys/class/block/<sdX>/device/rescan`) and `resize2fs /dev/<sdX>`. Longhorn picks up the new size within a minute. The "Longhorn node storage scheduling above 90%" alert warns first.
 - **Retention:** set `limits_config.retention_period` in `loki-config.yaml` (720h = 30 days). The compactor deletes old chunks. For traces, set `compactor.compaction.block_retention` in `tempo-config.yaml` (168h = 7 days).
 - **Disk:** every PVC uses `longhorn`, the same replicated storage as `monitoring/prometheus-server`, so the pods can reschedule to any node. The StorageClass is named explicitly because the cluster has two defaults (`local-path` and `longhorn`). Loki and Tempo get 10 Gi each, which is far more than this app needs. Longhorn volumes can be expanded in place.
 - **Alloy positions:** Alloy keeps its read position for each container in `--storage.path`, on the 1 Gi `alloy-data` PVC. A restart resumes where it stopped instead of re-reading whole container logs, which Loki would reject as "entry too far behind".

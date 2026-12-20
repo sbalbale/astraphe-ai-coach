@@ -1,4 +1,4 @@
-# k3s-x1c5 is the memory-tight node (~70%+ used). Keep every observability pod off it.
+# k3s-4ls2 (the laptop node, 12 GiB) is the smallest node. Keep every observability pod off it.
 - op: add
   path: /spec/template/spec/affinity
   value:
@@ -6,4 +6,4 @@
       requiredDuringSchedulingIgnoredDuringExecution:
         nodeSelectorTerms:
           - matchExpressions:
-              - { key: kubernetes.io/hostname, operator: NotIn, values: [k3s-x1c5] }
+              - { key: kubernetes.io/hostname, operator: NotIn, values: [k3s-4ls2] }

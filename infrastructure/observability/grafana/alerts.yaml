@@ -160,7 +160,7 @@ groups:
         noDataState: OK
         execErrState: KeepLast
         annotations:
-          summary: "{{ $labels.node }} is using {{ humanizePercentage $values.B.Value }} of its memory. k3s-x1c5 is the tight one; check Infra / Kubernetes / Nodes for the biggest pods."
+          summary: "{{ $labels.node }} is using {{ humanizePercentage $values.B.Value }} of its memory. k3s-4ls2 is the smallest; check Infra / Kubernetes / Nodes for the biggest pods."
         labels:
           team: astraphe
         data:
