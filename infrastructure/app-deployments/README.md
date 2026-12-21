@@ -4,7 +4,7 @@ The `astraphe-api` and `astraphe-mcp` Deployments were created by hand (Portaine
 
 | Patch | What it sets |
 |---|---|
-| `astraphe-api.patch.yaml` | Prometheus scrape annotations (port 9464), `OTEL_EXPORTER_OTLP_ENDPOINT` pointing at Tempo, resource requests and a memory limit, TCP readiness and liveness probes on 8080, and a rule that keeps the API off `k3s-x1c5` |
+| `astraphe-api.patch.yaml` | Prometheus scrape annotations (port 9464), `OTEL_EXPORTER_OTLP_ENDPOINT` pointing at Tempo, resource requests and a memory limit, TCP readiness and liveness probes on 8080, and a rule that keeps the API off `k3s-4ls2` |
 | `astraphe-mcp.patch.yaml` | The same annotations, resources and probes, on port 8090 |
 
 ## Apply

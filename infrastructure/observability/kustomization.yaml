@@ -23,9 +23,9 @@ resources:
   - exporters.yaml
 
 patches:
-  - path: keep-off-x1c5.yaml
+  - path: keep-off-4ls2.yaml
     target: { kind: Deployment }
-  - path: keep-off-x1c5.yaml
+  - path: keep-off-4ls2.yaml
     target: { kind: StatefulSet }
 
 configMapGenerator:

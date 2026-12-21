@@ -11,12 +11,12 @@ spec:
         prometheus.io/path: /metrics
     spec:
       affinity:
-        # k3s-x1c5 has 3.8 GiB and runs the control plane plus Longhorn; keep the API off it.
+        # k3s-4ls2 (the laptop node, 12 GiB) is the smallest and runs the control plane plus Longhorn; keep the API off it.
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
-                  - { key: kubernetes.io/hostname, operator: NotIn, values: [k3s-x1c5] }
+                  - { key: kubernetes.io/hostname, operator: NotIn, values: [k3s-4ls2] }
       containers:
         - name: astraphe-api
           # Traces go to Tempo over OTLP/HTTP. Merged by name with any existing env; the
