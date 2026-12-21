@@ -38,6 +38,8 @@ extraScrapeConfigs: |
         labels: {node: k3s-5082}
       - targets: ['10.1.1.202:9100']
         labels: {node: k3s-4ls2}
+      - targets: ['10.1.1.203:9100']
+        labels: {node: k3s-vcv2}
   # Longhorn 1.7: every longhorn-manager pod serves longhorn_* metrics for its own node
   # behind the longhorn-backend Service (port 9500). Configured here rather than as a
   # Service annotation because the Longhorn Helm release owns that Service.
