@@ -217,19 +217,34 @@ def compute_day_strain(db: Any, athlete_id: str, day: date, workout_rows: list[d
     return compute_day_strain_parts(db, athlete_id, day, workout_rows)["strain"]
 
 
+_UNSET: Any = object()
+
+
 def compute_day_strain_parts(
-    db: Any, athlete_id: str, day: date, workout_rows: list[dict[str, Any]]
+    db: Any,
+    athlete_id: str,
+    day: date,
+    workout_rows: list[dict[str, Any]],
+    *,
+    series: Any = _UNSET,
+    athlete: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """{strain, cv, nm} for the athlete's local ``day``: what biometrics stores."""
+    """{strain, cv, nm} for the athlete's local ``day``: what biometrics stores.
+
+    Bulk callers may pass the day's prefetched ``series`` (``load_series`` result, None
+    for no series) and the ``athlete`` row (``select("*")``) to skip those reads.
+    """
     from app.services.heart_rate_series import drop_flatlines, load_series
     from app.services.hr_anchors import estimated_max_hr
     from app.services.hr_zones import get_athlete_zones
 
-    series = load_series(db, athlete_id, day)
+    if series is _UNSET:
+        series = load_series(db, athlete_id, day)
     if series is None or not series.samples:
         return workouts_strain_parts(workout_rows)
-    res = db.table("athletes").select("*").eq("id", athlete_id).maybe_single().execute()
-    athlete = (res.data if res else None) or {}
+    if athlete is None:
+        res = db.table("athletes").select("*").eq("id", athlete_id).maybe_single().execute()
+        athlete = (res.data if res else None) or {}
     max_hr = athlete.get("max_hr") or estimated_max_hr(athlete.get("date_of_birth"), None, day)
     # Garmin's carried-forward values (no sensor signal) aren't activity.
     samples = drop_flatlines(series.samples)
