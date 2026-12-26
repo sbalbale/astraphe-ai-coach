@@ -92,7 +92,21 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: mcp-server/requirements.lock
+          cache-dependency-path: |
+            mcp-server/requirements.lock
+            mcp-server/requirements.txt
+            backend/requirements.txt
+            backend/requirements.lock
+
+      - name: Check mcp-server/requirements.lock is up to date
+        # Re-runs the lock's exact `uv pip compile` (scripts/lock-mcp-requirements.sh) and
+        # fails if the committed lock differs, so a requirements.txt or backend lock change
+        # can't merge without regenerating the MCP lock. uv is pinned (version + hash) to the
+        # release the script requires.
+        run: |
+          echo "uv==0.14.0 --hash=sha256:db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66" > "$RUNNER_TEMP/uv-req.txt"
+          pip install --require-hashes -r "$RUNNER_TEMP/uv-req.txt"
+          scripts/lock-mcp-requirements.sh --check
 
       - name: Install dependencies
         run: pip install --require-hashes -r mcp-server/requirements.lock

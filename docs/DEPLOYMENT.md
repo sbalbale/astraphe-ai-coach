@@ -218,7 +218,8 @@ Roll back by setting `DEPLOY_SSH_USER` back to `root` (with a root-authorized ke
 - **MCP server Python packages:** `mcp-server/requirements.lock` is the full, hashed closure of `backend/requirements.txt` + `mcp-server/requirements.txt`, held to `backend/requirements.lock`'s versions where they overlap. `mcp-server/Dockerfile` and CI's `mcp-server` job install it with `pip install --require-hashes`. Regenerate it whenever `backend/requirements.lock` or either `requirements.txt` changes:
 
   ```bash
-  scripts/lock-mcp-requirements.sh
+  scripts/lock-mcp-requirements.sh          # needs uv 0.14.0 (pinned in the script)
+  scripts/lock-mcp-requirements.sh --check  # what CI runs: fails if the committed lock is stale
   ```
 
 - **Base images:** `backend/Dockerfile` and `mcp-server/Dockerfile` pin `python:3.12-slim` by digest, `docker-compose.yml` pins `redis:7-alpine` by digest. Refresh with `docker pull <image>:<tag>` and `docker image inspect <image>:<tag> --format '{{json .RepoDigests}}'`, then update both Python Dockerfiles together.

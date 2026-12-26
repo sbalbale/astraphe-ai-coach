@@ -1,7 +1,7 @@
 # Exact, hashed pins for the MCP server image (mcp-server/Dockerfile) and CI's
 # mcp-server job: backend/requirements.txt + mcp-server/requirements.txt, held to the
 # versions in backend/requirements.lock where they overlap. Resolved for Linux x86_64 /
-# CPython 3.12. Do not edit by hand; regenerate with:
+# CPython 3.12 with uv 0.14.0. Do not edit by hand; regenerate with:
 #   scripts/lock-mcp-requirements.sh
 aiohappyeyeballs==2.7.1 \
     --hash=sha256:065665c041c42a5938ed220bdcd7230f22527fbec085e1853d2402c8a3615d9d \
