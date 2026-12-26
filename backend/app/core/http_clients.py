@@ -31,10 +31,11 @@ logger = logging.getLogger(__name__)
 
 
 class _NoCookiesPolicy(http.cookiejar.DefaultCookiePolicy):
-    def set_ok(self, cookie, request):  # noqa: D401 - cookiejar API
-        return False
+    """Never store a response cookie. Only ``set_ok`` matters: httpx copies the jar
+    into a default-policy jar when building each request, so ``return_ok`` would never
+    be consulted; with nothing stored there is nothing to send."""
 
-    def return_ok(self, cookie, request):
+    def set_ok(self, cookie, request):  # noqa: D401 - cookiejar API
         return False
 
 
@@ -78,6 +79,11 @@ async def _close_at_loop_shutdown():
     try:
         yield
     finally:
+        loop = asyncio.get_running_loop()
+        with _lock:
+            entry = _closers.get(id(loop))
+            if entry is not None and entry[0]() is loop:
+                del _closers[id(loop)]
         await aclose_shared_clients()
 
 
@@ -123,7 +129,9 @@ async def aclose_shared_clients() -> None:
         ]
         for key, _ in mine:
             del _clients[key]
-        _closers.pop(id(loop), None)
+        # Keep this loop's parked closer: dropping it would let its GC finalizer run
+        # the ``finally`` later on this live loop and close the clients created since.
+        # It removes its own entry when the loop really shuts down.
         _prune_locked()
     for key, client in mine:
         try:

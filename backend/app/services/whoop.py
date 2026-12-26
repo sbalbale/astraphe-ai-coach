@@ -331,7 +331,6 @@ async def fetch_collection(
     records: List[dict[str, Any]] = []
     next_token: Optional[str] = None
 
-    client = _http_client()
     while True:
         params: dict[str, Any] = {"limit": min(max(1, limit), 25)}
         if start:
@@ -341,7 +340,7 @@ async def fetch_collection(
         if next_token:
             params["nextToken"] = next_token
 
-        res = await client.get(url, headers=headers, params=params, timeout=30.0)
+        res = await _http_client().get(url, headers=headers, params=params, timeout=30.0)
         attempts = 0
         while res.status_code == 429 and attempts < _COLLECTION_429_RETRIES:
             # A long backfill hits WHOOP's per-minute limit; wait and retry the same
@@ -353,7 +352,7 @@ async def fetch_collection(
                 path, attempts, _COLLECTION_429_RETRIES, wait_s,
             )
             await asyncio.sleep(wait_s)
-            res = await client.get(url, headers=headers, params=params, timeout=30.0)
+            res = await _http_client().get(url, headers=headers, params=params, timeout=30.0)
         if res.status_code != 200:
             raise HTTPException(status_code=res.status_code, detail=f"WHOOP collection fetch failed: {res.text}")
 

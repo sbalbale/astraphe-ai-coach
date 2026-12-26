@@ -1335,14 +1335,17 @@ async def backfill_historical_data(
             if aid is None:
                 continue
 
+            if str(aid) in already_fetched:
+                continue
             if skip_list_stale:
                 # We slept on a rate limit; webhooks may have ingested more of this
                 # page meanwhile. Re-check what is left before fetching anything else.
                 remaining = page_ids[page_ids.index(aid):] if aid in page_ids else [aid]
-                already_fetched = await _strava_ids_with_streams_fetched(db, athlete_id, remaining)
+                remaining = [i for i in remaining if str(i) not in already_fetched]
+                already_fetched |= await _strava_ids_with_streams_fetched(db, athlete_id, remaining)
                 skip_list_stale = False
-            if str(aid) in already_fetched:
-                continue
+                if str(aid) in already_fetched:
+                    continue
 
             rl_attempts = 0
             while rl_attempts < max_rate_limit_retries:

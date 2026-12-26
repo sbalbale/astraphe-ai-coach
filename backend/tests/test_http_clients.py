@@ -15,8 +15,10 @@ from app.services import strava, whoop
 @pytest.fixture(autouse=True)
 def _clean_clients():
     http_clients._clients.clear()
+    http_clients._closers.clear()
     yield
     http_clients._clients.clear()
+    http_clients._closers.clear()
 
 
 class _CountingFactory:
@@ -53,10 +55,17 @@ def test_providers_get_separate_clients():
 def test_closed_client_is_replaced_and_aclose_closes_loop_clients():
     async def go():
         c1 = http_clients.get_shared_async_client("whoop")
+        await asyncio.sleep(0)  # park the loop's closer, as a real request would
         await http_clients.aclose_shared_clients()
         assert c1.is_closed
         c2 = http_clients.get_shared_async_client("whoop")
         assert c2 is not c1 and not c2.is_closed
+        # Regression: the first closer, once dropped, must not run later on this
+        # still-live loop and close the replacement client mid-flight.
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not c2.is_closed
+        assert http_clients.get_shared_async_client("whoop") is c2
         await http_clients.aclose_shared_clients()
 
     asyncio.run(go())
@@ -165,6 +174,30 @@ def test_backfill_page_does_one_lookup_and_skips_fetched():
     assert len(calls) == 1  # one existence query for the whole page, not 50
     assert total == 10
     assert sorted(c.kwargs["activity_id"] for c in mock_ingest.await_args_list) == list(range(41, 51))
+
+
+def test_whoop_collection_survives_aclose_during_429_sleep():
+    """A long rate-limit sleep may outlive the shared client (shutdown / aclose);
+    the next page request must use a live client, not the closed one."""
+    responses = [
+        httpx.Response(429, headers={"Retry-After": "1"}),
+        httpx.Response(200, json={"records": [{"id": 1}]}),
+    ]
+    factory = _CountingFactory(lambda req: responses.pop(0))
+    real_sleep = asyncio.sleep
+
+    async def sleep_and_close(_s):
+        await http_clients.aclose_shared_clients()
+        await real_sleep(0)
+
+    async def go():
+        with patch.object(whoop.asyncio, "sleep", sleep_and_close):
+            return await whoop.fetch_collection("tok", "recovery")
+
+    with patch.object(http_clients.httpx, "AsyncClient", factory):
+        records = asyncio.run(go())
+    assert [r["id"] for r in records] == [1]
+    assert factory.created == 2
 
 
 def test_asyncio_run_closes_its_clients_at_loop_shutdown():
