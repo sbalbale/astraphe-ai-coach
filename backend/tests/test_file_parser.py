@@ -82,6 +82,71 @@ def test_parse_pdf_extracts_text_per_page():
     assert result == ""
 
 
+def _pdf_with_text(pages: list[str]) -> bytes:
+    """A minimal valid PDF (Helvetica, one text line per page) built by hand, so the
+    real pypdf reader and text extractor run end to end without a PDF-writing library."""
+    n = len(pages)
+    font_id = 3 + 2 * n
+    objs: dict[int, bytes] = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: (
+            "<< /Type /Pages /Kids ["
+            + " ".join(f"{3 + 2 * i} 0 R" for i in range(n))
+            + f"] /Count {n} >>"
+        ).encode(),
+        font_id: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    }
+    for i, text in enumerate(pages):
+        page_id, content_id = 3 + 2 * i, 4 + 2 * i
+        stream = f"BT /F1 12 Tf 10 50 Td ({text}) Tj ET".encode()
+        objs[page_id] = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] "
+            f"/Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {content_id} 0 R >>"
+        ).encode()
+        objs[content_id] = (
+            f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"
+        )
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = {}
+    for oid in sorted(objs):
+        offsets[oid] = len(out)
+        out += f"{oid} 0 obj\n".encode() + objs[oid] + b"\nendobj\n"
+    xref = len(out)
+    size = max(objs) + 1
+    out += f"xref\n0 {size}\n0000000000 65535 f \n".encode()
+    for oid in range(1, size):
+        out += f"{offsets[oid]:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def test_parse_pdf_extracts_real_text_through_pypdf():
+    pdf = _pdf_with_text(["Week 1 easy run 5k", "Week 2 tempo 8k"])
+
+    result = file_parser.parse_pdf(pdf)
+
+    assert "[Page 1]\nWeek 1 easy run 5k" in result
+    assert "[Page 2]\nWeek 2 tempo 8k" in result
+
+
+def test_parse_pdf_stops_at_page_cap(monkeypatch):
+    monkeypatch.setattr(file_parser, "_MAX_PDF_PAGES", 1)
+    pdf = _pdf_with_text(["first page", "second page"])
+
+    result = file_parser.parse_pdf(pdf)
+
+    assert "first page" in result
+    assert "second page" not in result
+
+
+def test_openpyxl_uses_defusedxml():
+    # openpyxl switches to defusedxml for XML parsing when it's importable; the lock
+    # installs it so spreadsheet uploads get entity-expansion protection.
+    from openpyxl import DEFUSEDXML
+
+    assert DEFUSEDXML is True
+
+
 def test_parse_document_dispatches_by_extension():
     assert file_parser.parse_document(b"a,b\n1,2\n", "data.csv") != ""
     assert file_parser.parse_document(b"a,b\n1,2\n", "DATA.CSV") != ""
