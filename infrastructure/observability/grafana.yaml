@@ -56,6 +56,9 @@ spec:
         - name: grafana
           # Pinned by tag and digest (multi-arch index). 12.0.0 had CVE-2025-4123,
           # CVE-2025-6023 and CVE-2025-6197; bump both parts together.
+          # 12.4+ runs a one-way storage migration on the grafana-data SQLite DB. Take a
+          # Longhorn snapshot of grafana-data before upgrading; roll back by restoring the
+          # snapshot, never by reverting the image tag.
           image: grafana/grafana:12.4.18@sha256:89a5cff883122647a8e6bedd628d747264cc657c0bdedc04e9e281388bff8dcc
           ports:
             - { name: http, containerPort: 3000 }
@@ -90,7 +93,7 @@ spec:
             periodSeconds: 10
           resources:
             requests: { cpu: 25m, memory: 96Mi }
-            limits: { memory: 256Mi }
+            limits: { memory: 384Mi }   # headroom for the first-boot DB migration
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false
