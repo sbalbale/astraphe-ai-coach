@@ -21,6 +21,7 @@ from app.services import session_reference
 from app.services.planned_tss_rates import DEFAULT_GYM_TSS_PER_HOUR, gym_rate_for, is_gym_sport
 from app.services.text_format import normalize_markdown_notes
 from app.services.time_utils import athlete_local_date
+from app.services.tool_errors import tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -134,9 +135,9 @@ def _fetch_tss_history_rows(
             lambda: db.table("tss_history").select("date,daily_tss,ctl,atl").eq("athlete_id", athlete_id).gte("date", start),
             "date",
         )
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_tools] tss_history query failed", exc_info=True)
-        return [{"_error": str(e)}]
+        return [{"_error": "tss_history_query_failed"}]
 
 
 def handle_simulate_training_impact(
@@ -763,9 +764,9 @@ def handle_schedule_workout(
             .execute()
         )
         row = (res.data if res else None) or {}
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_tools] schedule_workout athlete query failed", exc_info=True)
-        return {"error": f"athlete_query_failed: {e}"}
+        return {"error": "athlete_query_failed"}
 
     ftp = _safe_int(row.get("ftp_watts")) or 250
     thr_hr = _safe_int(row.get("threshold_hr"))
@@ -883,9 +884,9 @@ def handle_schedule_workout(
             .execute()
         )
         row_id = (ins.data or [{}])[0].get("id") if ins.data else None
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_tools] training_plans insert failed", exc_info=True)
-        return {"error": f"training_plans_insert_failed: {e}"}
+        return {"error": "training_plans_insert_failed"}
 
     workout_strict = {
         "id": row_id,
@@ -1034,7 +1035,7 @@ def handle_save_memory(
         return {"status": "saved", "content": content}
     except Exception as e:
         logger.warning("[coach_tools] save_memory failed", exc_info=True)
-        return {"error": str(e)}
+        return tool_error(e, "save_memory_failed")
 
 
 def handle_update_memory(
@@ -1092,7 +1093,7 @@ def handle_update_memory(
             for drop in ("event_date", "entity_key", "memory_type"):
                 safe.pop(drop, None)
             if not safe:
-                return {"error": err}
+                return {"error": "memory_update_failed"}
             try:
                 res2 = _try_update(safe)
                 return {
@@ -1100,10 +1101,10 @@ def handle_update_memory(
                     "dropped_fields": list(set(update.keys()) - set(safe.keys())),
                     "memory": (res2.data or [{}])[0] if res2 else None,
                 }
-            except Exception as e2:
+            except Exception:
                 logger.warning("[coach_tools] memory update retry without new columns failed", exc_info=True, extra={"memory_id": memory_id})
-                return {"error": str(e2)}
-        return {"error": err}
+                return {"error": "memory_update_failed"}
+        return {"error": "memory_update_failed"}
 
 
 WEB_SEARCH_MAX_QUERY_CHARS = 160
@@ -1228,9 +1229,9 @@ def handle_clear_training_plans(
         )
         deleted = len(res.data or [])
         return {"status": "success", "deleted": deleted, "start_date": start_date.isoformat(), "end_date": end_date.isoformat()}
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_tools] training_plans delete failed", exc_info=True)
-        return {"error": f"training_plans_delete_failed: {e}"}
+        return {"error": "training_plans_delete_failed"}
 
 
 def handle_list_workouts(

@@ -218,7 +218,7 @@ async def test_tool_call_error_when_handler_raises(fake_authenticated_call, monk
     )
     before = _tool_calls("list_workouts", "error")
 
-    with pytest.raises(ToolError, match="list_workouts failed: boom"):
+    with pytest.raises(ToolError, match="list_workouts failed: internal error"):
         await call_handler("list_workouts", {})
 
     assert _tool_calls("list_workouts", "error") - before == 1

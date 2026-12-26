@@ -81,6 +81,30 @@ def test_inbound_accepts_and_schedules():
     assert handler.await_args.args[1:] == (NUMBER, "m1", "hi")
 
 
+@pytest.mark.parametrize("field,size", [("text", 64 * 1024 + 1), ("message_id", 257)])
+def test_inbound_rejects_oversized_fields(field, size):
+    """L11: inbound text and message_id have a hard length cap."""
+    body = {"message_id": "m1", "sender": NUMBER, "text": "hi", field: "x" * size}
+    with patch.object(messaging, "handle_inbound_text", AsyncMock()) as handler:
+        res = TestClient(app).post(
+            "/v1/messaging/photon/inbound", headers={"X-Photon-Bridge-Token": TOKEN}, json=body,
+        )
+    assert res.status_code == 422
+    handler.assert_not_awaited()
+
+
+def test_inbound_long_text_is_cut_to_the_chat_limit_not_dropped():
+    with patch.object(messaging, "handle_inbound_text", AsyncMock()) as handler:
+        res = TestClient(app).post(
+            "/v1/messaging/photon/inbound",
+            headers={"X-Photon-Bridge-Token": TOKEN},
+            json={"message_id": "x" * 256, "sender": NUMBER, "text": "y" * 9000},
+        )
+    assert res.status_code == 200
+    handler.assert_awaited_once()
+    assert handler.await_args.args[3] == "y" * 8000
+
+
 # --- handle_inbound_text ---------------------------------------------------
 
 def test_inbound_from_stranger_is_dropped():

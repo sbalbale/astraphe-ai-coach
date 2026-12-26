@@ -5,7 +5,7 @@ import re
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from app.dependencies import get_admin_db
 from app.services import messaging, photon
@@ -19,15 +19,29 @@ router = APIRouter(prefix="/v1/messaging", tags=["Messaging"])
 _DM_CHAT_ID_RE = re.compile(r"^(?:any|iMessage);-;(\+\d{6,15})$")
 
 
+# The coach reads at most as much as a chat message in the app (ChatMessage.message in
+# routers/coach.py). Longer texts are cut, not rejected: the bridge gives up on a 4xx, so
+# a 422 would leave the athlete with no reply. Bodies past the hard cap are rejected.
+# The bridge sends Photon's message id, or `<sender>:<timestamp>` when there is none.
+MAX_INBOUND_TEXT_CHARS = 8000
+MAX_INBOUND_TEXT_BODY_CHARS = 64 * 1024  # photon-bridge's own request body limit
+MAX_MESSAGE_ID_CHARS = 256
+
+
 class PhotonInbound(BaseModel):
-    message_id: str
-    sender: str  # E.164 number of the person who texted
-    text: str
+    message_id: str = Field(max_length=MAX_MESSAGE_ID_CHARS)
+    sender: str = Field(max_length=64)  # E.164 number of the person who texted
+    text: str = Field(max_length=MAX_INBOUND_TEXT_BODY_CHARS)
     # Chat facts from photon-bridge (lib.mjs inboundMeta). Optional so an older bridge
     # keeps working; when sent, they must describe a 1:1 iMessage chat with `sender`.
     chat_id: Optional[str] = None
     chat_type: Optional[str] = None
     service: Optional[str] = None
+
+    @field_validator("text")
+    @classmethod
+    def cap_text(cls, v: str) -> str:
+        return v[:MAX_INBOUND_TEXT_CHARS]
 
 
 def _is_direct_imessage(payload: PhotonInbound) -> bool:
