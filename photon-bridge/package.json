@@ -14,5 +14,10 @@
   },
   "dependencies": {
     "spectrum-ts": "12.7.0"
+  },
+  "overrides": {
+    "@opentelemetry/core": "^2.12.0",
+    "css-what": "^8.1.0",
+    "parse5": "^8.1.1"
   }
 }
