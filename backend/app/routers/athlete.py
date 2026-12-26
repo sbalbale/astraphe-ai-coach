@@ -32,7 +32,7 @@ from app.dependencies import (
 )
 from app.core.cache_invalidation import invalidate_athlete_caches
 from app.core.redis import get_redis
-from app.services.time_utils import athlete_local_date
+from app.services.time_utils import athlete_local_date, invalidate_timezone_offset
 
 logger = logging.getLogger(__name__)
 
@@ -532,6 +532,9 @@ async def update_athlete_profile(
     # If RLS blocks the update, some clients won't raise but data may be empty.
     if getattr(update_res, "data", None) == []:
         raise HTTPException(status_code=403, detail="Profile update was not permitted")
+    if "timezone_offset_min" in update_data:
+        # "Today" below (measured RHR, anchor history) must use the new offset.
+        await invalidate_timezone_offset(athlete_id)
 
     try:
         fresh = await asyncio.to_thread(
@@ -627,7 +630,7 @@ async def delete_athlete_account(
     if user_id != auth_user.id:
         # get_current_athlete and GoTrue disagree about who this is: refuse.
         raise HTTPException(status_code=403, detail="Couldn't confirm this account. Sign in again.")
-    from app.dependencies import _athlete_ids
+    from app.dependencies import _athlete_ids, invalidate_user_config
 
     _athlete_ids.pop(user_id, None)  # this process's user -> athlete cache
 
@@ -640,6 +643,7 @@ async def delete_athlete_account(
     except Exception as e:
         logger.exception("[athlete.delete] auth delete failed user_id=%s: %r", user_id, e)
         raise HTTPException(status_code=500, detail="Couldn't delete the account. Please try again.")
+    await invalidate_user_config(user_id)  # before the slower cleanup below
 
     # Normally already gone via ON DELETE CASCADE; make sure.
     try:

@@ -16,6 +16,7 @@ from app.dependencies import (
     _auth_get_user,
     action_rate_limit,
     get_admin_db,
+    invalidate_user_config,
     get_current_athlete,
     get_user_db,
     reject_third_party_oauth_token,
@@ -91,6 +92,9 @@ async def start_trial(
     except Exception as e:  # noqa: BLE001
         logger.warning("account: trial start failed user_id=%s: %s", user.id, e)
         raise HTTPException(status_code=500, detail="Couldn't start the trial. Try again.")
+    if out.get("started"):
+        # Premium routes must see the trial on the very next request.
+        await invalidate_user_config(user.id)
     return {"status": "success", **out}
 
 

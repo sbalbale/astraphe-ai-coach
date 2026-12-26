@@ -201,6 +201,14 @@ class Settings(BaseSettings):
     # Leave unset to use the in-process memory fallback.
     REDIS_URL: Optional[str] = None
 
+    # --- Short-lived per-user caches ---
+    # get_user_config's GoTrue lookup (app_metadata, created_at), per user. Backed by
+    # Redis when set, so an admin change reaches every replica at once. 0 disables.
+    USER_CONFIG_CACHE_TTL_SEC: int = 45
+    # athletes.timezone_offset_min, per athlete and process. Dropped by a profile
+    # change on this replica; others pick it up within the TTL. 0 disables.
+    TIMEZONE_CACHE_TTL_SEC: int = 300
+
     # --- IP Rate Limiting ---
     IP_RATE_LIMIT_RPM: int = 100  # requests per minute per IP across all endpoints
 
