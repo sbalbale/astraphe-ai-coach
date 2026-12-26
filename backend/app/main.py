@@ -43,8 +43,9 @@ def _spawn(coro, *, loop: bool = False) -> None:
 
 @app.on_event("startup")
 async def configure_executors():
-    # First hook, before anything calls to_thread: optional bigger default pool
-    # (DEFAULT_EXECUTOR_WORKERS). Long/LLM work has its own (app/core/executors.py).
+    # First hook, before anything calls to_thread: a default pool with a floor of 32
+    # threads (DEFAULT_EXECUTOR_WORKERS overrides). Long/LLM work has its own pool
+    # (app/core/executors.py).
     from app.core.executors import configure_default_executor
 
     configure_default_executor()

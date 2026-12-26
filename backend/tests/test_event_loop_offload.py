@@ -170,14 +170,16 @@ def test_run_llm_blocking_uses_llm_pool_and_survives_shutdown():
     assert asyncio.run(_thread_name()).startswith("llm")
 
 
-def test_configure_default_executor_is_opt_in(monkeypatch):
+def test_configure_default_executor_sets_the_loop_pool(monkeypatch):
     async def _run():
-        return executors.configure_default_executor()
+        size = executors.configure_default_executor()
+        return size, asyncio.get_running_loop()._default_executor._max_workers
 
     monkeypatch.setattr(executors.settings, "DEFAULT_EXECUTOR_WORKERS", 0)
-    assert asyncio.run(_run()) is None
+    size, pool = asyncio.run(_run())
+    assert size == pool >= 32
     monkeypatch.setattr(executors.settings, "DEFAULT_EXECUTOR_WORKERS", 3)
-    assert asyncio.run(_run()) == 3
+    assert asyncio.run(_run()) == (3, 3)
 
 
 # --- event loop lag gauge -------------------------------------------------------------------
@@ -289,3 +291,166 @@ def test_stop_loop_lag_monitor_ignores_a_task_from_a_closed_loop():
         loop1.close()
     asyncio.run(metrics.stop_loop_lag_monitor())  # must not raise "Event loop is closed"
     assert metrics._loop_lag_task is None
+
+
+# --- remaining LLM call sites on the LLM pool -----------------------------------------------
+
+
+def _llm_recorder(ret):
+    rec = _Recorder()
+    return rec, rec.wrap("llm", ret=ret)
+
+
+def _assert_on_llm_pool(rec):
+    rec.assert_off_loop()
+    assert [c[0] for c in rec.calls] == ["llm"]
+    assert rec.calls[0][2].startswith("llm"), rec.calls[0][2]
+
+
+def test_analysis_generation_runs_on_llm_pool():
+    from app.routers import analysis as analysis_router
+
+    rec, fn = _llm_recorder({"content": "ok"})
+    with patch.object(analysis_router, "_parse_day", return_value=date(2026, 5, 21)), patch.object(
+        analysis_router, "_load_biometrics_context", return_value={}
+    ), patch.object(analysis_router, "_budget", return_value=None), patch.object(analysis_router, "_get_or_compute", fn):
+        res = asyncio.run(
+            analysis_router.recovery_analysis(day=None, athlete_id="a", tier="premium", model_name="m", db=object())
+        )
+    assert res == {"status": "success", "analysis": {"content": "ok"}}
+    _assert_on_llm_pool(rec)
+
+
+def test_debrief_compose_runs_on_llm_pool():
+    from app.services import coach_notifications as cn
+
+    rec, fn = _llm_recorder(("Nice run.", []))
+    with patch("app.services.messaging._lookup_workout_summary", return_value=None), patch(
+        "app.services.ai_coach.get_coach_response", fn
+    ):
+        out = asyncio.run(cn._compose_debrief(object(), "a", {"id": "w1", "sport": "run", "title": "Run"}, {}))
+    assert out == "Nice run."
+    _assert_on_llm_pool(rec)
+
+
+def test_scheduler_compose_runs_on_llm_pool():
+    from app.services import notification_scheduler as ns
+
+    rec, fn = _llm_recorder(("Rest today.", []))
+    with patch.object(ns.cn, "admin_db", return_value=object()), patch("app.services.ai_coach.get_coach_response", fn):
+        assert asyncio.run(ns._compose("a", "directive")) == "Rest today."
+    _assert_on_llm_pool(rec)
+
+
+def test_scheduler_tick_runs_on_long_work_pool():
+    from app.services import notification_scheduler as ns
+
+    class _Stop(BaseException):
+        pass
+
+    sleeps = []
+
+    async def fake_sleep(sec):
+        sleeps.append(sec)
+        if len(sleeps) > 1:
+            raise _Stop
+
+    rec = _Recorder()
+    with patch.object(ns, "run_tick", rec.wrap("llm")), patch.object(ns.asyncio, "sleep", fake_sleep):
+        try:
+            asyncio.run(ns.notification_loop())
+        except _Stop:
+            pass
+    _assert_on_llm_pool(rec)
+
+
+def test_photon_opening_message_runs_on_llm_pool():
+    from app.services import messaging
+
+    rec, fn = _llm_recorder(("Morning!", False))
+    with patch("app.services.ai_coach.build_initialization_message", fn):
+        assert asyncio.run(messaging._opening_message(object(), "a")) == "Morning!"
+    _assert_on_llm_pool(rec)
+
+
+def test_photon_workout_text_runs_on_llm_pool():
+    from app.services import messaging
+
+    rec, fn = _llm_recorder(("Solid session.", []))
+    with patch.object(messaging, "get_or_create_conversation", return_value="c1"), patch.object(
+        messaging, "_lookup_workout_summary", return_value='{"tss":50}'
+    ), patch("app.services.ai_coach.get_coach_response", fn), patch.object(
+        coach_router, "_insert_message"
+    ), patch.object(messaging.photon, "send_text", AsyncMock(return_value=True)):
+        assert asyncio.run(messaging._compose_and_send_workout_text(object(), "a", "w1", "run")) is True
+    _assert_on_llm_pool(rec)
+
+
+# --- thread-safe lazy singletons ------------------------------------------------------------
+
+
+def _race(fn, n=8):
+    from concurrent.futures import ThreadPoolExecutor
+
+    barrier = threading.Barrier(n)
+
+    def _go(_):
+        barrier.wait()
+        return fn()
+
+    with ThreadPoolExecutor(n) as pool:
+        return list(pool.map(_go, range(n)))
+
+
+def test_get_admin_db_concurrent_cold_start_builds_one_client(monkeypatch):
+    from app import dependencies as deps
+
+    built = []
+
+    def slow_create(*_a, **_k):
+        time.sleep(0.05)
+        client = MagicMock()
+        built.append(client)
+        return client
+
+    monkeypatch.setattr(deps, "_admin_db_client", None)
+    monkeypatch.setattr(deps, "create_client", slow_create)
+    results = _race(deps.get_admin_db)
+    assert len(built) == 1
+    assert all(r is built[0] for r in results)
+    monkeypatch.setattr(deps, "_admin_db_client", None)
+
+
+def test_get_sync_redis_concurrent_cold_start_builds_one_client(monkeypatch):
+    import redis
+
+    from app.config import settings
+    from app.core import redis as redis_mod
+
+    built = []
+
+    def slow_from_url(*_a, **_k):
+        time.sleep(0.05)
+        client = object()
+        built.append(client)
+        return client
+
+    monkeypatch.setattr(redis_mod, "_sync_client", None)
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://example.invalid:6379/0")
+    monkeypatch.setattr(redis.Redis, "from_url", slow_from_url)
+    results = _race(redis_mod.get_sync_redis)
+    assert len(built) == 1
+    assert all(r is built[0] for r in results)
+    monkeypatch.setattr(redis_mod, "_sync_client", None)
+
+
+# --- default executor floor -----------------------------------------------------------------
+
+
+def test_default_executor_has_a_floor_on_small_pods(monkeypatch):
+    monkeypatch.setattr(executors.settings, "DEFAULT_EXECUTOR_WORKERS", 0)
+    assert executors.default_executor_workers(cpu_count=1) == 32
+    assert executors.default_executor_workers(cpu_count=2) == 32
+    assert executors.default_executor_workers(cpu_count=64) == 68
+    monkeypatch.setattr(executors.settings, "DEFAULT_EXECUTOR_WORKERS", 8)
+    assert executors.default_executor_workers(cpu_count=2) == 8  # explicit size wins

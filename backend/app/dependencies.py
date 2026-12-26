@@ -96,15 +96,31 @@ def get_db() -> Client:
     )
 
 
+_admin_db_lock = threading.Lock()
+
+
 def get_admin_db() -> Client:
-    """Shared service-role client (safe to reuse across requests)."""
+    """Shared service-role client (safe to reuse across requests). Built once under a
+    lock: worker threads (push, coach replies, the LLM pool) can reach a cold start at
+    the same time."""
     global _admin_db_client
-    if _admin_db_client is None:
-        _admin_db_client = create_client(
-            settings.SUPABASE_URL,
-            settings.SUPABASE_SERVICE_ROLE_KEY or settings.SUPABASE_KEY,
-        )
-    return _admin_db_client
+    client = _admin_db_client
+    if client is not None:
+        return client
+    with _admin_db_lock:
+        if _admin_db_client is None:
+            client = create_client(
+                settings.SUPABASE_URL,
+                settings.SUPABASE_SERVICE_ROLE_KEY or settings.SUPABASE_KEY,
+            )
+            # Client.postgrest is created lazily on first access; build it here, under
+            # the lock, so two threads' first queries don't each make one.
+            try:
+                client.postgrest
+            except Exception:  # its first query will raise the same error, with context
+                logger.debug("admin client: postgrest init deferred", exc_info=True)
+            _admin_db_client = client
+        return _admin_db_client
 
 
 def _is_transient_db_error(exc: BaseException) -> bool:

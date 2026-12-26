@@ -13,6 +13,15 @@ instead (settings.LLM_EXECUTOR_WORKERS threads). Callers opt in:
 
 configure_default_executor() / shutdown_executors() are called from main.py's startup and
 shutdown hooks.
+
+Default pool size: asyncio picks min(32, cpu + 4), which is 5-6 threads on the 1-2 CPU
+pods we run. Those threads mostly wait on supabase HTTP round trips rather than use CPU,
+and a single request can gather 5-6 run_supabase_call reads at once, so one or two
+dashboard loads filled the pool and queued every other request's DB calls toward their
+10 s timeout. configure_default_executor() therefore sizes it from the CPU count with a
+floor of DEFAULT_EXECUTOR_MIN_WORKERS (32): max(32, cpu + 4). Idle threads cost only their
+stacks, and the HTTP connection pool (100 connections) stays the real limit on the
+database. DEFAULT_EXECUTOR_WORKERS (env) overrides it with an exact size.
 """
 
 from __future__ import annotations
@@ -21,6 +30,7 @@ import asyncio
 import contextvars
 import functools
 import logging
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, TypeVar
@@ -30,6 +40,8 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+DEFAULT_EXECUTOR_MIN_WORKERS = 32
 
 _llm_executor: ThreadPoolExecutor | None = None
 _llm_lock = threading.Lock()
@@ -62,12 +74,19 @@ async def run_llm_blocking(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -
 run_long_blocking = run_llm_blocking
 
 
-def configure_default_executor(loop: asyncio.AbstractEventLoop | None = None) -> int | None:
-    """Replace the loop's default executor when settings.DEFAULT_EXECUTOR_WORKERS > 0.
-    Returns the new size, or None when asyncio's default is kept."""
-    workers = int(settings.DEFAULT_EXECUTOR_WORKERS or 0)
-    if workers <= 0:
-        return None
+def default_executor_workers(cpu_count: int | None = None) -> int:
+    """settings.DEFAULT_EXECUTOR_WORKERS when set above 0, else max(32, cpu + 4)."""
+    configured = int(settings.DEFAULT_EXECUTOR_WORKERS or 0)
+    if configured > 0:
+        return configured
+    cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
+    return max(DEFAULT_EXECUTOR_MIN_WORKERS, cpus + 4)
+
+
+def configure_default_executor(loop: asyncio.AbstractEventLoop | None = None) -> int:
+    """Give the running loop a default executor of default_executor_workers() threads
+    (see the module docstring). Returns the size."""
+    workers = default_executor_workers()
     loop = loop or asyncio.get_running_loop()
     loop.set_default_executor(ThreadPoolExecutor(max_workers=workers, thread_name_prefix="asyncio"))
     logger.info("[executors] default executor workers=%s", workers)

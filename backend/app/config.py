@@ -32,8 +32,9 @@ class Settings(BaseSettings):
     METRICS_PORT: Optional[int] = None
     # Thread pools (app/core/executors.py). LLM_EXECUTOR_WORKERS bounds the pool for long
     # model calls (coach turns, analysis generation) so they can't starve the default
-    # executor that short DB calls (run_supabase_call) share. DEFAULT_EXECUTOR_WORKERS, when
-    # set above 0, replaces asyncio's default pool (min(32, cpu+4)) at startup.
+    # executor that short DB calls (run_supabase_call) share. DEFAULT_EXECUTOR_WORKERS sizes
+    # that default pool; 0 means auto: max(32, cpu + 4), so a 1-2 CPU pod still gets 32
+    # threads instead of asyncio's min(32, cpu + 4) = 5-6.
     LLM_EXECUTOR_WORKERS: int = 16
     DEFAULT_EXECUTOR_WORKERS: int = 0
     PORT: int = 8000
