@@ -1461,10 +1461,15 @@ async def dashboard_summary_analysis(
     }
 
 
-# Only the workouts columns the context below reads (select("*") pulled the large
-# raw_strava_payload / intervals / splits JSONB). The other names it tries
-# (workout_type, avg_power, notes, ...) are not columns, so they read None either way.
-_WORKOUT_ANALYSIS_SELECT = "sport,title,started_at,duration_seconds,tss,strain_score,avg_hr,max_hr,distance_m"
+# The workouts columns the context below reads (select("*") pulled the large
+# raw_strava_payload / intervals / splits JSONB). avg_power_w, norm_power_w and
+# elevation_gain_m are the real power / elevation columns: keep them here for the
+# context's power and elevation fields. The other names it tries (workout_type,
+# avg_power, notes, ...) are not columns, so they read None either way.
+_WORKOUT_ANALYSIS_SELECT = (
+    "sport,title,started_at,duration_seconds,tss,strain_score,avg_hr,max_hr,distance_m,"
+    "avg_power_w,norm_power_w,elevation_gain_m"
+)
 
 
 @router.get("/workout/{workout_id}")

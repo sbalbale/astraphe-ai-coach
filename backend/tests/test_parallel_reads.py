@@ -368,6 +368,8 @@ def test_workout_analysis_does_not_read_raw_payloads(client_for):
         _analysis(c, f"/v1/analysis/workout/{WORKOUT}")
     cols = next(cols for t, cols in db.calls if t == "workouts")
     assert cols is not None and not {"raw_strava_payload", "intervals", "splits_metric"} & set(cols)
+    # The power / elevation columns stay selected for the analysis context.
+    assert {"avg_power_w", "norm_power_w", "elevation_gain_m"} <= set(cols)
 
 
 def test_biometrics_cache_miss_reads_run_concurrently(client_for, monkeypatch):
