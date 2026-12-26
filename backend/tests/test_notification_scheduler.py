@@ -90,12 +90,12 @@ def test_held_debriefs_are_pushed_once_with_a_digest():
     q.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value.data = [{"content": "Nice."}]
     prefs = np.effective({"types": {"debrief": {"opt": "evening"}}})
     with patch.object(ns.cn, "claim", return_value="d1"), patch.object(ns.cn, "push_thread", return_value=True) as push, patch.object(
-        ns.cn, "mark_log"
+        ns, "_mark_pushed"
     ) as mark:
         ns.send_held_debriefs(db, "a1", prefs, at(2026, 11, 3, 19, 5))
     kw = push.call_args.kwargs
     assert kw["conversation_id"] == "c2" and kw["title"] == "Coach · 2 workout debriefs" and kw["ignore_timing"]
-    assert [c.args[0] for c in mark.call_args_list] == ["l1", "l2"]
+    mark.assert_called_once_with(["l1", "l2"])
     # Not 19:00 yet for the evening digest: nothing.
     with patch.object(ns.cn, "push_thread") as push:
         ns.send_held_debriefs(db, "a1", prefs, at(2026, 11, 3, 15))
@@ -160,6 +160,7 @@ class _Q:
         return self
 
     def execute(self):
+        self.db.executed.append(self.name)
         rows = [r for r in self.db.rows.get(self.name, []) if all(f(r) for f in self.filters)]
         if self._order:
             rows.sort(key=lambda r: str(r.get(self._order[0])), reverse=self._order[1])
@@ -172,7 +173,7 @@ class _Q:
 
 class _Db:
     def __init__(self, **rows):
-        self.rows, self.in_calls = rows, []
+        self.rows, self.in_calls, self.executed = rows, [], []
 
     def table(self, name):
         return _Q(self, name)
@@ -214,7 +215,7 @@ def test_digest_ignores_a_message_another_user_attached_to_the_conversation():
     prefs = np.effective({"types": {"debrief": {"opt": "evening"}}})
     now = datetime(2026, 11, 4, 0, 5, tzinfo=timezone.utc)
     with patch.object(ns.cn, "claim", return_value="d1"), patch.object(ns.cn, "push_thread", return_value=True) as push, patch.object(
-        ns.cn, "mark_log"
+        ns, "_mark_pushed"
     ):
         ns.send_held_debriefs(db, "a1", prefs, at(2026, 11, 3, 19, 5), now)
     kw = push.call_args.kwargs
@@ -234,7 +235,7 @@ def test_digest_ignores_a_conversation_that_is_not_the_athletes():
     prefs = np.effective({"types": {"debrief": {"opt": "evening"}}})
     now = datetime(2026, 11, 4, 0, 5, tzinfo=timezone.utc)
     with patch.object(ns.cn, "claim", return_value="d1"), patch.object(ns.cn, "push_thread", return_value=True) as push, patch.object(
-        ns.cn, "mark_log"
+        ns, "_mark_pushed"
     ):
         ns.send_held_debriefs(db, "a1", prefs, at(2026, 11, 3, 19, 5), now)
     kw = push.call_args.kwargs
@@ -356,8 +357,184 @@ def test_run_tick_pages_push_tokens_and_chunks_athletes():
         athletes=[{"id": i, "timezone_offset_min": 0, "notification_settings": None} for i in ids],
     )
     seen = []
-    with patch.object(ns.cn, "admin_db", return_value=db), patch.object(ns, "tick_athlete", side_effect=lambda _db, a, _n: seen.append(a["id"])):
+    with patch.object(ns.cn, "admin_db", return_value=db), patch.object(ns, "tick_athlete", side_effect=lambda _db, a, _n, **_k: seen.append(a["id"])):
         ns.run_tick(datetime(2026, 11, 4, 12, tzinfo=timezone.utc))
     assert sorted(seen) == ids
     athlete_chunks = [c for t, c in db.in_calls if t == "athletes"]
     assert len(athlete_chunks) == 8 and all(len(c) <= ns.ID_CHUNK for c in athlete_chunks)
+
+
+# --- batched tick: a few queries per chunk, same decisions as per athlete -------------------
+
+def _chunk_db(n=200, sleep=0, workouts_at="2026-11-04T06:00:00+00:00", log=()):
+    ids = [f"a{i:04d}" for i in range(n)]
+    return ids, _Db(
+        push_tokens=[{"athlete_id": i} for i in ids],
+        athletes=[{"id": i, "timezone_offset_min": 0, "notification_settings": None} for i in ids],
+        notification_log=list(log),
+        biometrics=[{"id": f"b{i}", "athlete_id": i, "date": "2026-11-04", "sleep_duration_min": sleep, "readiness_score": 70}
+                    for i in ids],
+        oauth_tokens=[{"id": f"o{i}", "athlete_id": i, "provider": "garmin"} for i in ids],
+        workouts=[{"id": f"w{i}", "athlete_id": i, "started_at": workouts_at} for i in ids],
+    )
+
+
+def _tick(db, now, claim=None):
+    with patch.object(ns.cn, "admin_db", return_value=db), patch.object(ns.cn, "claim", side_effect=claim or (lambda *a: None)), \
+            patch("app.services.push.send_push_to_athlete") as push, patch("app.core.redis.get_sync_redis", return_value=None):
+        ns.run_tick(now)
+    return push
+
+
+def test_a_200_athlete_chunk_costs_a_constant_number_of_queries():
+    # 08:05 local: held-debrief + readiness checks for everyone (no sleep yet, nothing sent).
+    _, db = _chunk_db()
+    _tick(db, datetime(2026, 11, 4, 8, 5, tzinfo=timezone.utc))
+    assert sorted(db.executed) == ["athletes", "biometrics", "notification_log", "push_tokens"]
+    # 09:05 local: plus sync problems for everyone (all have recent data, so nothing sent).
+    _, db = _chunk_db()
+    _tick(db, datetime(2026, 11, 4, 9, 5, tzinfo=timezone.utc))
+    assert sorted(db.executed) == ["athletes", "biometrics", "notification_log", "oauth_tokens", "push_tokens", "workouts"]
+
+
+def test_readiness_is_not_reread_once_todays_push_is_claimed():
+    ids, db = _chunk_db(n=3, sleep=450, log=[
+        {"id": f"r{i}", "athlete_id": i, "kind": "ready", "dedupe_key": "2026-11-04", "pushed": False,
+         "created_at": "2026-11-04T07:00:00+00:00"} for i in ("a0000", "a0001", "a0002")
+    ])
+    push = _tick(db, datetime(2026, 11, 4, 8, 5, tzinfo=timezone.utc))
+    push.assert_not_called()
+    assert "biometrics" not in db.executed
+
+
+def test_batched_readiness_sends_once_per_athlete_with_sleep():
+    claim, _ = _claims_per_athlete()
+    ids, db = _chunk_db(n=3, sleep=450)
+    db.rows["biometrics"][1]["sleep_duration_min"] = None  # a0001: no sleep yet
+    db.rows["training_plans"] = []
+    push = _tick(db, datetime(2026, 11, 4, 8, 5, tzinfo=timezone.utc), claim)
+    assert sorted(c.kwargs["athlete_id"] for c in push.call_args_list) == ["a0000", "a0002"]
+    assert push.call_args.kwargs["title"] == "Readiness 70 · ready to train"
+
+
+def _claims_per_athlete():
+    held: set = set()
+
+    def claim(aid, kind, key):
+        if (aid, kind, key) in held:
+            return None
+        held.add((aid, kind, key))
+        return f"log-{aid}-{kind}"
+
+    return claim, held
+
+
+def test_batched_sync_alerts_only_stale_athletes():
+    claim, held = _claims_per_athlete()
+    ids, db = _chunk_db(n=3)
+    db.rows["workouts"][1]["started_at"] = "2026-10-01T06:00:00+00:00"  # a0001: stale
+    db.rows["biometrics"] = []
+    db.rows["oauth_tokens"][2]["provider"] = "strava"  # a0002: only Strava, and stale
+    db.rows["workouts"][2]["started_at"] = "2026-10-01T06:00:00+00:00"
+    push = _tick(db, datetime(2026, 11, 4, 9, 5, tzinfo=timezone.utc), claim)
+    assert [c.kwargs["athlete_id"] for c in push.call_args_list] == ["a0001"]
+    assert push.call_args.kwargs["title"] == "Garmin stopped sending data"
+    assert ("a0001", "sync", "2026-11-04") in held
+
+
+def test_batched_sync_counts_a_recent_day_of_biometrics_as_data():
+    ids, db = _chunk_db(n=1, workouts_at="2026-10-01T06:00:00+00:00")
+    # Day 2026-11-02 ends at 2026-11-03T00:00Z, within 48h of 2026-11-04T09:05Z.
+    db.rows["biometrics"][0]["date"] = "2026-11-02"
+    push = _tick(db, datetime(2026, 11, 4, 9, 5, tzinfo=timezone.utc))
+    push.assert_not_called()
+    # Day 2026-11-01 ended 57h before: stale.
+    db.rows["biometrics"][0]["date"] = "2026-11-01"
+    push = _tick(db, datetime(2026, 11, 4, 9, 5, tzinfo=timezone.utc), lambda *a: "s1")
+    push.assert_called_once()
+
+
+def test_batched_held_debriefs_match_the_per_athlete_read():
+    log = [
+        {"id": "l2", "athlete_id": "a0000", "kind": "debrief", "pushed": False, "conversation_id": "c2",
+         "created_at": "2026-11-04T17:00:00+00:00"},
+        {"id": "l1", "athlete_id": "a0000", "kind": "debrief", "pushed": False, "conversation_id": "c1",
+         "created_at": "2026-11-04T16:00:00+00:00"},
+        {"id": "l0", "athlete_id": "a0000", "kind": "debrief", "pushed": True, "conversation_id": "c0",
+         "created_at": "2026-11-04T15:00:00+00:00"},
+        {"id": "l3", "athlete_id": "a0001", "kind": "debrief", "pushed": False, "conversation_id": None,
+         "created_at": "2026-11-04T16:00:00+00:00"},
+        {"id": "l4", "athlete_id": "a0001", "kind": "debrief", "pushed": False, "conversation_id": "c4",
+         "created_at": "2026-11-02T16:00:00+00:00"},  # older than the 36h lookback
+    ]
+    ids, db = _chunk_db(n=2, log=log)
+    db.rows["coach_conversations"], db.rows["coach_messages"] = [], []
+    with patch.object(ns.cn, "push_thread", return_value=True) as push, patch.object(ns, "_mark_pushed") as mark:
+        _tick(db, datetime(2026, 11, 4, 19, 5, tzinfo=timezone.utc), lambda *a: "d1")
+    push.assert_called_once()
+    assert push.call_args.kwargs["conversation_id"] == "c2" and push.call_args.args[1] == "a0000"
+    mark.assert_called_once_with(["l1", "l2"])
+
+
+def test_failed_batched_reads_fall_back_to_per_athlete_reads():
+    ids, db = _chunk_db(n=2)
+    with patch.object(ns, "prefetch_chunk", side_effect=RuntimeError("boom")), patch.object(ns, "tick_athlete") as tick:
+        _tick(db, datetime(2026, 11, 4, 8, 5, tzinfo=timezone.utc))
+    assert tick.call_count == 2 and all(c.kwargs["prefetch"] is None for c in tick.call_args_list)
+
+
+def test_mark_pushed_is_one_update():
+    db = MagicMock()
+    with patch.object(ns.cn, "admin_db", return_value=db):
+        ns._mark_pushed(["l1", "l2"])
+    db.table.return_value.update.assert_called_once_with({"pushed": True})
+    db.table.return_value.update.return_value.in_.assert_called_once_with("id", ["l1", "l2"])
+
+
+# --- one replica per tick (Redis lease) -------------------------------------------------------
+
+def test_tick_lease_lets_one_replica_run():
+    r = MagicMock()
+    r.set.side_effect = [True, None]
+    with patch("app.core.redis.get_sync_redis", return_value=r), patch.object(ns, "run_tick") as run:
+        assert ns.run_leased_tick() is True
+        assert ns.run_leased_tick() is False
+    assert run.call_count == 1
+    args, kw = r.set.call_args
+    assert args[0].startswith(ns.TICK_LEASE_KEY) and kw == {"nx": True, "ex": ns.TICK_LEASE_SECONDS}
+    assert ns.TICK_LEASE_SECONDS < ns.TICK_SECONDS  # the next tick can take it again
+
+
+def test_tick_runs_without_redis():
+    with patch("app.core.redis.get_sync_redis", return_value=None), patch.object(ns, "run_tick") as run:
+        assert ns.run_leased_tick() is True
+    run.assert_called_once()
+    r = MagicMock()
+    r.set.side_effect = ConnectionError("down")
+    with patch("app.core.redis.get_sync_redis", return_value=r), patch.object(ns, "run_tick") as run:
+        assert ns.run_leased_tick() is True
+    run.assert_called_once()
+
+
+def test_a_failed_tick_releases_the_lease():
+    r = MagicMock()
+    r.set.return_value = True
+    r.get.return_value = ns._lease_holder()
+    with patch("app.core.redis.get_sync_redis", return_value=r), patch.object(ns, "run_tick", side_effect=RuntimeError("db down")):
+        with pytest.raises(RuntimeError):
+            ns.run_leased_tick()
+    r.delete.assert_called_once_with(ns._lease_key())
+    # Another replica's lease is left alone.
+    r.reset_mock()
+    r.get.return_value = "other-host:1"
+    with patch("app.core.redis.get_sync_redis", return_value=r), patch.object(ns, "run_tick", side_effect=RuntimeError("db down")):
+        with pytest.raises(RuntimeError):
+            ns.run_leased_tick()
+    r.delete.assert_not_called()
+
+
+def test_batched_reads_page_past_1000_rows():
+    db = _Db(biometrics=[{"id": f"b{i:05d}", "athlete_id": "a1"} for i in range(2500)])
+    rows = ns._fetch_pages(lambda: db.table("biometrics").select("id").eq("athlete_id", "a1"))
+    assert [r["id"] for r in rows] == [f"b{i:05d}" for i in range(2500)]
+    assert db.executed == ["biometrics"] * 3
