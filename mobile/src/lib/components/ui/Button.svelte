@@ -12,6 +12,7 @@
     full = true,
     size = 'lg',
     onclick,
+    describedby,
     class: className = '',
     children,
   }: {
@@ -21,6 +22,8 @@
     full?: boolean;
     size?: 'lg' | 'sm';
     onclick?: (e: MouseEvent) => void;
+    /** id(s) for aria-describedby, e.g. the reason a disabled button can't be used yet. */
+    describedby?: string;
     class?: string;
     children: Snippet;
   } = $props();
@@ -39,6 +42,7 @@
   {type}
   {disabled}
   {onclick}
+  aria-describedby={describedby}
   class="{base} {sizes[size]} {variants[variant]} {full ? 'w-full' : ''} {className}"
 >
   {@render children()}
