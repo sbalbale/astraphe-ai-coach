@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 import math
 from uuid import UUID
 
+from app.core.aio import gather_or_cancel
 from app.core.cache_invalidation import invalidate_athlete_caches
 from app.models.biometrics import ClientDailyBiometrics, DailyBiometrics
 from app.services.processing import fetch_rows_newest_first, process_and_save_biometrics
@@ -168,7 +169,7 @@ async def get_biometrics(
                 .execute()
             )
 
-        bio_res, older_res, periods_rows, seg_rows = await asyncio.gather(
+        bio_res, older_res, periods_rows, seg_rows = await gather_or_cancel(
             run_supabase_call(bio_page),
             run_supabase_call(older_probe),
             asyncio.to_thread(fetch_rows_newest_first, periods_q, "started_at"),
@@ -184,7 +185,7 @@ async def get_biometrics(
             else None
         )
     else:
-        bio_rows, periods_rows, seg_rows = await asyncio.gather(
+        bio_rows, periods_rows, seg_rows = await gather_or_cancel(
             asyncio.to_thread(fetch_rows_newest_first, bio_q, "date"),
             asyncio.to_thread(fetch_rows_newest_first, periods_q, "started_at"),
             asyncio.to_thread(fetch_rows_newest_first, seg_q, "start_at"),

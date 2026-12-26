@@ -94,7 +94,13 @@ class FakeQuery:
 
 
 class FakeDb:
-    def __init__(self, tables: dict[str, list[dict]], delay_s: float = 0.0, parallel: tuple[int, int] | None = None):
+    def __init__(
+        self,
+        tables: dict[str, list[dict]],
+        delay_s: float = 0.0,
+        parallel: tuple[int, int] | None = None,
+        fail: dict[str, Any] | None = None,
+    ):
         """parallel=(skip, n): calls skip..skip+n-1 each wait until all n are in flight, so a
         test can assert they were issued concurrently without depending on thread timing."""
         self.tables = tables
@@ -103,6 +109,8 @@ class FakeDb:
         self._parallel = parallel
         self._barrier = threading.Barrier(parallel[1], timeout=5) if parallel else None
         self.barrier_broken = False
+        # table -> exception raised on every read, or a list raised one per read (then rows).
+        self.fail = dict(fail or {})
         self._lock = threading.Lock()
         self._in_flight = 0
         self.max_in_flight = 0
@@ -124,6 +132,11 @@ class FakeDb:
                     self.barrier_broken = True
             if self.delay_s:
                 time.sleep(self.delay_s)
+            err = self.fail.get(q.table)
+            if isinstance(err, list):
+                err = err.pop(0) if err else None
+            if err is not None:
+                raise err
             if q.write:
                 return SimpleNamespace(data=[])
             rows = [dict(r) for r in self.tables.get(q.table, [])]
@@ -168,7 +181,11 @@ _BIO_COLUMNS = (
 ).split(",")
 
 
-def make_tables(today_has_recovery: bool = True) -> dict[str, list[dict]]:
+def make_tables(
+    today_has_recovery: bool = True, fresh_carry: bool = False, cached: bool = False
+) -> dict[str, list[dict]]:
+    """fresh_carry: yesterday's row woke recently enough (< 36 h before the day ends) that a
+    carry-forward is used, not reported stale. cached: a dashboard_summary cache row exists."""
     bio: list[dict] = []
     tss: list[dict] = []
     periods: list[dict] = []
@@ -197,6 +214,8 @@ def make_tables(today_has_recovery: bool = True) -> dict[str, list[dict]]:
         )
         if i == 0 and not today_has_recovery:
             row["recovery_score"] = None
+        if i == 1 and fresh_carry:
+            row["sleep_wakeup"] = f"{DAY.isoformat()}T00:30:00+00:00"
         if i == 3:
             continue  # a gap day
         bio.append(row)
@@ -240,7 +259,11 @@ def make_tables(today_has_recovery: bool = True) -> dict[str, list[dict]]:
         "workouts": [workout],
         "activity_laps": laps,
         "training_plans": plans,
-        "athlete_analyses": [],
+        "athlete_analyses": [
+            {"athlete_id": ATHLETE, "analysis_type": "dashboard_summary", "scope_key": DAY.isoformat(),
+             "fingerprint": "older-fingerprint", "content": "Cached rule-based summary.", "model": "fallback",
+             "updated_at": "2026-11-02T08:00:00+00:00"}
+        ] if cached else [],
     }
 
 
@@ -265,31 +288,40 @@ def _analysis(c: TestClient, path: str) -> dict:
 
 GOLDEN = json.loads((Path(__file__).parent / "data" / "parallel_reads_golden.json").read_text())
 _D = DAY.isoformat()
-# name -> (today's row has a recovery score, path, tier). GOLDEN holds each response as
-# the serial implementation returned it for the same fake data.
+# name -> (make_tables kwargs, path, tier). GOLDEN holds each response as the serial
+# implementation (before the reads ran concurrently) returned it for the same fake data.
+_CARRY = {"today_has_recovery": False}
+_FRESH = {"today_has_recovery": False, "fresh_carry": True}
 REQUESTS = {
-    "dashboard": (True, f"/v1/analysis/dashboard-summary?day={_D}", "free"),
-    "dashboard_carry": (False, f"/v1/analysis/dashboard-summary?day={_D}", "free"),
-    "recovery": (True, f"/v1/analysis/recovery?day={_D}", "free"),
-    "recovery_carry": (False, f"/v1/analysis/recovery?day={_D}", "free"),
-    "sleep": (True, f"/v1/analysis/sleep?day={_D}", "free"),
-    "strain": (True, f"/v1/analysis/strain?day={_D}", "free"),
-    "strain_carry": (False, f"/v1/analysis/strain?day={_D}", "free"),
-    "training_load": (True, f"/v1/analysis/training-load?end_day={_D}", "free"),
-    "workout": (True, f"/v1/analysis/workout/{WORKOUT}", "free"),
-    "biometrics": (True, "/v1/biometrics?limit=10", "free"),
-    "biometrics_range": (True, f"/v1/biometrics?start_date=2026-10-27&end_date={_D}", "free"),
-    "plan": (True, f"/v1/plan?start_date={_D}&end_date={(DAY + timedelta(days=7)).isoformat()}", "premium"),
+    "dashboard": ({}, f"/v1/analysis/dashboard-summary?day={_D}", "free"),
+    "dashboard_carry": (_CARRY, f"/v1/analysis/dashboard-summary?day={_D}", "free"),
+    "dashboard_fresh_carry": (_FRESH, f"/v1/analysis/dashboard-summary?day={_D}", "free"),
+    "dashboard_cached": ({"cached": True}, f"/v1/analysis/dashboard-summary?day={_D}", "free"),
+    "recovery": ({}, f"/v1/analysis/recovery?day={_D}", "free"),
+    "recovery_carry": (_CARRY, f"/v1/analysis/recovery?day={_D}", "free"),
+    "recovery_fresh_carry": (_FRESH, f"/v1/analysis/recovery?day={_D}", "free"),
+    "sleep": ({}, f"/v1/analysis/sleep?day={_D}", "free"),
+    "strain": ({}, f"/v1/analysis/strain?day={_D}", "free"),
+    "strain_carry": (_CARRY, f"/v1/analysis/strain?day={_D}", "free"),
+    "strain_fresh_carry": (_FRESH, f"/v1/analysis/strain?day={_D}", "free"),
+    "training_load": ({}, f"/v1/analysis/training-load?end_day={_D}", "free"),
+    "workout": ({}, f"/v1/analysis/workout/{WORKOUT}", "free"),
+    "biometrics": ({}, "/v1/biometrics?limit=10", "free"),
+    "biometrics_range": ({}, f"/v1/biometrics?start_date=2026-10-27&end_date={_D}", "free"),
+    "plan": ({}, f"/v1/plan?start_date={_D}&end_date={(DAY + timedelta(days=7)).isoformat()}", "premium"),
 }
 
 
 @pytest.mark.parametrize("name", sorted(REQUESTS))
 def test_responses_unchanged(client_for, monkeypatch, name):
+    from app.routers import analysis
     from app.services import time_utils
 
     monkeypatch.setattr(time_utils, "athlete_local_date", lambda *_a: DAY)
-    has_recovery, path, tier = REQUESTS[name]
-    db = FakeDb(make_tables(has_recovery))
+    # DAY is fixed; keep ?day= in range however far today has moved past it.
+    monkeypatch.setattr(analysis, "_MAX_DAYS_BACK", 100_000)
+    kwargs, path, tier = REQUESTS[name]
+    db = FakeDb(make_tables(**kwargs))
     with client_for(db, tier) as c:
         r = c.get(path)
     assert r.status_code == 200, r.text
@@ -347,3 +379,95 @@ def test_biometrics_cache_miss_reads_run_concurrently(client_for, monkeypatch):
     with client_for(db) as c:
         assert c.get("/v1/biometrics?limit=10").status_code == 200
     assert len(db.calls) == 4 and not db.barrier_broken
+
+
+# --- failure handling -----------------------------------------------------------------
+
+_TRANSIENT = "connection reset by peer"  # dependencies._is_transient_db_error retries this
+
+
+def test_gather_or_cancel_cancels_siblings_and_reraises_first_error():
+    import asyncio
+
+    from app.core.aio import gather_or_cancel
+
+    sibling_cancelled = asyncio.Event()
+
+    async def slow():
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            sibling_cancelled.set()
+            raise
+
+    async def boom():
+        await asyncio.sleep(0)
+        raise KeyError("first")
+
+    async def later_failure():
+        await asyncio.sleep(0.01)
+        raise ValueError("second")  # must be consumed, not logged as never retrieved
+
+    async def main():
+        with pytest.raises(KeyError):
+            await gather_or_cancel(slow(), boom(), later_failure())
+        assert sibling_cancelled.is_set()
+        assert await gather_or_cancel(asyncio.sleep(0, "a"), asyncio.sleep(0, "b")) == ["a", "b"]
+
+    asyncio.run(main())
+
+
+def test_failed_read_stops_sibling_retries(client_for):
+    """A non-transient failure ends the request; the siblings' transient retries must not
+    keep hitting the database afterwards (plain gather left them running)."""
+    db = FakeDb(make_tables(), fail={"biometrics": ValueError("boom"), "tss_history": RuntimeError(_TRANSIENT)})
+    client_for(db)  # installs the overrides
+    with TestClient(app, raise_server_exceptions=False) as c:
+        r = c.get(f"/v1/analysis/dashboard-summary?day={DAY.isoformat()}")
+        assert r.status_code == 500
+        time.sleep(1.3)  # past run_supabase_call's 0.25 s + 0.75 s retry backoff
+        # One attempt each for the prior-day and 7-day tss reads, no retries.
+        assert db.reads("tss_history") == 2
+
+
+def test_dashboard_cache_read_failure_serves_fallback(client_for, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.routers import analysis
+
+    def cache_read_times_out(*_a, **_k):
+        raise HTTPException(status_code=503, detail="Database request timed out, please retry.")
+
+    monkeypatch.setattr(analysis, "get_cached_analysis", cache_read_times_out)
+    db = FakeDb(make_tables())
+    with client_for(db) as c:
+        out = _analysis(c, f"/v1/analysis/dashboard-summary?day={DAY.isoformat()}")
+    assert out["fallback"] is True and out["content"] == GOLDEN["dashboard"]["analysis"]["content"]
+
+
+def test_dashboard_cache_read_timeout_serves_fallback(client_for, monkeypatch):
+    from app.routers import analysis
+
+    monkeypatch.setattr(analysis, "_DASHBOARD_CACHE_READ_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(analysis, "get_cached_analysis", lambda *_a, **_k: time.sleep(0.5))
+    db = FakeDb(make_tables())
+    with client_for(db) as c:
+        out = _analysis(c, f"/v1/analysis/dashboard-summary?day={DAY.isoformat()}")
+    assert out["fallback"] is True
+
+
+def test_timezone_read_retries_transient_errors(client_for):
+    db = FakeDb(make_tables(), fail={"athletes": [RuntimeError(_TRANSIENT)]})
+    with client_for(db) as c:
+        default_day = _analysis(c, "/v1/analysis/dashboard-summary")
+    assert db.reads("athletes") == 2  # retried, not silently treated as UTC
+    local_today = local_date_from_timezone_offset(TZ_OFFSET).isoformat()
+    with client_for(FakeDb(make_tables())) as c:
+        assert default_day == _analysis(c, f"/v1/analysis/dashboard-summary?day={local_today}")
+
+
+def test_timezone_read_failure_falls_back_to_utc(client_for):
+    db = FakeDb(make_tables(), fail={"athletes": ValueError("athletes read failed")})
+    with client_for(db) as c:
+        out = _analysis(c, f"/v1/analysis/dashboard-summary?day={DAY.isoformat()}")
+    assert out["fallback"] is True

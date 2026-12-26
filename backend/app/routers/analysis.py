@@ -11,6 +11,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query
 from supabase import Client
 
+from app.core.aio import gather_or_cancel
 from app.services.background import spawn as spawn_background
 from app.core.rate_limiter import RateLimiter
 from app.services.tiers import has_premium_access
@@ -140,9 +141,9 @@ async def _resolve_day_and_offset(db: Any, athlete_id: str, day: Optional[str]) 
     """
     if day:
         return _parse_day(day), None
-    from app.services.time_utils import fetch_athlete_timezone_offset_min, local_date_from_timezone_offset
+    from app.services.time_utils import local_date_from_timezone_offset
 
-    offset = await run_supabase_call(lambda: fetch_athlete_timezone_offset_min(db, athlete_id))
+    offset = await _athlete_timezone_offset(db, athlete_id)
     return local_date_from_timezone_offset(offset), offset
 
 
@@ -250,6 +251,22 @@ def _fetch_timezone_offset_min(db: Client, athlete_id: str) -> int:
         except Exception:  # expected: bad timezone_offset_min -> 0
             pass
     return 0
+
+
+async def _athlete_timezone_offset(db: Any, athlete_id: str) -> int:
+    """
+    The athlete's UTC offset (clamped like time_utils), read with run_supabase_call's
+    transient retries. Any failure that is left, the 10 s timeout included, means UTC
+    (logged), the same fallback the local-today lookup always had.
+    """
+    from app.services.time_utils import coerce_timezone_offset_min
+
+    try:
+        raw = await run_supabase_call(lambda: _fetch_timezone_offset_min(db, athlete_id))
+    except Exception:
+        logger.warning("[analysis] timezone offset lookup failed athlete_id=%s; using UTC", athlete_id, exc_info=True)
+        return 0
+    return coerce_timezone_offset_min(raw)
 
 
 def _row_wake_epoch_s(row: dict, timezone_offset_min: int) -> Optional[float]:
@@ -404,9 +421,7 @@ async def _offset_or_fetch(db: Client, athlete_id: str, timezone_offset_min: Opt
     # and the default day agree on staleness.
     if timezone_offset_min is not None:
         return timezone_offset_min
-    from app.services.time_utils import fetch_athlete_timezone_offset_min
-
-    return await run_supabase_call(lambda: fetch_athlete_timezone_offset_min(db, athlete_id))
+    return await _athlete_timezone_offset(db, athlete_id)
 
 
 async def _recovery_state_async(
@@ -522,7 +537,7 @@ async def _load_biometrics_context(
     """Reads run concurrently; only the carry-forward lookup (if needed) waits on today's row."""
     day_str = day.isoformat()
     prev_day_str = (day - timedelta(days=1)).isoformat()
-    b, base_rows, prior_load, offset = await asyncio.gather(
+    b, base_rows, prior_load, offset = await gather_or_cancel(
         run_supabase_call(lambda: _q_biometrics_today(db, athlete_id, day_str, _BIOMETRICS_CONTEXT_SELECT)),
         run_supabase_call(lambda: _q_biometrics_baseline_rows(db, athlete_id, day)),
         run_supabase_call(lambda: _q_tss_day(db, athlete_id, prev_day_str, "date,daily_tss,atl,ctl,tsb")),
@@ -536,7 +551,7 @@ async def _load_strain_context(
     db: Client, athlete_id: str, day: date, timezone_offset_min: Optional[int] = None
 ) -> Dict[str, Any]:
     day_str = day.isoformat()
-    bio_today, pmc, offset = await asyncio.gather(
+    bio_today, pmc, offset = await gather_or_cancel(
         run_supabase_call(
             lambda: _q_biometrics_today(
                 db,
@@ -571,7 +586,7 @@ async def _load_dashboard_context(
     Dashboard needs a blended snapshot of today's core metrics:
     readiness/recovery + sleep + HRV/RHR + training load (CTL/ATL/TSB, weekly TSS).
     """
-    biom, load = await asyncio.gather(
+    biom, load = await gather_or_cancel(
         _load_biometrics_context(db, athlete_id, day, timezone_offset_min),
         _load_training_load_context(db, athlete_id, day),
     )
@@ -1354,6 +1369,28 @@ def _compute_and_store(
         logger.exception("[analysis] background_regen_error type=%s scope=%s", analysis_type, scope_key)
 
 
+# get_cached_analysis already swallows query errors; this bounds how long the critical
+# path waits for it.
+_DASHBOARD_CACHE_READ_TIMEOUT_S = 10.0
+
+
+async def _cached_dashboard_analysis(db: Client, athlete_id: str, scope_key: str) -> Optional[dict]:
+    """
+    Best effort, like get_cached_analysis itself: a timed-out (or otherwise failed) cache
+    read means "no cached text", so dashboard-summary still returns its fast fallback
+    instead of a 503.
+    """
+    try:
+        return await run_supabase_call(
+            lambda: get_cached_analysis(db, athlete_id, "dashboard_summary", scope_key),
+            timeout=_DASHBOARD_CACHE_READ_TIMEOUT_S,
+            retries=1,
+        )
+    except Exception:
+        logger.warning("[analysis] dashboard cache read failed scope=%s; serving without cache", scope_key, exc_info=True)
+        return None
+
+
 @router.get("/dashboard-summary")
 async def dashboard_summary_analysis(
     day: Optional[str] = Query(None, description="YYYY-MM-DD"),
@@ -1371,9 +1408,9 @@ async def dashboard_summary_analysis(
     d, offset = await _resolve_day_and_offset(db, athlete_id, day)
     scope_key = d.isoformat()
     # Context reads and the cache read are independent once the day is known.
-    ctx, cached = await asyncio.gather(
+    ctx, cached = await gather_or_cancel(
         _load_dashboard_context(db, athlete_id, d, offset),
-        run_supabase_call(lambda: get_cached_analysis(db, athlete_id, "dashboard_summary", scope_key)),
+        _cached_dashboard_analysis(db, athlete_id, scope_key),
     )
     budget = _budget(athlete_id)
     fp = _analysis_fingerprint("dashboard_summary", ctx)
