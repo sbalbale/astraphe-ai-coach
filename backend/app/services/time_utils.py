@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -49,10 +50,18 @@ def local_date_from_timezone_offset(
 
 
 # athletes.timezone_offset_min was read on almost every request (athlete_local_date).
-# It changes only when the app reports a new offset (profile PATCH), which drops the
-# entry through invalidate_athlete_caches(profile=True); other replicas catch up within
-# the TTL. Plain dict operations, so sync callers in worker threads can share it.
+# It changes only when the app reports a new offset (profile PATCH), which drops it
+# through invalidate_athlete_caches(profile=True).
+#
+# With Redis configured, Redis is the only copy, so a change on one replica reaches the
+# other: tz_offset:{athlete} -> {offset, version}, and tz_offset_ver:{athlete} is bumped
+# (INCR) by every invalidation. The version is read before the DB lookup, so a lookup
+# that was in flight during an invalidation stores under the old version and is never
+# served. A Redis error falls through to the DB. Without Redis, this process keeps the
+# offsets, with a per-athlete generation counter in place of the version. The lookup is
+# sync (worker threads and sync services), so it uses the blocking Redis client.
 _TZ_CACHE_MAX = 10_000
+_TZ_VERSION_TTL_SEC = 86400
 _tz_cache: dict[str, tuple[int, float]] = {}
 # Bumped by invalidation; a read that started before the bump doesn't store its result.
 _tz_generation: dict[str, tuple[int, float]] = {}  # athlete -> (generation, monotonic time bumped)
@@ -69,7 +78,15 @@ def _tz_cache_ttl() -> int:
         return 0
 
 
-def invalidate_timezone_offset(athlete_id: str) -> None:
+def _tz_key(athlete_id: str) -> str:
+    return f"tz_offset:{athlete_id}"
+
+
+def _tz_version_key(athlete_id: str) -> str:
+    return f"tz_offset_ver:{athlete_id}"
+
+
+def _bump_local_tz_generation(athlete_id: str) -> None:
     with _tz_lock:
         _tz_cache.pop(athlete_id, None)
         _tz_generation[athlete_id] = (_tz_generation.get(athlete_id, (0, 0.0))[0] + 1, time.monotonic())
@@ -79,7 +96,26 @@ def invalidate_timezone_offset(athlete_id: str) -> None:
                 _tz_generation.pop(key, None)
 
 
+async def invalidate_timezone_offset(athlete_id: str) -> None:
+    """Drop an athlete's cached offset on every replica. Never raises."""
+    _bump_local_tz_generation(athlete_id)
+    from app.core import redis as redis_mod
+
+    r = redis_mod.get_redis()
+    if r is None:
+        return
+    try:
+        async with r.pipeline(transaction=True) as pipe:
+            pipe.incr(_tz_version_key(athlete_id))
+            pipe.expire(_tz_version_key(athlete_id), _TZ_VERSION_TTL_SEC)
+            pipe.delete(_tz_key(athlete_id))
+            await pipe.execute()
+    except Exception:  # noqa: BLE001 - expires on its TTL instead
+        logger.warning("timezone cache invalidation failed for athlete_id=%s", athlete_id, exc_info=True)
+
+
 def clear_timezone_offset_cache() -> None:
+    """This process's copy only (tests)."""
     with _tz_lock:
         _tz_cache.clear()
         _tz_generation.clear()
@@ -98,12 +134,45 @@ def _store_timezone_offset(athlete_id: str, offset: int, generation: int, ttl: i
         _tz_cache[athlete_id] = (offset, now + ttl)
 
 
+def _redis_tz_lookup(r: Any, athlete_id: str) -> tuple[int | None, str | None]:
+    """(cached offset or None, version to store under; None = don't store)."""
+    try:
+        pipe = r.pipeline(transaction=False)
+        pipe.get(_tz_version_key(athlete_id))
+        pipe.get(_tz_key(athlete_id))
+        ver, raw = pipe.execute()
+    except Exception:  # noqa: BLE001 - Redis down: read the DB (a process copy would miss other replicas' invalidations)
+        logger.debug("timezone cache: redis read failed", exc_info=True)
+        return None, None
+    version = str(ver or "0")
+    if not raw:
+        return None, version
+    try:
+        data = json.loads(raw)
+        if str(data["version"]) == version:
+            return coerce_timezone_offset_min(data["offset"]), version
+    except (ValueError, TypeError, KeyError):  # expected: malformed entry reads as a miss
+        pass
+    return None, version
+
+
 def fetch_athlete_timezone_offset_min(db: Any, athlete_id: str) -> int:
     ttl = _tz_cache_ttl()
-    hit = _tz_cache.get(athlete_id) if ttl > 0 else None
-    if hit is not None and hit[1] > time.monotonic():
-        return hit[0]
-    generation = _tz_generation.get(athlete_id, (0, 0.0))[0]
+    r = None
+    version: Any = None
+    if ttl > 0:
+        from app.core import redis as redis_mod
+
+        r = redis_mod.get_sync_redis()
+        if r is not None:
+            cached, version = _redis_tz_lookup(r, athlete_id)
+            if cached is not None:
+                return cached
+        else:
+            hit = _tz_cache.get(athlete_id)
+            if hit is not None and hit[1] > time.monotonic():
+                return hit[0]
+            version = _tz_generation.get(athlete_id, (0, 0.0))[0]
     try:
         res = (
             db.table("athletes")
@@ -114,12 +183,18 @@ def fetch_athlete_timezone_offset_min(db: Any, athlete_id: str) -> int:
         )
         row = res.data if res else None
         offset = coerce_timezone_offset_min((row or {}).get("timezone_offset_min"))
-        if row and ttl > 0:  # a missing row (not onboarded yet) isn't cached
-            _store_timezone_offset(athlete_id, offset, generation, ttl)
-        return offset
     except Exception:
         logger.warning("timezone offset lookup failed for athlete_id=%s; using UTC", athlete_id, exc_info=True)
         return 0
+    if row and ttl > 0 and version is not None:  # a missing row (not onboarded yet) isn't cached
+        if r is None:
+            _store_timezone_offset(athlete_id, offset, version, ttl)
+        else:
+            try:
+                r.set(_tz_key(athlete_id), json.dumps({"offset": offset, "version": version}), ex=ttl)
+            except Exception:  # noqa: BLE001 - the cache is best effort
+                logger.debug("timezone cache: redis write failed", exc_info=True)
+    return offset
 
 
 def athlete_local_datetime(db: Any, athlete_id: str) -> datetime:

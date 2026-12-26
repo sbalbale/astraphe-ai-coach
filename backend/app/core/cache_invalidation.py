@@ -32,7 +32,7 @@ async def invalidate_athlete_caches(
     if profile:
         from app.services.time_utils import invalidate_timezone_offset
 
-        invalidate_timezone_offset(athlete_id)
+        await invalidate_timezone_offset(athlete_id)
     r = get_redis()
     if r is None:
         return

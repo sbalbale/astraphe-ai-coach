@@ -28,6 +28,7 @@ def fake_jwks(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_redis(monkeypatch):
     monkeypatch.setattr("app.core.redis.get_redis", lambda: None)
+    monkeypatch.setattr("app.core.redis.get_sync_redis", lambda: None)
 
 
 def _token(sub="user-1", session_id="sess-1"):
@@ -499,7 +500,7 @@ def test_tz_read_in_flight_during_invalidation_is_not_stored():
 
         def execute():
             res = real_execute()
-            time_utils.invalidate_timezone_offset("a1")  # profile PATCH lands meanwhile
+            asyncio.run(time_utils.invalidate_timezone_offset("a1"))  # profile PATCH lands meanwhile
             db.offset = 330
             return res
 
@@ -537,3 +538,124 @@ def test_tz_cache_size_is_bounded(monkeypatch):
     for i in range(10):
         time_utils.fetch_athlete_timezone_offset_min(db, f"a{i}")
     assert len(time_utils._tz_cache) <= 3
+
+
+# --- timezone offset, Redis-backed ------------------------------------------------------------
+
+
+class _SyncFakeRedis:
+    """Blocking client over the same data as a _FakeRedis (one Redis, two clients)."""
+
+    def __init__(self, shared: _FakeRedis):
+        self.shared = shared
+        self.calls = 0
+
+    def get(self, key):
+        self.calls += 1
+        v = self.shared.data.get(key)
+        return None if v is None else str(v)
+
+    def set(self, key, value, ex=None):
+        self.calls += 1
+        self.shared.data[key] = value
+        self.shared.ttls[key] = ex
+
+    def pipeline(self, transaction=True):
+        client = self
+
+        class _Pipe:
+            def __init__(self):
+                self.ops = []
+
+            def __getattr__(self, name):
+                return lambda *a, **k: self.ops.append((name, a, k))
+
+            def execute(self):
+                return [getattr(client, name)(*a, **k) for name, a, k in self.ops]
+
+        return _Pipe()
+
+
+@pytest.fixture
+def tz_redis(monkeypatch):
+    shared = _FakeRedis()
+    sync = _SyncFakeRedis(shared)
+    monkeypatch.setattr("app.core.redis.get_redis", lambda: shared)
+    monkeypatch.setattr("app.core.redis.get_sync_redis", lambda: sync)
+    monkeypatch.setattr(cache_invalidation, "get_redis", lambda: shared)
+    return shared, sync
+
+
+def test_tz_redis_hit_and_no_process_copy(tz_redis):
+    shared, _ = tz_redis
+    db = _TzDb(-240)
+    assert time_utils.fetch_athlete_timezone_offset_min(db, "a1") == -240
+    assert time_utils.fetch_athlete_timezone_offset_min(db, "a1") == -240
+    assert db.calls == 1
+    assert "tz_offset:a1" in shared.data
+    assert shared.ttls["tz_offset:a1"] == settings.TIMEZONE_CACHE_TTL_SEC
+    assert time_utils._tz_cache == {}  # Redis is the only copy
+
+
+def test_tz_invalidation_reaches_other_replica(tz_redis):
+    db = _TzDb(-240)
+    time_utils.fetch_athlete_timezone_offset_min(db, "a1")
+    db.offset = 330
+    # Profile PATCH on the other replica: shared Redis, not this process.
+    asyncio.run(cache_invalidation.invalidate_athlete_caches("a1", profile=True))
+    time_utils.clear_timezone_offset_cache()
+    assert time_utils.fetch_athlete_timezone_offset_min(db, "a1") == 330
+    assert db.calls == 2
+    assert tz_redis[0].ttls["tz_offset_ver:a1"] == 86400
+
+
+def test_tz_redis_blip_reads_db_not_a_stale_copy(tz_redis, monkeypatch):
+    shared, sync = tz_redis
+    db = _TzDb(-240)
+    time_utils.fetch_athlete_timezone_offset_min(db, "a1")
+    shared.data["tz_offset_ver:a1"] = 1  # another replica invalidated
+    db.offset = 330
+
+    def down(*a, **k):
+        raise ConnectionError("redis timeout")
+
+    monkeypatch.setattr(sync, "pipeline", down)
+    monkeypatch.setattr(sync, "set", down)
+    assert time_utils.fetch_athlete_timezone_offset_min(db, "a1") == 330
+    assert db.calls == 2
+    assert time_utils._tz_cache == {}
+
+
+def test_tz_stale_version_not_served(tz_redis):
+    shared, _ = tz_redis
+    db = _TzDb(-240)
+    real_table = db.table
+
+    def table(name):
+        q = real_table(name)
+        real_execute = q.execute
+
+        def execute():
+            res = real_execute()
+            if db.calls == 1:  # a profile PATCH lands while this lookup is in flight
+                asyncio.run(time_utils.invalidate_timezone_offset("a1"))
+                db.offset = 330
+            return res
+
+        q.execute = execute
+        return q
+
+    db.table = table
+    assert time_utils.fetch_athlete_timezone_offset_min(db, "a1") == -240  # the in-flight answer
+    assert time_utils.fetch_athlete_timezone_offset_min(db, "a1") == 330  # not the stale write
+    assert db.calls == 2
+
+
+def test_tz_redis_ttl_zero_disables(tz_redis, monkeypatch):
+    _, sync = tz_redis
+    monkeypatch.setattr(settings, "TIMEZONE_CACHE_TTL_SEC", 0)
+    db = _TzDb(60)
+    time_utils.fetch_athlete_timezone_offset_min(db, "a1")
+    time_utils.fetch_athlete_timezone_offset_min(db, "a1")
+    assert db.calls == 2
+    assert sync.calls == 0

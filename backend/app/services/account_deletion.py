@@ -132,7 +132,7 @@ async def clear_account_caches(athlete_id: str, user_id: str) -> int:
     if athlete_id:
         from app.services.time_utils import invalidate_timezone_offset
 
-        invalidate_timezone_offset(athlete_id)
+        await invalidate_timezone_offset(athlete_id)
     try:
         from app.services.ai_coach import invalidate_context_cache
 

@@ -534,7 +534,7 @@ async def update_athlete_profile(
         raise HTTPException(status_code=403, detail="Profile update was not permitted")
     if "timezone_offset_min" in update_data:
         # "Today" below (measured RHR, anchor history) must use the new offset.
-        invalidate_timezone_offset(athlete_id)
+        await invalidate_timezone_offset(athlete_id)
 
     try:
         fresh = await asyncio.to_thread(
