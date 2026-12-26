@@ -13,7 +13,11 @@
   import { onMount, tick, untrack } from 'svelte';
   import { useHistoryOverlay } from '$lib/actions/historyOverlay.svelte';
   import { focusableWithin } from '$lib/actions/modalDialog';
-  import type { Map as MapLibreMap } from 'maplibre-gl';
+  import type {
+    DataDrivenPropertyValueSpecification,
+    GeoJSONSource,
+    Map as MapLibreMap,
+  } from 'maplibre-gl';
 
   // OpenFreeMap vector tiles (free, no API key) with a small dark style. Text labels use
   // OpenFreeMap's hosted Noto Sans glyphs; no sprite is needed (no icons). Layer ids
@@ -201,8 +205,39 @@
 
   const hrMode = $derived(Boolean(heartrate?.length && zones?.length && routeLatLng.length >= 2));
 
+  /**
+   * What the map is built for: point count, first and last point and bounding box (so a route
+   * that differs only in the middle but reaches elsewhere still refits). The workout page swaps
+   * cached streams for fresh ones with equal content but a new array, and rebuilding the map
+   * for that (new WebGL context, style and tiles) is the slow path; data changes under the
+   * same route go through `setData` instead.
+   */
+  const routeKey = $derived.by(() => {
+    const r = routeLatLng;
+    if (r.length < 2) return '';
+    const a = r[0];
+    const b = r[r.length - 1];
+    let s = Infinity;
+    let w = Infinity;
+    let nth = -Infinity;
+    let e = -Infinity;
+    for (const [lat, lng] of r) {
+      if (lat < s) s = lat;
+      if (lat > nth) nth = lat;
+      if (lng < w) w = lng;
+      if (lng > e) e = lng;
+    }
+    return `${r.length}|${a[0]},${a[1]}|${b[0]},${b[1]}|${s},${w},${nth},${e}`;
+  });
+
   let mapContainer = $state<HTMLDivElement | null>(null);
   let mapInstance = $state<MapLibreMap | null>(null);
+  /** Set once the map's style has loaded and the route sources and layers exist. */
+  let routeLayersMap = $state<MapLibreMap | null>(null);
+  /** The inputs the route sources were last filled from, so an unchanged set isn't pushed again. */
+  let routeDataInputs: readonly unknown[] = [];
+  /** The routeKey that routeLayersMap was built for. */
+  let routeLayersKey = '';
   let clientReady = $state(false);
   let mapExpanded = $state(false);
 
@@ -334,6 +369,7 @@
   onMount(() => {
     clientReady = true;
     return () => {
+      routeLayersMap = null;
       mapInstance?.remove();
       mapInstance = null;
     };
@@ -354,7 +390,7 @@
   });
 
   $effect(() => {
-    routeLatLng;
+    routeKey;
     untrack(() => closeMap());
   });
 
@@ -494,8 +530,62 @@
     };
   }
 
+  type RouteSourcesData = {
+    casing: GeoJSON.FeatureCollection;
+    route: GeoJSON.FeatureCollection;
+    endpoints: GeoJSON.FeatureCollection;
+    useHr: boolean;
+  };
+
+  function buildRouteSourcesData(
+    coords: [number, number][],
+    hrStream: number[] | undefined,
+    zoneList: ZoneDef[] | undefined,
+    timeSec: number[] | undefined
+  ): RouteSourcesData {
+    return {
+      casing: buildRouteCasingGeoJson(coords),
+      route: buildRouteGeoJson(coords, hrStream, zoneList, timeSec),
+      endpoints: buildEndpointsGeoJson(coords),
+      useHr: Boolean(hrStream?.length && zoneList?.length),
+    };
+  }
+
+  const routeLineColor = (useHr: boolean): DataDrivenPropertyValueSpecification<string> =>
+    useHr ? ['get', 'color'] : '#7FB4FF';
+
+  // Route data → the map's sources. Every reactive input is read here synchronously, so a
+  // change to the route, heart rate, time or zones repaints the line in place.
   $effect(() => {
-    if (!browser || !clientReady || routeLatLng.length < 2 || !mapContainer) return;
+    const map = routeLayersMap;
+    const key = routeKey;
+    const route = routeLatLng;
+    const hrStream = heartrate;
+    const zoneList = zones;
+    const timeSec = time;
+    // A new route rebuilds the map (effect below); don't push it into the old one first.
+    if (!map || route.length < 2 || key !== routeLayersKey) return;
+    const inputs = [route, hrStream, zoneList, timeSec];
+    if (inputs.every((v, i) => v === routeDataInputs[i])) return;
+    routeDataInputs = inputs;
+    try {
+      const data = buildRouteSourcesData(routeCoordsLngLat(), hrStream, zoneList, timeSec);
+      (map.getSource('route-casing') as GeoJSONSource | undefined)?.setData(data.casing);
+      (map.getSource('route') as GeoJSONSource | undefined)?.setData(data.route);
+      (map.getSource('endpoints') as GeoJSONSource | undefined)?.setData(data.endpoints);
+      if (map.getLayer('route-line')) {
+        map.setPaintProperty('route-line', 'line-color', routeLineColor(data.useHr));
+      }
+    } catch (err) {
+      console.warn('[GpsTrace] Failed to update route data', err);
+    }
+  });
+
+  // Builds the map. Keyed on `routeKey` (not the route array) so a same-content data swap keeps
+  // the map; the effect above pushes the data.
+  $effect(() => {
+    const key = routeKey;
+    if (!browser || !clientReady || !key || !mapContainer) return;
 
     let cancelled = false;
     let ro: ResizeObserver | null = null;
@@ -507,15 +597,11 @@
 
       if (cancelled || !mapContainer) return;
 
+      routeLayersMap = null;
       mapInstance?.remove();
       mapInstance = null;
 
       const { Map, LngLatBounds } = ml;
-
-      const coords = routeLatLng.map(([lat, lng]) => [lng, lat] as [number, number]);
-      const routeData = buildRouteGeoJson(coords, heartrate, zones, time);
-      const hr = Boolean(heartrate?.length && zones?.length);
-      const endpointData = buildEndpointsGeoJson(coords);
 
       const map = new Map({
         container: mapContainer,
@@ -546,13 +632,15 @@
 
       map.on('load', () => {
         if (cancelled) return;
+        // Draw the current data straight away; the data effect takes over from here.
+        const inputs = untrack(() => [routeLatLng, heartrate, zones, time] as const);
+        const coords = inputs[0].map(([lat, lng]) => [lng, lat] as [number, number]);
+        const data = buildRouteSourcesData(coords, inputs[1], inputs[2], inputs[3]);
+        routeDataInputs = inputs;
         try {
           // Dark casing keeps the route separated from roads/labels on the dark basemap,
           // with or without HR zone coloring.
-          map.addSource('route-casing', {
-            type: 'geojson',
-            data: buildRouteCasingGeoJson(coords),
-          });
+          map.addSource('route-casing', { type: 'geojson', data: data.casing });
           map.addLayer({
             id: 'route-line-casing',
             type: 'line',
@@ -568,20 +656,20 @@
             },
           });
 
-          map.addSource('route', { type: 'geojson', data: routeData });
+          map.addSource('route', { type: 'geojson', data: data.route });
           map.addLayer({
             id: 'route-line',
             type: 'line',
             source: 'route',
             layout: { 'line-cap': 'round', 'line-join': 'round' },
             paint: {
-              'line-color': hr ? ['get', 'color'] : '#7FB4FF',
+              'line-color': routeLineColor(data.useHr),
               'line-width': 5,
               'line-opacity': 1,
             },
           });
 
-          map.addSource('endpoints', { type: 'geojson', data: endpointData });
+          map.addSource('endpoints', { type: 'geojson', data: data.endpoints });
           map.addLayer({
             id: 'endpoints-layer',
             type: 'circle',
@@ -596,6 +684,8 @@
 
           fitMapToRoute(map, coords, LngLatBounds);
           setMapInteractive(map, mapExpanded);
+          routeLayersKey = key;
+          routeLayersMap = map;
         } catch (err) {
           console.warn('[GpsTrace] Failed to add route layers', err);
         }
@@ -614,6 +704,7 @@
     return () => {
       cancelled = true;
       ro?.disconnect();
+      routeLayersMap = null;
       mapInstance?.remove();
       mapInstance = null;
     };
