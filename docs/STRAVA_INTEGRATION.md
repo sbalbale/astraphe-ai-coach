@@ -25,13 +25,16 @@ STRAVA_CLIENT_ID=
 STRAVA_CLIENT_SECRET=
 STRAVA_WEBHOOK_VERIFY_TOKEN=
 STRAVA_WEBHOOK_SUBSCRIPTION_ID=
+STRAVA_WEBHOOK_PATH_SECRET=
 STRAVA_STARTUP_BACKFILL_ENABLED=true
 STRAVA_STARTUP_BACKFILL_HOURS=24
 APP_BASE_URL=http://localhost:8000
 MOBILE_DEEP_LINK_SCHEME=astraphe
 ```
 
-When `STRAVA_WEBHOOK_SUBSCRIPTION_ID` is set, webhook events from any other subscription are dropped. `backend/app/services/strava_webhook_sub.py` lists and registers push subscriptions against `{APP_BASE_URL}/v1/sync/strava/webhook`.
+Webhook events are accepted only when `STRAVA_WEBHOOK_SUBSCRIPTION_ID` is set and matches (compared in constant time). Strava doesn't sign payloads, so the callback URL also carries a random secret: with `STRAVA_WEBHOOK_PATH_SECRET` set, the subscription points at `{APP_BASE_URL}/v1/sync/strava/webhook/{STRAVA_WEBHOOK_PATH_SECRET}` and every other path returns 404. While it is unset the legacy `{APP_BASE_URL}/v1/sync/strava/webhook` route keeps working and the backend logs a startup warning. `STRAVA_WEBHOOK_VERIFY_TOKEN` must be non-empty or subscription verification is refused. Repeats of the same event (`owner_id`, `object_id`, `aspect_type` and the `updates` payload) within `STRAVA_WEBHOOK_DEDUPE_SECONDS` (default 30) are dropped (Redis; skipped if Redis is down), and the route has its own per-IP limit, `STRAVA_WEBHOOK_RATE_LIMIT_RPM` (default 600).
+
+To turn on (or rotate) the path secret: generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`, set `STRAVA_WEBHOOK_PATH_SECRET` in the backend env and deploy, then put the same secret (and verify token) in `backend/.env` and run `python backend/scripts/register_strava_webhook.py`. The script first checks that the deployed backend answers verification on the new callback and stops before deleting anything if it doesn't; then it deletes the old subscription (Strava allows one per app), registers the new callback and writes the new `STRAVA_WEBHOOK_SUBSCRIPTION_ID` to `backend/.env`. Set that id in the deployed env and redeploy. Events are dropped in two windows: from the first deploy until the re-registration (they go to the old, now-404 path), and from the re-registration until the redeploy with the new subscription id. The startup backfill (`STRAVA_STARTUP_BACKFILL_HOURS`) on that redeploy picks them up. `backend/app/services/strava_webhook_sub.py` checks the registered callback in development.
 
 Set the Strava app callback domain to the production API host. Locally, expose the backend with ngrok or Cloudflare Tunnel and update `APP_BASE_URL` to the public URL when testing OAuth/webhooks.
 
@@ -44,8 +47,9 @@ OAuth:
 
 Webhooks:
 
-- `GET /v1/sync/strava/webhook`: subscription verification.
-- `POST /v1/sync/strava/webhook`: activity event receiver.
+- `GET /v1/sync/strava/webhook/{secret}`: subscription verification.
+- `POST /v1/sync/strava/webhook/{secret}`: activity event receiver.
+- `GET`/`POST /v1/sync/strava/webhook`: legacy routes, served only while `STRAVA_WEBHOOK_PATH_SECRET` is unset.
 
 Backfill and status:
 

@@ -41,7 +41,7 @@ from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
-from app.core.log_config import is_sensitive_key, redact_text
+from app.core.log_config import is_sensitive_key, redact_secret_path, redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,8 @@ REDACTED = "REDACTED"
 EXCLUDED_URLS = r"/health(\?|$)"
 
 # URL-valued attributes (old and new HTTP semconv) and the query-only one.
-_URL_ATTRS = ("url.full", "http.url", "http.target")
+# url.path too: the Strava webhook carries a secret path segment (redact_secret_path).
+_URL_ATTRS = ("url.full", "http.url", "http.target", "url.path")
 _QUERY_ATTRS = ("url.query",)
 
 # The request's server span, so auth (log_config.bind) can tag it with enduser.id even when
@@ -237,10 +238,11 @@ def redact_query(query: str) -> str:
 
 
 def redact_url(url: str) -> str:
-    """``url`` with sensitive query/fragment parameter values and any user:password removed.
-    Works on full URLs and on bare targets ("/path?code=...")."""
+    """``url`` with sensitive query/fragment parameter values, any user:password and any
+    secret path segment removed. Works on full URLs and on bare targets ("/path?code=...")."""
     if not url or not isinstance(url, str):
         return url
+    url = redact_secret_path(url)
     try:
         parts = urlsplit(url)
     except ValueError:  # expected: unparseable URL; keep only what can't carry a secret
