@@ -102,10 +102,18 @@ async def _fetch_stream_row(db, workout_id: str, athlete_id: str) -> dict | None
     }
 
 
+# Every activity_laps column except raw_lap (the provider's whole lap JSON, which no
+# client reads; strava.py reads it directly when it needs it).
+_LAPS_SELECT = (
+    "id,workout_id,athlete_id,lap_index,start_index,end_index,elapsed_time,moving_time,distance,"
+    "average_heartrate,max_heartrate,average_watts,average_cadence,average_speed,total_elevation_gain,created_at"
+)
+
+
 async def _fetch_laps(db, workout_id: str, athlete_id: str) -> list:
     res = await asyncio.to_thread(
         db.table("activity_laps")
-        .select("*")
+        .select(_LAPS_SELECT)
         .eq("workout_id", workout_id)
         .eq("athlete_id", athlete_id)
         .order("lap_index")

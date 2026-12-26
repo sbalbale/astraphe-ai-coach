@@ -6,10 +6,11 @@ from datetime import date, datetime, timedelta, timezone
 import math
 from uuid import UUID
 
+from app.core.aio import gather_or_cancel
 from app.core.cache_invalidation import invalidate_athlete_caches
 from app.models.biometrics import ClientDailyBiometrics, DailyBiometrics
 from app.services.processing import fetch_rows_newest_first, process_and_save_biometrics
-from app.dependencies import action_rate_limit, get_current_athlete, get_user_db
+from app.dependencies import action_rate_limit, get_current_athlete, get_user_db, run_supabase_call
 
 logger = logging.getLogger(__name__)
 
@@ -124,39 +125,6 @@ async def get_biometrics(
             q = q.lte("date", resolved_end.isoformat())
         return q
 
-    q = bio_q()
-
-    # If not explicitly asking for "all", cap the response size
-    if not all and not (start_date or end_date):
-        # Desc + limit, then reverse to preserve oldest->newest order for charts.
-        bio_res = await asyncio.to_thread(q.order("date", desc=True).limit(safe_limit).execute)
-        bio_rows = bio_res.data or []
-        bio_rows.reverse()
-        # The window is `limit` calendar days and there's at most one row a day, so "more rows
-        # than the limit" never happened and the app stopped paging at ~60 days. Look for the
-        # newest row before the window instead, and page from just after it (a gap of empty
-        # days then doesn't end paging with an empty page).
-        older_res = await asyncio.to_thread(
-            db.table("biometrics")
-            .select("date")
-            .eq("athlete_id", athlete_id)
-            .lt("date", resolved_start.isoformat())
-            .order("date", desc=True)
-            .limit(1)
-            .execute
-        )
-        older = (older_res.data if older_res else None) or []
-        has_more = bool(older)
-        next_before = (
-            (date.fromisoformat(str(older[0]["date"])[:10]) + timedelta(days=1)).isoformat()
-            if has_more
-            else None
-        )
-    else:
-        bio_rows = await asyncio.to_thread(fetch_rows_newest_first, bio_q, "date")
-        has_more = False
-        next_before = None
-    
     # Fetch individual sleep periods for the range
     def periods_q():
         q = db.table("sleep_periods").select("*").eq("athlete_id", athlete_id)
@@ -165,14 +133,6 @@ async def get_biometrics(
         if resolved_end:
             q = q.lte("date", resolved_end.isoformat())
         return q
-
-    periods_rows = await asyncio.to_thread(fetch_rows_newest_first, periods_q, "started_at")
-    periods_by_date = {}
-    for p in periods_rows:
-        d = p["date"]
-        if d not in periods_by_date:
-            periods_by_date[d] = []
-        periods_by_date[d].append(p)
 
     # Sleep-stage timeline (hypnogram) segments, keyed by the same night date.
     # Paged, newest first: ~20 segments a night pass PostgREST's 1000-row cap within a 60-day
@@ -186,7 +146,60 @@ async def get_biometrics(
             q = q.lte("date", resolved_end.isoformat())
         return q
 
-    seg_rows = await asyncio.to_thread(fetch_rows_newest_first, seg_q, "start_at")
+    # The reads below are independent once the window is known, so they run concurrently.
+    paged_window = not all and not (start_date or end_date)
+    if paged_window:
+        # If not explicitly asking for "all", cap the response size.
+        # Desc + limit, then reverse to preserve oldest->newest order for charts.
+        def bio_page():
+            return bio_q().order("date", desc=True).limit(safe_limit).execute()
+
+        # The window is `limit` calendar days and there's at most one row a day, so "more rows
+        # than the limit" never happened and the app stopped paging at ~60 days. Look for the
+        # newest row before the window instead, and page from just after it (a gap of empty
+        # days then doesn't end paging with an empty page).
+        def older_probe():
+            return (
+                db.table("biometrics")
+                .select("date")
+                .eq("athlete_id", athlete_id)
+                .lt("date", resolved_start.isoformat())
+                .order("date", desc=True)
+                .limit(1)
+                .execute()
+            )
+
+        bio_res, older_res, periods_rows, seg_rows = await gather_or_cancel(
+            run_supabase_call(bio_page),
+            run_supabase_call(older_probe),
+            asyncio.to_thread(fetch_rows_newest_first, periods_q, "started_at"),
+            asyncio.to_thread(fetch_rows_newest_first, seg_q, "start_at"),
+        )
+        bio_rows = bio_res.data or []
+        bio_rows.reverse()
+        older = (older_res.data if older_res else None) or []
+        has_more = bool(older)
+        next_before = (
+            (date.fromisoformat(str(older[0]["date"])[:10]) + timedelta(days=1)).isoformat()
+            if has_more
+            else None
+        )
+    else:
+        bio_rows, periods_rows, seg_rows = await gather_or_cancel(
+            asyncio.to_thread(fetch_rows_newest_first, bio_q, "date"),
+            asyncio.to_thread(fetch_rows_newest_first, periods_q, "started_at"),
+            asyncio.to_thread(fetch_rows_newest_first, seg_q, "start_at"),
+        )
+        has_more = False
+        next_before = None
+
+    periods_by_date = {}
+    for p in periods_rows:
+        d = p["date"]
+        if d not in periods_by_date:
+            periods_by_date[d] = []
+        periods_by_date[d].append(p)
+
     segments_by_date: dict = {}
     for s in seg_rows:
         segments_by_date.setdefault(s["date"], []).append(

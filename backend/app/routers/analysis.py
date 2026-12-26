@@ -11,6 +11,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query
 from supabase import Client
 
+from app.core.aio import gather_or_cancel
 from app.services.background import spawn as spawn_background
 from app.core.rate_limiter import RateLimiter
 from app.services.tiers import has_premium_access
@@ -20,6 +21,7 @@ from app.dependencies import (
     get_current_gemini_analysis_model,
     get_current_user_tier,
     get_user_db,
+    run_supabase_call,
 )
 from app.services.algorithms import compute_z_score
 from app.services.analysis_cache import (
@@ -131,6 +133,20 @@ def _parse_day(day: Optional[str], db: Any = None, athlete_id: Optional[str] = N
     return d
 
 
+async def _resolve_day_and_offset(db: Any, athlete_id: str, day: Optional[str]) -> tuple[date, Optional[int]]:
+    """
+    The requested (validated) day, or the athlete's local today. When the timezone had
+    to be read to find "today", its offset is returned too, so the context loaders
+    reuse it instead of reading the athletes row a second time.
+    """
+    if day:
+        return _parse_day(day), None
+    from app.services.time_utils import local_date_from_timezone_offset
+
+    offset = await _athlete_timezone_offset(db, athlete_id)
+    return local_date_from_timezone_offset(offset), offset
+
+
 class _LlmBudget:
     """
     Charged only when an analysis is actually generated (cache miss). Called from the
@@ -237,6 +253,22 @@ def _fetch_timezone_offset_min(db: Client, athlete_id: str) -> int:
     return 0
 
 
+async def _athlete_timezone_offset(db: Any, athlete_id: str) -> int:
+    """
+    The athlete's UTC offset (clamped like time_utils), read with run_supabase_call's
+    transient retries. Any failure that is left, the 10 s timeout included, means UTC
+    (logged), the same fallback the local-today lookup always had.
+    """
+    from app.services.time_utils import coerce_timezone_offset_min
+
+    try:
+        raw = await run_supabase_call(lambda: _fetch_timezone_offset_min(db, athlete_id))
+    except Exception:
+        logger.warning("[analysis] timezone offset lookup failed athlete_id=%s; using UTC", athlete_id, exc_info=True)
+        return 0
+    return coerce_timezone_offset_min(raw)
+
+
 def _row_wake_epoch_s(row: dict, timezone_offset_min: int) -> Optional[float]:
     wakeup = row.get("sleep_wakeup")
     if isinstance(wakeup, str) and wakeup.strip():
@@ -331,26 +363,23 @@ def _biometrics_payload_for_context(today_row: Optional[dict], recovery_state: D
     return payload
 
 
-def _load_biometrics_context(db: Client, athlete_id: str, day: date) -> Dict[str, Any]:
-    day_str = day.isoformat()
-    prev_day_str = (day - timedelta(days=1)).isoformat()
-
-    b_res = (
+def _q_biometrics_today(db: Client, athlete_id: str, day_str: str, select: str) -> Optional[dict]:
+    res = (
         db.table("biometrics")
-        .select(_BIOMETRICS_CONTEXT_SELECT)
+        .select(select)
         .eq("athlete_id", athlete_id)
         .eq("date", day_str)
         .maybe_single()
         .execute()
     )
-    b = b_res.data if b_res else None
-    recovery_state = _resolve_current_recovery_state(db, athlete_id, day, b)
-    effective = recovery_state.get("effective_row") if not recovery_state.get("is_stale") else None
+    return res.data if res else None
 
+
+def _q_biometrics_baseline_rows(db: Client, athlete_id: str, day: date) -> list[dict]:
     # Prior 30 days baseline window (exclude selected day).
     base_start = (day - timedelta(days=30)).isoformat()
     base_end = (day - timedelta(days=1)).isoformat()
-    base_rows_res = (
+    res = (
         db.table("biometrics")
         .select("date,hrv_rmssd,resting_hr,sleep_score,spo2_pct,skin_temp")
         .eq("athlete_id", athlete_id)
@@ -359,17 +388,72 @@ def _load_biometrics_context(db: Client, athlete_id: str, day: date) -> Dict[str
         .order("date")
         .execute()
     )
-    base_rows = (base_rows_res.data if base_rows_res else None) or []
+    return (res.data if res else None) or []
 
-    prior_load_res = (
+
+def _q_tss_day(db: Client, athlete_id: str, day_str: str, select: str) -> Optional[dict]:
+    res = (
         db.table("tss_history")
-        .select("date,daily_tss,atl,ctl,tsb")
+        .select(select)
         .eq("athlete_id", athlete_id)
-        .eq("date", prev_day_str)
+        .eq("date", day_str)
         .maybe_single()
         .execute()
     )
-    prior_load = prior_load_res.data if prior_load_res else None
+    return res.data if res else None
+
+
+def _q_tss_window(db: Client, athlete_id: str, start_str: str, end_str: str) -> list[dict]:
+    res = (
+        db.table("tss_history")
+        .select("date,daily_tss,ctl,atl,tsb")
+        .eq("athlete_id", athlete_id)
+        .gte("date", start_str)
+        .lte("date", end_str)
+        .order("date")
+        .execute()
+    )
+    return (res.data if res else None) or []
+
+
+async def _offset_or_fetch(db: Client, athlete_id: str, timezone_offset_min: Optional[int]) -> int:
+    # Same lookup as the default-day path (_resolve_day_and_offset), so an explicit ?day=
+    # and the default day agree on staleness.
+    if timezone_offset_min is not None:
+        return timezone_offset_min
+    return await _athlete_timezone_offset(db, athlete_id)
+
+
+async def _recovery_state_async(
+    db: Client, athlete_id: str, day: date, today_row: Optional[dict], timezone_offset_min: int
+) -> Dict[str, Any]:
+    # With the offset known, only the carry-forward lookup (today's score missing) does I/O.
+    if _finite_recovery_score(today_row) is not None:
+        return _resolve_current_recovery_state(db, athlete_id, day, today_row, timezone_offset_min=timezone_offset_min)
+    return await run_supabase_call(
+        lambda: _resolve_current_recovery_state(db, athlete_id, day, today_row, timezone_offset_min=timezone_offset_min)
+    )
+
+
+def _current_recovery_state_summary(recovery_state: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "has_today_row": recovery_state.get("has_today_row"),
+        "carried_forward": recovery_state.get("carried_forward"),
+        "is_stale": recovery_state.get("is_stale"),
+        "source_date": recovery_state.get("source_date"),
+        "age_hours": recovery_state.get("age_hours"),
+    }
+
+
+def _build_biometrics_context(
+    day: date,
+    b: Optional[dict],
+    recovery_state: Dict[str, Any],
+    base_rows: list[dict],
+    prior_load: Optional[dict],
+) -> Dict[str, Any]:
+    day_str = day.isoformat()
+    effective = recovery_state.get("effective_row") if not recovery_state.get("is_stale") else None
 
     # 7-day EWMA z-scores for HRV/RHR (baseline excludes today, since base_rows is
     # the prior 30-day window). These are also surfaced to the LLM context so
@@ -383,13 +467,7 @@ def _load_biometrics_context(db: Client, athlete_id: str, day: date) -> Dict[str
     return {
         "day": day_str,
         "biometrics": _biometrics_payload_for_context(b, recovery_state),
-        "current_recovery_state": {
-            "has_today_row": recovery_state.get("has_today_row"),
-            "carried_forward": recovery_state.get("carried_forward"),
-            "is_stale": recovery_state.get("is_stale"),
-            "source_date": recovery_state.get("source_date"),
-            "age_hours": recovery_state.get("age_hours"),
-        },
+        "current_recovery_state": _current_recovery_state_summary(recovery_state),
         "baselines_30d": {
             "hrv_rmssd": _baseline_30d(base_rows, "hrv_rmssd"),
             "resting_hr": _baseline_30d(base_rows, "resting_hr"),
@@ -410,59 +488,9 @@ def _load_biometrics_context(db: Client, athlete_id: str, day: date) -> Dict[str
     }
 
 
-def _load_strain_context(db: Client, athlete_id: str, day: date) -> Dict[str, Any]:
-    day_str = day.isoformat()
-
-    bio_res = (
-        db.table("biometrics")
-        .select("date,strain_score,recovery_score,readiness_score,sleep_score,hrv_rmssd,resting_hr,sleep_duration_min,sleep_wakeup")
-        .eq("athlete_id", athlete_id)
-        .eq("date", day_str)
-        .maybe_single()
-        .execute()
-    )
-    bio_today = bio_res.data if bio_res else None
-    recovery_state = _resolve_current_recovery_state(db, athlete_id, day, bio_today)
-
-    pmc_res = (
-        db.table("tss_history")
-        .select("date,ctl,atl,tsb,daily_tss")
-        .eq("athlete_id", athlete_id)
-        .eq("date", day_str)
-        .maybe_single()
-        .execute()
-    )
-    pmc = pmc_res.data if pmc_res else None
-
-    return {
-        "day": day_str,
-        "biometrics": _biometrics_payload_for_context(bio_today, recovery_state),
-        "current_recovery_state": {
-            "has_today_row": recovery_state.get("has_today_row"),
-            "carried_forward": recovery_state.get("carried_forward"),
-            "is_stale": recovery_state.get("is_stale"),
-            "source_date": recovery_state.get("source_date"),
-            "age_hours": recovery_state.get("age_hours"),
-        },
-        "pmc": pmc or {"available": False},
-    }
-
-
-def _load_training_load_context(db: Client, athlete_id: str, end_day: date) -> Dict[str, Any]:
+def _build_training_load_context(end_day: date, rows: list[dict]) -> Dict[str, Any]:
     end_str = end_day.isoformat()
-    start = end_day - timedelta(days=6)
-    start_str = start.isoformat()
-
-    rows_res = (
-        db.table("tss_history")
-        .select("date,daily_tss,ctl,atl,tsb")
-        .eq("athlete_id", athlete_id)
-        .gte("date", start_str)
-        .lte("date", end_str)
-        .order("date")
-        .execute()
-    )
-    rows = (rows_res.data if rows_res else None) or []
+    start_str = (end_day - timedelta(days=6)).isoformat()
 
     weekly_tss = 0.0
     for r in rows:
@@ -503,13 +531,65 @@ def _load_training_load_context(db: Client, athlete_id: str, end_day: date) -> D
     }
 
 
-def _load_dashboard_context(db: Client, athlete_id: str, day: date) -> Dict[str, Any]:
+async def _load_biometrics_context(
+    db: Client, athlete_id: str, day: date, timezone_offset_min: Optional[int] = None
+) -> Dict[str, Any]:
+    """Reads run concurrently; only the carry-forward lookup (if needed) waits on today's row."""
+    day_str = day.isoformat()
+    prev_day_str = (day - timedelta(days=1)).isoformat()
+    b, base_rows, prior_load, offset = await gather_or_cancel(
+        run_supabase_call(lambda: _q_biometrics_today(db, athlete_id, day_str, _BIOMETRICS_CONTEXT_SELECT)),
+        run_supabase_call(lambda: _q_biometrics_baseline_rows(db, athlete_id, day)),
+        run_supabase_call(lambda: _q_tss_day(db, athlete_id, prev_day_str, "date,daily_tss,atl,ctl,tsb")),
+        _offset_or_fetch(db, athlete_id, timezone_offset_min),
+    )
+    recovery_state = await _recovery_state_async(db, athlete_id, day, b, offset)
+    return _build_biometrics_context(day, b, recovery_state, base_rows, prior_load)
+
+
+async def _load_strain_context(
+    db: Client, athlete_id: str, day: date, timezone_offset_min: Optional[int] = None
+) -> Dict[str, Any]:
+    day_str = day.isoformat()
+    bio_today, pmc, offset = await gather_or_cancel(
+        run_supabase_call(
+            lambda: _q_biometrics_today(
+                db,
+                athlete_id,
+                day_str,
+                "date,strain_score,recovery_score,readiness_score,sleep_score,hrv_rmssd,resting_hr,sleep_duration_min,sleep_wakeup",
+            )
+        ),
+        run_supabase_call(lambda: _q_tss_day(db, athlete_id, day_str, "date,ctl,atl,tsb,daily_tss")),
+        _offset_or_fetch(db, athlete_id, timezone_offset_min),
+    )
+    recovery_state = await _recovery_state_async(db, athlete_id, day, bio_today, offset)
+
+    return {
+        "day": day_str,
+        "biometrics": _biometrics_payload_for_context(bio_today, recovery_state),
+        "current_recovery_state": _current_recovery_state_summary(recovery_state),
+        "pmc": pmc or {"available": False},
+    }
+
+
+async def _load_training_load_context(db: Client, athlete_id: str, end_day: date) -> Dict[str, Any]:
+    start_str = (end_day - timedelta(days=6)).isoformat()
+    rows = await run_supabase_call(lambda: _q_tss_window(db, athlete_id, start_str, end_day.isoformat()))
+    return _build_training_load_context(end_day, rows)
+
+
+async def _load_dashboard_context(
+    db: Client, athlete_id: str, day: date, timezone_offset_min: Optional[int] = None
+) -> Dict[str, Any]:
     """
     Dashboard needs a blended snapshot of today's core metrics:
     readiness/recovery + sleep + HRV/RHR + training load (CTL/ATL/TSB, weekly TSS).
     """
-    biom = _load_biometrics_context(db, athlete_id, day)
-    load = _load_training_load_context(db, athlete_id, day)
+    biom, load = await gather_or_cancel(
+        _load_biometrics_context(db, athlete_id, day, timezone_offset_min),
+        _load_training_load_context(db, athlete_id, day),
+    )
     # Keep the payload compact and explicit for the LLM.
     return {
         "day": day.isoformat(),
@@ -1224,8 +1304,8 @@ async def recovery_analysis(
     model_name: str = Depends(get_current_gemini_analysis_model),
     db: Client = Depends(get_user_db),
 ):
-    d = await asyncio.to_thread(_parse_day, day, db, athlete_id)
-    ctx = await asyncio.to_thread(_load_biometrics_context, db, athlete_id, d)
+    d, offset = await _resolve_day_and_offset(db, athlete_id, day)
+    ctx = await _load_biometrics_context(db, athlete_id, d, offset)
     analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "recovery", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
     return {"status": "success", "analysis": analysis}
 
@@ -1238,8 +1318,8 @@ async def sleep_analysis(
     model_name: str = Depends(get_current_gemini_analysis_model),
     db: Client = Depends(get_user_db),
 ):
-    d = await asyncio.to_thread(_parse_day, day, db, athlete_id)
-    ctx = await asyncio.to_thread(_load_biometrics_context, db, athlete_id, d)
+    d, offset = await _resolve_day_and_offset(db, athlete_id, day)
+    ctx = await _load_biometrics_context(db, athlete_id, d, offset)
     analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "sleep", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
     return {"status": "success", "analysis": analysis}
 
@@ -1252,8 +1332,8 @@ async def strain_analysis(
     model_name: str = Depends(get_current_gemini_analysis_model),
     db: Client = Depends(get_user_db),
 ):
-    d = await asyncio.to_thread(_parse_day, day, db, athlete_id)
-    ctx = await asyncio.to_thread(_load_strain_context, db, athlete_id, d)
+    d, offset = await _resolve_day_and_offset(db, athlete_id, day)
+    ctx = await _load_strain_context(db, athlete_id, d, offset)
     analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "strain", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
     return {"status": "success", "analysis": analysis}
 
@@ -1266,8 +1346,8 @@ async def training_load_analysis(
     model_name: str = Depends(get_current_gemini_analysis_model),
     db: Client = Depends(get_user_db),
 ):
-    d = await asyncio.to_thread(_parse_day, end_day, db, athlete_id)
-    ctx = await asyncio.to_thread(_load_training_load_context, db, athlete_id, d)
+    d, _ = await _resolve_day_and_offset(db, athlete_id, end_day)
+    ctx = await _load_training_load_context(db, athlete_id, d)
     analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "training_load", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
     return {"status": "success", "analysis": analysis}
 
@@ -1289,6 +1369,28 @@ def _compute_and_store(
         logger.exception("[analysis] background_regen_error type=%s scope=%s", analysis_type, scope_key)
 
 
+# get_cached_analysis already swallows query errors; this bounds how long the critical
+# path waits for it.
+_DASHBOARD_CACHE_READ_TIMEOUT_S = 10.0
+
+
+async def _cached_dashboard_analysis(db: Client, athlete_id: str, scope_key: str) -> Optional[dict]:
+    """
+    Best effort, like get_cached_analysis itself: a timed-out (or otherwise failed) cache
+    read means "no cached text", so dashboard-summary still returns its fast fallback
+    instead of a 503.
+    """
+    try:
+        return await run_supabase_call(
+            lambda: get_cached_analysis(db, athlete_id, "dashboard_summary", scope_key),
+            timeout=_DASHBOARD_CACHE_READ_TIMEOUT_S,
+            retries=1,
+        )
+    except Exception:
+        logger.warning("[analysis] dashboard cache read failed scope=%s; serving without cache", scope_key, exc_info=True)
+        return None
+
+
 @router.get("/dashboard-summary")
 async def dashboard_summary_analysis(
     day: Optional[str] = Query(None, description="YYYY-MM-DD"),
@@ -1303,13 +1405,16 @@ async def dashboard_summary_analysis(
     background regeneration. Worst case the user sees yesterday's wording for
     one extra page load.
     """
-    d = await asyncio.to_thread(_parse_day, day, db, athlete_id)
+    d, offset = await _resolve_day_and_offset(db, athlete_id, day)
     scope_key = d.isoformat()
-    ctx = await asyncio.to_thread(_load_dashboard_context, db, athlete_id, d)
+    # Context reads and the cache read are independent once the day is known.
+    ctx, cached = await gather_or_cancel(
+        _load_dashboard_context(db, athlete_id, d, offset),
+        _cached_dashboard_analysis(db, athlete_id, scope_key),
+    )
     budget = _budget(athlete_id)
     fp = _analysis_fingerprint("dashboard_summary", ctx)
 
-    cached = await asyncio.to_thread(get_cached_analysis, db, athlete_id, "dashboard_summary", scope_key)
     flight_key = f"{athlete_id}:{scope_key}"
     # A free account never sees AI text cached while it had premium (e.g. a trial).
     if cached and not has_premium_access(tier) and cached.get("model") != "fallback":
@@ -1356,6 +1461,17 @@ async def dashboard_summary_analysis(
     }
 
 
+# The workouts columns the context below reads (select("*") pulled the large
+# raw_strava_payload / intervals / splits JSONB). avg_power_w, norm_power_w and
+# elevation_gain_m are the real power / elevation columns: keep them here for the
+# context's power and elevation fields. The other names it tries (workout_type,
+# avg_power, notes, ...) are not columns, so they read None either way.
+_WORKOUT_ANALYSIS_SELECT = (
+    "sport,title,started_at,duration_seconds,tss,strain_score,avg_hr,max_hr,distance_m,"
+    "avg_power_w,norm_power_w,elevation_gain_m"
+)
+
+
 @router.get("/workout/{workout_id}")
 async def workout_analysis(
     workout_id: UUID,
@@ -1368,7 +1484,7 @@ async def workout_analysis(
     res = (
         await asyncio.to_thread(
             db.table("workouts")
-            .select("*")
+            .select(_WORKOUT_ANALYSIS_SELECT)
             .eq("id", workout_id)
             .eq("athlete_id", athlete_id)
             .maybe_single()
