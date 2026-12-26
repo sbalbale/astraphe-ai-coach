@@ -33,7 +33,7 @@ class _Query:
         self._single = False
         self._range: tuple[int, int] | None = None
         self._limit: int | None = None
-        self._order: tuple[str, bool] | None = None
+        self._orders: list[tuple[str, bool]] = []
 
     def select(self, *_a, **_k):
         return self
@@ -58,7 +58,7 @@ class _Query:
         return self._f(c, lambda x: x is not None and _norm(x) < _norm(v))
 
     def order(self, col, desc=False):
-        self._order = (col, desc)
+        self._orders.append((col, desc))  # chained: a multi-column ORDER BY, like postgrest-py
         return self
 
     def range(self, a, b):
@@ -103,8 +103,7 @@ class _Query:
                     hit.update(item)
             return SimpleNamespace(data=items)
         rows = [dict(r) for r in rows]
-        if self._order:
-            col, desc = self._order
+        for col, desc in reversed(self._orders):  # stable sorts, last key first
             rows.sort(key=lambda r: str(r.get(col) or ""), reverse=desc)
         if self._range:
             rows = rows[self._range[0] : self._range[1] + 1]
@@ -259,3 +258,44 @@ def test_ftp_rescore_no_longer_refreshes_strain():
         assert anchor_history.rescore_and_rebuild(object(), A, date(2026, 11, 10)) == 1
     pmc.assert_called_once()
     strain.assert_not_called()
+
+
+def test_bulk_refresh_pages_workouts_and_series_dates():
+    """Reads past one page (tiny pages here) still see every row, in a stable order."""
+    tables = _fixture(n_days=90)
+    old_db, new_db = _FakeDb(copy.deepcopy(tables)), _FakeDb(copy.deepcopy(tables))
+    _old_refresh_all(old_db, A)
+    real = processing._fetch_all_rows
+    with patch.object(processing, "_fetch_all_rows", lambda q, page_size=7: real(q, page_size=7)):
+        res = processing.refresh_all_daily_strain_sync(new_db, A, propagate_forward=False)
+    assert res["days"] > 80
+    # Many pages for both reads: > 100 workouts and series rows at 7 a page.
+    assert new_db.calls.count(("workouts", "select")) > 10
+    assert _bio_by_date(new_db) == _bio_by_date(old_db)
+
+
+def test_load_series_for_days_reads_only_the_wanted_span_and_falls_back_by_source():
+    from app.services import heart_rate_series as hrs
+
+    start_at = "2026-01-31T00:00:00+00:00"
+    rows = [
+        # Garmin (best source) stored no samples on Jan 31: WHOOP's series is used.
+        {"athlete_id": A, "date": "2026-01-31", "source": "garmin", "start_at": start_at, "offsets_sec": [], "bpm": []},
+        {"athlete_id": A, "date": "2026-01-31", "source": "whoop", "start_at": start_at,
+         "offsets_sec": [0, 60], "bpm": [100, 110]},
+        {"athlete_id": A, "date": "2026-02-02", "source": "garmin", "start_at": "2026-02-02T00:00:00+00:00",
+         "offsets_sec": [0], "bpm": [90]},
+    ]
+    db = _FakeDb({"heart_rate_series": rows})
+    seen: list[tuple] = []
+    orig_lte = _Query.lte
+
+    def lte(self, c, v):
+        seen.append((c, v))
+        return orig_lte(self, c, v)
+
+    with patch.object(_Query, "lte", lte):
+        out = hrs.load_series_for_days(db, A, [date(2026, 1, 31)])
+    assert seen == [("date", "2026-01-31")]  # not a 7-day window into February
+    assert set(out) == {date(2026, 1, 31)}
+    assert out[date(2026, 1, 31)].source == "whoop"

@@ -160,6 +160,9 @@ def _source_rank(source: str | None) -> int:
         return len(SERIES_SOURCE_PRIORITY)
 
 
+_SERIES_COLUMNS = "athlete_id,date,source,start_at,offsets_sec,bpm,resting_hr"
+
+
 def load_series(db: Any, athlete_id: str, day: date) -> HeartRateSeries | None:
     """The day's series from the best available source, or None."""
     res = (
@@ -181,9 +184,6 @@ def best_series(rows: list[dict[str, Any]]) -> HeartRateSeries | None:
     return None
 
 
-_SERIES_COLUMNS = "athlete_id,date,source,start_at,offsets_sec,bpm,resting_hr"
-
-
 def load_series_for_days(
     db: Any, athlete_id: str, days: list[date], *, span_days: int = 7
 ) -> dict[date, HeartRateSeries | None]:
@@ -201,6 +201,7 @@ def load_series_for_days(
         last = first + timedelta(days=max(1, span_days) - 1)
         while i < len(wanted) and wanted[i] <= last:
             i += 1
+        last = wanted[i - 1]  # no trailing days nobody asked for
         res = (
             db.table(TABLE)
             .select(_SERIES_COLUMNS)
