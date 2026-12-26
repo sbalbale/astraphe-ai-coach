@@ -34,6 +34,7 @@
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { api } from '$lib/api';
+  import { planStore } from '$lib/stores/planStore.svelte';
   import { isPremiumRequired } from '$lib/apiError';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
@@ -82,7 +83,6 @@
   const premium = $derived(authStore.premium);
 
   // --- Today's planned sessions (hardest first: the first is the key session) ---
-  let plannedWorkouts = $state<Workout[]>([]);
   /** The first plan answer (rows or failure) is in: until then a placeholder, never "Rest day". */
   let plannedLoaded = $state(false);
   const todayIso = $derived(format(greetingNow, 'yyyy-MM-dd'));
@@ -94,19 +94,19 @@
   $effect(() => {
     const iso = todayIso; // re-fetch when the day rolls over
     void planReload;
+    void planStore.version; // the plan changed (or access was lost): ask again
     // Wide draws its own week (WideToday fetches it); this is the phone card's request.
     if (viewport.wide) return;
     if (!premium) {
       // No plan for free accounts, so no /v1/training-plans request either.
-      plannedWorkouts = [];
       plannedFailed = false;
       return;
     }
     let cancelled = false;
-    api.getWorkoutsOrThrow(iso, iso).then(
-      (rows) => {
+    // Shared plan cache: today is usually already held (Plan, Readiness, the setup check).
+    planStore.ensureRange(iso, iso).then(
+      () => {
         if (cancelled) return;
-        plannedWorkouts = rows;
         plannedFailed = false;
         plannedLoaded = true;
       },
@@ -116,7 +116,6 @@
         if (isPremiumRequired(e)) {
           // No plan access after all (trial ended, downgraded): no Retry card; the tier
           // refresh swaps the plan card for the premium note.
-          plannedWorkouts = [];
           plannedFailed = false;
           void authStore.refreshUser({ token: true });
           return;
@@ -130,6 +129,8 @@
     };
   });
 
+  /** Today's sessions from the shared plan cache (a background refresh updates them). */
+  const plannedWorkouts = $derived<Workout[]>(premium && !plannedFailed ? planStore.slice(todayIso, todayIso) : []);
   const todaySessions = $derived(daySessions(plannedWorkouts, todayIso));
   const ftp = $derived(Number(athleteStore.profile?.ftp_watts) || 0);
 
@@ -154,14 +155,17 @@
   });
 
   /** Any planned session in the next four weeks counts as "has a plan". */
-  let hasUpcomingPlan = $state(false);
+  let upcomingRange = $state<[string, string] | null>(null);
+  /** Read from the shared cache, so a background refresh (after the coach builds a plan) counts. */
+  const hasUpcomingPlan = $derived(upcomingRange ? planStore.slice(upcomingRange[0], upcomingRange[1]).length > 0 : false);
   $effect(() => {
     if (!showConnectPrompt || !premium) return;
     const from = todayIso;
     let cancelled = false;
-    api.getWorkouts(from, format(addDays(new Date(from + 'T12:00:00'), 28), 'yyyy-MM-dd')).then(
-      (rows) => {
-        if (!cancelled) hasUpcomingPlan = rows.length > 0;
+    const to = format(addDays(new Date(from + 'T12:00:00'), 28), 'yyyy-MM-dd');
+    planStore.ensureRange(from, to).then(
+      () => {
+        if (!cancelled) upcomingRange = [from, to];
       },
       () => {}
     );

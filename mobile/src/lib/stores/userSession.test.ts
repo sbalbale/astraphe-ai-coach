@@ -4,12 +4,14 @@ vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/api', () => ({ api: { clearUserCaches: vi.fn() } }));
 vi.mock('$lib/stores/athleteStore.svelte', () => ({ athleteStore: { reset: vi.fn() } }));
 vi.mock('$lib/stores/trainingStore.svelte', () => ({ trainingStore: { reset: vi.fn() } }));
+vi.mock('$lib/stores/planStore.svelte', () => ({ planStore: { reset: vi.fn() } }));
 vi.mock('$lib/stores/bodyDate.svelte', () => ({ resetBodyDate: vi.fn() }));
 
 import { syncUserScope } from './userSession';
 import { getCacheOwner, setCacheOwner } from './cacheOwner';
 import { getCachedSummary, setCachedSummary } from './dashboardSummaryCache';
 import { athleteStore } from '$lib/stores/athleteStore.svelte';
+import { getWorkoutPlanLink, setWorkoutPlanLink } from './workoutPlanLinkCache';
 
 beforeEach(() => {
   localStorage.clear();
@@ -37,6 +39,27 @@ describe('syncUserScope', () => {
     expect(syncUserScope(null)).toBe(true);
     expect(getCacheOwner()).toBeNull();
     expect(localStorage.getItem('astraphe:cache-owner')).toBeNull();
+  });
+
+  it("forgets the previous user's workout ↔ plan links (WorkoutPlanPanel cache)", () => {
+    setCacheOwner('user-a');
+    setWorkoutPlanLink('a-workout', { at: Date.now(), data: null, structure: [] });
+    expect(syncUserScope('user-b')).toBe(true);
+    expect(getWorkoutPlanLink('a-workout')).toBeUndefined();
+  });
+
+  it('forgets workout ↔ plan links on sign-out', () => {
+    setCacheOwner('user-a');
+    setWorkoutPlanLink('a-workout', { at: Date.now(), data: null, structure: [] });
+    syncUserScope(null);
+    expect(getWorkoutPlanLink('a-workout')).toBeUndefined();
+  });
+
+  it('keeps workout ↔ plan links when the same user comes back', () => {
+    setCacheOwner('user-a');
+    setWorkoutPlanLink('a-workout', { at: Date.now(), data: null, structure: [] });
+    syncUserScope('user-a');
+    expect(getWorkoutPlanLink('a-workout')).toBeDefined();
   });
 
   it('keeps the cache when the same user comes back', () => {

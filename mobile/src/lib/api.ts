@@ -10,6 +10,7 @@ import { ApiError, apiErrorFrom, OFFLINE, SAVE_FAILED } from './apiError';
 import { profileErrorDetail } from './utils/profileValidation';
 import { fetchWithRetry } from './fetchRetry';
 import { sharedRequest } from './utils/sharedRequest';
+import { notifyPlanChanged } from './planEvents';
 
 /** Every request in this module: a GET answered 429 is retried once after a short wait. */
 const fetch = fetchWithRetry;
@@ -313,12 +314,17 @@ export const api = {
   /** Create (non-UUID id) or update a planned session. The saved session; throws ApiError on failure. */
   async saveWorkout(workout: Workout): Promise<Workout> {
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workout.id);
-    return await send<Workout>(
-      isUuid ? 'PUT' : 'POST',
-      isUuid ? `/v1/training-plans/${workout.id}` : '/v1/training-plans',
-      workout,
-      "Couldn't save the session. Try again."
-    );
+    try {
+      return await send<Workout>(
+        isUuid ? 'PUT' : 'POST',
+        isUuid ? `/v1/training-plans/${workout.id}` : '/v1/training-plans',
+        workout,
+        "Couldn't save the session. Try again."
+      );
+    } finally {
+      // Even a failed write may have landed server-side: the cached plan is no longer trusted.
+      notifyPlanChanged();
+    }
   },
 
   /** Remove a planned session. Resolves when it is gone (a 404 counts); throws ApiError otherwise. */
@@ -333,17 +339,25 @@ export const api = {
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) return;
       throw e;
+    } finally {
+      notifyPlanChanged();
     }
   },
 
   /** Delete a recorded workout. Throws ApiError on failure. */
   async deleteWorkout(workoutId: string) {
-    return await send('DELETE', `/v1/workouts/${workoutId}`, undefined, "Couldn't delete the workout. Try again.");
+    // A deleted workout no longer completes the session it was linked to.
+    return await send('DELETE', `/v1/workouts/${workoutId}`, undefined, "Couldn't delete the workout. Try again.").finally(
+      notifyPlanChanged
+    );
   },
 
   /** Edit a recorded workout. The response body; throws ApiError on failure. */
   async updateWorkout(workoutId: string, payload: object) {
-    return await send('PATCH', `/v1/workouts/${workoutId}`, payload, "Couldn't save your changes. Try again.");
+    // An edited workout can complete / relink a planned session.
+    return await send('PATCH', `/v1/workouts/${workoutId}`, payload, "Couldn't save your changes. Try again.").finally(
+      notifyPlanChanged
+    );
   },
 
   async patchAthleteProfile(payload: any): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
@@ -498,7 +512,9 @@ export const api = {
 
   /** POST JSON. The response body; throws ApiError (message from the server's `detail` or `fallback`). */
   async post(path: string, payload: any, fallback: string = SAVE_FAILED) {
-    return await send('POST', path, payload, fallback);
+    const req = send('POST', path, payload, fallback);
+    // A logged workout can auto-complete a planned session.
+    return await (path.startsWith('/v1/workouts') ? req.finally(notifyPlanChanged) : req);
   },
 
   // --- Planned session ↔ recorded workout ------------------------------------------------
@@ -528,7 +544,10 @@ export const api = {
         headers,
         body: JSON.stringify({ workout_id: workoutId, move })
       });
-      if (res.ok) return { ok: true, plan: (await res.json()) as Workout };
+      if (res.ok) {
+        notifyPlanChanged();
+        return { ok: true, plan: (await res.json()) as Workout };
+      }
       const body = await res.json().catch(() => ({}));
       if (res.status === 409 && body?.detail?.linked_to) return { ok: false, conflict: body.detail.linked_to as PlanSummary };
       return { ok: false, error: typeof body?.detail === 'string' ? body.detail : `HTTP ${res.status}` };
@@ -552,7 +571,7 @@ export const api = {
       `/v1/training-plans/${encodeURIComponent(planId)}/link${qs}`,
       undefined,
       "Couldn't unlink the workout. Try again."
-    );
+    ).finally(notifyPlanChanged);
   },
 
   /** "Not this one": stop suggesting this workout for the session. Throws ApiError on failure. */
@@ -562,7 +581,7 @@ export const api = {
       `/v1/training-plans/${encodeURIComponent(planId)}/dismiss`,
       { workout_id: workoutId },
       "Couldn't update the suggestion. Try again."
-    );
+    ).finally(notifyPlanChanged);
   },
 
   /** The planned session a recorded workout completes, sessions within two days, a suggestion. */

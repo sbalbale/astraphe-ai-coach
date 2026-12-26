@@ -9,6 +9,11 @@
 		<meta name="text-scale" content="scale" />
 		<meta name="apple-mobile-web-app-capable" content="yes" />
 		<meta name="apple-mobile-web-app-status-bar-style" content="black" />
+		<!-- Fonts: connect and fetch the stylesheet while the JS loads (+layout.svelte applies it;
+		     a blocking <link rel="stylesheet"> here would stall first paint when offline). -->
+		<link rel="preconnect" href="https://fonts.googleapis.com" />
+		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+		<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" />
 		<link rel="manifest" href="/manifest.webmanifest" />
 		<meta name="theme-color" content="#0E0E10" />
 		<link rel="icon" href="%sveltekit.assets%/favicon.ico" sizes="any" />
