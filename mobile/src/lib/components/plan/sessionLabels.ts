@@ -73,6 +73,13 @@ export function planDurationMinutes(minutes: unknown): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
+/** A planned session's projected TSS, or undefined when missing (null, NaN, "None", negative). 0 is kept. */
+export function planTss(tss: unknown): number | undefined {
+  if (tss == null || tss === '' || typeof tss === 'boolean') return undefined;
+  const n = Number(tss);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
 /** "90 min" for a planned session's minutes, or undefined when there's no usable duration. */
 export function formatPlanDuration(minutes: unknown): string | undefined {
   const n = planDurationMinutes(minutes);

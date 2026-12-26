@@ -3,7 +3,7 @@
   import { resolve } from '$app/paths';
   import type { Workout } from '$lib/types/training';
   import { ZONE_RANGE_LABEL, profileBars, workPctFtp, workWattRange } from '$lib/components/wide/today/todayWide';
-  import { classifyWorkout, planDurationMinutes, sessionKicker } from '$lib/components/plan/sessionLabels';
+  import { classifyWorkout, planDurationMinutes, planTss, sessionKicker } from '$lib/components/plan/sessionLabels';
   import { sessionNotesSummary } from '$lib/utils/sessionNotes';
 
   let {
@@ -32,7 +32,8 @@
   const range = $derived.by(() => {
     const watts = workWattRange(workout, ftp);
     if (watts) return { valueLabel: watts, unit: 'W', caption: `Target · ${workPctFtp(workout)}% FTP` };
-    return { valueLabel: String(workout.projected_tss), unit: 'TSS', caption: 'Projected load' };
+    const tss = planTss(workout.projected_tss);
+    return { valueLabel: tss === undefined ? '—' : String(tss), unit: tss === undefined ? '' : 'TSS', caption: 'Projected load' };
   });
   /** Same blocks as the Plan session sheet: width by duration, height by %FTP, zone colour. */
   const bars = $derived(workout.structure?.length ? profileBars(workout) : []);
@@ -69,7 +70,7 @@
       <span class="text-xs text-text2">Duration</span>
     </div>
     <div class="flex flex-col gap-0.5 pt-2.5">
-      <span class="text-[26px] font-medium tracking-[-0.02em]">{range.valueLabel}<span class="text-[13px] text-text2 font-normal">{` ${range.unit}`}</span></span>
+      <span class="text-[26px] font-medium tracking-[-0.02em]">{range.valueLabel}{#if range.unit}<span class="text-[13px] text-text2 font-normal">{` ${range.unit}`}</span>{/if}</span>
       <span class="text-xs text-text2">{range.caption}</span>
     </div>
   </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifySession, classifyWorkout, cleanDuration, formatPlanDuration, planDurationMinutes, sessionKicker, titleHasDuration, titleWithDuration } from './sessionLabels';
+import { classifySession, classifyWorkout, cleanDuration, formatPlanDuration, planDurationMinutes, planTss, sessionKicker, titleHasDuration, titleWithDuration } from './sessionLabels';
 
 describe('classifyWorkout', () => {
   it('draws strength grey as "Strength", whatever its zone says', () => {
@@ -74,5 +74,21 @@ describe('planDurationMinutes (Today session cards)', () => {
     }
     expect(planDurationMinutes(75)).toBe(75);
     expect(planDurationMinutes('30')).toBe(30);
+  });
+});
+
+describe('planTss', () => {
+  it('is undefined for a missing load so cards show "—", never "null TSS"', () => {
+    for (const bad of [null, undefined, '', 'None', Number.NaN, -1, true]) {
+      expect(planTss(bad)).toBeUndefined();
+    }
+    expect(planTss(0)).toBe(0);
+    expect(planTss(62.5)).toBe(62.5);
+    expect(planTss('80')).toBe(80);
+  });
+
+  it('a missing load fails the Plan page "is there a TSS" check', () => {
+    // The Plan rows guard with Number.isFinite(Number(w.tss)); Number(null) is 0, which passed.
+    expect(Number.isFinite(Number(planTss(null)))).toBe(false);
   });
 });
