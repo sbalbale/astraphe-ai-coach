@@ -129,9 +129,67 @@ _PROFILE_FIELDS: dict[str, tuple[str, re.Pattern[str], re.Pattern[str]]] = {
 # carry document text; see confirmation_needed). Settings like units, time format and
 # notifications aren't guarded: changing them by mistake costs nothing.
 GUARDED_TOOLS = frozenset({
-    "delete_planned_workout", "import_plan", "update_profile", "update_memory", "save_memory",
-    "log_workout", "update_workout", "log_biometrics",
+    "delete_planned_workout", "update_planned_workout", "copy_planned_workout", "import_plan",
+    "update_profile", "update_memory", "save_memory", "log_workout", "update_workout", "log_biometrics",
 })
+
+_UPDATE_PLAN_INTENT = _rx(
+    r"\b(move|moving|moved|reschedul\w*|shift|push|pull|swap|switch|change|edit|update|adjust|make|"
+    r"shorten|lengthen|extend|cut|trim|reduce|increase|decrease|replace|turn|convert|easier|harder|"
+    r"longer|shorter|rename|instead|fix|tweak|modify|drop (?:the|a|one)|add (?:a|an|some|more))\b"
+)
+_COPY_PLAN_INTENT = _rx(
+    r"\b(copy|copied|same|duplicate|repeat|again|clone|redo|re-?do|like (?:the|last|on|that)|"
+    r"put|place|schedule|add|use)\b"
+)
+
+
+def _plan_day(db: Any, athlete_id: str, plan_id: str) -> str | None:
+    """The planned_date of one of the athlete's planned sessions (None when unknown)."""
+    try:
+        res = (
+            db.table("training_plans").select("planned_date").eq("id", plan_id).eq("athlete_id", athlete_id)
+            .limit(1).execute()
+        )
+        rows = getattr(res, "data", None)
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+            day = rows[0].get("planned_date")
+            return str(day)[:10] if isinstance(day, str) else None
+    except Exception:  # expected: best-effort lookup; unknown day means the call needs an OK
+        return None
+    return None
+
+
+def _target_days(name: str, args: dict[str, Any], db: Any, athlete_id: str) -> list[date]:
+    """The calendar days a planned-session write touches (its session's day, and a new day)."""
+    raw: list[str] = []
+    if args.get("on_date"):
+        raw.append(str(args["on_date"]))
+    elif args.get("plan_id") and db is not None:
+        raw.append(_plan_day(db, athlete_id, str(args["plan_id"])) or "")
+    if name == "update_planned_workout" and args.get("new_date"):
+        raw.append(str(args["new_date"]))
+    days: list[date] = []
+    for r in raw:
+        try:
+            days.append(date.fromisoformat(r[:10]))
+        except ValueError:  # expected: unknown or malformed day, treated as not named
+            continue
+    return days
+
+
+def _day_named(
+    name: str, args: dict[str, Any], texts: list[str], today: date | None, db: Any, athlete_id: str
+) -> bool:
+    """The athlete (this message or the last two), or the coach message they answer, names a day
+    this call writes to: "delete Tuesday's run" only unlocks a delete on Tuesday. Without a
+    calendar to resolve weekdays against, the check is skipped."""
+    if today is None:
+        return True
+    from app.services import session_reference  # session_reference imports the data layer
+
+    days = _target_days(name, args, db, athlete_id)
+    return any(session_reference.names_day(t, d, today) for d in days for t in texts if t)
 
 
 def _canonical(v: Any) -> Any:
@@ -210,6 +268,8 @@ def confirmation_needed(
     db: Any = None,
     athlete_id: str = "",
     has_documents: bool = False,
+    today: date | None = None,
+    recent_athlete: list[str] | None = None,
 ) -> str | None:
     """None when the call may run now; otherwise a one-line summary of the change, ending in
     the call's ref, that needs the athlete's OK. A "yes" to a coach message showing that ref
@@ -220,7 +280,20 @@ def confirmation_needed(
     if is_affirmative(user_text) and _footer_has_ref(prev_coach, fp):
         return None
     summary = _summary_if_unasked(name, args, user_text, db, athlete_id, has_documents)
+    if summary is None and name in ("delete_planned_workout", "update_planned_workout"):
+        # Asked for this kind of change; it must also be on a day the athlete talked about.
+        texts = [user_text, *(recent_athlete or []), prev_coach]
+        if not _day_named(name, args, texts, today, db, athlete_id):
+            summary = _unbound_summary(name, args)
     return f"{summary} {_ref(fp)}" if summary else None
+
+
+def _unbound_summary(name: str, args: dict[str, Any]) -> str:
+    if name == "delete_planned_workout":
+        what = _describe(args, ("on_date", "sport", "plan_id")) or "a planned session"
+        return f"delete the planned session ({what})"
+    what = _describe(args, ("plan_id", "on_date", "sport", "new_date", "duration_minutes", "title")) or "a session"
+    return f"change the planned session ({what})"
 
 
 def _summary_if_unasked(
@@ -230,8 +303,17 @@ def _summary_if_unasked(
     if name == "delete_planned_workout":
         if _DELETE_INTENT.search(text):
             return None
-        what = _describe(args, ("on_date", "sport", "plan_id")) or "a planned session"
-        return f"delete the planned session ({what})"
+        return _unbound_summary(name, args)
+    if name == "update_planned_workout":
+        if _UPDATE_PLAN_INTENT.search(text):
+            return None
+        return _unbound_summary(name, args)
+    if name == "copy_planned_workout":
+        # The target day must also be named: _unnamed_copy_target in ai_coach checks that.
+        if _COPY_PLAN_INTENT.search(text):
+            return None
+        what = _describe(args, ("source_plan_id", "source_date", "target_date", "sport")) or "a session"
+        return f"copy the planned session ({what})"
     if name == "import_plan":
         if _IMPORT_INTENT.search(text):
             return None
@@ -307,6 +389,11 @@ _DECLINE_RE = re.compile(
 # Words a reply uses when it talks about each held change.
 _TOPIC_RE: dict[str, re.Pattern[str]] = {
     "delete_planned_workout": _rx(r"\b(delet\w*|remov\w*|drop\w*|cancel\w*|scrap\w*|clear\w*|take\b.{0,30}\boff)"),
+    "update_planned_workout": _rx(
+        r"\b(mov\w*|reschedul\w*|shift\w*|swap\w*|chang\w*|edit\w*|updat\w*|adjust\w*|shorten\w*|"
+        r"lengthen\w*|extend\w*|cut|trim\w*|easier|harder|longer|shorter|renam\w*|modif\w*|tweak\w*)"
+    ),
+    "copy_planned_workout": _rx(r"\b(cop(?:y|ied|ying)|same|duplicat\w*|repeat\w*|clon\w*)"),
     "import_plan": _rx(r"\b(import\w*|replac\w*|overwrit\w*|plan)\b"),
     "update_profile": _rx(
         r"\b(profile|ftp|threshold|pace|hr|heart|weight|height|zones?|update|change|set)\b"
@@ -340,6 +427,12 @@ def confirmation_footer(pending: list[tuple[str, str]], reply: str) -> str:
     if not unique:
         return ""
     return _FOOTER_PREFIX + "; and to ".join(unique) + ". " + _FOOTER_SUFFIX
+
+
+def recent_athlete_texts(history: list[dict], n: int = 2) -> list[str]:
+    """The athlete's messages before the newest one, newest first (at most n)."""
+    users = [i for i, r in enumerate(history) if r.get("role") == "user"]
+    return [str(history[i].get("content") or "") for i in reversed(users[:-1])][:n]
 
 
 def previous_coach_text(history: list[dict]) -> str:

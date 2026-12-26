@@ -281,6 +281,7 @@ async def _compose_and_send_workout_text(db: Any, athlete_id: str, workout_id: s
                 model_name=None,
                 timezone_offset_min=None,
                 tools_enabled=not summary,
+                read_only_tools=True,  # it only needs to look the workout up; nothing may be written
                 user_text="",  # a system directive: nothing in it is the athlete asking for a change
                 has_documents=True,  # it carries workout names/notes: untrusted text, like a document
             )

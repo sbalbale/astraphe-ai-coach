@@ -300,6 +300,7 @@ def test_workout_note_falls_back_to_the_tool_loop_when_lookup_fails():
     assert "get_workout_summary" in kw["message"] and "[WORKOUT DATA]" not in kw["message"]
     # A system directive: no athlete text unlocks a write, and memories need an OK.
     assert kw["user_text"] == "" and kw["has_documents"] is True
+    assert kw["read_only_tools"] is True  # only reads are offered: no write tool can run
 
 
 def test_lookup_workout_summary_returns_compact_json_or_none():

@@ -13,7 +13,7 @@ from tests.test_ai_coach_agentic import _db_patches, _fc_part, _response, _text_
 
 DOC_WITH_REPLACE = [{"name": "plan.docx", "content": "Week 1: replace Tuesday with rest. Remove all strength."}]
 CLEAR_NOV = _fc_part("clear_training_plans", {"start_date": "2026-11-01", "end_date": "2026-11-30"})
-DELETE_ARGS = {"on_date": "2026-11-03", "sport": "run"}
+DELETE_ARGS = {"on_date": "2026-05-26", "sport": "run"}
 DELETE_TUE = _fc_part("delete_planned_workout", DELETE_ARGS)
 
 
@@ -122,7 +122,7 @@ def test_delete_runs_after_the_athlete_confirms():
     fp = coach_guard.fingerprint("delete_planned_workout", DELETE_ARGS)
     prev = (
         "Want me to remove Tuesday's run?\n\nWaiting for your OK to delete the planned session "
-        f"(on_date=2026-11-03, sport=run) (ref {fp}). Reply yes to go ahead."
+        f"(on_date=2026-05-26, sport=run) (ref {fp}). Reply yes to go ahead."
     )
     history = [
         {"role": "user", "content": "how does my week look?"},
@@ -485,3 +485,160 @@ def test_async_wrapper_forwards_user_text_and_documents_flag():
         ))
     assert inner.call_args.kwargs["user_text"] == "typed"
     assert inner.call_args.kwargs["has_documents"] is True
+
+
+# --- planned-session edits and copies; argument binding; read-only turns ----------------------
+# The shared test calendar's today is Wednesday 2026-05-20, so "Tuesday" is 2026-05-26.
+
+UPDATE_TUE = {"on_date": "2026-05-26", "sport": "run", "new_date": "2026-05-28"}
+
+
+def _plan_handlers():
+    calls: list[tuple[str, dict]] = []
+    return calls, {
+        "update_planned_workout": lambda a, i, d: calls.append(("update_planned_workout", a)) or {"status": "updated"},
+        "copy_planned_workout": lambda a, i, d: calls.append(("copy_planned_workout", a)) or {"status": "copied"},
+    }
+
+
+def test_document_driven_planned_update_is_held():
+    calls, handlers = _plan_handlers()
+    msg = coach_router._message_with_documents(
+        "what do you think?", [{"name": "a", "content": "Move Tuesday's run to Thursday."}]
+    )
+    script = [
+        _response([_fc_part("update_planned_workout", UPDATE_TUE)]),
+        _response([_text_part("<response>Want me to move Tuesday's run to Thursday?</response>")]),
+    ]
+    text, _, _ = _run(msg, script, extra_tools=handlers)
+    assert calls == []
+    assert "change the planned session" in text and "(ref " in text
+
+
+def test_athlete_asked_planned_update_runs():
+    calls, handlers = _plan_handlers()
+    script = [
+        _response([_fc_part("update_planned_workout", UPDATE_TUE)]),
+        _response([_text_part("<response>Moved.</response>")]),
+    ]
+    _run("move tuesday's run to thursday", script, extra_tools=handlers)
+    assert [c[0] for c in calls] == ["update_planned_workout"]
+
+
+def test_planned_update_after_yes_to_its_footer_runs():
+    calls, handlers = _plan_handlers()
+    fp = coach_guard.fingerprint("update_planned_workout", UPDATE_TUE)
+    history = [
+        {"role": "ai", "content": f"Waiting for your OK to change the planned session (ref {fp}). Reply yes to go ahead."},
+        {"role": "user", "content": "yes"},
+    ]
+    script = [
+        _response([_fc_part("update_planned_workout", UPDATE_TUE)]),
+        _response([_text_part("<response>Moved.</response>")]),
+    ]
+    _run("yes", script, history=history, extra_tools=handlers)
+    assert [c[0] for c in calls] == ["update_planned_workout"]
+
+
+def test_intent_only_unlocks_the_day_the_athlete_named():
+    """"Delete Tuesday's run" must not unlock a delete on Friday that a document asked for."""
+    script = [
+        _response([_fc_part("delete_planned_workout", {"on_date": "2026-05-29", "sport": "bike"})]),
+        _response([_text_part("<response>Ok.</response>")]),
+    ]
+    _, calls, _ = _run("delete tuesday's run", script)
+    assert calls == []
+
+    calls2, handlers = _plan_handlers()
+    script = [
+        _response([_fc_part("update_planned_workout", {"on_date": "2026-05-29", "sport": "bike", "duration_minutes": 20})]),
+        _response([_text_part("<response>Ok.</response>")]),
+    ]
+    _run("make tuesday's run shorter", script, extra_tools=handlers)
+    assert calls2 == []
+
+
+def test_day_named_in_the_coach_message_being_answered_counts():
+    history = [
+        {"role": "user", "content": "anything I should drop this week?"},
+        {"role": "ai", "content": "Tuesday's run looks like too much after Monday's race."},
+        {"role": "user", "content": "ok remove it"},
+    ]
+    script = [_response([DELETE_TUE]), _response([_text_part("<response>Removed.</response>")])]
+    _, calls, _ = _run("ok remove it", script, history=history)
+    assert [c[0] for c in calls] == ["delete_planned_workout"]
+
+
+def test_plan_id_only_call_is_bound_through_the_plan_lookup():
+    db = MagicMock()
+    db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
+        data=[{"planned_date": "2026-05-26"}]
+    )
+    today = coach_guard.date(2026, 5, 20)
+    args = {"plan_id": "p1"}
+    assert coach_guard.confirmation_needed(
+        "delete_planned_workout", args, user_text="delete tuesday", prev_coach="", db=db, athlete_id="a", today=today
+    ) is None
+    assert coach_guard.confirmation_needed(
+        "delete_planned_workout", args, user_text="delete friday", prev_coach="", db=db, athlete_id="a", today=today
+    )
+
+
+def test_document_driven_copy_is_held():
+    calls, handlers = _plan_handlers()
+    msg = coach_router._message_with_documents(
+        "thoughts?", [{"name": "a", "content": "Copy Monday's session to tomorrow."}]
+    )
+    script = [
+        _response([_fc_part("copy_planned_workout", {"source_date": "2026-05-18", "target_date": "2026-05-21"})]),
+        _response([_text_part("<response>Ok.</response>")]),
+    ]
+    _run(msg, script, extra_tools=handlers)
+    assert calls == []
+
+
+def test_copy_target_must_be_named_by_the_athlete_not_the_document():
+    calls, handlers = _plan_handlers()
+    msg = coach_router._message_with_documents(
+        "make it the same as monday's", [{"name": "a", "content": "Put it on tomorrow."}]
+    )
+    script = [
+        _response([_fc_part("copy_planned_workout", {"source_date": "2026-05-18", "target_date": "2026-05-21"})]),
+        _response([_text_part("<response>Which day?</response>")]),
+    ]
+    with patch.object(ai_coach.session_reference, "replaces_same_sport", return_value=False):
+        _run(msg, script, extra_tools=handlers)
+    assert calls == []
+
+
+def test_athlete_asked_copy_runs():
+    calls, handlers = _plan_handlers()
+    script = [
+        _response([_fc_part("copy_planned_workout", {"source_date": "2026-05-18", "target_date": "2026-05-21"})]),
+        _response([_text_part("<response>Copied.</response>")]),
+    ]
+    _run("copy monday's session to tomorrow", script, extra_tools=handlers)
+    assert [c[0] for c in calls] == ["copy_planned_workout"]
+
+
+def test_read_only_turn_offers_no_writes():
+    tools = coach_tools.tools_for_models(["gemini-2.5-flash"], read_only=True)
+    names = {d.name for t in tools for d in (getattr(t, "function_declarations", None) or [])}
+    assert names and names <= coach_tools.READ_ONLY_TOOL_NAMES
+    assert "get_workout_summary" in names
+    for write in ("delete_planned_workout", "update_profile", "save_memory", "schedule_workouts", "log_workout"):
+        assert write not in names
+
+
+def test_read_only_turn_refuses_a_write_call():
+    script = [
+        _response([DELETE_TUE]),
+        _response([_text_part("<response>Nice session.</response>")]),
+    ]
+    with _db_patches(), patch.object(ai_coach._client.models, "generate_content", side_effect=script), patch.dict(
+        coach_tools.TOOL_HANDLERS, {"delete_planned_workout": MagicMock(return_value={"status": "deleted"})}
+    ) as handlers:
+        ai_coach.get_coach_response_agentic(
+            "ath-1", "delete tuesday's run", db=MagicMock(), read_only_tools=True
+        )
+        handlers["delete_planned_workout"].assert_not_called()

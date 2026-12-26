@@ -2180,6 +2180,7 @@ def get_coach_response_agentic(
     tools_enabled: bool = True,
     user_text: str | None = None,
     has_documents: bool | None = None,
+    read_only_tools: bool = False,
 ) -> tuple[str, list[dict[str, str]]]:
     """
     Non-streaming coach reply with manual Gemini function calling (tool loop); see
@@ -2193,7 +2194,7 @@ def get_coach_response_agentic(
             athlete_id, message, current_tss=current_tss, db=db, conversation_id=conversation_id,
             model_name=model_name, timezone_offset_min=timezone_offset_min, max_tool_hops=max_tool_hops,
             progress_callback=progress_callback, tools_enabled=tools_enabled, user_text=user_text,
-            has_documents=has_documents, _stats=stats,
+            has_documents=has_documents, read_only_tools=read_only_tools, _stats=stats,
         )
         outcome = "failure_reply" if reply in COACH_FAILURE_REPLIES else "ok"
         return reply, sources
@@ -2218,6 +2219,7 @@ def _get_coach_response_agentic(
     tools_enabled: bool = True,
     user_text: str | None = None,
     has_documents: bool | None = None,
+    read_only_tools: bool = False,
     _stats: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, str]]]:
     """
@@ -2227,6 +2229,7 @@ def _get_coach_response_agentic(
     user_text: what the athlete typed this turn. `message` can carry attached documents' text
     in front of it; destructive-tool checks only ever look at the athlete's own words.
     Defaults to the part of `message` after the documents.
+    read_only_tools: offer only tools that read data (no write can be declared, so none can run).
     has_documents: whether this turn's message carries document text (callers that build it
     know). Documents replayed from earlier in the conversation always count as well.
     Returns (athlete-facing message, web search citation sources when present).
@@ -2342,7 +2345,7 @@ def _get_coach_response_agentic(
     if tools_enabled:
         config = types.GenerateContentConfig(
             system_instruction=system_for_models,
-            tools=coach_tools.tools_for_models(candidates),
+            tools=coach_tools.tools_for_models(candidates, read_only=read_only_tools),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             tool_config=types.ToolConfig(include_server_side_tool_invocations=True),
             temperature=0.4,
@@ -2401,6 +2404,7 @@ def _get_coach_response_agentic(
     # Only the athlete's own words count: an uploaded document saying "replace" doesn't.
     explicit_clear = bool(_EXPLICIT_CLEAR_RE.search(user_text))
     prev_coach = coach_guard.previous_coach_text(history)
+    recent_athlete = coach_guard.recent_athlete_texts(history)
     # Text the model sees this turn that may hold injected "save this as a memory" requests:
     # documents attached now, or replayed from earlier messages (_attachment_preface).
     if has_documents is None:
@@ -2612,6 +2616,7 @@ def _get_coach_response_agentic(
                         summary = coach_guard.confirmation_needed(
                             name, args, user_text=user_text, prev_coach=prev_coach, db=db,
                             athlete_id=athlete_id, has_documents=has_documents,
+                            today=today, recent_athlete=recent_athlete,
                         )
                         if summary:
                             logger.info("[coach] tool %s held for the athlete's confirmation", name)
@@ -2626,7 +2631,8 @@ def _get_coach_response_agentic(
                     ):
                         held = _unread_plan(db, athlete_id, args)
                     elif name == "copy_planned_workout" and today:
-                        held = _unnamed_copy_target(db, athlete_id, args, message, today, history)
+                        # The athlete's own words name the day, not an attached document.
+                        held = _unnamed_copy_target(db, athlete_id, args, user_text, today, history)
                     if refused:
                         result = refused
                     elif held:
@@ -3048,6 +3054,7 @@ def get_coach_response(
     tools_enabled: bool = True,
     user_text: str | None = None,
     has_documents: bool | None = None,
+    read_only_tools: bool = False,
 ) -> tuple[str, list[dict[str, str]]]:
     return get_coach_response_agentic(
         athlete_id=athlete_id,
@@ -3061,6 +3068,7 @@ def get_coach_response(
         tools_enabled=tools_enabled,
         user_text=user_text,
         has_documents=has_documents,
+        read_only_tools=read_only_tools,
     )
 
 async def get_coach_response_stream(

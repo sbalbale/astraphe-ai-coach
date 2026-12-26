@@ -2209,7 +2209,33 @@ def scratchpad_dropped(models: list[str]) -> bool:
     return bool(models) and all(has_native_thinking(m) for m in models)
 
 
-def tools_for_models(models: list[str]) -> list[types.Tool]:
+# Tools that only read: all a read-only turn (a system-written prompt) is offered.
+READ_ONLY_TOOL_NAMES = frozenset({
+    "simulate_training_impact", "calculate_nutrition", "web_search", "list_workouts", "get_workout_summary",
+    "get_workout_streams_window", "get_athlete_zones", "list_planned_workouts", "get_training_load_series",
+    "get_biometrics_for_dates", "summarize_workouts", "compare_workouts", "list_memories", "internal_scratchpad",
+})
+
+
+def tools_for_models(models: list[str], read_only: bool = False) -> list[types.Tool]:
+    """tools_for_models_all; with read_only, only the READ_ONLY_TOOL_NAMES functions (Google
+    Search grounding stays: it only reads)."""
+    tools = tools_for_models_all(models)
+    if not read_only:
+        return tools
+    out: list[types.Tool] = []
+    for t in tools:
+        decls = getattr(t, "function_declarations", None)
+        if decls:
+            kept = [d for d in decls if d.name in READ_ONLY_TOOL_NAMES]
+            if kept:
+                out.append(types.Tool(function_declarations=kept))
+        else:
+            out.append(t)
+    return out
+
+
+def tools_for_models_all(models: list[str]) -> list[types.Tool]:
     """TOOLS, adjusted for the candidate models (the primary and fallback share one request
     config).
     - If any can't use native google_search, drop it and, when SEARXNG_URL is set, add the
