@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     # routers/coach.py to leave room for multipart framing. The two caps are independent:
     # raising one doesn't raise the other.
     UPLOAD_MAX_BODY_BYTES: int = 11 * 1024 * 1024
+    # Body size cap for the provider webhooks (Garmin, WHOOP, Strava), which read the whole
+    # body before checking the signature. WHOOP and Strava send small id/type envelopes;
+    # Garmin push batches activity summaries, roughly 1 KB each. 1 MB leaves ample room.
+    WEBHOOK_MAX_BODY_BYTES: int = 1024 * 1024
 
     # --- Supabase ---
     # Defaults allow unit tests to import the app without a real .env.

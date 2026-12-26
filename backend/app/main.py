@@ -284,6 +284,14 @@ app.add_middleware(
     # or the cap silently stops applying.
     path_prefixes=(f"{coach.router.prefix}/upload-document",),
 )
+# Same cap for the provider webhooks: unauthenticated until the signature check, which
+# needs the whole body, and exempt from the per-IP limit below (vendor bursts come from
+# a few shared IPs). Same root_path caveat as above.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.WEBHOOK_MAX_BODY_BYTES,
+    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("garmin", "whoop", "strava")),
+)
 app.add_middleware(IPRateLimitMiddleware)        # middle
 app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s
 app.add_middleware(                             # outermost
