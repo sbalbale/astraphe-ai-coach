@@ -63,7 +63,9 @@ bridge holds the stream. Run **exactly one** bridge replica per Photon project.
 
 4. Bridge env: `PHOTON_PROJECT_ID`, `PHOTON_PROJECT_SECRET`, `PHOTON_BRIDGE_TOKEN` (same as backend),
    `BACKEND_URL` (the backend's in-cluster URL), `PHOTON_ALLOWED_NUMBER`, optional `PORT`
-   (default 8790).
+   (default 8790). `PHOTON_ALLOWED_NUMBER` is required: the bridge exits at startup without a
+   valid E.164 number, since it's the only number `/send` will text and the only sender it
+   forwards to the backend.
 5. Build/deploy `photon-bridge/` (`docker build -t astraphe-photon-bridge photon-bridge`) with
    `replicas: 1`. Keep the bridge's `/send` port private to the cluster. `GET /healthz` is the
    health check.
@@ -91,10 +93,17 @@ CI (`deploy.yml`) builds `ghcr.io/sbalbale/astraphe-photon-bridge` and rolls it 
    kubectl -n astraphe create secret generic photon-bridge-secrets \
      --from-literal=project-id=<PHOTON_PROJECT_ID> \
      --from-literal=project-secret=<PHOTON_PROJECT_SECRET> \
-     --from-literal=bridge-token=<TOKEN>
+     --from-literal=bridge-token=<TOKEN> \
+     --from-literal=allowed-number=<YOUR_E164_NUMBER>
    ```
+   `allowed-number` is required (the bridge won't start without it). On a cluster where the
+   Secret already exists, add it with
+   `kubectl -n astraphe patch secret photon-bridge-secrets --type merge -p '{"stringData":{"allowed-number":"+1..."}}'`.
 2. `kubectl apply -f photon-bridge/k8s.yaml` (Deployment pinned to 1 replica with `Recreate`, plus a
-   ClusterIP Service). `BACKEND_URL` points at the `astraphe-api-lb` Service (port 8000); images pull via `ghcr-pull-secret`.
+   ClusterIP Service). The image is pinned to a CI commit-SHA tag (CI pushes `:<sha>` and rolls out
+   with `kubectl set image`); when re-applying to a running cluster, first set that tag to the one
+   currently deployed so the apply doesn't roll back. The pod runs as non-root with a read-only root
+   filesystem, all capabilities dropped and a `/tmp` emptyDir. `BACKEND_URL` points at the `astraphe-api-lb` Service (port 8000); images pull via `ghcr-pull-secret`.
    The first pod will `ImagePullBackOff` until CI has pushed the image once.
 3. Allow `ci-deployer` to patch the new Deployment: add `photon-bridge` to the `resourceNames` of the first rule in `Role/ci-deployer-astraphe`, i.e. its
    Role rule for `deployments` (`get`, `patch`) and `deployments/status`/rollout reads.

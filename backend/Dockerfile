@@ -1,11 +1,14 @@
 # Official Python 3.12 slim image, pinned by digest so a rebuild never silently picks up a
 # different base. Bump the digest deliberately (docs/DEPLOYMENT.md "Dependency pinning").
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+#
+# Two stages: the compiler toolchain (build-essential) lives only in the builder, where pip
+# may need it for packages without a prebuilt wheel. The runtime stage copies the installed
+# packages out of /usr/local and never has gcc/make in it.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
 
-# Set the working directory
-WORKDIR /app
+WORKDIR /build
 
-# Install system dependencies (needed for some Python math libraries)
+# Build-only system dependencies (needed to compile some Python math libraries)
 RUN apt-get update && apt-get install -y \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
@@ -16,6 +19,15 @@ COPY requirements.txt requirements.lock ./
 # Install the exact pins (the full dependency closure of requirements.txt), not whatever
 # PyPI has newest at build time.
 RUN pip install --no-cache-dir -r requirements.lock
+
+# --- runtime ---------------------------------------------------------------------------
+# Same base and digest as the builder, so the copied /usr/local (interpreter + site-packages
+# + console scripts like uvicorn) matches exactly.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+COPY --from=builder /usr/local /usr/local
+
+WORKDIR /app
 
 # Copy the rest of the application code
 COPY . .
