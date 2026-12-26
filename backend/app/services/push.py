@@ -11,6 +11,7 @@ send functions return False and log a warning rather than raising.
 
 import json
 import logging
+import threading
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -85,9 +86,20 @@ def _no_redirect_session():
     return session
 
 _firebase_ready = False
+# Pushes run in worker threads (send_push_to_athlete_async), so two can reach a cold init
+# at once; the second initialize_app() would raise "default app already exists" and drop
+# its push.
+_firebase_lock = threading.Lock()
 
 
 def _init_firebase() -> bool:
+    if _firebase_ready:
+        return True
+    with _firebase_lock:
+        return _init_firebase_locked()
+
+
+def _init_firebase_locked() -> bool:
     global _firebase_ready
     if _firebase_ready:
         return True
@@ -243,10 +255,10 @@ def send_push_to_athlete(
         return 0
 
 
-async def send_push_to_athlete_async(**kwargs) -> int:
+async def send_push_to_athlete_async(*args, **kwargs) -> int:
     """send_push_to_athlete() for async callers: the whole send (settings and token reads,
     FCM / web push requests) runs in a worker thread instead of on the event loop.
     Looks the sync function up at call time, so patching it in tests still applies."""
     import asyncio
 
-    return await asyncio.to_thread(send_push_to_athlete, **kwargs)
+    return await asyncio.to_thread(send_push_to_athlete, *args, **kwargs)

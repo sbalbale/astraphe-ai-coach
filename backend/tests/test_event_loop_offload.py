@@ -199,3 +199,93 @@ def test_loop_lag_monitor_starts_samples_and_stops():
     assert task.cancelled()
     assert lag_max >= 0.05
     assert metrics._loop_lag_task is None
+
+
+# --- review follow-ups ----------------------------------------------------------------------
+
+
+def test_init_firebase_concurrent_cold_start_initializes_once(monkeypatch):
+    """Pushes now run in worker threads: two cold inits at once must both succeed and
+    call initialize_app once (the second used to raise "already exists" -> push dropped)."""
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+
+    import firebase_admin
+    from firebase_admin import credentials
+
+    from app.config import settings
+    from app.services import push as push_module
+
+    apps: dict = {}
+    init_calls: list = []
+
+    def fake_initialize_app(cred):
+        time.sleep(0.05)  # widen the window, like parsing a real certificate
+        if apps:
+            raise ValueError("The default Firebase app already exists.")
+        init_calls.append(cred)
+        apps["[DEFAULT]"] = object()
+
+    monkeypatch.setattr(push_module, "_firebase_ready", False)
+    monkeypatch.setattr(settings, "FCM_SERVICE_ACCOUNT_JSON", json.dumps({"type": "service_account"}))
+    monkeypatch.setattr(firebase_admin, "_apps", apps)
+    monkeypatch.setattr(firebase_admin, "initialize_app", fake_initialize_app)
+    monkeypatch.setattr(credentials, "Certificate", lambda info: object())
+
+    barrier = threading.Barrier(4)
+
+    def _init():
+        barrier.wait()
+        return push_module._init_firebase()
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda _: _init(), range(4)))
+    assert results == [True, True, True, True]
+    assert len(init_calls) == 1
+
+
+def test_send_push_to_athlete_async_accepts_positional_args():
+    with patch("app.services.push.send_push_to_athlete", return_value=2) as send:
+        from app.services.push import send_push_to_athlete_async
+
+        assert asyncio.run(send_push_to_athlete_async("ath", "T", "B", None, notification_type="reply")) == 2
+    send.assert_called_once_with("ath", "T", "B", None, notification_type="reply")
+
+
+def test_loop_lag_max_window_covers_a_scrape_interval():
+    assert metrics.LOOP_LAG_WINDOW_SEC >= 60
+
+
+def test_loop_lag_monitor_restarts_after_a_loop_ended_without_stopping_it():
+    async def _start_only():
+        return metrics.start_loop_lag_monitor(interval=0.01)
+
+    loop1 = asyncio.new_event_loop()
+    try:
+        stale = loop1.run_until_complete(_start_only())
+    finally:
+        loop1.close()  # closed with the sampler still pending
+    assert not stale.done()
+
+    async def _second_loop():
+        task = metrics.start_loop_lag_monitor(interval=0.01)
+        await asyncio.sleep(0.03)
+        running = not task.done()
+        await metrics.stop_loop_lag_monitor()
+        return task, running
+
+    task, running = asyncio.run(_second_loop())
+    assert task is not stale and running and task.cancelled()
+
+
+def test_stop_loop_lag_monitor_ignores_a_task_from_a_closed_loop():
+    async def _start_only():
+        return metrics.start_loop_lag_monitor(interval=0.01)
+
+    loop1 = asyncio.new_event_loop()
+    try:
+        loop1.run_until_complete(_start_only())
+    finally:
+        loop1.close()
+    asyncio.run(metrics.stop_loop_lag_monitor())  # must not raise "Event loop is closed"
+    assert metrics._loop_lag_task is None

@@ -33,7 +33,6 @@ T = TypeVar("T")
 
 _llm_executor: ThreadPoolExecutor | None = None
 _llm_lock = threading.Lock()
-_default_executor: ThreadPoolExecutor | None = None
 
 
 def llm_executor() -> ThreadPoolExecutor:
@@ -66,13 +65,11 @@ run_long_blocking = run_llm_blocking
 def configure_default_executor(loop: asyncio.AbstractEventLoop | None = None) -> int | None:
     """Replace the loop's default executor when settings.DEFAULT_EXECUTOR_WORKERS > 0.
     Returns the new size, or None when asyncio's default is kept."""
-    global _default_executor
     workers = int(settings.DEFAULT_EXECUTOR_WORKERS or 0)
     if workers <= 0:
         return None
     loop = loop or asyncio.get_running_loop()
-    _default_executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="asyncio")
-    loop.set_default_executor(_default_executor)
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=workers, thread_name_prefix="asyncio"))
     logger.info("[executors] default executor workers=%s", workers)
     return workers
 
