@@ -690,8 +690,7 @@ async def backfill_historical_data(
     # Heart-rate anchors once, from the newest activity, before the workouts are scored (each
     # activity used to write its own: the last one processed won and per-sport LTHRs flip-flopped).
     newest = _newest_activity_with_anchors(activities)
-    if newest is not None:
-        _update_athlete_hr_anchors_from_activity(db, athlete_id, newest)
+    anchor_update = _update_athlete_hr_anchors_from_activity(db, athlete_id, newest) if newest is not None else {}
     workout_count = 0
     stream_count = 0
     for activity in activities:
@@ -714,6 +713,14 @@ async def backfill_historical_data(
     for daily in biometrics:
         process_and_save_biometrics(daily, athlete_id, db, skip_pmc_recalc=True)
         biometric_count += 1
+
+    # Changed heart-rate anchors move the TSS of workouts already stored (outside this window,
+    # or scored before) and every day's strain: re-score them in the background, once the
+    # backfill's own workouts are in.
+    from app.services.anchor_history import HR_ANCHOR_FIELDS, schedule_hr_rescore
+
+    if any(k in (anchor_update or {}) for k in HR_ANCHOR_FIELDS):
+        schedule_hr_rescore(db, athlete_id)
 
     invalidate_context_cache(athlete_id)
     logger.info(
