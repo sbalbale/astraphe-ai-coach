@@ -161,9 +161,13 @@ def test_real_app_rejects_unauthenticated_oversized_upload_without_reading_it():
 
     limit = settings.UPLOAD_MAX_BODY_BYTES
     chunk = b"x" * (1024 * 1024)
-    chunks = [chunk] * ((limit // len(chunk)) + 20)  # ~20 MB past the cap, chunked, no auth
+    # A well-formed multipart part, so the form parser keeps reading (a malformed preamble
+    # makes some python-multipart versions fail fast with 400 before the cap is reached).
+    head = (b"--zz\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n"
+            b"Content-Type: application/pdf\r\n\r\n")
+    chunks = [head] + [chunk] * ((limit // len(chunk)) + 20)  # ~20 MB past the cap, chunked, no auth
     sent, consumed = _drive(real_app, "/v1/coach/upload-document", chunks,
                             headers=[(b"content-type", b"multipart/form-data; boundary=zz")])
     start = next(m for m in sent if m["type"] == "http.response.start")
     assert start["status"] == 413
-    assert consumed <= limit // len(chunk) + 1
+    assert consumed <= limit // len(chunk) + 2  # the part header plus chunks up to the cap
