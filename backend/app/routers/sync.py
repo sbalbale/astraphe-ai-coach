@@ -1179,17 +1179,68 @@ def _webhook_int(value) -> int | None:
         return None
 
 
-@router.get("/strava/webhook")
+def _secret_eq(given: str | None, expected: str) -> bool:
+    """Constant-time string comparison; ``None`` never matches."""
+    if given is None:
+        return False
+    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _check_strava_path_secret(secret: str | None) -> None:
+    """404 unless the request came in on the configured callback path.
+
+    With ``STRAVA_WEBHOOK_PATH_SECRET`` set, only ``/strava/webhook/{secret}`` is served
+    (``secret is None`` means the legacy route was hit). While it is unset, only the legacy
+    secret-less route works, so deployments keep receiving events until re-registered.
+    """
+    configured = settings.STRAVA_WEBHOOK_PATH_SECRET or ""
+    if not configured:
+        if secret is None:
+            return
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not _secret_eq(secret, configured):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+def _require_strava_path_secret(secret: str) -> None:
+    """Route dependency for /strava/webhook/{secret}; runs before the handler's own deps."""
+    _check_strava_path_secret(secret)
+
+
+def _require_legacy_strava_route() -> None:
+    """Route dependency for the legacy secret-less /strava/webhook."""
+    _check_strava_path_secret(None)
+
+
+def _strava_verify(hub_mode: str | None, hub_verify_token: str | None, hub_challenge: str | None):
+    expected = settings.STRAVA_WEBHOOK_VERIFY_TOKEN or ""
+    # An unset token must not accept an empty one.
+    if expected and hub_mode == "subscribe" and _secret_eq(hub_verify_token, expected):
+        return {"hub.challenge": hub_challenge}
+    raise HTTPException(status_code=403, detail="Verification failed")
+
+
+@router.get("/strava/webhook", dependencies=[Depends(_require_legacy_strava_route)])
 async def strava_webhook_verify(
     request: Request,
     hub_mode: str | None = Query(None, alias="hub.mode"),
     hub_verify_token: str | None = Query(None, alias="hub.verify_token"),
     hub_challenge: str | None = Query(None, alias="hub.challenge"),
 ):
+    """Legacy (secret-less) verify route; only served while STRAVA_WEBHOOK_PATH_SECRET is unset."""
+    return _strava_verify(hub_mode, hub_verify_token, hub_challenge)
+
+
+@router.get("/strava/webhook/{secret}", dependencies=[Depends(_require_strava_path_secret)])
+async def strava_webhook_verify_secret(
+    secret: str,
+    request: Request,
+    hub_mode: str | None = Query(None, alias="hub.mode"),
+    hub_verify_token: str | None = Query(None, alias="hub.verify_token"),
+    hub_challenge: str | None = Query(None, alias="hub.challenge"),
+):
     """Strava calls this once when you register the webhook subscription."""
-    if hub_mode == "subscribe" and hub_verify_token == settings.STRAVA_WEBHOOK_VERIFY_TOKEN:
-        return {"hub.challenge": hub_challenge}
-    raise HTTPException(status_code=403, detail="Verification failed")
+    return _strava_verify(hub_mode, hub_verify_token, hub_challenge)
 
 
 async def _lookup_strava_owner_token(db, owner_strava_id: int):
@@ -1215,17 +1266,99 @@ async def _lookup_strava_owner_token(db, owner_strava_id: int):
     raise last_err  # type: ignore[misc]
 
 
-@router.post("/strava/webhook")
+def _strava_dedupe_key(owner_strava_id: int, activity_id: int | None, aspect, updates) -> str:
+    """Key for (owner_id, object_id, aspect_type), plus a digest of ``updates``: two real
+    edits of one activity seconds apart (rename, then make private) differ there and must
+    both be processed, while a replayed or retried event is identical."""
+    # aspect is attacker-controlled JSON; bound its size in the key.
+    key = f"strava_wh:{owner_strava_id}:{activity_id}:{str(aspect)[:16]}"
+    if updates:
+        try:
+            blob = json.dumps(updates, sort_keys=True, default=str)
+        except (TypeError, ValueError):  # expected: odd JSON; fall back to repr
+            blob = repr(updates)
+        key += ":" + hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+    return key
+
+
+async def _strava_event_is_duplicate(key: str) -> bool:
+    """True when the same event was seen within the dedupe window (Redis SET NX).
+
+    Fails open: no Redis, a disabled window or a Redis error all count as "not a duplicate".
+    """
+    window = int(settings.STRAVA_WEBHOOK_DEDUPE_SECONDS or 0)
+    if window <= 0:
+        return False
+    from app.core.redis import get_redis
+
+    redis = get_redis()
+    if redis is None:
+        return False
+    try:
+        first = await redis.set(key, "1", nx=True, ex=window)
+    except Exception as exc:
+        logger.warning("[strava.webhook] dedupe check failed, processing anyway: %s", type(exc).__name__)
+        return False
+    return not first
+
+
+async def _strava_forget_event(key: str) -> None:
+    """Drop the dedupe marker so Strava's retry of a failed event is not dropped."""
+    from app.core.redis import get_redis
+
+    redis = get_redis()
+    if redis is None:
+        return
+    try:
+        await redis.delete(key)
+    except Exception:  # expected: best effort; the marker expires on its own
+        logger.debug("[strava.webhook] dedupe marker delete failed", exc_info=True)
+
+
+@router.post("/strava/webhook", dependencies=[Depends(_require_legacy_strava_route)])
 async def strava_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
     db=Depends(get_admin_db),
 ):
+    """Legacy (secret-less) event route; only served while STRAVA_WEBHOOK_PATH_SECRET is unset."""
+    return await _handle_strava_webhook(request, background_tasks, db)
+
+
+@router.post("/strava/webhook/{secret}", dependencies=[Depends(_require_strava_path_secret)])
+async def strava_webhook_secret(
+    secret: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db=Depends(get_admin_db),
+):
     """Receives activity create/update/delete events from Strava."""
+    return await _handle_strava_webhook(request, background_tasks, db)
+
+
+async def _handle_strava_webhook(request: Request, background_tasks: BackgroundTasks, db):
     try:
         payload = await request.json()
     except Exception:
         logger.warning("[strava.webhook] invalid JSON — dropping")
+        return Response(status_code=200)
+    if not isinstance(payload, dict):
+        logger.warning("[strava.webhook] non-object JSON — dropping")
+        return Response(status_code=200)
+
+    # Strava doesn't sign payloads, and owner/activity ids are public, so the
+    # subscription id (only Strava and we know it) plus the secret callback path are
+    # the check that the event is really from our subscription. Without them anyone
+    # could forge a `delete`. Fail closed: with no subscription id configured, no event
+    # can be verified. Compared in constant time and before any DB access, so a correct
+    # guess is not distinguishable by timing.
+    expected_sub = int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0)
+    if not expected_sub:
+        logger.error("[strava.webhook] STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset — dropping event")
+        return Response(status_code=200)
+    given_sub = _webhook_int(payload.get("subscription_id"))
+    if not _secret_eq("" if given_sub is None else str(given_sub), str(expected_sub)):
+        logger.warning("[strava.webhook] subscription_id mismatch — dropping")
         return Response(status_code=200)
 
     logger.info(
@@ -1238,18 +1371,6 @@ async def strava_webhook(
     activity_id = _webhook_int(payload.get("object_id"))
     owner_strava_id = _webhook_int(payload.get("owner_id"))
 
-    # Strava doesn't sign payloads, and owner/activity ids are public, so the
-    # subscription id (only Strava and we know it) is the check that the event is
-    # really from our subscription. Without it anyone could forge a `delete`.
-    # Fail closed: with no subscription id configured, no event can be verified.
-    expected_sub = int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0)
-    if not expected_sub:
-        logger.error("[strava.webhook] STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset — dropping event")
-        return Response(status_code=200)
-    if _webhook_int(payload.get("subscription_id")) != expected_sub:
-        logger.warning("[strava.webhook] subscription_id mismatch — dropping")
-        return Response(status_code=200)
-
     # Strava does not sign webhook payloads, so we verify ownership against our
     # own database before acting on any event. This prevents unauthenticated
     # callers from triggering ingestion or corrupting workout data.
@@ -1257,6 +1378,26 @@ async def strava_webhook(
         logger.warning("[strava.webhook] missing owner_id — dropping payload keys=%s", list(payload.keys()))
         return Response(status_code=200)
 
+    # Blunt replay floods: the same (owner, object, aspect) within a short window is
+    # processed once (see _strava_dedupe_key). Ingestion re-fetches the activity anyway.
+    dedupe_key = _strava_dedupe_key(owner_strava_id, activity_id, aspect, payload.get("updates"))
+    if await _strava_event_is_duplicate(dedupe_key):
+        logger.info(
+            "[strava.webhook] duplicate event owner=%s object=%s aspect=%s — dropping",
+            owner_strava_id, activity_id, aspect,
+        )
+        return Response(status_code=200)
+
+    try:
+        return await _process_strava_event(db, background_tasks, owner_strava_id, activity_id, aspect, obj_type)
+    except Exception:
+        # Strava retries on non-2xx; don't let the dedupe marker swallow that retry.
+        await _strava_forget_event(dedupe_key)
+        raise
+
+
+async def _process_strava_event(db, background_tasks, owner_strava_id, activity_id, aspect, obj_type):
+    """Owner lookup + dispatch for an event that passed the subscription and dedupe checks."""
     try:
         owner_token = await _lookup_strava_owner_token(db, owner_strava_id)
     except Exception:

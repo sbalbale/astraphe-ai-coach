@@ -131,6 +131,22 @@ async def validate_production_config():
                 "OAUTH_TOKEN_ENCRYPTION_KEY is missing or invalid; refusing to start in production "
                 "(provider tokens would be stored unencrypted)."
             )
+    if not settings.STRAVA_WEBHOOK_PATH_SECRET:
+        logger.warning(
+            "[startup] WARNING: STRAVA_WEBHOOK_PATH_SECRET is unset; serving the legacy secret-less "
+            "Strava webhook route. Set it and re-register the subscription "
+            "(backend/scripts/register_strava_webhook.py)."
+        )
+    elif len(settings.STRAVA_WEBHOOK_PATH_SECRET) < 32:
+        logger.warning(
+            "[startup] WARNING: STRAVA_WEBHOOK_PATH_SECRET is short (%s chars); use at least 32 "
+            "(python -c \"import secrets; print(secrets.token_urlsafe(32))\").",
+            len(settings.STRAVA_WEBHOOK_PATH_SECRET),
+        )
+    if not (settings.STRAVA_WEBHOOK_VERIFY_TOKEN or ""):
+        logger.warning(
+            "[startup] WARNING: STRAVA_WEBHOOK_VERIFY_TOKEN is unset; Strava subscription verification will fail."
+        )
     if not int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0):
         logger.warning(
             "[startup] WARNING: STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset; every Strava webhook event will be rejected."
@@ -233,10 +249,29 @@ class IPRateLimitMiddleware(BaseHTTPMiddleware):
         # are exempt too: they come from a handful of provider IPs (so they'd hit the
         # per-IP limit at scale and get dropped) and are verified by signature/ownership.
         path = request.url.path
-        if path == "/health" or (path.startswith(f"{settings.API_PREFIX}/sync/") and path.endswith("/webhook")):
+        if path == "/health":
             return await call_next(request)
 
         ip = client_ip(request)
+
+        # Strava's webhook (legacy /sync/strava/webhook and /sync/strava/webhook/{secret})
+        # gets its own, generous per-IP bucket instead of the general one: forged events
+        # would otherwise be free to flood it.
+        strava_hook = f"{settings.API_PREFIX}/sync/strava/webhook"
+        if path == strava_hook or path.startswith(strava_hook + "/"):
+            if not await _ip_rate_limiter.check(
+                f"strava_webhook:{ip}", settings.STRAVA_WEBHOOK_RATE_LIMIT_RPM, 60
+            ):
+                logger.info("[ratelimit] strava webhook limit hit ip=%s", ip)
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many requests."},
+                    headers={"Retry-After": "60"},
+                )
+            return await call_next(request)
+
+        if path.startswith(f"{settings.API_PREFIX}/sync/") and path.endswith("/webhook"):
+            return await call_next(request)
 
         allowed = await _ip_rate_limiter.check(ip, settings.IP_RATE_LIMIT_RPM, 60)
         if not allowed:

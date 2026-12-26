@@ -169,6 +169,16 @@ class Settings(BaseSettings):
     STRAVA_CLIENT_SECRET: str = ""
     STRAVA_WEBHOOK_VERIFY_TOKEN: str = ""  # a static secret string you choose, used to verify Strava's hub challenge
     STRAVA_WEBHOOK_SUBSCRIPTION_ID: int = 0  # filled in after you register the webhook
+    # Random secret path segment for the webhook callback: Strava posts to
+    # {APP_BASE_URL}{API_PREFIX}/sync/strava/webhook/{secret}. Generate with
+    # `python -c "import secrets; print(secrets.token_urlsafe(32))"`. While unset, the
+    # legacy secret-less /sync/strava/webhook route keeps working (with a startup warning);
+    # once set, the legacy route returns 404, so re-register the subscription right after.
+    STRAVA_WEBHOOK_PATH_SECRET: str = ""
+    # Per-IP cap on Strava webhook requests (they bypass the general per-IP limiter).
+    STRAVA_WEBHOOK_RATE_LIMIT_RPM: int = 600
+    # Drop repeats of the same (owner_id, object_id, aspect_type) event within this window.
+    STRAVA_WEBHOOK_DEDUPE_SECONDS: int = 30
     STRAVA_STARTUP_BACKFILL_ENABLED: bool = True
     STRAVA_STARTUP_BACKFILL_HOURS: int = 24
 

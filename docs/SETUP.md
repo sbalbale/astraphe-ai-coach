@@ -249,7 +249,7 @@ All settings and their defaults live in `backend/app/config.py`; `backend/.env.e
 - Token encryption: `OAUTH_TOKEN_ENCRYPTION_KEY` (Fernet key; required in production, optional in dev).
 - WHOOP: `WHOOP_CLIENT_ID`, `WHOOP_CLIENT_SECRET`, `WHOOP_WEBHOOK_SECRET` (should equal the client secret).
 - Garmin: no keys needed for the active integration (athletes log in with their own Garmin credentials); `GARMIN_SYNC_POLL_HOURS` / `GARMIN_SYNC_POLL_MINUTES` set the poll interval. The `GARMIN_CONSUMER_*` keys are unused scaffolding.
-- Strava: `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`, `STRAVA_WEBHOOK_VERIFY_TOKEN`, `STRAVA_WEBHOOK_SUBSCRIPTION_ID`.
+- Strava: `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`, `STRAVA_WEBHOOK_VERIFY_TOKEN`, `STRAVA_WEBHOOK_SUBSCRIPTION_ID`, `STRAVA_WEBHOOK_PATH_SECRET`.
 - intervals.icu: `INTERVALS_ICU_API_BASE` (no default), `INTERVALS_ICU_AUTH_MODE`.
 - Resend: `RESEND_API_KEY`, `RESEND_AUDIENCE_ID`.
 - Push: `FCM_SERVICE_ACCOUNT_JSON`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`.
