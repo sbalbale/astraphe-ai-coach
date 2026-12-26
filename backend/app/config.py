@@ -36,7 +36,8 @@ class Settings(BaseSettings):
     MOBILE_DEEP_LINK_SCHEME: str = "astraphe"
     # Body size cap for upload routes (app/core/body_limit.py), enforced before the
     # multipart body is parsed or auth runs. A little over the 10 MB document cap in
-    # routers/coach.py to leave room for multipart framing.
+    # routers/coach.py to leave room for multipart framing. The two caps are independent:
+    # raising one doesn't raise the other.
     UPLOAD_MAX_BODY_BYTES: int = 11 * 1024 * 1024
 
     # --- Supabase ---

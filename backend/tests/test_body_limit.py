@@ -171,3 +171,44 @@ def test_real_app_rejects_unauthenticated_oversized_upload_without_reading_it():
     start = next(m for m in sent if m["type"] == "http.response.start")
     assert start["status"] == 413
     assert consumed <= limit // len(chunk) + 2  # the part header plus chunks up to the cap
+
+
+def _headers(start):
+    return {k.decode().lower(): v.decode() for k, v in start["headers"]}
+
+
+def test_413_carries_the_security_headers():
+    from app.core.security_headers import SECURITY_HEADERS
+
+    app, _ = _make_app()
+    by_length, _ = _drive(app, "/upload", [b"x"], headers=[(b"content-length", b"5000")])
+    mid_stream, _ = _drive(app, "/raw", [b"x" * 600, b"x" * 600])
+    for sent in (by_length, mid_stream):
+        assert sent[0]["status"] == 413
+        headers = _headers(sent[0])
+        for name, value in SECURITY_HEADERS.items():
+            assert headers[name.lower()] == value
+
+
+def test_both_kinds_of_413_get_the_same_route_label(monkeypatch):
+    """Metrics label a request with scope["route"].path, or "unmatched" when it's unset."""
+    from app.core import metrics
+    from app.main import app as real_app
+
+    recorded = []
+    monkeypatch.setattr(metrics, "record_http_request",
+                        lambda method, route, status, duration: recorded.append((route, status)))
+    path = "/v1/coach/upload-document"
+    multipart = (b"content-type", b"multipart/form-data; boundary=zz")
+    head = (b"--zz\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n"
+            b"Content-Type: application/pdf\r\n\r\n")
+    chunk = b"x" * (1024 * 1024)
+
+    # Declared length over the cap: answered before the router runs.
+    sent, consumed = _drive(real_app, path, [b"x"], headers=[(b"content-length", b"999999999"), multipart])
+    assert sent[0]["status"] == 413 and consumed == 0
+    # No length, cap passed mid-stream: the router has already matched the route.
+    sent, _ = _drive(real_app, path, [head] + [chunk] * 13, headers=[multipart])
+    assert next(m for m in sent if m["type"] == "http.response.start")["status"] == 413
+
+    assert recorded == [(path, 413), (path, 413)]

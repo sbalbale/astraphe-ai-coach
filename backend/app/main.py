@@ -7,6 +7,7 @@ from starlette.responses import JSONResponse
 from app.core.metrics import start_metrics_server
 from app.core.request_context import RequestContextMiddleware
 from app.core.body_limit import BodySizeLimitMiddleware
+from app.core.security_headers import SECURITY_HEADERS
 from app.services.background import spawn
 from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
 from app.config import settings
@@ -188,10 +189,7 @@ async def validate_production_config():
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers.update(SECURITY_HEADERS)
         return response
 
 
@@ -281,6 +279,9 @@ app.add_middleware(SecurityHeadersMiddleware)   # innermost
 app.add_middleware(
     BodySizeLimitMiddleware,
     max_bytes=settings.UPLOAD_MAX_BODY_BYTES,
+    # Matched against scope["path"], which in Starlette 1.x includes root_path: if the app
+    # is ever run with --root-path or mounted under a sub-path, update this prefix to match
+    # or the cap silently stops applying.
     path_prefixes=(f"{coach.router.prefix}/upload-document",),
 )
 app.add_middleware(IPRateLimitMiddleware)        # middle

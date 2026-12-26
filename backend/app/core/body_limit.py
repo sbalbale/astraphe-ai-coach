@@ -21,6 +21,10 @@ from collections.abc import Iterable
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.security_headers import SECURITY_HEADERS
+
+_SECURITY_HEADER_PAIRS = [(k.lower().encode(), v.encode()) for k, v in SECURITY_HEADERS.items()]
+
 
 class BodyTooLarge(Exception):
     """Raised into the app (from ``receive``) once a request body passes the limit."""
@@ -35,9 +39,24 @@ def _too_large_response(limit: int) -> tuple[Message, Message]:
             (b"content-type", b"application/json"),
             (b"content-length", str(len(body)).encode()),
             (b"connection", b"close"),
+            # This middleware sits outside SecurityHeadersMiddleware, so add its headers here.
+            *_SECURITY_HEADER_PAIRS,
         ],
     }
     return start, {"type": "http.response.body", "body": body, "more_body": False}
+
+
+class _PrefixRoute:
+    """Stand-in for scope["route"] when we answer before the router runs.
+
+    RequestContextMiddleware labels access logs and metrics with scope["route"].path.
+    A 413 sent on Content-Length alone never reaches the router, so without this it
+    would be labelled "unmatched" while a mid-stream 413 gets the route template. The
+    matched prefix is one of a fixed, configured set, so the label stays bounded.
+    """
+
+    def __init__(self, path: str) -> None:
+        self.path = path
 
 
 class BodySizeLimitMiddleware:
@@ -46,16 +65,24 @@ class BodySizeLimitMiddleware:
         self.max_bytes = max_bytes
         self.path_prefixes = tuple(path_prefixes)
 
-    def _applies(self, scope: Scope) -> bool:
-        if scope["type"] != "http" or not self.path_prefixes:
-            return False
+    def _matched_prefix(self, scope: Scope) -> str | None:
+        if scope["type"] != "http":
+            return None
         path = scope.get("path", "")
-        return any(path == p or path.startswith(p.rstrip("/") + "/") for p in self.path_prefixes)
+        for p in self.path_prefixes:
+            if path == p or path.startswith(p.rstrip("/") + "/"):
+                return p
+        return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if not self._applies(scope):
+        prefix = self._matched_prefix(scope)
+        if prefix is None:
             await self.app(scope, receive, send)
             return
+
+        def label_route() -> None:
+            # Mid-stream the router has already set scope["route"]; keep that one.
+            scope.setdefault("route", _PrefixRoute(prefix))
 
         limit = self.max_bytes
         for name, value in scope.get("headers", []):
@@ -65,6 +92,7 @@ class BodySizeLimitMiddleware:
                 except ValueError:  # expected: malformed header; the streaming count still applies
                     break
                 if declared > limit:
+                    label_route()
                     start, body = _too_large_response(limit)
                     await send(start)
                     await send(body)
@@ -84,6 +112,7 @@ class BodySizeLimitMiddleware:
                 received += len(message.get("body", b""))
                 if received > limit:
                     if not response_started:
+                        label_route()
                         start, body = _too_large_response(limit)
                         await send(start)
                         await send(body)
