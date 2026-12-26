@@ -136,6 +136,20 @@ describe('fetchWorkouts', () => {
     expect(trainingStore.workouts).toEqual([]);
   });
 
+  it('a premium 403 on a background refresh puts the store in premiumRequired (Major: Plan showed "No plan yet")', async () => {
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(1_000_000);
+    getWorkoutsMock.mockResolvedValueOnce([workout({ id: 'a', date: '2026-05-21' })]);
+    await trainingStore.fetchWorkouts('2026-05-01', '2026-05-31');
+    now.mockReturnValue(1_000_000 + 61_000); // held range is now stale
+    getWorkoutsMock.mockRejectedValue(new ApiError('Premium membership required for Training Plan.', 403));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await trainingStore.fetchWorkouts('2026-05-01', '2026-05-31'); // served stale; refresh refused
+    await vi.waitFor(() => expect(trainingStore.premiumRequired).toBe(true));
+    expect(trainingStore.workouts).toEqual([]);
+    expect(trainingStore.loadError).toBe(false);
+  });
+
   it('ignores a stale completion when a newer fetch has started', async () => {
     let resolveFirst: (v: unknown) => void;
     getWorkoutsMock.mockImplementationOnce(

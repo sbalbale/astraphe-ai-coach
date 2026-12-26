@@ -39,6 +39,8 @@ const TOOL_LABELS: Record<string, string> = {
 const PLAN_WRITE_TOOLS = new Set([
   'copy_planned_workout',
   'schedule_workout',
+  'schedule_workouts',
+  'import_plan',
   'update_planned_workout',
   'delete_planned_workout',
   'clear_training_plans',

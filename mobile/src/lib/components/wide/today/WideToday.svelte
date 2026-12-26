@@ -79,7 +79,8 @@
       return;
     }
     let cancelled = false;
-    // Shared plan cache: after a move this serves the held week and refreshes it behind.
+    // Shared plan cache: a held week is served at once unless a write made it stale (then,
+    // and after our own move or a Retry, this waits for the server).
     planStore.ensureRange(from, to, { force }).then(
       () => {
         if (cancelled) return;
@@ -218,7 +219,7 @@
   {:else if !weekLoaded}
     <div aria-busy="true" aria-label="Loading today's session" class="h-[340px] rounded-[28px] bg-bg2 animate-pulse"></div>
   {:else if weekFailed}
-    <LoadErrorCard title="Couldn't load this week's plan" onretry={() => reloadTick++} />
+    <LoadErrorCard title="Couldn't load this week's plan" onretry={() => { forceReload = true; reloadTick++; }} />
   {:else if sessions.length === 0}
     {@render card(null)}
   {:else}

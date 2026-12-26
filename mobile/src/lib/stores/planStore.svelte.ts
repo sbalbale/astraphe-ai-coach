@@ -8,7 +8,8 @@
  * (stale-while-revalidate). Read the sessions reactively with `slice(start, end)`.
  *
  * Any plan write calls `invalidate()` (api.ts does it for every training-plans mutation through
- * planEvents.ts): held days become stale, so the next `ensureRange` refreshes them, and
+ * planEvents.ts): held days must then be fetched again, and awaited, before they are trusted
+ * (the old copy stays visible meanwhile); responses already in flight are dropped; and
  * `version` bumps for screens that stay mounted while something else changes the plan.
  */
 import { untrack } from 'svelte';
@@ -72,6 +73,10 @@ export function contiguousRuns(
 }
 
 type DayFetch = Promise<void>;
+/** What a subscriber is told: `premiumRequired` when everything was dropped after a premium 403. */
+export type PlanChange = { premiumRequired: boolean };
+/** `fetchedAt` of a day invalidated by a plan write: refetched (and awaited) before it is trusted. */
+const INVALID = -1;
 
 export class PlanStore {
   /** Day -> its sessions (hardest first). A day present here has been loaded (maybe empty). */
@@ -80,15 +85,16 @@ export class PlanStore {
   version = $state(0);
   /** Day -> when it was last loaded (ms); 0 once invalidated. Not reactive. */
   private fetchedAt = new Map<string, number>();
-  /** Day -> the epoch of the response its sessions came from (an older response never overwrites). */
-  private dayEpoch = new Map<string, number>();
+  /** Day -> the request that last answered it (an older request never overwrites a newer one). */
+  private daySeq = new Map<string, number>();
+  private requestSeq = 0;
   /** Day -> the request currently loading it. */
   private inflight = new Map<string, DayFetch>();
-  /** Bumped by invalidate/reset: a response for an older epoch is not trusted as fresh. */
+  /** Bumped by invalidate/reset: a response for an older epoch is dropped. */
   private epoch = 0;
   /** Bumped by reset only: a response from before it (another user) is dropped. */
   private userEpoch = 0;
-  private listeners = new Set<() => void>();
+  private listeners = new Set<(change: PlanChange) => void>();
   /** Injectable clock (tests). */
   now: () => number = () => Date.now();
 
@@ -111,12 +117,16 @@ export class PlanStore {
   }
 
   /**
-   * Make sure [start, end] is loaded, and resolve with its sessions. Missing days are fetched
-   * (and awaited); stale days resolve from the cache at once and refresh in the background.
-   * `force` refetches the whole range and waits for it. Throws ApiError when a needed request
-   * fails (premium 403 included), like api.getWorkoutsOrThrow.
+   * Make sure [start, end] is loaded, and resolve with its sessions.
+   * - Missing days, and days invalidated by a plan write, are fetched and awaited (the held
+   *   copy of an invalidated day stays visible through `slice` meanwhile).
+   * - Days merely older than STALE_MS resolve from the cache at once and refresh in the
+   *   background (stale-while-revalidate).
+   * - `force` refetches the whole range and waits for it.
+   * Throws ApiError when a needed request fails (premium 403 included), like
+   * api.getWorkoutsOrThrow.
    */
-  async ensureRange(start: string, end: string, opts: { force?: boolean } = {}): Promise<Workout[]> {
+  async ensureRange(start: string, end: string, opts: { force?: boolean } = {}, attempt = 0): Promise<Workout[]> {
     const range = daysInRange(start, end);
     if (!range.length) return [];
     const now = this.now();
@@ -124,13 +134,16 @@ export class PlanStore {
     const stale: string[] = [];
     const waits = new Set<DayFetch>();
     for (const d of range) {
+      const at = this.fetchedAt.get(d);
+      const usable = at !== undefined && at !== INVALID;
       const pending = this.inflight.get(d);
       if (pending && !opts.force) {
-        waits.add(pending);
+        // Wait for someone else's request only when there is nothing usable to show; a
+        // background refresh of a held day must not hold (or fail) this caller.
+        if (!usable) waits.add(pending);
         continue;
       }
-      const at = this.fetchedAt.get(d);
-      if (opts.force || at === undefined) missing.push(d);
+      if (opts.force || !usable) missing.push(d);
       else if (now - at >= STALE_MS) stale.push(d);
     }
     const fetched = new Set<string>();
@@ -145,13 +158,32 @@ export class PlanStore {
       this.fetchRun(a, b).catch((e) => console.warn('[planStore] background refresh failed:', e));
     }
     await Promise.all(waits);
+    // A plan write landed while we waited: that answer predates it and was dropped. Ask again.
+    const unsettled = range.some((d) => {
+      const at = this.fetchedAt.get(d);
+      return at === undefined || at === INVALID;
+    });
+    if (unsettled && attempt < 3) return this.ensureRange(start, end, opts, attempt + 1);
     return untrack(() => this.slice(start, end));
   }
 
-  /** Mark every held day stale and forget in-flight requests (they predate the write). */
+  /**
+   * One planned session on `day`, or null. A held day that doesn't have it (added or moved
+   * since it was loaded) is asked of the server rather than answered from the cache.
+   */
+  async findSession(day: string, id: string, opts: { force?: boolean } = {}): Promise<Workout | null> {
+    let rows = await this.ensureRange(day, day, opts);
+    if (!opts.force && !rows.some((r) => r.id === id)) rows = await this.ensureRange(day, day, { force: true });
+    return rows.find((r) => r.id === id) ?? null;
+  }
+
+  /**
+   * A plan write happened: every held day must be fetched again before it is trusted (its old
+   * copy stays visible meanwhile), and requests already running are ignored (they predate it).
+   */
   invalidate(): void {
     this.epoch++;
-    for (const d of this.fetchedAt.keys()) this.fetchedAt.set(d, 0);
+    for (const d of this.fetchedAt.keys()) this.fetchedAt.set(d, INVALID);
     this.inflight.clear();
     this.version++;
   }
@@ -165,20 +197,20 @@ export class PlanStore {
   private clear(): void {
     this.epoch++;
     this.fetchedAt.clear();
-    this.dayEpoch.clear();
+    this.daySeq.clear();
     this.inflight.clear();
     this.days = new Map();
   }
 
-  private dropAll(): void {
-    if (!this.fetchedAt.size) return;
+  /** No plan access any more: drop everything and tell listeners why. */
+  private dropForPremium(): void {
     this.clear();
     this.version++;
-    for (const fn of this.listeners) fn();
+    for (const fn of this.listeners) fn({ premiumRequired: true });
   }
 
   /** Called after each change to the held sessions; returns an unsubscribe. */
-  subscribe(fn: () => void): () => void {
+  subscribe(fn: (change: PlanChange) => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
@@ -186,16 +218,18 @@ export class PlanStore {
   private fetchRun(start: string, end: string): DayFetch {
     const epoch = this.epoch;
     const userEpoch = this.userEpoch;
+    const seq = ++this.requestSeq;
     const runDays = daysInRange(start, end);
     const p: DayFetch = api.getWorkoutsOrThrow(start, end).then(
       (rows) => {
-        if (userEpoch !== this.userEpoch) return;
-        this.write(runDays, Array.isArray(rows) ? rows : [], epoch, epoch === this.epoch ? this.now() : 0);
+        // Another user, or a plan write since this request started: its answer is not trusted.
+        if (userEpoch !== this.userEpoch || epoch !== this.epoch) return;
+        this.write(runDays, Array.isArray(rows) ? rows : [], seq);
       },
       (e) => {
         // No plan access any more (trial ended, downgraded): nothing held may be shown. Drop
-        // it and bump `version`, so mounted screens ask again and see the 403 themselves.
-        if (userEpoch === this.userEpoch && isPremiumRequired(e)) this.dropAll();
+        // it, bump `version` and tell listeners, so screens show the premium note.
+        if (userEpoch === this.userEpoch && isPremiumRequired(e)) this.dropForPremium();
         throw e;
       }
     );
@@ -207,9 +241,10 @@ export class PlanStore {
     return p;
   }
 
-  private write(allDays: string[], rows: Workout[], epoch: number, at: number): void {
-    // Days a newer response (after a plan write) already filled keep that answer.
-    const runDays = allDays.filter((d) => (this.dayEpoch.get(d) ?? -1) <= epoch);
+  private write(allDays: string[], rows: Workout[], seq: number): void {
+    // Days a later request already answered keep that answer.
+    const newer = (d: string) => (this.daySeq.get(d) ?? -1) > seq;
+    const runDays = allDays.filter((d) => !newer(d));
     if (!runDays.length) return;
     const inRun = new Set(runDays);
     const byDay = new Map<string, Workout[]>(runDays.map((d) => [d, []]));
@@ -223,16 +258,17 @@ export class PlanStore {
     const next = new Map(untrack(() => this.days));
     // A session that moved into this range is no longer on its old (held) day.
     for (const [d, list] of next) {
-      if (inRun.has(d) || (this.dayEpoch.get(d) ?? -1) > epoch || !list.some((w) => ids.has(w.id))) continue;
+      if (inRun.has(d) || newer(d) || !list.some((w) => ids.has(w.id))) continue;
       next.set(d, list.filter((w) => !ids.has(w.id)));
     }
+    const at = this.now();
     for (const [d, list] of byDay) {
       next.set(d, list.sort(compareWorkouts));
       this.fetchedAt.set(d, at);
-      this.dayEpoch.set(d, epoch);
+      this.daySeq.set(d, seq);
     }
     this.days = next;
-    for (const fn of this.listeners) fn();
+    for (const fn of this.listeners) fn({ premiumRequired: false });
   }
 }
 

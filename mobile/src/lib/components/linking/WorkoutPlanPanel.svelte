@@ -84,8 +84,10 @@
     if (res?.linked) {
       // The plan summary has no intervals; read them from the plan list for that day.
       const day = res.linked.date;
-      const rows = await planStore.ensureRange(day, day).catch(() => []);
-      steps = rows.find((r) => r.id === res.linked?.id)?.structure ?? [];
+      // A forced load (after a link change) asks the server; so does a cached day that doesn't
+      // hold the linked session yet (added or moved since), rather than caching no intervals.
+      const session = await planStore.findSession(day, res.linked.id, { force }).catch(() => null);
+      steps = session?.structure ?? [];
     }
     if (res) cache.set(id, { at: Date.now(), data: res, structure: steps });
     if (id !== workoutId) return;

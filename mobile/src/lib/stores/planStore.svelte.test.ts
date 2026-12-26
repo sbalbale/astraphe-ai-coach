@@ -201,24 +201,55 @@ describe('ensureRange', () => {
   });
 });
 
+describe('findSession (WorkoutPlanPanel intervals)', () => {
+  it('asks the server when the held day lacks the session (Major: stale snapshot cached no intervals)', async () => {
+    serve([]); // day held as a rest day
+    await store.ensureRange('2026-05-02', '2026-05-02');
+    // The session was added since (by the coach / another device): the cache doesn't have it.
+    serve([w('s', '2026-05-02', { structure: [{ duration_minutes: 10 } as never] })]);
+    const found = await store.findSession('2026-05-02', 's');
+    expect(found?.structure).toHaveLength(1);
+    expect(getWorkoutsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers from the cache when the held day has the session', async () => {
+    serve([w('s', '2026-05-02')]);
+    await store.ensureRange('2026-05-02', '2026-05-02');
+    expect((await store.findSession('2026-05-02', 's'))?.id).toBe('s');
+    expect(getWorkoutsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('force always asks the server', async () => {
+    serve([w('s', '2026-05-02', { title: 'old' })]);
+    await store.ensureRange('2026-05-02', '2026-05-02');
+    serve([w('s', '2026-05-02', { title: 'new' })]);
+    expect((await store.findSession('2026-05-02', 's', { force: true }))?.title).toBe('new');
+  });
+});
+
 describe('premium 403', () => {
   it('drops everything held and bumps version when any request is refused for premium', async () => {
     serve([w('a', '2026-05-02')]);
     await store.ensureRange('2026-05-01', '2026-05-07');
     const v = store.version;
     clock += STALE_MS;
-    getWorkoutsMock.mockRejectedValueOnce(new ApiError('Premium membership required.', 403));
+    getWorkoutsMock.mockReset();
+    getWorkoutsMock.mockRejectedValue(new ApiError('Premium membership required.', 403));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await store.ensureRange('2026-05-01', '2026-05-07'); // stale: background refresh gets the 403
-    await vi.waitFor(() => expect(store.version).toBe(v + 1));
+    const changes: unknown[] = [];
+    store.subscribe((c) => changes.push(c));
+    // Stale: the background refresh gets the 403 (and a retry, if the drop lands first, too).
+    await store.ensureRange('2026-05-01', '2026-05-07').catch(() => {});
+    await vi.waitFor(() => expect(store.version).toBeGreaterThan(v));
     expect(store.covers('2026-05-01', '2026-05-07')).toBe(false);
     expect(store.slice('2026-05-01', '2026-05-07')).toEqual([]);
+    expect(changes).toContainEqual({ premiumRequired: true });
     warn.mockRestore();
   });
 });
 
 describe('invalidate', () => {
-  it('marks held days stale and bumps version; the next ensureRange refreshes them', async () => {
+  it('bumps version; the next ensureRange waits for fresh data while slice keeps the old copy', async () => {
     serve([w('a', '2026-05-02')]);
     await store.ensureRange('2026-05-01', '2026-05-07');
     const v = store.version;
@@ -226,11 +257,67 @@ describe('invalidate', () => {
     getWorkoutsMock.mockReturnValueOnce(refresh.promise);
     store.invalidate();
     expect(store.version).toBe(v + 1);
-    // Stale-while-revalidate: the held copy now, the refreshed one shortly after.
-    expect((await store.ensureRange('2026-05-01', '2026-05-07'))[0].date).toBe('2026-05-02');
+    const p = store.ensureRange('2026-05-01', '2026-05-07');
+    let settled = false;
+    void p.then(() => (settled = true));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false); // a known write: not served from the cache
+    expect(store.slice('2026-05-01', '2026-05-07')[0].date).toBe('2026-05-02'); // no empty flash
     refresh.resolve([w('a', '2026-05-05')]);
-    await vi.waitFor(() => expect(store.slice('2026-05-01', '2026-05-07')[0].date).toBe('2026-05-05'));
+    expect((await p)[0].date).toBe('2026-05-05');
     expect(getWorkoutsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('surfaces a failed refresh after a write to the caller (no silent stale copy)', async () => {
+    serve([]);
+    await store.ensureRange('2026-05-01', '2026-05-07');
+    store.invalidate();
+    getWorkoutsMock.mockRejectedValueOnce(new ApiError('Too many requests.', 429));
+    await expect(store.ensureRange('2026-05-01', '2026-05-07')).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('drops a pre-write response even when nothing else refetches (Major: stale write after invalidate)', async () => {
+    const before = deferred<Workout[]>();
+    getWorkoutsMock.mockReturnValueOnce(before.promise);
+    const loading = store.ensureRange('2026-05-01', '2026-05-07');
+    store.invalidate();
+    getWorkoutsMock.mockResolvedValueOnce([w('after', '2026-05-03')]);
+    before.resolve([w('before', '2026-05-03')]);
+    // The waiting caller asks again rather than resolving with the pre-write rows.
+    expect((await loading).map((x) => x.id)).toEqual(['after']);
+    expect(store.slice('2026-05-01', '2026-05-07').map((x) => x.id)).toEqual(['after']);
+    expect(getWorkoutsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('an older request never overwrites a newer one in the same epoch (forced reload vs background refresh)', async () => {
+    serve([w('a', '2026-05-02', { title: 'v0' })]);
+    await store.ensureRange('2026-05-01', '2026-05-07');
+    clock += STALE_MS;
+    const bg = deferred<Workout[]>();
+    getWorkoutsMock.mockReturnValueOnce(bg.promise);
+    await store.ensureRange('2026-05-01', '2026-05-07'); // starts the background refresh
+    getWorkoutsMock.mockResolvedValueOnce([w('a', '2026-05-02', { title: 'forced' })]);
+    await store.ensureRange('2026-05-01', '2026-05-07', { force: true });
+    bg.resolve([w('a', '2026-05-02', { title: 'old-bg' })]);
+    await bg.promise;
+    await Promise.resolve();
+    expect(store.slice('2026-05-01', '2026-05-07')[0].title).toBe('forced');
+  });
+
+  it('does not hold a caller on a background refresh of a day it can already show', async () => {
+    serve([w('a', '2026-05-02')]);
+    await store.ensureRange('2026-05-01', '2026-05-07');
+    clock += STALE_MS;
+    const bg = deferred<Workout[]>();
+    getWorkoutsMock.mockReturnValueOnce(bg.promise);
+    await store.ensureRange('2026-05-01', '2026-05-07');
+    // Second screen while the refresh is still out (and about to fail offline).
+    expect((await store.ensureRange('2026-05-02', '2026-05-02')).map((x) => x.id)).toEqual(['a']);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    bg.reject(new ApiError('offline', 0));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    warn.mockRestore();
   });
 
   it('does not reuse a request that started before the write', async () => {

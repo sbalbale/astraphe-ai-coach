@@ -60,7 +60,17 @@ export class TrainingState {
 
   constructor() {
     // A background refresh (or another screen's load) changed the shared cache: show it.
-    planStore.subscribe(() => {
+    planStore.subscribe(({ premiumRequired }) => {
+      if (premiumRequired) {
+        // A background refresh was refused for premium: same as a refused load (Plan shows
+        // the premium note and refreshes the tier).
+        this.fetchGeneration++;
+        this.workouts = [];
+        this.loadError = false;
+        this.isLoading = false;
+        this.premiumRequired = true;
+        return;
+      }
       const r = this.range;
       if (!r || this.premiumRequired || this.pendingWrites) return;
       this.workouts = this.rangeRows(r.start, r.end);

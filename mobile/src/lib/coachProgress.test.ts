@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCoachSteps, coachStatusText, coachToolLabel } from './coachProgress';
+import { buildCoachSteps, coachChangedPlan, coachStatusText, coachToolLabel } from './coachProgress';
 
 describe('coachToolLabel', () => {
   it('maps known tools and humanises unknown ones', () => {
@@ -69,5 +69,18 @@ describe('coachStatusText', () => {
     expect(coachStatusText([{ status: 'tool', tool: 'get_athlete_zones' }])).toBe('Looked up your zones…');
     expect(coachStatusText([{ status: 'done' }])).toBe('Writing the reply…');
     expect(coachStatusText([{ status: 'mystery' }])).toBe('Thinking…');
+  });
+});
+
+describe('coachChangedPlan', () => {
+  it.each(['schedule_workout', 'schedule_workouts', 'import_plan', 'update_planned_workout', 'delete_planned_workout', 'copy_planned_workout', 'clear_training_plans', 'log_workout', 'update_workout'])(
+    'treats %s as a plan write',
+    (tool) => {
+      expect(coachChangedPlan([{ status: 'tool', tool }])).toBe(true);
+    }
+  );
+
+  it('ignores read-only tools', () => {
+    expect(coachChangedPlan([{ status: 'tool', tool: 'list_planned_workouts' }, { status: 'tool', tool: 'list_workouts' }])).toBe(false);
   });
 });
