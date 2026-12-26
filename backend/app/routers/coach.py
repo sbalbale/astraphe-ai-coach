@@ -660,6 +660,7 @@ async def _run_coach_response_and_notify(
     timezone_offset_min: Optional[int],
     reply_sink=None,
     user_text: Optional[str] = None,
+    has_documents: Optional[bool] = None,
 ) -> None:
     """
     reply_sink: optional async callable(reply_text). When set (the Photon text
@@ -706,6 +707,7 @@ async def _run_coach_response_and_notify(
             timezone_offset_min=timezone_offset_min,
             progress_callback=_progress,
             user_text=user_text,
+            has_documents=has_documents,
         )
     except GeminiQuotaExceededError as e:
         # Both the primary and fallback chat models' free-tier RPM budgets
@@ -814,6 +816,7 @@ async def submit_coach_message(
         config.gemini_analysis_model,
         payload.timezone_offset_min,
         user_text=payload.message,
+        has_documents=bool(docs),
     )
 
     return {
@@ -852,6 +855,7 @@ async def chat_with_coach(
             model_name=config.gemini_model,
             timezone_offset_min=payload.timezone_offset_min,
             user_text=payload.message,
+            has_documents=bool(docs),
         )
         _insert_message(db, athlete_id, conversation_id, role="ai", content=coach_reply, image_urls=None)
 
@@ -925,6 +929,7 @@ async def _stream_coach_agentic(
     model_name: str | None,
     timezone_offset_min: int | None,
     user_text: str | None = None,
+    has_documents: bool | None = None,
 ):
     """Run agentic coach in a worker thread; yield progress dicts and final result."""
     loop = asyncio.get_running_loop()
@@ -945,6 +950,7 @@ async def _stream_coach_agentic(
                 timezone_offset_min,
                 progress_callback=progress,
                 user_text=user_text,
+                has_documents=has_documents,
             )
             loop.call_soon_threadsafe(queue.put_nowait, ("done", result))
         except Exception as exc:
@@ -1019,6 +1025,7 @@ async def stream_chat_with_coach(
                 model_name=config.gemini_model,
                 timezone_offset_min=payload.timezone_offset_min,
                 user_text=payload.message,
+                has_documents=bool(docs),
             ):
                 if event.get("_keepalive"):
                     yield ": ping\n\n"

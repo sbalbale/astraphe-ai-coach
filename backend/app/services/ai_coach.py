@@ -985,7 +985,7 @@ def _attachment_preface(history: list[dict]) -> dict[int, str]:
             text = str(d.get("content") or "")
             name = str(d.get("name") or "document")
             if budget <= 0 or not text:
-                parts.append(f"[ATTACHED DOCUMENT: {name} (text omitted)]")
+                parts.append(f"[ATTACHED DOCUMENT: {coach_guard.neutralize_markers(name)} (text omitted)]")
                 continue
             text = text[:budget]
             budget -= len(text)
@@ -2179,6 +2179,7 @@ def get_coach_response_agentic(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     tools_enabled: bool = True,
     user_text: str | None = None,
+    has_documents: bool | None = None,
 ) -> tuple[str, list[dict[str, str]]]:
     """
     Non-streaming coach reply with manual Gemini function calling (tool loop); see
@@ -2191,7 +2192,8 @@ def get_coach_response_agentic(
         reply, sources = _get_coach_response_agentic(
             athlete_id, message, current_tss=current_tss, db=db, conversation_id=conversation_id,
             model_name=model_name, timezone_offset_min=timezone_offset_min, max_tool_hops=max_tool_hops,
-            progress_callback=progress_callback, tools_enabled=tools_enabled, user_text=user_text, _stats=stats,
+            progress_callback=progress_callback, tools_enabled=tools_enabled, user_text=user_text,
+            has_documents=has_documents, _stats=stats,
         )
         outcome = "failure_reply" if reply in COACH_FAILURE_REPLIES else "ok"
         return reply, sources
@@ -2215,6 +2217,7 @@ def _get_coach_response_agentic(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     tools_enabled: bool = True,
     user_text: str | None = None,
+    has_documents: bool | None = None,
     _stats: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, str]]]:
     """
@@ -2224,6 +2227,8 @@ def _get_coach_response_agentic(
     user_text: what the athlete typed this turn. `message` can carry attached documents' text
     in front of it; destructive-tool checks only ever look at the athlete's own words.
     Defaults to the part of `message` after the documents.
+    has_documents: whether this turn's message carries document text (callers that build it
+    know). Documents replayed from earlier in the conversation always count as well.
     Returns (athlete-facing message, web search citation sources when present).
     """
     if user_text is None:
@@ -2396,10 +2401,17 @@ def _get_coach_response_agentic(
     # Only the athlete's own words count: an uploaded document saying "replace" doesn't.
     explicit_clear = bool(_EXPLICIT_CLEAR_RE.search(user_text))
     prev_coach = coach_guard.previous_coach_text(history)
-    has_documents = user_text.strip() != (message or "").strip()
+    # Text the model sees this turn that may hold injected "save this as a memory" requests:
+    # documents attached now, or replayed from earlier messages (_attachment_preface).
+    if has_documents is None:
+        has_documents = coach_guard.ATHLETE_MESSAGE_MARKER in (message or "") and "[ATTACHED DOCUMENT:" in (message or "")
+    has_documents = has_documents or any(
+        r.get("role") == "user" and any(isinstance(d, dict) for d in (r.get("attachments") or []))
+        for r in history
+    )
     pending_clears: list[tuple[str, str]] = []
     # Destructive/sensitive calls the athlete didn't ask for: held, and listed under the reply.
-    pending_confirmations: list[str] = []
+    pending_confirmations: list[tuple[str, str]] = []
     last_tool_names: list[str] = []
     max_hops = _agentic_max_tool_hops(message, has_images=history_has_images)
     if has_reference:
@@ -2603,7 +2615,7 @@ def _get_coach_response_agentic(
                         )
                         if summary:
                             logger.info("[coach] tool %s held for the athlete's confirmation", name)
-                            pending_confirmations.append(summary)
+                            pending_confirmations.append((name, summary))
                             refused = coach_guard.needs_confirmation_result(summary, args)
                     if refused:
                         held = refused
@@ -2822,6 +2834,8 @@ async def get_coach_response_agentic_async(
     model_name: str | None = None,
     timezone_offset_min: int | None = None,
     max_tool_hops: int = 15,
+    user_text: str | None = None,
+    has_documents: bool | None = None,
 ) -> tuple[str, list[dict[str, str]]]:
     """
     Async-safe wrapper for use from `async def` code.
@@ -2840,6 +2854,8 @@ async def get_coach_response_agentic_async(
         model_name=model_name,
         timezone_offset_min=timezone_offset_min,
         max_tool_hops=max_tool_hops,
+        user_text=user_text,
+        has_documents=has_documents,
     )
 
 
@@ -3031,6 +3047,7 @@ def get_coach_response(
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     tools_enabled: bool = True,
     user_text: str | None = None,
+    has_documents: bool | None = None,
 ) -> tuple[str, list[dict[str, str]]]:
     return get_coach_response_agentic(
         athlete_id=athlete_id,
@@ -3043,6 +3060,7 @@ def get_coach_response(
         progress_callback=progress_callback,
         tools_enabled=tools_enabled,
         user_text=user_text,
+        has_documents=has_documents,
     )
 
 async def get_coach_response_stream(

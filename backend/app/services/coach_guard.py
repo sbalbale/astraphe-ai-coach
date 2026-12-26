@@ -120,6 +120,9 @@ _PROFILE_FIELDS: dict[str, tuple[str, re.Pattern[str], re.Pattern[str]]] = {
     "resting_hr": ("resting HR", _rx(r"\b(resting\s*(?:hr|heart)|rhr)\b"), _HAS_NUMBER),
     "hr_zone_method": ("HR zone method", _rx(r"\b(zones?|lthr|hrr|heart.?rate reserve|% ?of max)\b"), _SET_VERB),
     "weight_kg": ("weight", _rx(r"\b(weigh\w*|kg|kgs|kilos?|lbs?|pounds?)\b"), _HAS_NUMBER),
+    "height_cm": (
+        "height", _rx(r"\b(height|tall|cm|centimet\w*|inch\w*|ft|feet|foot)\b|\d\s*['′]\s*\d"), _HAS_NUMBER,
+    ),
 }
 
 # Guarded tools: writes the athlete has to have asked for (save_memory only on turns that
@@ -153,6 +156,22 @@ def fingerprint(name: str, args: dict[str, Any]) -> str:
 
 def _ref(fp: str) -> str:
     return f"(ref {fp})"
+
+
+_FOOTER_PREFIX = "Waiting for your OK to "
+_FOOTER_SUFFIX = "Reply yes to go ahead."
+
+
+def _footer_has_ref(prev_coach: str, fp: str) -> bool:
+    """The ref is on the coach message's own footer line (confirmation_footer), not merely
+    somewhere in it (a reply quoting a document could repeat any text)."""
+    for line in reversed((prev_coach or "").splitlines()):
+        line = line.strip().strip("_*").strip()
+        if line.startswith(_FOOTER_PREFIX) and line.endswith(_FOOTER_SUFFIX):
+            return _ref(fp) in line
+        if line:
+            return False  # the footer is always the last line
+    return False
 
 
 def _describe(args: dict[str, Any], keys: tuple[str, ...]) -> str:
@@ -198,7 +217,7 @@ def confirmation_needed(
     if name not in GUARDED_TOOLS:
         return None
     fp = fingerprint(name, args)
-    if is_affirmative(user_text) and _ref(fp) in (prev_coach or ""):
+    if is_affirmative(user_text) and _footer_has_ref(prev_coach, fp):
         return None
     summary = _summary_if_unasked(name, args, user_text, db, athlete_id, has_documents)
     return f"{summary} {_ref(fp)}" if summary else None
@@ -275,18 +294,52 @@ def needs_confirmation_result(summary: str, args: dict[str, Any]) -> dict[str, A
     }
 
 
-# The reply asks the athlete something (a question, or "confirm" / "want me to" wording).
-_ASKS_RE = re.compile(r"\?|\b(confirm|go ahead|your ok|want me to|shall i|should i|let me know)\b", re.IGNORECASE)
+_ASK_RE = re.compile(
+    r"\?|\b(confirm|go ahead|your ok|want me to|shall i|should i|let me know|do you want)\b", re.IGNORECASE
+)
+# The reply turns the change down ("I left your plan alone", "I won't delete it").
+_DECLINE_RE = re.compile(
+    r"\b(won'?t|will not|not going to|didn'?t|did not|haven'?t|have not|leav(?:e|ing)\b.{0,30}\balone|"
+    r"left\b.{0,30}\balone|ignor(?:e|ed|ing)|declin\w*|no changes?|nothing (?:was )?changed|"
+    r"not (?:delete|remove|change|import|save|log|update))",
+    re.IGNORECASE,
+)
+# Words a reply uses when it talks about each held change.
+_TOPIC_RE: dict[str, re.Pattern[str]] = {
+    "delete_planned_workout": _rx(r"\b(delet\w*|remov\w*|drop\w*|cancel\w*|scrap\w*|clear\w*|take\b.{0,30}\boff)"),
+    "import_plan": _rx(r"\b(import\w*|replac\w*|overwrit\w*|plan)\b"),
+    "update_profile": _rx(
+        r"\b(profile|ftp|threshold|pace|hr|heart|weight|height|zones?|update|change|set)\b"
+    ),
+    "update_memory": _rx(r"\b(note|memory|memories|remember|update|change)\b"),
+    "save_memory": _rx(r"\b(note|memory|memories|remember|save)\b"),
+    "log_workout": _rx(r"\b(log\w*|record\w*|save|add)\b"),
+    "update_workout": _rx(r"\b(update|change|correct|fix|edit)\w*"),
+    "log_biometrics": _rx(r"\b(log\w*|record\w*|save|weight|sleep|hrv|resting)\b"),
+}
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
-def confirmation_footer(summaries: list[str], reply: str) -> str:
-    """The fixed line under a reply that asks the athlete to OK a held change (see module
-    docstring). None when the reply doesn't ask: the model then declined the change (e.g. it
-    came from a document), and the athlete shouldn't be offered it."""
-    unique = list(dict.fromkeys(s for s in summaries if s))
-    if not unique or not _ASKS_RE.search(reply or ""):
+def _asks_about(name: str, reply: str) -> bool:
+    """The reply asks the athlete to OK this change: some sentence both asks and is about the
+    change, and no sentence about the change turns it down."""
+    topic = _TOPIC_RE.get(name)
+    if topic is None:
+        return False
+    about = [x for x in _SENTENCE_SPLIT.split(reply or "") if topic.search(x)]
+    if any(_DECLINE_RE.search(x) for x in about):
+        return False
+    return any(_ASK_RE.search(x) for x in about)
+
+
+def confirmation_footer(pending: list[tuple[str, str]], reply: str) -> str:
+    """The fixed line under a reply that asks the athlete to OK held changes (see module
+    docstring), listing only the changes the reply asks about. Empty when it asks about none:
+    the model declined them (e.g. they came from a document), so the athlete isn't offered them."""
+    unique = list(dict.fromkeys(summary for name, summary in pending if summary and _asks_about(name, reply)))
+    if not unique:
         return ""
-    return "Waiting for your OK to " + "; and to ".join(unique) + ". Reply yes to go ahead."
+    return _FOOTER_PREFIX + "; and to ".join(unique) + ". " + _FOOTER_SUFFIX
 
 
 def previous_coach_text(history: list[dict]) -> str:

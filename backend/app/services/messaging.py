@@ -147,6 +147,7 @@ async def handle_inbound_text(db: Any, sender: str, message_id: str, text: str) 
         None,
         reply_sink=photon.send_text,
         user_text=body,
+        has_documents=False,  # the channel note in front of the text isn't a document
     )
     return "processed"
 
@@ -281,6 +282,7 @@ async def _compose_and_send_workout_text(db: Any, athlete_id: str, workout_id: s
                 timezone_offset_min=None,
                 tools_enabled=not summary,
                 user_text="",  # a system directive: nothing in it is the athlete asking for a change
+                has_documents=True,  # it carries workout names/notes: untrusted text, like a document
             )
         except Exception:
             logger.warning("[photon] coach response failed for workout %s; releasing for retry", workout_id, exc_info=True)
