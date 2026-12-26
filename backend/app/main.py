@@ -137,6 +137,12 @@ async def validate_production_config():
             "Strava webhook route. Set it and re-register the subscription "
             "(backend/scripts/register_strava_webhook.py)."
         )
+    elif len(settings.STRAVA_WEBHOOK_PATH_SECRET) < 32:
+        logger.warning(
+            "[startup] WARNING: STRAVA_WEBHOOK_PATH_SECRET is short (%s chars); use at least 32 "
+            "(python -c \"import secrets; print(secrets.token_urlsafe(32))\").",
+            len(settings.STRAVA_WEBHOOK_PATH_SECRET),
+        )
     if not (settings.STRAVA_WEBHOOK_VERIFY_TOKEN or ""):
         logger.warning(
             "[startup] WARNING: STRAVA_WEBHOOK_VERIFY_TOKEN is unset; Strava subscription verification will fail."

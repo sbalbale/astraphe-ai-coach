@@ -5,8 +5,10 @@ The callback is {APP_BASE_URL}{API_PREFIX}/sync/strava/webhook/{STRAVA_WEBHOOK_P
 match the *deployed* backend: Strava verifies the new callback against it.
 
 Strava allows one subscription per app, so the old one has to be deleted before the new
-one is registered. To avoid ending up with none, the script first checks that the deployed
-backend answers the verification request on the new callback, and stops if it doesn't.
+one is registered. The script first checks that the deployed backend answers the
+verification request on the new callback, and stops if it doesn't. Strava can still reject
+the registration after the delete (callback domain not allowed for the app, a transient
+5xx); then the script tries to re-register the old callback and says which state it left.
 
 Afterwards, copy the printed STRAVA_WEBHOOK_SUBSCRIPTION_ID to the deployed env and
 redeploy: until then the backend drops events from the new subscription (the startup
@@ -25,7 +27,7 @@ SECRET_PLACEHOLDER = "<STRAVA_WEBHOOK_PATH_SECRET>"
 MARKER = "/sync/strava/webhook/"
 
 env_path = Path(__file__).resolve().parents[1] / ".env"
-text = env_path.read_text(encoding="utf-8")
+text = ""  # backend/.env, read by main() (not at import, so tests can import this module)
 
 
 def get(key: str, *, required: bool = True) -> str:
@@ -80,7 +82,94 @@ def preflight(client: httpx.Client, callback: str, verify: str, path_secret: str
     return ok
 
 
+def _register(client: httpx.Client, callback: str, cid: str, secret: str, verify: str) -> httpx.Response:
+    return client.post(
+        PUSH_SUBS_URL,
+        data={"client_id": cid, "client_secret": secret, "callback_url": callback, "verify_token": verify},
+    )
+
+
+def replace_subscription(
+    client: httpx.Client,
+    subs: list[dict],
+    callback: str,
+    cid: str,
+    secret: str,
+    verify: str,
+    path_secret: str,
+):
+    """Delete ``subs`` and register ``callback``; returns the new subscription id.
+
+    Strava allows one subscription per app, so this can't be atomic. If registering the new
+    callback fails after the delete, it tries to re-register the old callback and exits 1
+    either way, saying whether the old subscription was restored or nothing is registered.
+    Only status codes and redacted URLs are printed.
+    """
+    old_callbacks = [s.get("callback_url") for s in subs if s.get("callback_url")]
+    deleted: list[str] = []
+    for s in subs:
+        sid = s["id"]
+        del_r = client.delete(f"{PUSH_SUBS_URL}/{sid}", params={"client_id": cid, "client_secret": secret})
+        print(f"Deleted subscription {sid}: {del_r.status_code}")
+        if del_r.status_code < 400 and s.get("callback_url"):
+            deleted.append(s["callback_url"])
+
+    print(f"\nRegistering: {shown(callback, path_secret)}")
+    try:
+        post_r = _register(client, callback, cid, secret, verify)
+        status = post_r.status_code
+    except httpx.HTTPError as e:
+        post_r, status = None, type(e).__name__
+    if post_r is not None and post_r.status_code < 400:
+        new_id = post_r.json().get("id")
+        print(f"Registered subscription id={new_id}")
+        return new_id
+
+    print(f"Register failed: status {status}", file=sys.stderr)
+    if not deleted:
+        if old_callbacks:
+            print(
+                "The old subscription was not deleted, so it is still registered. Nothing changed; "
+                "fix the cause and re-run.",
+                file=sys.stderr,
+            )
+        else:
+            print("STATE: no Strava subscription is registered. Fix the cause and re-run.", file=sys.stderr)
+        sys.exit(1)
+
+    old = deleted[0]
+    print(f"Trying to restore the old subscription: {shown(old, path_secret)}", file=sys.stderr)
+    try:
+        restore_r = _register(client, old, cid, secret, verify)
+        restore_status = restore_r.status_code
+    except httpx.HTTPError as e:
+        restore_r, restore_status = None, type(e).__name__
+    if restore_r is not None and restore_r.status_code < 400:
+        try:
+            restored_id = restore_r.json().get("id")
+        except ValueError:
+            restored_id = None
+        print(
+            f"STATE: restored the old subscription (id={restored_id}) at {shown(old, path_secret)}. "
+            "The new callback is NOT registered. If the id changed, update STRAVA_WEBHOOK_SUBSCRIPTION_ID "
+            "in the deployed env. Fix the cause (e.g. the Strava app's callback domain) and re-run.",
+            file=sys.stderr,
+        )
+    else:
+        # Expected when the deployed backend no longer serves the old callback (e.g. the
+        # path secret is already set, so the legacy route is a 404).
+        print(
+            f"Restore failed: status {restore_status}.\n"
+            "STATE: NO Strava subscription is registered; no webhook events will arrive. "
+            "Fix the cause and re-run this script.",
+            file=sys.stderr,
+        )
+    sys.exit(1)
+
+
 def main() -> None:
+    global text
+    text = env_path.read_text(encoding="utf-8")
     cid = get("STRAVA_CLIENT_ID")
     secret = get("STRAVA_CLIENT_SECRET")
     verify = get("STRAVA_WEBHOOK_VERIFY_TOKEN")
@@ -129,26 +218,7 @@ def main() -> None:
             )
             sys.exit(1)
 
-        for s in subs:
-            sid = s["id"]
-            del_r = client.delete(f"{PUSH_SUBS_URL}/{sid}", params={"client_id": cid, "client_secret": secret})
-            print(f"Deleted subscription {sid}: {del_r.status_code}")
-
-        print(f"\nRegistering: {shown(callback, path_secret)}")
-        post_r = client.post(
-            PUSH_SUBS_URL,
-            data={
-                "client_id": cid,
-                "client_secret": secret,
-                "callback_url": callback,
-                "verify_token": verify,
-            },
-        )
-        if post_r.status_code >= 400:
-            print(f"Register failed: status {post_r.status_code}", file=sys.stderr)
-            sys.exit(1)
-        new_id = post_r.json().get("id")
-        print(f"Registered subscription id={new_id}")
+        new_id = replace_subscription(client, subs, callback, cid, secret, verify, path_secret)
         if new_id is not None:
             env_text = text
             if re.search(r"^STRAVA_WEBHOOK_SUBSCRIPTION_ID=", env_text, re.M):

@@ -429,21 +429,116 @@ def test_tracing_redacts_secret_path_segment():
     assert "url.path" in tracing._URL_ATTRS
 
 
-def test_register_script_redacts_secret_segment():
+def _load_register_script():
+    import importlib.util
     import pathlib
 
     path = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "register_strava_webhook.py"
-    src = path.read_text()
-    # Module-level code reads backend/.env; exec only the pure helper.
-    ns: dict = {}
-    start = src.index("MARKER = ")
-    exec(src[start: src.index("\n", start)], ns)
-    start = src.index("SECRET_PLACEHOLDER = ")
-    exec(src[start: src.index("\n", start)], ns)
-    start = src.index("def shown(")
-    exec(src[start: src.index("\ndef preflight(")], ns)
-    shown = ns["shown"]
+    spec = importlib.util.spec_from_file_location("register_strava_webhook_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # no .env read or network at import
+    return module
+
+
+def test_register_script_redacts_secret_segment():
+    shown = _load_register_script().shown
     assert shown("https://api.x/v1/sync/strava/webhook/api", "api") == (
         "https://api.x/v1/sync/strava/webhook/<STRAVA_WEBHOOK_PATH_SECRET>"
     )
     assert shown("https://h/v1/sync/strava/webhook/old", "new") == "https://h/v1/sync/strava/webhook/<redacted>"
+
+
+NEW_CB = f"https://api.example.test{SECRET_URL}"
+OLD_CB = "https://api.example.test/v1/sync/strava/webhook"
+CLIENT_SECRET = "client-secret-value"
+
+
+class _FakeStrava:
+    """Stands in for httpx.Client against Strava's push_subscriptions API (no network)."""
+
+    def __init__(self, register_statuses, delete_status=204):
+        self.register_statuses = list(register_statuses)
+        self.delete_status = delete_status
+        self.deleted: list[str] = []
+        self.registered: list[str] = []
+
+    def delete(self, url, params=None):
+        self.deleted.append(url)
+        return httpx.Response(self.delete_status, request=httpx.Request("DELETE", url))
+
+    def post(self, url, data=None):
+        self.registered.append(data["callback_url"])
+        status = self.register_statuses.pop(0)
+        if isinstance(status, Exception):
+            raise status
+        body = {"id": 900 + len(self.registered)} if status < 400 else {"message": "Bad Request"}
+        return httpx.Response(status, json=body, request=httpx.Request("POST", url))
+
+
+def _replace(fake, capsys):
+    script = _load_register_script()
+    subs = [{"id": 77, "callback_url": OLD_CB}]
+    try:
+        result = script.replace_subscription(fake, subs, NEW_CB, "cid", CLIENT_SECRET, "verify-token", PATH_SECRET)
+        code = 0
+    except SystemExit as e:
+        result, code = None, e.code
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert PATH_SECRET not in text
+    assert CLIENT_SECRET not in text
+    return result, code, text
+
+
+def test_replace_subscription_happy_path(capsys):
+    fake = _FakeStrava([201])
+    new_id, code, _ = _replace(fake, capsys)
+    assert code == 0 and new_id == 901
+    assert fake.registered == [NEW_CB]
+    assert fake.deleted[0].endswith("/77")
+
+
+def test_replace_subscription_restores_old_callback_when_register_fails(capsys):
+    fake = _FakeStrava([400, 201])
+    new_id, code, text = _replace(fake, capsys)
+    assert code == 1 and new_id is None
+    assert fake.registered == [NEW_CB, OLD_CB]
+    assert "STATE: restored the old subscription (id=902)" in text
+    assert "The new callback is NOT registered" in text
+
+
+def test_replace_subscription_transport_error_then_restore(capsys):
+    fake = _FakeStrava([httpx.ConnectError("boom"), 201])
+    _, code, text = _replace(fake, capsys)
+    assert code == 1
+    assert fake.registered == [NEW_CB, OLD_CB]
+    assert "Register failed: status ConnectError" in text
+    assert "STATE: restored the old subscription" in text
+
+
+def test_replace_subscription_reports_nothing_registered_when_restore_fails(capsys):
+    fake = _FakeStrava([500, 400])
+    _, code, text = _replace(fake, capsys)
+    assert code == 1
+    assert fake.registered == [NEW_CB, OLD_CB]
+    assert "Restore failed: status 400" in text
+    assert "STATE: NO Strava subscription is registered" in text
+    assert "re-run" in text
+
+
+def test_replace_subscription_no_restore_when_delete_failed(capsys):
+    fake = _FakeStrava([400], delete_status=500)
+    _, code, text = _replace(fake, capsys)
+    assert code == 1
+    assert fake.registered == [NEW_CB]  # old one still exists; nothing to restore
+    assert "still registered" in text
+
+
+def test_startup_warns_when_path_secret_short(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "STRAVA_WEBHOOK_PATH_SECRET", "short-secret")
+    with caplog.at_level(logging.WARNING):
+        with TestClient(app):
+            pass
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("STRAVA_WEBHOOK_PATH_SECRET is short (12 chars)" in m for m in msgs)
+    assert not any("short-secret" in m for m in msgs)
