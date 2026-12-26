@@ -15,14 +15,20 @@
 #   sync-migrations                       stdin: tar.gz of supabase/{migrations,templates,config.toml}
 #   migrate                               stdin: first line is the Postgres password
 #
-# Until the node is set up (docs/DEPLOYMENT.md, "Deploy key hardening"), CI still logs
-# in as root and runs this same script with `bash -c <script> ci-dispatch <args>`, so
-# the request comes in as "$@" instead. Both paths run exactly the same checks.
+# The deploy user needs no sudo: everything below runs as that user with the narrow
+# ci-deployer kubeconfig. CI refuses to log in as root unless the emergency rollback
+# variable ALLOW_ROOT_DEPLOY is 'true'; in that mode it runs this same script with
+# `bash -c <script> ci-dispatch <args>`, so the request comes in as "$@" instead. Both
+# paths run exactly the same checks.
 #
 # Nothing here uses eval, and every argument is checked against a fixed allowlist or
 # regex before it reaches kubectl.
 set -euo pipefail
 umask 077
+
+# sshd's default PATH for a forced command can leave out /usr/local/bin (Debian), where
+# k3s installs kubectl. Don't depend on the login environment.
+export PATH="/usr/local/bin:/usr/bin:/bin"
 
 REGISTRY="ghcr.io/sbalbale"
 NAMESPACE="astraphe"
@@ -35,7 +41,7 @@ SUPABASE_CLI_VERSION=2.122.1
 SUPABASE_CLI_SHA256=3e54b98e5ead7be0a3b0753526833d4cc9a55304e4d57da0d72f1efc342738ea
 
 # Readable only by the user this runs as (/home/deploy/.kube for `deploy`,
-# /root/.kube while CI still logs in as root).
+# /root/.kube only in the ALLOW_ROOT_DEPLOY rollback mode).
 export KUBECONFIG="${HOME}/.kube/ci-deployer-config"
 WORKDIR="${HOME}/ci-migrate"
 
@@ -51,7 +57,11 @@ log() {
 }
 
 if [ "$#" -eq 0 ]; then
-  # Forced-command mode. Split on whitespace only; the words are validated below.
+  # Forced-command mode. This must never be a uid-0 account (root, toor, ...): the
+  # whole point is that the key can't reach root. The emergency root rollback passes
+  # its request as arguments, so it never gets here.
+  [ "$(id -u)" -ne 0 ] || die "refusing to run as uid 0 in forced-command mode; authorize the key for the non-root deploy user"
+  # Split on whitespace only; the words are validated below.
   read -r -a request <<< "${SSH_ORIGINAL_COMMAND:-}"
   if [ "${#request[@]}" -gt 0 ]; then
     set -- "${request[@]}"
