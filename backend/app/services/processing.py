@@ -1,11 +1,16 @@
 import asyncio
 import logging
+import threading
+import time
+import uuid
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta, datetime, timezone
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
+from app.core.perf_log import perf_span
 from app.services.background import spawn as spawn_background
 from app.models.workout import WorkoutPayload
 from app.models.biometrics import DailyBiometrics
@@ -1115,14 +1120,19 @@ def _parse_pace_to_sec_per_km(pace: object, units: str | None = None) -> float:
         return 0.0
     return total / MILE_KM if per_mile else total
 
-def recalculate_tss_history(athlete_id: str, db):
+def recalculate_tss_history(athlete_id: str, db, since: date | None = None):
     """
-    Fetches all workouts for an athlete, aggregates TSS by date,
-    and recalculates the entire PMC (CTL/ATL/TSB) history.
+    Recalculate the athlete's PMC (CTL/ATL/TSB) history from their workouts' TSS,
+    summed per local day, and write the rows that changed.
 
     The PMC extends through the athlete's local calendar "today": days after the last
     workout are filled with 0 TSS so CTL/ATL keep decaying and rows exist for today's
     date (avoiding bogus CTL = 0 and collapsed readiness scores on rest days).
+
+    ``since``: the earliest (local) day whose workouts may have changed. Days before it
+    take their daily TSS from the stored rows instead of re-reading every workout (see
+    ``_recalculate_tss_history``), so the stored history before ``since`` is trusted, not
+    repaired. Without ``since`` every workout is re-read (a full rebuild).
     """
     # Callers run this after changing workouts (re-scoring, provider updates, edits),
     # so it's where the cached start-up lists / Body payloads are retired: *after* the
@@ -1131,89 +1141,337 @@ def recalculate_tss_history(athlete_id: str, db):
     from app.core.body_cache import bump_body_cache_sync
 
     try:
-        _recalculate_tss_history(athlete_id, db)
+        # One rebuild per athlete at a time, across API replicas: an incremental run takes the
+        # days before ``since`` from the stored rows, so it must not read them while another
+        # rebuild is still to write. Serialized, a run that read a prefix missing some change
+        # is always followed by that change's own rebuild, which starts no later than the
+        # changed day and rewrites everything after it. Without the shared (Redis) lock, the
+        # run is a full rebuild, which reads every workout itself.
+        with _pmc_local_lock(athlete_id), _pmc_shared_lock(athlete_id) as shared:
+            if since is not None and not shared:
+                since = None
+            _recalculate_tss_history(athlete_id, db, since=since)
     finally:
         bump_body_cache_sync(athlete_id)
 
 
-def _recalculate_tss_history(athlete_id: str, db) -> None:
-    # 1. Fetch all workouts with TSS
-    workout_rows = _fetch_all_rows(
-        lambda: db.table("workouts")
-        .select("started_at, tss, sport, source, duration_seconds, ended_at, duplicate_of")
-        .eq("athlete_id", athlete_id)
-        .order("started_at")
-    )
+# In-process lock per athlete, dropped once no thread holds or waits on it (the map stays
+# as small as the rebuilds in flight).
+_PMC_LOCKS: dict[str, list] = {}  # athlete_id -> [lock, users]
+_PMC_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def _pmc_local_lock(athlete_id: str) -> Iterator[None]:
+    with _PMC_LOCKS_GUARD:
+        entry = _PMC_LOCKS.setdefault(athlete_id, [threading.Lock(), 0])
+        entry[1] += 1
+    try:
+        with entry[0]:
+            yield
+    finally:
+        with _PMC_LOCKS_GUARD:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _PMC_LOCKS.pop(athlete_id, None)
+
+
+# Shared lock: SET pmc_lock:<athlete> <token> NX PX, released only by its holder.
+_PMC_LOCK_TTL_MS = 120_000  # a crashed holder blocks others this long at most
+_PMC_LOCK_WAIT_S = 5.0  # then the waiter goes ahead with a full rebuild
+_PMC_LOCK_POLL_S = 0.1
+_PMC_UNLOCK_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+
+@contextmanager
+def _pmc_shared_lock(athlete_id: str) -> Iterator[bool]:
+    """
+    Hold the athlete's PMC lock in Redis for the block; yields whether it is held. False
+    when Redis isn't configured, errors, or another holder keeps it past the wait; the
+    caller then runs a full rebuild (correct without the lock, as before).
+    """
+    from app.core.redis import get_sync_redis
+
+    r = get_sync_redis()
+    key = f"pmc_lock:{athlete_id}"
+    token = uuid.uuid4().hex
+    held = False
+    if r is not None:
+        deadline = time.monotonic() + _PMC_LOCK_WAIT_S
+        try:
+            while True:
+                if r.set(key, token, nx=True, px=_PMC_LOCK_TTL_MS):
+                    held = True
+                    break
+                if time.monotonic() >= deadline:
+                    logger.info("[pmc] lock busy for athlete %s; full rebuild", athlete_id)
+                    break
+                time.sleep(_PMC_LOCK_POLL_S)
+        except Exception as exc:  # Redis down: no shared lock -> full rebuild
+            logger.warning("[pmc] Redis lock failed for athlete %s; full rebuild: %s", athlete_id, exc)
+    try:
+        yield held
+    finally:
+        if held:
+            try:
+                r.eval(_PMC_UNLOCK_LUA, 1, key, token)
+            except Exception as exc:  # expires after the TTL anyway
+                logger.warning("[pmc] Redis unlock failed for athlete %s: %s", athlete_id, exc)
+
+
+def pmc_since_for_instants(*instants: Any, margin: timedelta = timedelta(0)) -> date | None:
+    """``since`` for ``recalculate_tss_history`` covering workouts that start at these
+    instants (datetimes or ISO strings), ``margin`` earlier: the earliest UTC date minus a
+    day, which is on or before its local date at any timezone offset. None when an instant
+    doesn't parse or none is given (a full rebuild)."""
+    days: list[date] = []
+    for v in instants:
+        if isinstance(v, datetime):
+            dt = v
+        elif v:
+            try:
+                dt = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+            except ValueError:  # expected: unparseable timestamp -> full rebuild
+                return None
+        else:
+            continue
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc)
+        days.append((dt - margin).date())
+    return (min(days) - timedelta(days=1)) if days else None
+
+
+# A saved workout can also delete heart-rate detections it overlaps and mark contained
+# workouts duplicate_of it; those start before it, so its rebuild starts this much earlier.
+# Bound: such a row overlaps the new workout, so it starts at most its own duration before
+# it; with the extra day pmc_since_for_instants subtracts, rows up to ~7 days long are
+# covered (a contained row is >= 80% inside the new workout, so it is never longer than
+# 1.25x it). A longer one is left to the next full rebuild.
+# Unchanged rows aren't rewritten, so the margin only costs a few more workout reads.
+PMC_INGEST_MARGIN = timedelta(days=7)
+
+# Stored ctl / atl / tsb / daily_tss are NUMERIC(_, 2): a row whose rounded values match
+# is left alone.
+_PMC_FIELDS = ("daily_tss", "ctl", "atl", "tsb")
+_PMC_TOLERANCE = 0.001
+# Workouts read before ``since``: the whole day before it, for the cross-source duplicate
+# check and the stored-prefix check in ``_recalculate_tss_history``.
+_PMC_LOOKBACK = timedelta(days=1)
+# compute_ctl seeds from the mean of the first time_constant (42) days of the series.
+_PMC_SEED_DAYS = 42
+# Workouts inserted this recently before ``since`` may belong to a rebuild still running
+# elsewhere (another API replica), so the stored rows can't be trusted to include them.
+_PMC_RECENT_INSERT = timedelta(minutes=15)
+_PMC_WORKOUT_COLUMNS = "started_at, tss, sport, source, duration_seconds, ended_at, duplicate_of"
+
+
+def _pmc_row_unchanged(stored: dict[str, Any] | None, record: dict[str, Any]) -> bool:
+    if not stored:
+        return False
+    for f in _PMC_FIELDS:
+        v = stored.get(f)
+        if v is None:
+            return False
+        try:
+            if abs(float(v) - record[f]) > _PMC_TOLERANCE:
+                return False
+        except (TypeError, ValueError):  # expected: malformed stored value -> rewrite it
+            return False
+    return True
+
+
+def _stored_pmc_date(row: dict[str, Any]) -> date | None:
+    try:
+        return date.fromisoformat(str(row.get("date") or "")[:10])
+    except ValueError:  # expected: row without a date
+        return None
+
+
+def _local_workout_day(w: dict[str, Any], offset: int) -> date:
+    utc_start = datetime.fromisoformat(w["started_at"].replace("Z", "+00:00"))
+    return (utc_start + timedelta(minutes=offset)).date()
+
+
+def _pmc_daily_tss(workout_rows: list[dict[str, Any]], offset: int) -> dict[date, float]:
+    """TSS per local day of counted workouts, the same session from two sources once."""
     # A piece of another source's workout (duplicate_of, set at ingest) is in that one's TSS.
     workout_rows = counted_workouts(workout_rows)
-    if not workout_rows:
-        # The last workout was deleted: the old CTL/ATL would otherwise stay forever.
-        db.table("tss_history").delete().eq("athlete_id", athlete_id).execute()
-        return
     # The same session recorded by two sources must not count twice.
     from app.services.day_strain import drop_cross_source_duplicates
 
-    workout_rows = drop_cross_source_duplicates(workout_rows)
-
-    # 1.5 Fetch athlete timezone for correct date mapping
-    athlete_res = db.table("athletes").select("timezone_offset_min").eq("id", athlete_id).single().execute()
-    offset = (athlete_res.data.get("timezone_offset_min") or 0) if athlete_res.data else 0
-
-    # 2. Aggregate TSS by date
-    daily_tss = {}
-    for w in workout_rows:
-        # Parse ISO string and adjust for athlete's local offset
-        utc_start = datetime.fromisoformat(w["started_at"].replace("Z", "+00:00"))
-        local_start = utc_start + timedelta(minutes=offset)
-        d = local_start.date()
+    daily_tss: dict[date, float] = {}
+    for w in drop_cross_source_duplicates(workout_rows):
+        d = _local_workout_day(w, offset)
         daily_tss[d] = daily_tss.get(d, 0.0) + (w["tss"] or 0.0)
+    return daily_tss
 
-    if not daily_tss:
-        return
 
-    # 3. Recalculate PMC with New proprietary Seeding Strategy
-    all_dates = sorted(daily_tss.keys())
-    if not all_dates:
-        return
+def _incremental_pmc_tss(
+    db, athlete_id: str, since: date, offset: int, stored: dict[date, dict[str, Any]]
+) -> tuple[dict[date, float], int] | None:
+    """
+    Daily TSS for an incremental rebuild from ``since``: stored daily_tss before it, workouts
+    from it on. None (rebuild in full) unless the stored rows look current: they cover every
+    day from the athlete's first workout day to ``since - 1``, the day before ``since``
+    matches its workouts (catches a timezone change or a stale row at the boundary), and no
+    workout before ``since`` was inserted in the last few minutes (its rebuild may not have
+    written yet). Returns (daily TSS, workout rows read).
+    """
+    if not stored:
+        return None
+    first = min(stored)
+    if since <= first:
+        return None
+    prior = [d for d in stored if d < since]
+    # Dates are unique, so first..since-1 is covered iff the count matches.
+    if len(prior) != (since - first).days:
+        return None
+    try:
+        prefix = {d: float(stored[d].get("daily_tss") or 0.0) for d in prior}
+    except (TypeError, ValueError):  # expected: malformed stored row -> full rebuild
+        return None
 
-    start_date, end_date = all_dates[0], all_dates[-1]
+    # The stored history must start on the first counted workout's day (not on old seed rows).
+    head = (
+        db.table("workouts").select("started_at, duplicate_of").eq("athlete_id", athlete_id)
+        .order("started_at").limit(20).execute()
+    )
+    head_rows = counted_workouts((head.data if head else None) or [])
+    if not head_rows or _local_workout_day(head_rows[0], offset) != first:
+        return None
 
-    today_local = (datetime.now(timezone.utc) + timedelta(minutes=offset)).date()
-    end_date = max(end_date, today_local)
+    since_utc = datetime(since.year, since.month, since.day, tzinfo=timezone.utc) - timedelta(minutes=offset)
+    lower = since_utc - _PMC_LOOKBACK
+    recent = (
+        db.table("workouts").select("started_at").eq("athlete_id", athlete_id)
+        .gte("created_at", (datetime.now(timezone.utc) - _PMC_RECENT_INSERT).isoformat())
+        .lt("started_at", lower.isoformat()).limit(1).execute()
+    )
+    if recent and recent.data:
+        return None
 
-    # Extract TSS series as numpy array for compute_ctl/atl
-    # Fill in missing days with 0.0
-    tss_list = []
-    current = start_date
-    while current <= end_date:
-        tss_list.append(daily_tss.get(current, 0.0))
-        current += timedelta(days=1)
-    
-    tss_series = np.array(tss_list)
-    ctl_series = compute_ctl(tss_series)
-    atl_series = compute_atl(tss_series)
-    
-    records = []
-    current = start_date
-    for i in range(len(tss_series)):
-        ctl = ctl_series[i]
-        atl = atl_series[i]
-        records.append({
-            "athlete_id": athlete_id,
-            "date": current.isoformat(),
-            "daily_tss": round(float(tss_series[i]), 2),
-            "ctl": round(float(ctl), 2),
-            "atl": round(float(atl), 2),
-            "tsb": round(float(ctl - atl), 2)
-        })
-        current += timedelta(days=1)
+    workout_rows = _fetch_all_rows(
+        lambda: db.table("workouts")
+        .select(_PMC_WORKOUT_COLUMNS)
+        .eq("athlete_id", athlete_id)
+        .gte("started_at", lower.isoformat())
+        .order("started_at")
+    )
+    fresh = _pmc_daily_tss(workout_rows, offset)
+    # The lookback covers exactly the local day before ``since``: it must match its stored row.
+    day_before = since - timedelta(days=1)
+    if abs(fresh.get(day_before, 0.0) - prefix[day_before]) > 0.005:
+        return None
+    daily = {d: t for d, t in fresh.items() if d >= since}
+    daily.update(prefix)
+    return daily, len(workout_rows) + len(head_rows)
 
-    # 4. Save to tss_history table
-    if records:
-        # Remove any stale rows that predate the earliest real workout (e.g. onboarding seeds).
-        # The upsert below covers start_date..today; anything before start_date is orphaned mock data.
-        db.table("tss_history").delete().eq("athlete_id", athlete_id).lt("date", start_date.isoformat()).execute()
-        db.table("tss_history").upsert(records, on_conflict="athlete_id,date").execute()
+
+def _recalculate_tss_history(athlete_id: str, db, since: date | None = None) -> None:
+    """
+    Rebuild the PMC and write the rows that changed.
+
+    Full rebuild: every workout's TSS, summed per local day from the first workout to
+    today, run through compute_ctl / compute_atl (seeded with the mean of the first 42 /
+    7 days, so every row depends on the whole history).
+
+    With ``since``: the same series, but days before ``since`` take their TSS from the
+    stored rows' daily_tss and only workouts from ``since`` on are read. Workout TSS is
+    NUMERIC(6,2), so a stored daily_tss (the day's sum rounded to 2 places) is the exact
+    sum, and the CTL/ATL recurrence (seed included) runs over the same daily series as a
+    full rebuild. It is not seeded from a stored CTL/ATL: those are rounded, and seeding
+    from them drifts from the full rebuild (and compounds as each day seeds from the last).
+    Rows from ``since`` on are written, or every row when ``since`` is inside the 42-day seed
+    window. Either way, only rows whose rounded values changed are upserted. Falls back to
+    the full rebuild when the stored rows don't look current (``_incremental_pmc_tss``).
+    """
+    with perf_span("pmc_rebuild", athlete_id=athlete_id, since=since.isoformat() if since else None) as span:
+        athlete_res = db.table("athletes").select("timezone_offset_min").eq("id", athlete_id).single().execute()
+        offset = (athlete_res.data.get("timezone_offset_min") or 0) if athlete_res and athlete_res.data else 0
+
+        stored_rows = _fetch_all_rows(
+            lambda: db.table("tss_history")
+            .select("date, daily_tss, ctl, atl, tsb")
+            .eq("athlete_id", athlete_id)
+            .order("date")
+        )
+        stored: dict[date, dict[str, Any]] = {}
+        for r in stored_rows:
+            d = _stored_pmc_date(r)
+            if d is not None:
+                stored[d] = r
+
+        # 1-2. TSS per local day: incrementally from ``since``, else from every workout
+        incremental = _incremental_pmc_tss(db, athlete_id, since, offset, stored) if since is not None else None
+        if incremental is not None:
+            daily_tss, n_read = incremental
+        else:
+            workout_rows = _fetch_all_rows(
+                lambda: db.table("workouts")
+                .select(_PMC_WORKOUT_COLUMNS)
+                .eq("athlete_id", athlete_id)
+                .order("started_at")
+            )
+            n_read = len(workout_rows)
+            if not counted_workouts(workout_rows):
+                # The last workout was deleted: the old CTL/ATL would otherwise stay forever.
+                db.table("tss_history").delete().eq("athlete_id", athlete_id).execute()
+                return
+            daily_tss = _pmc_daily_tss(workout_rows, offset)
+        span["incremental"] = incremental is not None
+        span["rows_read"] = n_read + len(stored_rows)
+
+        if not daily_tss:
+            return
+
+        # 3. Recalculate PMC with New proprietary Seeding Strategy
+        start_date = min(daily_tss)
+        end_date = max(daily_tss)
+
+        today_local = (datetime.now(timezone.utc) + timedelta(minutes=offset)).date()
+        end_date = max(end_date, today_local)
+
+        # Extract TSS series as numpy array for compute_ctl/atl
+        # Fill in missing days with 0.0
+        n_days = (end_date - start_date).days + 1
+        tss_series = np.array([daily_tss.get(start_date + timedelta(days=i), 0.0) for i in range(n_days)])
+        ctl_series = compute_ctl(tss_series)
+        atl_series = compute_atl(tss_series)
+
+        # Incrementally, only days from ``since`` on can change, unless ``since`` is inside the
+        # seed window (compute_ctl's mean of the first 42 days; ATL's 7 are within it).
+        write_from = start_date
+        if incremental is not None and since >= start_date + timedelta(days=_PMC_SEED_DAYS):
+            write_from = since
+        records = []
+        for i in range((write_from - start_date).days, n_days):
+            current = start_date + timedelta(days=i)
+            ctl = ctl_series[i]
+            atl = atl_series[i]
+            record = {
+                "athlete_id": athlete_id,
+                "date": current.isoformat(),
+                "daily_tss": round(float(tss_series[i]), 2),
+                "ctl": round(float(ctl), 2),
+                "atl": round(float(atl), 2),
+                "tsb": round(float(ctl - atl), 2),
+            }
+            if not _pmc_row_unchanged(stored.get(current), record):
+                records.append(record)
+        span["rows_upserted"] = len(records)
+
+        # 4. Save to tss_history table
+        if incremental is None:
+            # Remove any stale rows that predate the earliest real workout (e.g. onboarding seeds).
+            # The upsert below covers start_date..today; anything before start_date is orphaned mock data.
+            db.table("tss_history").delete().eq("athlete_id", athlete_id).lt("date", start_date.isoformat()).execute()
+        if records:
+            db.table("tss_history").upsert(records, on_conflict="athlete_id,date").execute()
 
 def workout_ftp(given: Any, profile: Any) -> int | None:
     """FTP to score a workout's power with: the one given with it, else the profile's, else None."""
@@ -1443,7 +1701,10 @@ async def process_and_save_workout(
         spawn_background(post_workout_debrief(db, athlete_id, str(workout_id)))
     # In batch contexts (Strava/WHOOP backfill) the caller recalculates TSS once at the end.
     if not skip_tss_recalc:
-        spawn_background(asyncio.to_thread(recalculate_tss_history, athlete_id, db))
+        # Only days from this workout's (old or new) start can change (and the rows its
+        # save merged or removed, which start a little before it).
+        pmc_since = pmc_since_for_instants(start_utc, row.get("started_at"), margin=PMC_INGEST_MARGIN)
+        spawn_background(asyncio.to_thread(recalculate_tss_history, athlete_id, db, since=pmc_since))
     if not skip_daily_strain_refresh:
         spawn_background(
             asyncio.to_thread(_refresh_daily_strain_for_instant_sync, db, athlete_id, start_utc)

@@ -145,8 +145,9 @@ def test_patch_workout_updates_only_editable_scalar_fields(monkeypatch):
     fake_db = _WorkoutDb()
     refresh_calls: list[tuple[str, str]] = []
 
-    def _fake_recalculate_tss_history(athlete_id: str, _db):
+    def _fake_recalculate_tss_history(athlete_id: str, _db, since=None):
         refresh_calls.append(("tss", athlete_id))
+        refresh_calls.append(("since", since.isoformat()))
 
     def _fake_refresh_daily_strain(_db, athlete_id: str, day):
         refresh_calls.append(("strain", f"{athlete_id}:{day.date().isoformat()}"))  # a start instant
@@ -193,5 +194,7 @@ def test_patch_workout_updates_only_editable_scalar_fields(monkeypatch):
     assert "source" not in fake_db.last_update
     assert "strava_activity_id" not in fake_db.last_update
     assert ("tss", "athlete-1") in refresh_calls
+    # The PMC rebuild starts a day before the earlier of the old / new start (any offset).
+    assert ("since", "2026-05-19") in refresh_calls
     assert ("strain", "athlete-1:2026-05-20") in refresh_calls
     assert ("strain", "athlete-1:2026-05-21") in refresh_calls
