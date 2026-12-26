@@ -1059,6 +1059,45 @@ def _fetch_athlete_for_workout_sync(db: Any, athlete_id: str) -> dict[str, Any]:
     return athlete_res.data if (athlete_res and athlete_res.data) else {}
 
 
+# Columns whose change alters a workout's PMC / daily-strain contribution.
+_METRIC_NUMERIC_COLUMNS = ("tss", "strain_score")
+_METRIC_TOLERANCE = 0.01  # tss is NUMERIC(6,2): a stored value is rounded to 2 places
+
+
+def _workout_update_changes_metrics(row: dict[str, Any], update_data: dict[str, Any]) -> bool:
+    """Whether writing ``update_data`` over the stored ``row`` changes TSS, strain, start,
+    duration or sport (keys whose value is None are not written, see
+    ``_strip_none_update_values``). Unparseable values count as changed."""
+    for key in _METRIC_NUMERIC_COLUMNS:
+        new = update_data.get(key)
+        if new is None:
+            continue
+        old = row.get(key)
+        try:
+            if old is None or abs(float(new) - float(old)) > _METRIC_TOLERANCE:
+                return True
+        except (TypeError, ValueError):  # expected: a non-numeric stored value
+            return True
+    new_dur = update_data.get("duration_seconds")
+    if new_dur is not None and new_dur != row.get("duration_seconds"):
+        return True
+    new_sport = update_data.get("sport")
+    if new_sport is not None and new_sport != row.get("sport"):
+        return True
+    new_start = update_data.get("started_at")
+    if new_start is not None:
+        a, b = _parse_workout_dt(new_start), _parse_workout_dt(row.get("started_at"))
+        if a is None or b is None:
+            return True
+        if a.tzinfo is None:
+            a = a.replace(tzinfo=timezone.utc)
+        if b.tzinfo is None:
+            b = b.replace(tzinfo=timezone.utc)
+        if a != b:
+            return True
+    return False
+
+
 def _workouts_update_by_id_sync(db: Any, workout_id: str, update_data: dict[str, Any]) -> None:
     payload = _strip_none_update_values(update_data)
     if payload:
@@ -1234,12 +1273,24 @@ async def process_and_save_workout(
     skip_tss_recalc: bool = False,
     skip_daily_strain_refresh: bool = False,
     recompute: bool = False,
+    *,
+    athlete: dict[str, Any] | None = None,
+    anchor_history: list[dict[str, Any]] | None = None,
+    outcome: dict[str, Any] | None = None,
 ) -> str:
     """Save a workout and its derived metrics.
 
     ``recompute``: re-scoring a stored workout (reprocess / backfill). Its TSS and strain then
     replace the stored ones even when the payload's source ranks below the row's primary source
     (a re-save as the creating provider otherwise had its recomputed values dropped).
+
+    ``athlete`` / ``anchor_history``: the athlete's scoring row (``_fetch_athlete_for_workout_sync``)
+    and anchor history (``anchor_history.load_history``), for batch callers that score many
+    workouts of one athlete; each is read from the database when not given.
+
+    ``outcome``: when given, filled with ``created`` (a new row) and ``changed`` (created, or
+    the stored TSS / strain / start / duration / sport changed), so a poll can tell new data
+    from a re-seen activity.
     """
     tss = 0.0
     wt_raw = (payload.workout_type or "").strip()
@@ -1290,7 +1341,8 @@ async def process_and_save_workout(
     }
     has_hr_zones = any(v is not None for v in hr_zones.values())
 
-    athlete = await asyncio.to_thread(_fetch_athlete_for_workout_sync, db, athlete_id)
+    if athlete is None:
+        athlete = await asyncio.to_thread(_fetch_athlete_for_workout_sync, db, athlete_id)
 
     anchor_max_hr = athlete.get("max_hr") or payload.max_hr
     anchor_resting_hr = athlete.get("resting_hr")
@@ -1300,8 +1352,10 @@ async def process_and_save_workout(
     # FTP / threshold pace in effect on the workout's date (anchor history, else the profile).
     from app.services.anchor_history import anchors_on, load_history, local_day
 
+    if anchor_history is None:
+        anchor_history = await asyncio.to_thread(load_history, db, athlete_id)
     anchors = anchors_on(
-        await asyncio.to_thread(load_history, db, athlete_id),
+        anchor_history,
         local_day(start_utc, athlete.get("timezone_offset_min")),
         athlete,
     )
@@ -1433,6 +1487,9 @@ async def process_and_save_workout(
         # The loads travel with the score they make up: when the score is kept, so are they.
         update_data.pop("strain_load_cv", None)
         update_data.pop("strain_load_nm", None)
+    if outcome is not None:
+        outcome["created"] = created
+        outcome["changed"] = created or _workout_update_changes_metrics(row, update_data)
     await asyncio.to_thread(_workouts_update_by_id_sync, db, workout_id, update_data)
     # Post-workout debrief. Batch/backfill callers pass skip_tss_recalc, and
     # post_workout_debrief also checks recency and claims each workout once, so history
@@ -2151,22 +2208,60 @@ def _workout_row_to_payload(row: dict) -> WorkoutPayload:
     )
 
 
+# The workouts columns ``_workout_row_to_payload`` reads: a recompute reads only these, not
+# the row's raw provider payload / intervals / splits JSON.
+_RECOMPUTE_WORKOUT_COLUMNS = (
+    "id,source,external_id,strava_activity_id,sport,started_at,ended_at,duration_seconds,"
+    "distance_m,avg_power_w,norm_power_w,avg_hr,max_hr,avg_pace_sec_km,title,tss,"
+    "hr_zone_0_pct,hr_zone_1_pct,hr_zone_2_pct,hr_zone_3_pct,hr_zone_4_pct,hr_zone_5_pct"
+)
+# Rows still to score: TSS never written, or TSS 0 on a row with something TSS can come from
+# (power, pace or heart-rate zones; see process_and_save_workout's branches) or with no strain
+# yet. A TSS-0 row with none of them (a lift, mobility, no heart rate, strain stored) scores the
+# same again whatever the anchors, and re-scoring it on every sync was ~8 round trips per such
+# workout, forever.
+_RECOMPUTE_TSS_FILTER = (
+    "tss.is.null,and(tss.eq.0,or("
+    "strain_score.is.null,norm_power_w.not.is.null,avg_power_w.not.is.null,avg_pace_sec_km.not.is.null,"
+    "hr_zone_0_pct.neq.0,hr_zone_1_pct.not.is.null,hr_zone_2_pct.not.is.null,"
+    "hr_zone_3_pct.not.is.null,hr_zone_4_pct.not.is.null,hr_zone_5_pct.not.is.null))"
+)
+
+
 async def recompute_workout_tss_for_athlete(athlete_id: str, db) -> int:
-    """Recompute TSS/strain for workouts missing tss. Returns count updated."""
+    """Recompute TSS/strain for workouts missing tss. Returns count updated.
+
+    process_and_save_workout() always writes a numeric "tss" (0.0 when nothing scores, never
+    NULL), so 0 counts as missing too: but only on rows that hold power, pace or heart-rate
+    zones, the only inputs that can score above 0, or that have no strain yet
+    (``_RECOMPUTE_TSS_FILTER``)."""
     rows = await asyncio.to_thread(
-        fetch_rows_newest_first, lambda: db.table("workouts").select("*").eq("athlete_id", athlete_id), "started_at"
+        fetch_rows_newest_first,
+        lambda: db.table("workouts")
+        .select(_RECOMPUTE_WORKOUT_COLUMNS)
+        .eq("athlete_id", athlete_id)
+        .or_(_RECOMPUTE_TSS_FILTER),
+        "started_at",
     )
+    rows = [row for row in rows if not row.get("tss")]
+    if not rows:
+        return 0
+    # One athlete: read the scoring profile and anchor history once, not per workout.
+    from app.services.anchor_history import load_history
+
+    athlete = await asyncio.to_thread(_fetch_athlete_for_workout_sync, db, athlete_id)
+    history = await asyncio.to_thread(load_history, db, athlete_id)
     updated = 0
     for row in rows:
-        # process_and_save_workout() always writes a numeric "tss" (defaulting
-        # to 0.0, never NULL — see its `tss = 0.0` default above), so every
-        # workout row has a non-None tss by construction. An `is not None`
-        # check here would therefore skip every row unconditionally and this
-        # function would never recompute anything; treat a falsy (0/0.0)
-        # value as "missing" instead, which is what callers actually mean.
-        if row.get("tss"):
-            continue
-        await process_and_save_workout(_workout_row_to_payload(row), athlete_id, db, skip_tss_recalc=True, recompute=True)
+        await process_and_save_workout(
+            _workout_row_to_payload(row),
+            athlete_id,
+            db,
+            skip_tss_recalc=True,
+            recompute=True,
+            athlete=athlete,
+            anchor_history=history,
+        )
         updated += 1
     return updated
 

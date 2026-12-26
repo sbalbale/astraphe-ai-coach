@@ -367,7 +367,7 @@ def test_poll_moves_cursor_only_after_a_completed_pass(monkeypatch):
     monkeypatch.setattr(garmin_service, "_read_poll_cursor", lambda *_a: date(2026, 12, 1))
     monkeypatch.setattr(garmin_service, "_write_poll_cursor", lambda db, aid, d: cursor_writes.append(d))
 
-    async def _acts(_aid, _db, start, end):
+    async def _acts(_aid, _db, start, end, **_kw):
         windows.append((start, end))
         return {"connected": 1}
 
