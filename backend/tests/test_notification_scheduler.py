@@ -361,3 +361,14 @@ def test_run_tick_pages_push_tokens_and_chunks_athletes():
     assert sorted(seen) == ids
     athlete_chunks = [c for t, c in db.in_calls if t == "athletes"]
     assert len(athlete_chunks) == 8 and all(len(c) <= ns.ID_CHUNK for c in athlete_chunks)
+
+
+def test_readiness_omits_duration_when_the_plan_has_none():
+    claim, _release = _claims()
+    db = _Db(
+        biometrics=[{"athlete_id": "a1", "date": "2026-11-04", "sleep_duration_min": 450, "readiness_score": 74}],
+        training_plans=[{"athlete_id": "a1", "planned_date": "2026-11-04", "title": "Gym", "duration_min": None, "status": "planned"}],
+    )
+    with patch.object(ns.cn, "claim", side_effect=claim), patch("app.services.push.send_push_to_athlete") as push:
+        ns.send_readiness(db, "a1", at(2026, 11, 4, 6, 10))
+    assert push.call_args.kwargs["body"] == "Today: Gym."

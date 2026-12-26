@@ -8,6 +8,25 @@ from app.services.tiers import has_premium_access
 
 router = APIRouter(prefix="/v1/plan", tags=["Training Plan"])
 
+
+def format_plan_duration(minutes, suffix: str = " min") -> Optional[str]:
+    """Display text for a planned session's duration ("90 min"), or None when unknown.
+
+    ``duration_min`` is nullable, and ``row.get("duration_min", 0)`` returns None for a
+    null column, which used to reach the Plan screen as "Nonem".
+    """
+    if minutes is None or isinstance(minutes, bool):
+        return None
+    try:
+        value = float(minutes)
+    except (TypeError, ValueError):
+        return None
+    if value != value or value in (float("inf"), float("-inf")) or value <= 0:
+        return None
+    text = str(int(value)) if value.is_integer() else f"{value:g}"
+    return f"{text}{suffix}"
+
+
 @router.get("")
 async def get_training_plan(
     start_date: Optional[date] = None,
@@ -39,14 +58,14 @@ async def get_training_plan(
             "type": row["sport"],
             "title": row["title"],
             "date": d.strftime("%a"),
-            "duration": f'{row.get("duration_min", 0)}m',
+            "duration": format_plan_duration(row.get("duration_min"), "m"),
             "load": row.get("target_tss", 0)
         })
         
         plan_dict[day] = {
             "type": row["sport"],
             "title": row["title"],
-            "duration": f'{row.get("duration_min", 0)} min',
+            "duration": format_plan_duration(row.get("duration_min")),
             "tss": row.get("target_tss", 0),
             "status": row["status"],
             "note": row.get("description", "")
