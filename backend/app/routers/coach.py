@@ -561,7 +561,10 @@ async def upload_document(
         raise HTTPException(status_code=415, detail=f"Unsupported file type '{ext}'. Use a PDF, Word (.docx), Excel or CSV file.")
 
     # Reject oversized uploads before buffering them: check the declared length, then
-    # read at most one byte past the cap.
+    # read at most one byte past the cap. This cap is independent of the transport-level
+    # one in app/core/body_limit.py (settings.UPLOAD_MAX_BODY_BYTES, 11 MB), which stops
+    # oversized bodies before they're spooled: raising _MAX_DOC_BYTES past that means
+    # raising UPLOAD_MAX_BODY_BYTES too, and vice versa.
     try:
         declared = int(request.headers.get("content-length") or 0)
     except ValueError:  # expected: malformed header, the read cap still applies
