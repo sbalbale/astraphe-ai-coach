@@ -477,32 +477,69 @@ async def create_conversation(
     cid = _create_conversation(db, athlete_id, payload.title)
     return {"status": "success", "conversation": {"id": cid, "title": payload.title}}
 
+# The client only shows a chip per document (name + kind); the document text stays
+# server-side. Selecting those two keys per slot through PostgREST JSON paths keeps the
+# full text (up to _MAX_DOC_CHARS per document) out of the response from the database.
+# (Every writer, _message_documents, stores a name; a slot with neither key reads as empty.)
+_ATTACHMENT_CHIP_SELECT = ",".join(
+    f"att{i}_name:attachments->{i}->>name,att{i}_kind:attachments->{i}->>kind"
+    for i in range(_MAX_DOCS_PER_MESSAGE)
+)
+
+
+def _attachment_chips(m: dict) -> list[dict]:
+    """[{name, kind}] for a message row, from the projected slots (or a raw `attachments`)."""
+    raw = m.pop("attachments", None)
+    if isinstance(raw, list):
+        return [
+            {"name": a.get("name") or "document", "kind": a.get("kind") or "file"}
+            for a in raw
+            if isinstance(a, dict)
+        ]
+    chips = []
+    for i in range(_MAX_DOCS_PER_MESSAGE):
+        name = m.pop(f"att{i}_name", None)
+        kind = m.pop(f"att{i}_kind", None)
+        if name is not None or kind is not None:
+            chips.append({"name": name or "document", "kind": kind or "file"})
+    return chips
+
+
 @router.get("/conversations/{conversation_id}/messages")
 def get_conversation_messages(
     conversation_id: str = PathParam(..., pattern=_UUID_PATTERN),
+    after: Optional[datetime] = None,
+    after_id: Optional[UUID] = None,
     athlete_id: str = Depends(get_current_athlete),
     config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),
 ):
+    """
+    The conversation's messages, oldest first. `after` (a message's created_at, ISO 8601)
+    returns only rows created strictly later, so a client waiting on a reply fetches just
+    the new rows instead of the whole thread. With `after_id` (that message's id) the
+    cursor is inclusive of its timestamp, minus the message itself, so a row created in
+    the same instant is never skipped.
+    """
     _require_premium(config)
     _require_own_conversation(db, athlete_id, conversation_id)
-    res = (
+    query = (
         db.table("coach_messages")
-        .select("id,role,content,image_urls,attachments,quick_replies,created_at")
+        .select(f"id,role,content,image_urls,{_ATTACHMENT_CHIP_SELECT},quick_replies,created_at")
         .eq("athlete_id", athlete_id)
         .eq("conversation_id", conversation_id)
-        .order("created_at")
-        .limit(500)
-        .execute()
     )
+    if after is not None:
+        if after.tzinfo is None:
+            after = after.replace(tzinfo=timezone.utc)
+        if after_id is not None:
+            query = query.gte("created_at", after.isoformat()).neq("id", str(after_id))
+        else:
+            query = query.gt("created_at", after.isoformat())
+    res = query.order("created_at").limit(500).execute()
     messages = res.data or []
     for m in messages:
-        # The client only shows a chip per document; the text stays server-side.
-        m["attachments"] = [
-            {"name": a.get("name") or "document", "kind": a.get("kind") or "file"}
-            for a in (m.get("attachments") or [])
-            if isinstance(a, dict)
-        ]
+        m["attachments"] = _attachment_chips(m)
         if m.get("role") == "ai":
             m["content"] = _strip_internal_reasoning(str(m.get("content") or ""))
     return {"status": "success", "messages": messages}

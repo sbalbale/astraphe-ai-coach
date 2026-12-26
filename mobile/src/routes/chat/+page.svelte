@@ -27,6 +27,7 @@
   import CoachContextPane from '$lib/components/wide/coach/CoachContextPane.svelte';
   import { buildCoachSteps, coachStatusText, type CoachStep } from '$lib/coachProgress';
   import { COACH_REPLY_WAIT_MS, remainingReplyWaitMs } from '$lib/utils/coachReply';
+  import { replyBaseline, startReplyPoller, type ReplyBaseline } from '$lib/utils/coachReplyPoller';
   import { CHAT_FILE_ACCEPT, documentBadge, documentProblem, fileExtension, isDocumentFile, isImageFile } from '$lib/utils/chatAttachments';
   import CoachThreadHeader from '$lib/components/coach/CoachThreadHeader.svelte';
   import QuickReplies from '$lib/components/coach/QuickReplies.svelte';
@@ -226,7 +227,7 @@
         const aiMsgId = `local-ai-${Date.now()}`;
         messages.push({ id: aiMsgId, role: 'ai', text: '', streaming: true });
         loading = true; // keep send/attach disabled until the resumed poll resolves
-        pollForCoachReply(cid, aiMsgId, rows.length, waitMs);
+        pollForCoachReply(cid, aiMsgId, replyBaseline(rows), waitMs);
       }
     }
     // A freshly opened thread starts at its latest message (from its start when it's long).
@@ -238,13 +239,29 @@
   // At most one outstanding poll loop at a time — switching conversations or
   // leaving the page should stop waiting on a reply that's no longer shown.
   let activePollToken = 0;
+  let activePoller: { stop: () => void } | null = null;
+
+  /** Stop waiting on a reply right away: invalidate the loop and drop its timer + listener. */
+  function stopReplyPoll() {
+    activePollToken++;
+    activePoller?.stop();
+    activePoller = null;
+  }
+
+  /** Cursor at the newest message on screen that came from the server, if any. */
+  function lastServerCursor(): { after: string; afterId: string } | null {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.created_at && !m.id.startsWith('local-')) return { after: m.created_at, afterId: m.id };
+    }
+    return null;
+  }
 
   /**
-   * Poll for the reply to whatever the last message in this conversation
-   * was, submitted via submitCoachMessageAsync(). knownMessageCount is the
-   * message count *before* that reply can possibly have landed, so a longer
-   * row count is our signal it arrived (the row list is append-only and
-   * ordered by created_at, so a new last row is always the new reply).
+   * Wait for the reply to whatever the last message in this conversation
+   * was, submitted via submitCoachMessageAsync(). Polls only the reply's
+   * progress and fetches new messages when it's done (see startReplyPoller).
+   * `landed` is a reply already found in the baseline: it's shown at once.
    *
    * Callers must set `loading = true` before calling this — send() and
    * loadConversationMessages()'s resume-on-reopen path both do — so the
@@ -253,84 +270,96 @@
    * before the first reply lands would bump activePollToken and orphan the
    * first placeholder mid-flight (see PR #18 review). This function is the
    * only thing that resets `loading` back to false once it's set true for a
-   * pending reply — every terminal path below (resolved / poll error /
-   * timeout) clears it, gated the same way as the UI update right above it
-   * so a stale/superseded poll never touches the wrong conversation's state.
+   * pending reply — every terminal path below (resolved / timeout / the
+   * conversation left without a new poll) clears it, gated so a
+   * stale/superseded poll never touches the wrong conversation's state.
    */
   function pollForCoachReply(
     cid: string,
     aiMsgId: string,
-    knownMessageCount: number,
+    { baseline, landed = null }: { baseline: ReplyBaseline; landed?: any | null },
     waitMs: number = COACH_REPLY_WAIT_MS
   ) {
-    const token = ++activePollToken;
-    const POLL_INTERVAL_MS = 1200;
-    const MAX_ATTEMPTS = Math.max(1, Math.ceil(waitMs / POLL_INTERVAL_MS)); // ~3 minutes for a new send
-    let attempt = 0;
+    stopReplyPoll();
+    const token = activePollToken;
+    const isCurrent = () => token === activePollToken && conversationId === cid;
 
-    const tickPoll = async () => {
-      if (token !== activePollToken) return; // superseded by a newer poll/navigation
-      attempt += 1;
-      try {
-        const [res, events] = await Promise.all([api.getCoachMessages(cid), api.getCoachProgress(cid)]);
-        const rows = res?.messages || [];
-        if (rows.length > knownMessageCount) {
-          const last = rows[rows.length - 1];
-          if (token === activePollToken && conversationId === cid) {
-            const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
-            if (msgIndex !== -1) {
-              const finalSteps = events.length ? buildCoachSteps(events, false) : messages[msgIndex].steps;
-              messages[msgIndex] = {
-                id: String(last.id),
-                role: 'ai',
-                text: String(last.content ?? ''),
-                image_urls: appStorageImageUrls(last.image_urls),
-                quick_replies: Array.isArray(last.quick_replies) ? last.quick_replies : [],
-                created_at: last.created_at,
-                streaming: false,
-                steps: finalSteps?.length ? finalSteps.map((st) => ({ ...st, done: true })) : undefined
-              };
-            }
-            loading = false;
-            // Show the reply from its first line, and only if the reader was following
-            // along at the bottom: someone who scrolled up to read stays where they are.
-            if (pinnedToBottom) void revealMessage(String(last.id));
-          }
-          return; // done
-        }
-        if (token === activePollToken && conversationId === cid && events.length) {
-          const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
-          if (msgIndex !== -1) {
-            messages[msgIndex].steps = buildCoachSteps(events, true);
-            messages[msgIndex].statusText = coachStatusText(events);
-            if (pinnedToBottom) void scrollToBottom();
-          }
-        }
-      } catch (e) {
-        console.warn('[Chat] Poll for coach reply failed:', e);
-        // Transient network hiccup — keep polling rather than giving up.
+    const applyReply = (last: any, events: { status: string; tool?: string; hop?: number; at?: number }[]) => {
+      const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
+      if (msgIndex !== -1) {
+        const finalSteps = events.length ? buildCoachSteps(events, false) : messages[msgIndex].steps;
+        messages[msgIndex] = {
+          id: String(last.id),
+          role: 'ai',
+          text: String(last.content ?? ''),
+          image_urls: appStorageImageUrls(last.image_urls),
+          quick_replies: Array.isArray(last.quick_replies) ? last.quick_replies : [],
+          created_at: last.created_at,
+          streaming: false,
+          steps: finalSteps?.length ? finalSteps.map((st) => ({ ...st, done: true })) : undefined
+        };
       }
-      if (token !== activePollToken || attempt >= MAX_ATTEMPTS) {
-        if (attempt >= MAX_ATTEMPTS && token === activePollToken && conversationId === cid) {
-          const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
-          if (msgIndex !== -1 && !messages[msgIndex].text.trim()) {
-            messages[msgIndex].streaming = false;
-            messages[msgIndex].text =
-              "That's taking longer than usual. Your coach may still be working on it — check back in a bit, or pull to refresh this chat.";
-          }
-          loading = false;
-        }
-        return;
-      }
-      setTimeout(tickPoll, POLL_INTERVAL_MS);
+      loading = false;
+      // Show the reply from its first line, and only if the reader was following
+      // along at the bottom: someone who scrolled up to read stays where they are.
+      if (pinnedToBottom) void revealMessage(String(last.id));
     };
-    setTimeout(tickPoll, POLL_INTERVAL_MS);
+
+    if (landed) {
+      if (isCurrent()) applyReply(landed, []);
+      else loading = false;
+      return;
+    }
+
+    activePoller = startReplyPoller<any>({
+      waitMs,
+      isActive: () => {
+        if (token !== activePollToken || destroyed) return false;
+        if (conversationId !== cid) {
+          // The conversation changed without a new poll: stop (no more visible=1 progress
+          // reads suppressing its push) and release the composer.
+          loading = false;
+          return false;
+        }
+        return true;
+      },
+      fetchProgress: () => api.getCoachProgress(cid),
+      checkReply: async () => {
+        const res = await api.getCoachMessages(cid, baseline.after, baseline.afterId);
+        const rows: any[] = res?.messages || [];
+        const fresh = (baseline.after ? rows : rows.slice(baseline.knownCount)).filter((m) => m?.role !== 'user');
+        return fresh.length ? fresh[fresh.length - 1] : null;
+      },
+      onReply: (last, events) => {
+        if (isCurrent()) applyReply(last, events);
+      },
+      onProgress: (events) => {
+        if (!isCurrent()) return;
+        const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
+        if (msgIndex !== -1) {
+          messages[msgIndex].steps = buildCoachSteps(events, true);
+          messages[msgIndex].statusText = coachStatusText(events);
+          if (pinnedToBottom) void scrollToBottom();
+        }
+      },
+      onTimeout: () => {
+        if (!isCurrent()) return;
+        const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
+        if (msgIndex !== -1 && !messages[msgIndex].text.trim()) {
+          messages[msgIndex].streaming = false;
+          messages[msgIndex].text =
+            "That's taking longer than usual. Your coach may still be working on it — check back in a bit, or pull to refresh this chat.";
+        }
+        loading = false;
+      },
+      onError: (e) => console.warn('[Chat] Poll for coach reply failed:', e)
+    });
   }
 
   /** The page is gone: late async callbacks must not read its state (Svelte derived_inert). */
   let destroyed = false;
   onDestroy(() => {
-    activePollToken++; // invalidate any in-flight poll loop
+    stopReplyPoll(); // invalidate any in-flight poll loop
     destroyed = true;
   });
 
@@ -343,15 +372,8 @@
     if (historyLoading || historyLoaded) return;
     historyLoading = true;
     try {
-      // 1. Load conversations list FIRST (so menu works immediately)
-      // getCoachConversations resolves null only on a failed request: flag it rather than
-      // showing "No past conversations yet" to an athlete with dozens of threads.
-      const convoRes = await api.getCoachConversations();
-      conversations = convoRes?.conversations || [];
-      conversationsFailed = !convoRes;
-      historyLoaded = true;
-
-      // 2. Load initialization data in the background (greeting + memories)
+      // Greeting + memories load in the background, alongside the conversation list
+      // (independent requests: neither waits on the other).
       api.initializeCoach().then((initRes) => {
         // Left the page before it answered: its state (and the derived greeting) is gone.
         if (destroyed) return;
@@ -368,6 +390,13 @@
       }).catch(err => {
         console.warn("[coach.initialize] Failed in background:", err);
       });
+
+      // getCoachConversations resolves null only on a failed request: flag it rather than
+      // showing "No past conversations yet" to an athlete with dozens of threads.
+      const convoRes = await api.getCoachConversations();
+      conversations = convoRes?.conversations || [];
+      conversationsFailed = !convoRes;
+      historyLoaded = true;
 
       // Default to a new chat on first entry
       conversationId = null;
@@ -435,7 +464,7 @@
 
   /** A fresh, empty chat: nothing staged, no error left over from the last one. */
   function resetToNewChat() {
-    activePollToken++; // stop waiting on a reply for the conversation we're leaving
+    stopReplyPoll(); // stop waiting on a reply for the conversation we're leaving
     loading = false;
     switchDraft(null);
     pendingImageUrls = [];
@@ -458,7 +487,7 @@
 
   /** Shows a thread. False when its messages couldn't be loaded (the screen falls back to a new chat). */
   async function openConversation(cid: string): Promise<boolean> {
-    activePollToken++; // stop waiting on a reply for the conversation we're leaving
+    stopReplyPoll(); // stop waiting on a reply for the conversation we're leaving
     loading = false; // that poll invalidation means nothing will clear it otherwise
     sendError = null;
     switchDraft(cid);
@@ -794,14 +823,15 @@
       }
       // loading stays true — pollForCoachReply() (below) is responsible for
       // clearing it once the reply actually resolves, not this submit call.
-      // Baseline off the server's own row count right after the submit call
-      // returns (which already includes the just-inserted user message) —
-      // the local `messages` array isn't a reliable proxy for it (it may
-      // hold a synthetic, never-persisted greeting row for a new chat).
-      const baselineRes = await api.getCoachMessages(data.conversation_id);
+      // Baseline off the server's own rows right after the submit call returns
+      // (which already include the just-inserted user message) — the local
+      // `messages` array isn't a reliable proxy for them (it may hold a
+      // synthetic, never-persisted greeting row for a new chat). Only rows newer
+      // than the last one this thread already got from the server are fetched.
+      const shown = cid === data.conversation_id ? lastServerCursor() : null;
+      const baselineRes = await api.getCoachMessages(data.conversation_id, shown?.after, shown?.afterId);
       if (sendToken !== activePollToken) return;
-      const baselineCount = (baselineRes?.messages || []).length;
-      pollForCoachReply(data.conversation_id, aiMsgId, baselineCount);
+      pollForCoachReply(data.conversation_id, aiMsgId, replyBaseline(baselineRes?.messages || [], shown));
     } catch (e) {
       console.warn('[Chat] Failed to send coach message:', e);
       // 422: the server refused the request shape (too many photos, or a photo it doesn't
