@@ -360,8 +360,8 @@ class _BackfillListResponse:
 class _BackfillAsyncClient:
     """Fakes httpx.AsyncClient for backfill_historical_data.
 
-    The production code does ``async with httpx.AsyncClient(...) as client`` *inside*
-    its polling loop, so a fresh instance is constructed on every page fetch. A plain
+    The production code calls ``_http_client()`` *inside*
+    its polling loop, so the patched factory builds a fresh fake on every page fetch. A plain
     per-instance call counter would therefore reset to 0 every iteration and keep
     re-serving ``pages[0]`` forever. ``counter`` is an external mutable ``[int]`` box
     shared across instances (via the lambda factory closure) so pagination position
@@ -393,12 +393,12 @@ def test_backfill_historical_data_ingests_and_stops_at_cutoff():
     recent_activity = {"id": 2, "start_date": (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")}
     page1 = _BackfillListResponse(json_data=[recent_activity, old_activity])
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.maybe_single.return_value.execute.return_value = SimpleNamespace(
-        data=None
+    db.table.return_value.select.return_value.eq.return_value.in_.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+        data=[]
     )
 
     with patch.object(
-        strava_service.httpx, "AsyncClient", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
+        strava_service, "_http_client", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
     ), patch.object(strava_service, "ingest_strava_activity", AsyncMock()) as mock_ingest, patch.object(
         strava_service, "_finalize_strava_sync", AsyncMock()
     ) as mock_finalize, patch.object(strava_service.asyncio, "sleep", AsyncMock()):
@@ -412,15 +412,18 @@ def test_backfill_historical_data_ingests_and_stops_at_cutoff():
 
 
 def test_backfill_historical_data_skips_already_fetched_primary():
-    activity = {"id": 1, "start_date": "2026-05-20T10:00:00Z"}
+    from datetime import datetime, timedelta, timezone
+
+    recent = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    activity = {"id": 1, "start_date": recent}
     page1 = _BackfillListResponse(json_data=[activity])
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.maybe_single.return_value.execute.return_value = SimpleNamespace(
-        data={"id": "w1"}
+    db.table.return_value.select.return_value.eq.return_value.in_.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+        data=[{"strava_activity_id": 1}]
     )
 
     with patch.object(
-        strava_service.httpx, "AsyncClient", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
+        strava_service, "_http_client", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
     ), patch.object(strava_service, "ingest_strava_activity", AsyncMock()) as mock_ingest, patch.object(
         strava_service, "_finalize_strava_sync", AsyncMock()
     ), patch.object(strava_service.asyncio, "sleep", AsyncMock()):
@@ -437,7 +440,7 @@ def test_backfill_historical_data_empty_first_page_stops_immediately():
     page1 = _BackfillListResponse(json_data=[])
 
     with patch.object(
-        strava_service.httpx, "AsyncClient", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
+        strava_service, "_http_client", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
     ), patch.object(strava_service, "_finalize_strava_sync", AsyncMock()) as mock_finalize, patch.object(
         strava_service.asyncio, "sleep", AsyncMock()
     ):
@@ -452,7 +455,7 @@ def test_backfill_historical_data_uses_hours_window_when_set():
     page1 = _BackfillListResponse(json_data=[])
 
     with patch.object(
-        strava_service.httpx, "AsyncClient", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
+        strava_service, "_http_client", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
     ), patch.object(strava_service, "_finalize_strava_sync", AsyncMock()), patch.object(
         strava_service.asyncio, "sleep", AsyncMock()
     ):
@@ -469,8 +472,8 @@ def test_backfill_historical_data_list_429_then_success():
     db = MagicMock()
 
     with patch.object(
-        strava_service.httpx,
-        "AsyncClient",
+        strava_service,
+        "_http_client",
         lambda *a, **k: _BackfillAsyncClient(*a, pages=[retry_resp, ok_resp], **k),
     ), patch.object(strava_service, "_finalize_strava_sync", AsyncMock()), patch.object(
         strava_service.asyncio, "sleep", AsyncMock()
@@ -486,7 +489,7 @@ def test_backfill_historical_data_list_error_status_breaks():
     db = MagicMock()
 
     with patch.object(
-        strava_service.httpx, "AsyncClient", lambda *a, **k: _BackfillAsyncClient(*a, pages=[error_resp], **k)
+        strava_service, "_http_client", lambda *a, **k: _BackfillAsyncClient(*a, pages=[error_resp], **k)
     ), patch.object(strava_service, "_finalize_strava_sync", AsyncMock()) as mock_finalize, patch.object(
         strava_service.asyncio, "sleep", AsyncMock()
     ):
@@ -503,8 +506,8 @@ def test_backfill_historical_data_activity_rate_limited_then_succeeds():
     activity = {"id": 1, "start_date": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")}
     page1 = _BackfillListResponse(json_data=[activity])
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.maybe_single.return_value.execute.return_value = SimpleNamespace(
-        data=None
+    db.table.return_value.select.return_value.eq.return_value.in_.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+        data=[]
     )
 
     ingest_calls = {"n": 0}
@@ -516,7 +519,7 @@ def test_backfill_historical_data_activity_rate_limited_then_succeeds():
         return {"id": "w1"}
 
     with patch.object(
-        strava_service.httpx, "AsyncClient", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
+        strava_service, "_http_client", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
     ), patch.object(strava_service, "ingest_strava_activity", _fake_ingest), patch.object(
         strava_service, "_finalize_strava_sync", AsyncMock()
     ), patch.object(strava_service.asyncio, "sleep", AsyncMock()):
@@ -533,12 +536,12 @@ def test_backfill_historical_data_activity_exception_is_swallowed():
     activity = {"id": 1, "start_date": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")}
     page1 = _BackfillListResponse(json_data=[activity])
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.maybe_single.return_value.execute.return_value = SimpleNamespace(
-        data=None
+    db.table.return_value.select.return_value.eq.return_value.in_.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+        data=[]
     )
 
     with patch.object(
-        strava_service.httpx, "AsyncClient", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
+        strava_service, "_http_client", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
     ), patch.object(
         strava_service, "ingest_strava_activity", AsyncMock(side_effect=RuntimeError("boom"))
     ), patch.object(strava_service, "_finalize_strava_sync", AsyncMock()), patch.object(
@@ -564,7 +567,7 @@ def test_backfill_historical_data_skips_activity_with_no_id():
     db = MagicMock()
 
     with patch.object(
-        strava_service.httpx, "AsyncClient", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
+        strava_service, "_http_client", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
     ), patch.object(strava_service, "ingest_strava_activity", AsyncMock()) as mock_ingest, patch.object(
         strava_service, "_finalize_strava_sync", AsyncMock()
     ), patch.object(strava_service.asyncio, "sleep", AsyncMock()):
@@ -584,14 +587,14 @@ def test_backfill_historical_data_paginates_to_next_page():
     page1 = _BackfillListResponse(json_data=page1_activities)
     page2 = _BackfillListResponse(json_data=[])
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.maybe_single.return_value.execute.return_value = SimpleNamespace(
-        data=None
+    db.table.return_value.select.return_value.eq.return_value.in_.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+        data=[]
     )
     counter = [0]
 
     with patch.object(
-        strava_service.httpx,
-        "AsyncClient",
+        strava_service,
+        "_http_client",
         lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1, page2], counter=counter, **k),
     ), patch.object(strava_service, "ingest_strava_activity", AsyncMock()) as mock_ingest, patch.object(
         strava_service, "_finalize_strava_sync", AsyncMock()
@@ -609,12 +612,12 @@ def test_backfill_historical_data_gives_up_after_repeated_activity_rate_limits(c
     activity = {"id": 1, "start_date": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")}
     page1 = _BackfillListResponse(json_data=[activity])
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.maybe_single.return_value.execute.return_value = SimpleNamespace(
-        data=None
+    db.table.return_value.select.return_value.eq.return_value.in_.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+        data=[]
     )
 
     with patch.object(
-        strava_service.httpx, "AsyncClient", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
+        strava_service, "_http_client", lambda *a, **k: _BackfillAsyncClient(*a, pages=[page1], **k)
     ), patch.object(
         strava_service,
         "ingest_strava_activity",
@@ -648,13 +651,13 @@ def test_backfill_historical_data_refreshes_token_after_401():
     recent = {"id": 2, "start_date": (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")}
     pages = [_BackfillListResponse(status_code=401), _BackfillListResponse(json_data=[recent])]
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.maybe_single.return_value.execute.return_value = SimpleNamespace(
-        data=None
+    db.table.return_value.select.return_value.eq.return_value.in_.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+        data=[]
     )
     tokens = AsyncMock(side_effect=["old", "new", "new"])
     counter = [0]
     with patch.object(
-        strava_service.httpx, "AsyncClient", lambda *a, **k: _BackfillAsyncClient(*a, pages=pages, counter=counter, **k)
+        strava_service, "_http_client", lambda *a, **k: _BackfillAsyncClient(*a, pages=pages, counter=counter, **k)
     ), patch.object(strava_service, "get_valid_token", tokens), patch.object(
         strava_service, "ingest_strava_activity", AsyncMock()
     ) as mock_ingest, patch.object(strava_service, "_finalize_strava_sync", AsyncMock()), patch.object(

@@ -11,6 +11,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.config import settings
+from app.core.http_clients import get_shared_async_client
 from app.services.hr_zones import compute_zone_distribution, get_athlete_zones
 from app.models.workout import WorkoutPayload
 from app.services.ai_coach import invalidate_context_cache
@@ -26,6 +27,11 @@ from app.services.processing import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _http_client() -> httpx.AsyncClient:
+    """Shared Strava client for this event loop (timeouts/headers go per request)."""
+    return get_shared_async_client("strava")
 
 STRAVA_OAUTH_TOKEN_URL = "https://www.strava.com/oauth/token"
 STRAVA_API_BASE = "https://www.strava.com/api/v3"
@@ -240,17 +246,18 @@ def strava_oauth_expires_at_iso(token_payload: dict[str, Any]) -> str | None:
 async def exchange_oauth_code(code: str, redirect_uri: str, delay: bool = False) -> dict[str, Any]:
     """POST authorization_code grant; returns full Strava token payload."""
     await _sleep_if_delay(delay)
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(
-            STRAVA_OAUTH_TOKEN_URL,
-            data={
-                "client_id": settings.STRAVA_CLIENT_ID,
-                "client_secret": settings.STRAVA_CLIENT_SECRET,
-                "code": code,
-                "grant_type": "authorization_code",
-                "redirect_uri": redirect_uri,
-            },
-        )
+    client = _http_client()
+    response = await client.post(
+        STRAVA_OAUTH_TOKEN_URL,
+        data={
+            "client_id": settings.STRAVA_CLIENT_ID,
+            "client_secret": settings.STRAVA_CLIENT_SECRET,
+            "code": code,
+            "grant_type": "authorization_code",
+            "redirect_uri": redirect_uri,
+        },
+        timeout=10.0,
+    )
     if response.status_code != 200:
         raise HTTPException(
             status_code=400,
@@ -262,16 +269,17 @@ async def exchange_oauth_code(code: str, redirect_uri: str, delay: bool = False)
 async def refresh_oauth_token(refresh_token: str, delay: bool = False) -> dict[str, Any]:
     """POST refresh_token grant; callers should persist returned tokens."""
     await _sleep_if_delay(delay)
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(
-            STRAVA_OAUTH_TOKEN_URL,
-            data={
-                "client_id": settings.STRAVA_CLIENT_ID,
-                "client_secret": settings.STRAVA_CLIENT_SECRET,
-                "refresh_token": refresh_token,
-                "grant_type": "refresh_token",
-            },
-        )
+    client = _http_client()
+    response = await client.post(
+        STRAVA_OAUTH_TOKEN_URL,
+        data={
+            "client_id": settings.STRAVA_CLIENT_ID,
+            "client_secret": settings.STRAVA_CLIENT_SECRET,
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token",
+        },
+        timeout=30.0,
+    )
     if response.status_code != 200:
         raise HTTPException(
             status_code=response.status_code,
@@ -352,8 +360,8 @@ def _auth_headers(access_token: str) -> dict[str, str]:
 async def get_activity(activity_id: int, access_token: str, delay: bool = False) -> dict[str, Any]:
     await _sleep_if_delay(delay)
     url = f"{STRAVA_API_BASE}/activities/{activity_id}"
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.get(url, headers=_auth_headers(access_token))
+    client = _http_client()
+    response = await client.get(url, headers=_auth_headers(access_token), timeout=30.0)
     if response.status_code == 429:
         raise StravaRateLimitError(retry_after=_retry_after_seconds(response))
     if response.status_code < 200 or response.status_code >= 300:
@@ -381,8 +389,8 @@ async def get_activity_streams(
     await _sleep_if_delay(delay)
     url = f"{STRAVA_API_BASE}/activities/{activity_id}/streams"
     params = {"keys": STREAM_KEYS, "key_by_type": "true"}
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        response = await client.get(url, headers=_auth_headers(access_token), params=params)
+    client = _http_client()
+    response = await client.get(url, headers=_auth_headers(access_token), params=params, timeout=60.0)
     if response.status_code == 404:
         return {}
     if response.status_code == 429:
@@ -799,8 +807,8 @@ async def get_activity_laps(activity_id: int, access_token: str, delay: bool = F
     await _sleep_if_delay(delay)
     url = f"{STRAVA_API_BASE}/activities/{activity_id}/laps"
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(url, headers=_auth_headers(access_token))
+        client = _http_client()
+        response = await client.get(url, headers=_auth_headers(access_token), timeout=30.0)
         if response.status_code == 429:
             raise StravaRateLimitError(retry_after=_retry_after_seconds(response))
         if response.status_code < 200 or response.status_code >= 300:
@@ -829,8 +837,8 @@ async def get_athlete_strava_id(access_token: str, delay: bool = False) -> int |
     await _sleep_if_delay(delay)
     url = f"{STRAVA_API_BASE}/athlete"
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(url, headers=_auth_headers(access_token))
+        client = _http_client()
+        response = await client.get(url, headers=_auth_headers(access_token), timeout=30.0)
         if response.status_code < 200 or response.status_code >= 300:
             return None
         payload = response.json()
@@ -1178,6 +1186,32 @@ async def _hydrate_streams_background(db: Any, athlete_id: str, workout_id: str)
         )
 
 
+# PostgREST puts ``in.(...)`` in the URL; keep each lookup well under URL limits.
+_BACKFILL_LOOKUP_CHUNK = 200
+
+
+async def _strava_ids_with_streams_fetched(db: Any, athlete_id: str, activity_ids: list[Any]) -> set[str]:
+    """Of ``activity_ids``, the ones (as strings) the athlete already has a workout for
+    with ``strava_streams_fetched``. One query per chunk instead of one per activity."""
+    found: set[str] = set()
+    unique = list(dict.fromkeys(activity_ids))
+    for i in range(0, len(unique), _BACKFILL_LOOKUP_CHUNK):
+        chunk = unique[i : i + _BACKFILL_LOOKUP_CHUNK]
+        res = await asyncio.to_thread(
+            db.table("workouts")
+            .select("strava_activity_id")
+            .eq("athlete_id", athlete_id)
+            .in_("strava_activity_id", chunk)
+            .eq("strava_streams_fetched", True)
+            .execute
+        )
+        for row in (getattr(res, "data", None) or []):
+            sid = row.get("strava_activity_id") if isinstance(row, dict) else None
+            if sid is not None:
+                found.add(str(sid))
+    return found
+
+
 async def backfill_historical_data(
     athlete_id: str,
     owner_strava_id: int,
@@ -1243,8 +1277,8 @@ async def backfill_historical_data(
         list_retries = 0
         auth_retried = False
         while list_retries < max_rate_limit_retries:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.get(url, params=params, headers=headers)
+            client = _http_client()
+            resp = await client.get(url, params=params, headers=headers, timeout=30.0)
             if resp.status_code == 401 and not auth_retried:
                 auth_retried = True
                 headers = _auth_headers(await _current_token())
@@ -1277,6 +1311,19 @@ async def backfill_historical_data(
         if not activities:
             break  # no more pages (or fetch failed)
 
+        # One lookup per page (not one per activity) for activities already ingested
+        # with streams. Only activities before the cutoff are processed, so only those
+        # are looked up.
+        page_ids: list[Any] = []
+        for activity in activities:
+            start_dt = _parse_strava_start_date(activity.get("start_date"))
+            if start_dt is not None and start_dt < cutoff_start:
+                break
+            if activity.get("id") is not None:
+                page_ids.append(activity.get("id"))
+        already_fetched = await _strava_ids_with_streams_fetched(db, athlete_id, page_ids)
+        skip_list_stale = False
+
         reached_cutoff = False
         for activity in activities:
             start_dt = _parse_strava_start_date(activity.get("start_date"))
@@ -1288,19 +1335,17 @@ async def backfill_historical_data(
             if aid is None:
                 continue
 
-            skip_primary = (
-                await asyncio.to_thread(
-                    db.table("workouts")
-                    .select("id")
-                    .eq("athlete_id", athlete_id)
-                    .eq("strava_activity_id", aid)
-                    .eq("strava_streams_fetched", True)
-                    .maybe_single()
-                    .execute
-                )
-            )
-            if skip_primary is not None and skip_primary.data is not None:
+            if str(aid) in already_fetched:
                 continue
+            if skip_list_stale:
+                # We slept on a rate limit; webhooks may have ingested more of this
+                # page meanwhile. Re-check what is left before fetching anything else.
+                remaining = page_ids[page_ids.index(aid):] if aid in page_ids else [aid]
+                remaining = [i for i in remaining if str(i) not in already_fetched]
+                already_fetched |= await _strava_ids_with_streams_fetched(db, athlete_id, remaining)
+                skip_list_stale = False
+                if str(aid) in already_fetched:
+                    continue
 
             rl_attempts = 0
             while rl_attempts < max_rate_limit_retries:
@@ -1331,6 +1376,7 @@ async def backfill_historical_data(
                     )
                     await asyncio.sleep(wait)
                     rl_attempts += 1
+                    skip_list_stale = True
                 except Exception as e:
                     # Per-activity detail at debug; one summary warning after the backfill.
                     logger.debug(

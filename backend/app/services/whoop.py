@@ -7,9 +7,15 @@ import time
 import httpx
 from fastapi import HTTPException
 from app.config import settings
+from app.core.http_clients import get_shared_async_client
 from typing import Any, List, Optional
 
 logger = logging.getLogger(__name__)
+
+
+def _http_client() -> httpx.AsyncClient:
+    """Shared WHOOP client for this event loop (timeouts/headers go per request)."""
+    return get_shared_async_client("whoop")
 
 def _whoop_client_secret() -> str | None:
     """Client secret from env/Secret Manager, stripped (avoids trailing newlines)."""
@@ -79,26 +85,27 @@ def verify_webhook_signature(
 async def exchange_oauth_code(code: str, redirect_url: str) -> dict:
     """Exchanges the code for tokens. Must match the URL sent in the first step."""
     client_id, client_secret = _whoop_oauth_credentials()
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(
-            settings.WHOOP_OAUTH_TOKEN_URL,
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "redirect_uri": redirect_url,  # Key in payload MUST be redirect_uri
-            },
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+    client = _http_client()
+    response = await client.post(
+        settings.WHOOP_OAUTH_TOKEN_URL,
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "redirect_uri": redirect_url,  # Key in payload MUST be redirect_uri
+        },
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        timeout=10.0,
+    )
+    if response.status_code != 200:
+        logger.warning(
+            "[whoop.oauth] code exchange failed status=%s body=%s",
+            response.status_code,
+            (response.text or "")[:500],
         )
-        if response.status_code != 200:
-            logger.warning(
-                "[whoop.oauth] code exchange failed status=%s body=%s",
-                response.status_code,
-                (response.text or "")[:500],
-            )
-            raise HTTPException(status_code=400, detail="Failed to exchange WHOOP code")
-        return response.json()
+        raise HTTPException(status_code=400, detail="Failed to exchange WHOOP code")
+    return response.json()
 
 async def refresh_oauth_token(refresh_token: str) -> dict:
     """
@@ -106,36 +113,37 @@ async def refresh_oauth_token(refresh_token: str) -> dict:
     WHOOP may rotate refresh tokens; callers should persist returned values.
     """
     client_id, client_secret = _whoop_oauth_credentials()
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(
-            settings.WHOOP_OAUTH_TOKEN_URL,
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+    client = _http_client()
+    response = await client.post(
+        settings.WHOOP_OAUTH_TOKEN_URL,
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": client_id,
+            "client_secret": client_secret,
+        },
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        timeout=30.0,
+    )
+    if response.status_code != 200:
+        raise HTTPException(
+            status_code=response.status_code,
+            detail=f"WHOOP refresh failed: {response.status_code} {response.text}",
         )
-        if response.status_code != 200:
-            raise HTTPException(
-                status_code=response.status_code,
-                detail=f"WHOOP refresh failed: {response.status_code} {response.text}",
-            )
-        try:
-            return response.json()
-        except Exception:
-            body = response.text
-            snippet = body[:300] if body else "<empty body>"
-            raise HTTPException(status_code=502, detail=f"WHOOP refresh returned non-JSON: {snippet}")
+    try:
+        return response.json()
+    except Exception:
+        body = response.text
+        snippet = body[:300] if body else "<empty body>"
+        raise HTTPException(status_code=502, detail=f"WHOOP refresh returned non-JSON: {snippet}")
 
 async def fetch_recovery_data(access_token: str, cycle_id: int | str) -> dict:
     """Fetches recovery metrics for a specific cycle."""
     headers = {"Authorization": f"Bearer {access_token}"}
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # v2 docs: GET /v2/cycle/{cycleId}/recovery
-        response = await client.get(f"{_v2_base()}/cycle/{cycle_id}/recovery", headers=headers)
-        return _json_or_error(response, "fetch_recovery_data(v2)")
+    client = _http_client()
+    # v2 docs: GET /v2/cycle/{cycleId}/recovery
+    response = await client.get(f"{_v2_base()}/cycle/{cycle_id}/recovery", headers=headers, timeout=30.0)
+    return _json_or_error(response, "fetch_recovery_data(v2)")
 
 
 def recovery_is_scored(recovery_data: dict | None) -> bool:
@@ -215,11 +223,11 @@ async def fetch_recovery_for_event_id(access_token: str, event_id: Any) -> dict 
 async def fetch_sleep_data(access_token: str, sleep_id: Any) -> dict:
     """Fetches sleep performance data (v2 uses UUID ids)."""
     headers = {"Authorization": f"Bearer {access_token}"}
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # v2 docs: GET /v2/activity/sleep/{sleepId}
-        sid = str(sleep_id)
-        response = await client.get(f"{_v2_base()}/activity/sleep/{sid}", headers=headers)
-        return _json_or_error(response, "fetch_sleep_data(v2)")
+    client = _http_client()
+    # v2 docs: GET /v2/activity/sleep/{sleepId}
+    sid = str(sleep_id)
+    response = await client.get(f"{_v2_base()}/activity/sleep/{sid}", headers=headers, timeout=30.0)
+    return _json_or_error(response, "fetch_sleep_data(v2)")
 
 def _json_or_error(response: httpx.Response, label: str) -> dict:
     """
@@ -252,30 +260,30 @@ async def fetch_workout_data(access_token: str, workout_id: Any) -> dict:
     headers = {"Authorization": f"Bearer {access_token}"}
     wid = str(workout_id)
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # If it's not a pure integer, it's likely a v2 record id.
-        if not wid.isdigit():
-            res = await client.get(f"{_v2_base()}/activity/workout/{wid}", headers=headers)
-            return _json_or_error(res, "fetch_workout_data(v2)")
+    client = _http_client()
+    # If it's not a pure integer, it's likely a v2 record id.
+    if not wid.isdigit():
+        res = await client.get(f"{_v2_base()}/activity/workout/{wid}", headers=headers, timeout=30.0)
+        return _json_or_error(res, "fetch_workout_data(v2)")
 
-        res = await client.get(f"{settings.WHOOP_API_BASE}/activity/workout/{wid}", headers=headers)
-        return _json_or_error(res, "fetch_workout_data(v1)")
+    res = await client.get(f"{settings.WHOOP_API_BASE}/activity/workout/{wid}", headers=headers, timeout=30.0)
+    return _json_or_error(res, "fetch_workout_data(v1)")
 
 async def fetch_profile(access_token: str) -> dict:
     """Fetches basic user profile info."""
     headers = {"Authorization": f"Bearer {access_token}"}
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # v2 docs: GET /v2/user/profile/basic
-        response = await client.get(f"{_v2_base()}/user/profile/basic", headers=headers)
-        return _json_or_error(response, "fetch_profile(v2)")
+    client = _http_client()
+    # v2 docs: GET /v2/user/profile/basic
+    response = await client.get(f"{_v2_base()}/user/profile/basic", headers=headers, timeout=30.0)
+    return _json_or_error(response, "fetch_profile(v2)")
 
 async def fetch_body_measurement(access_token: str) -> dict:
     """Fetches user body measurements like weight and max HR."""
     headers = {"Authorization": f"Bearer {access_token}"}
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # v2 docs: GET /v2/user/measurement/body
-        response = await client.get(f"{_v2_base()}/user/measurement/body", headers=headers)
-        return _json_or_error(response, "fetch_body_measurement(v2)")
+    client = _http_client()
+    # v2 docs: GET /v2/user/measurement/body
+    response = await client.get(f"{_v2_base()}/user/measurement/body", headers=headers, timeout=30.0)
+    return _json_or_error(response, "fetch_body_measurement(v2)")
 
 
 
@@ -323,40 +331,39 @@ async def fetch_collection(
     records: List[dict[str, Any]] = []
     next_token: Optional[str] = None
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        while True:
-            params: dict[str, Any] = {"limit": min(max(1, limit), 25)}
-            if start:
-                params["start"] = start
-            if end:
-                params["end"] = end
-            if next_token:
-                params["nextToken"] = next_token
+    while True:
+        params: dict[str, Any] = {"limit": min(max(1, limit), 25)}
+        if start:
+            params["start"] = start
+        if end:
+            params["end"] = end
+        if next_token:
+            params["nextToken"] = next_token
 
-            res = await client.get(url, headers=headers, params=params)
-            attempts = 0
-            while res.status_code == 429 and attempts < _COLLECTION_429_RETRIES:
-                # A long backfill hits WHOOP's per-minute limit; wait and retry the same
-                # page instead of failing the whole collection.
-                attempts += 1
-                wait_s = _retry_after_seconds(res, default=30 * attempts)
-                logger.info(
-                    "[whoop.collection] 429 on %s; retry %d/%d in %.0fs",
-                    path, attempts, _COLLECTION_429_RETRIES, wait_s,
-                )
-                await asyncio.sleep(wait_s)
-                res = await client.get(url, headers=headers, params=params)
-            if res.status_code != 200:
-                raise HTTPException(status_code=res.status_code, detail=f"WHOOP collection fetch failed: {res.text}")
+        res = await _http_client().get(url, headers=headers, params=params, timeout=30.0)
+        attempts = 0
+        while res.status_code == 429 and attempts < _COLLECTION_429_RETRIES:
+            # A long backfill hits WHOOP's per-minute limit; wait and retry the same
+            # page instead of failing the whole collection.
+            attempts += 1
+            wait_s = _retry_after_seconds(res, default=30 * attempts)
+            logger.info(
+                "[whoop.collection] 429 on %s; retry %d/%d in %.0fs",
+                path, attempts, _COLLECTION_429_RETRIES, wait_s,
+            )
+            await asyncio.sleep(wait_s)
+            res = await _http_client().get(url, headers=headers, params=params, timeout=30.0)
+        if res.status_code != 200:
+            raise HTTPException(status_code=res.status_code, detail=f"WHOOP collection fetch failed: {res.text}")
 
-            payload = res.json() or {}
-            page_records = payload.get("records") or []
-            if isinstance(page_records, list):
-                records.extend(page_records)
+        payload = res.json() or {}
+        page_records = payload.get("records") or []
+        if isinstance(page_records, list):
+            records.extend(page_records)
 
-            next_token = payload.get("next_token") or payload.get("nextToken")
-            if not next_token:
-                break
+        next_token = payload.get("next_token") or payload.get("nextToken")
+        if not next_token:
+            break
 
     return records
 
