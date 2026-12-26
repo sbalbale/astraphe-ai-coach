@@ -1,10 +1,13 @@
 import asyncio
 import logging
 import threading
+import time
+import uuid
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta, datetime, timezone
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 from app.core.perf_log import perf_span
@@ -1138,25 +1141,87 @@ def recalculate_tss_history(athlete_id: str, db, since: date | None = None):
     from app.core.body_cache import bump_body_cache_sync
 
     try:
-        # One rebuild per athlete at a time in this process: an incremental run takes the
-        # days before ``since`` from the stored rows, so it must start after an earlier
-        # run's write (a WHOOP burst otherwise raced 2-3 rebuilds).
-        with _pmc_lock(athlete_id):
+        # One rebuild per athlete at a time, across API replicas: an incremental run takes the
+        # days before ``since`` from the stored rows, so it must not read them while another
+        # rebuild is still to write. Serialized, a run that read a prefix missing some change
+        # is always followed by that change's own rebuild, which starts no later than the
+        # changed day and rewrites everything after it. Without the shared (Redis) lock, the
+        # run is a full rebuild, which reads every workout itself.
+        with _pmc_local_lock(athlete_id), _pmc_shared_lock(athlete_id) as shared:
+            if since is not None and not shared:
+                since = None
             _recalculate_tss_history(athlete_id, db, since=since)
     finally:
         bump_body_cache_sync(athlete_id)
 
 
-_PMC_LOCKS: dict[str, threading.Lock] = {}
+# In-process lock per athlete, dropped once no thread holds or waits on it (the map stays
+# as small as the rebuilds in flight).
+_PMC_LOCKS: dict[str, list] = {}  # athlete_id -> [lock, users]
 _PMC_LOCKS_GUARD = threading.Lock()
 
 
-def _pmc_lock(athlete_id: str) -> threading.Lock:
+@contextmanager
+def _pmc_local_lock(athlete_id: str) -> Iterator[None]:
     with _PMC_LOCKS_GUARD:
-        lock = _PMC_LOCKS.get(athlete_id)
-        if lock is None:
-            lock = _PMC_LOCKS[athlete_id] = threading.Lock()
-        return lock
+        entry = _PMC_LOCKS.setdefault(athlete_id, [threading.Lock(), 0])
+        entry[1] += 1
+    try:
+        with entry[0]:
+            yield
+    finally:
+        with _PMC_LOCKS_GUARD:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _PMC_LOCKS.pop(athlete_id, None)
+
+
+# Shared lock: SET pmc_lock:<athlete> <token> NX PX, released only by its holder.
+_PMC_LOCK_TTL_MS = 120_000  # a crashed holder blocks others this long at most
+_PMC_LOCK_WAIT_S = 5.0  # then the waiter goes ahead with a full rebuild
+_PMC_LOCK_POLL_S = 0.1
+_PMC_UNLOCK_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+
+@contextmanager
+def _pmc_shared_lock(athlete_id: str) -> Iterator[bool]:
+    """
+    Hold the athlete's PMC lock in Redis for the block; yields whether it is held. False
+    when Redis isn't configured, errors, or another holder keeps it past the wait; the
+    caller then runs a full rebuild (correct without the lock, as before).
+    """
+    from app.core.redis import get_sync_redis
+
+    r = get_sync_redis()
+    key = f"pmc_lock:{athlete_id}"
+    token = uuid.uuid4().hex
+    held = False
+    if r is not None:
+        deadline = time.monotonic() + _PMC_LOCK_WAIT_S
+        try:
+            while True:
+                if r.set(key, token, nx=True, px=_PMC_LOCK_TTL_MS):
+                    held = True
+                    break
+                if time.monotonic() >= deadline:
+                    logger.info("[pmc] lock busy for athlete %s; full rebuild", athlete_id)
+                    break
+                time.sleep(_PMC_LOCK_POLL_S)
+        except Exception as exc:  # Redis down: no shared lock -> full rebuild
+            logger.warning("[pmc] Redis lock failed for athlete %s; full rebuild: %s", athlete_id, exc)
+    try:
+        yield held
+    finally:
+        if held:
+            try:
+                r.eval(_PMC_UNLOCK_LUA, 1, key, token)
+            except Exception as exc:  # expires after the TTL anyway
+                logger.warning("[pmc] Redis unlock failed for athlete %s: %s", athlete_id, exc)
 
 
 def pmc_since_for_instants(*instants: Any, margin: timedelta = timedelta(0)) -> date | None:
@@ -1183,6 +1248,10 @@ def pmc_since_for_instants(*instants: Any, margin: timedelta = timedelta(0)) -> 
 
 # A saved workout can also delete heart-rate detections it overlaps and mark contained
 # workouts duplicate_of it; those start before it, so its rebuild starts this much earlier.
+# Bound: such a row overlaps the new workout, so it starts at most its own duration before
+# it; with the extra day pmc_since_for_instants subtracts, rows up to ~7 days long are
+# covered (a contained row is >= 80% inside the new workout, so it is never longer than
+# 1.25x it). A longer one is left to the next full rebuild.
 # Unchanged rows aren't rewritten, so the margin only costs a few more workout reads.
 PMC_INGEST_MARGIN = timedelta(days=7)
 

@@ -332,3 +332,168 @@ def test_incremental_falls_back_when_an_earlier_workout_was_just_inserted():
 
     db, expected = _history_after(rows, 0, today - timedelta(days=3), insert_without_rebuild)
     assert db.history() == expected.history()
+
+
+# ---------------------------------------------------------------------------
+# Shared (Redis) lock across API replicas
+# ---------------------------------------------------------------------------
+
+import contextlib  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+
+class FakeRedis:
+    def __init__(self, fail=False):
+        self.store: dict[str, str] = {}
+        self.fail = fail
+        self.mu = threading.Lock()
+
+    def set(self, key, value, nx=False, px=None):
+        if self.fail:
+            raise ConnectionError("redis down")
+        with self.mu:
+            if nx and key in self.store:
+                return None
+            self.store[key] = value
+            return True
+
+    def eval(self, _script, _n, key, token):
+        with self.mu:
+            if self.store.get(key) == token:
+                del self.store[key]
+                return 1
+            return 0
+
+
+def _as_replicas(monkeypatch, redis):
+    """Every call acts like its own API replica: no shared in-process lock, one Redis."""
+    import app.core.body_cache as body_cache
+    import app.core.redis as core_redis
+
+    monkeypatch.setattr(processing, "_pmc_local_lock", lambda _a: contextlib.nullcontext())
+    monkeypatch.setattr(core_redis, "get_sync_redis", lambda: redis)
+    monkeypatch.setattr(body_cache, "bump_body_cache_sync", lambda _a: None)
+    monkeypatch.setattr(processing, "_PMC_LOCK_POLL_S", 0.01)
+
+
+def _race(monkeypatch, redis):
+    """Replica A deletes a workout and its rebuild is about to write; replica B edits a later
+    workout and rebuilds meanwhile. Returns (final history, a fresh full rebuild's)."""
+    _as_replicas(monkeypatch, redis)
+    rng = random.Random(21)
+    today = datetime.now(timezone.utc).date()
+    db = FakeDb(_random_workouts(rng, today, 300))
+    processing._recalculate_tss_history("a1", db)
+
+    day_a = (today - timedelta(days=200)).isoformat()
+    day_b = (today - timedelta(days=170)).isoformat()
+    w1 = next(w for w in db.tables["workouts"] if w["started_at"][:10] == day_a and w["tss"])
+    w2 = next(w for w in db.tables["workouts"] if w["started_at"][:10] == day_b and not w["duplicate_of"])
+
+    a_paused, go_a = threading.Event(), threading.Event()
+    real_table = db.table
+
+    def table(name):  # A's upsert waits until told to go
+        q = real_table(name)
+        if name == "tss_history" and threading.current_thread().name == "replica-a":
+            real_upsert = q.upsert
+
+            def upsert(records, **k):
+                a_paused.set()
+                go_a.wait(5)
+                return real_upsert(records, **k)
+
+            q.upsert = upsert
+        return q
+
+    db.table = table
+    db.tables["workouts"].remove(w1)
+    a = threading.Thread(
+        name="replica-a",
+        target=processing.recalculate_tss_history,
+        args=("a1", db),
+        kwargs={"since": processing.pmc_since_for_instants(w1["started_at"])},
+    )
+    a.start()
+    assert a_paused.wait(5)
+    w2["tss"] = round((w2["tss"] or 0) + 55, 2)  # an edit: created_at unchanged
+    b = threading.Thread(
+        name="replica-b",
+        target=processing.recalculate_tss_history,
+        args=("a1", db),
+        kwargs={"since": processing.pmc_since_for_instants(w2["started_at"])},
+    )
+    b.start()
+    time.sleep(0.2)  # B has read and written by now, unless it waits on the lock
+    go_a.set()
+    a.join(10)
+    b.join(10)
+
+    expected = FakeDb([])
+    expected.tables = copy.deepcopy(db.tables)
+    expected.tables["tss_history"] = []
+    processing._recalculate_tss_history("a1", expected)
+    return db.history(), expected.history()
+
+
+def test_cross_replica_delete_and_edit_race_matches_full_rebuild(monkeypatch):
+    got, want = _race(monkeypatch, FakeRedis())
+    assert got.keys() == want.keys()
+    bad = [k for k in want if got[k] != pytest.approx(want[k], abs=1e-6)]
+    assert not bad
+
+
+def test_cross_replica_race_is_wrong_without_the_shared_lock(monkeypatch):
+    """The race the lock prevents (B reads A's stale prefix), shown by bypassing it."""
+    monkeypatch.setattr(processing, "_pmc_shared_lock", lambda _a: contextlib.nullcontext(True))
+    got, want = _race(monkeypatch, FakeRedis())
+    assert any(got[k] != pytest.approx(want[k], abs=1e-6) for k in want)
+
+
+def _spy_since(monkeypatch):
+    seen = []
+    monkeypatch.setattr(processing, "_recalculate_tss_history", lambda _a, _db, since=None: seen.append(since))
+    return seen
+
+
+def test_redis_down_runs_a_full_rebuild(monkeypatch):
+    _as_replicas(monkeypatch, FakeRedis(fail=True))
+    seen = _spy_since(monkeypatch)
+    processing.recalculate_tss_history("a1", object(), since=date(2026, 1, 1))
+    assert seen == [None]
+
+
+def test_redis_unset_runs_a_full_rebuild(monkeypatch):
+    _as_replicas(monkeypatch, None)
+    seen = _spy_since(monkeypatch)
+    processing.recalculate_tss_history("a1", object(), since=date(2026, 1, 1))
+    assert seen == [None]
+
+
+def test_lock_held_briefly_waits_then_runs_incremental(monkeypatch):
+    redis = FakeRedis()
+    _as_replicas(monkeypatch, redis)
+    seen = _spy_since(monkeypatch)
+    redis.store["pmc_lock:a1"] = "other-replica"
+    threading.Timer(0.1, lambda: redis.eval("", 1, "pmc_lock:a1", "other-replica")).start()
+    processing.recalculate_tss_history("a1", object(), since=date(2026, 1, 1))
+    assert seen == [date(2026, 1, 1)]
+    assert "pmc_lock:a1" not in redis.store  # released
+
+
+def test_lock_held_past_the_wait_runs_a_full_rebuild(monkeypatch):
+    redis = FakeRedis()
+    _as_replicas(monkeypatch, redis)
+    monkeypatch.setattr(processing, "_PMC_LOCK_WAIT_S", 0.05)
+    seen = _spy_since(monkeypatch)
+    redis.store["pmc_lock:a1"] = "other-replica"
+    processing.recalculate_tss_history("a1", object(), since=date(2026, 1, 1))
+    assert seen == [None]
+    assert redis.store["pmc_lock:a1"] == "other-replica"  # not ours to release
+
+
+def test_local_lock_map_is_emptied():
+    with processing._pmc_local_lock("a1"):
+        assert "a1" in processing._PMC_LOCKS
+    assert "a1" not in processing._PMC_LOCKS
