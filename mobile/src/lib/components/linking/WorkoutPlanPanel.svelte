@@ -1,18 +1,23 @@
 <script lang="ts" module>
-  import type { WorkoutPlanLink as Link } from '$lib/types/linking';
-  import type { Interval as Step } from '$lib/types/training';
+  import {
+    WORKOUT_PLAN_LINK_FRESH_MS as FRESH_MS,
+    clearWorkoutPlanLinkCache,
+    deleteWorkoutPlanLink,
+    getWorkoutPlanLink,
+    setWorkoutPlanLink
+  } from '$lib/stores/workoutPlanLinkCache';
 
-  /** Per-workout cache: the detail pane can remount this panel while it refreshes the
-   * workout, so a remount shows the last data at once and only refetches after 30 s. */
-  const cache = new Map<string, { at: number; data: Link | null; structure: Step[] }>();
-  const FRESH_MS = 30_000;
+  /** Per-workout cache (lib/stores/workoutPlanLinkCache.ts): the detail pane can remount this
+   * panel while it refreshes the workout, so a remount shows the last data at once and only
+   * refetches after 30 s. Cleared on sign-out / user switch and on any plan write. */
+  const cache = { get: getWorkoutPlanLink, set: setWorkoutPlanLink, delete: deleteWorkoutPlanLink };
 
   /** A failed Undo whose message is already written for the user. */
   class UndoError extends Error {}
 
   /** Drop cached links (call after linking / unlinking elsewhere, e.g. on the Plan page). */
   export function invalidateWorkoutPlanLinks(): void {
-    cache.clear();
+    clearWorkoutPlanLinkCache();
   }
 </script>
 
