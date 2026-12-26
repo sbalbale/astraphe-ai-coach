@@ -48,7 +48,7 @@ Because `migrate` runs before `deploy` and a failed migration skips the deploy, 
 
 Push runs share one concurrency group (`deploy-production`, `cancel-in-progress: false`), so two quick merges never migrate at the same time or roll out out of order. PR runs get a group per PR and cancel stale runs.
 
-Every remote action goes through one script, [`infrastructure/deploy/ci-dispatch.sh`](../infrastructure/deploy/ci-dispatch.sh). It accepts only `ping`, `deploy <astraphe-api|astraphe-mcp|photon-bridge> <40-hex sha>`, `sync-migrations` and `migrate`. CI logs in as `vars.DEPLOY_SSH_USER` (default `root`); once the nodes are set up as described in [Deploy key hardening](#deploy-key-hardening), that becomes a non-root `deploy` user whose key can run nothing but this script.
+Every remote action goes through one script, [`infrastructure/deploy/ci-dispatch.sh`](../infrastructure/deploy/ci-dispatch.sh). It accepts only `ping`, `deploy <astraphe-api|astraphe-mcp|photon-bridge> <40-hex sha>`, `sync-migrations` and `migrate`. CI logs in as `vars.DEPLOY_SSH_USER`, which has no default and must be a non-root user (the `deploy` user from [Deploy key hardening](#deploy-key-hardening)) whose key can run nothing but this script. Every job that SSHes to the nodes starts with a "Check deploy SSH user" step that fails if the variable is unset or is `root`.
 
 ### GitHub Actions secrets
 
@@ -69,7 +69,8 @@ Variables (Settings → Secrets and variables → Actions → Variables, or on t
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DEPLOY_SSH_USER` | `root` | User CI logs in as on the k3s nodes. Set to `deploy` after the node-side setup. |
+| `DEPLOY_SSH_USER` | none (required) | User CI logs in as on the k3s nodes: `deploy`. Deploy and migrate jobs fail if it's unset or `root`. |
+| `ALLOW_ROOT_DEPLOY` | unset | Emergency rollback only. `true` lets `DEPLOY_SSH_USER=root` through (with a root-authorized key in `PROXMOX_SSH_KEY`). Leave it unset. |
 
 ### Frontend hosting
 
@@ -148,16 +149,19 @@ GitHub never shows a secret's value again, so moving one means pasting the value
 
 ## Deploy key hardening
 
-Today `PROXMOX_SSH_KEY` logs in as **root** on all three k3s nodes. The `ci-deployer` ServiceAccount is narrow, but a root shell can read `/etc/rancher/k3s/k3s.yaml` (cluster-admin) and every Secret, so the key and the Cloudflare service token together are effectively cluster-admin. The fix is a non-root `deploy` user whose key can only run `infrastructure/deploy/ci-dispatch.sh`. The workflows already speak that script's protocol; the switch is the repository variable `DEPLOY_SSH_USER`.
+CI must not log in as root. The `ci-deployer` ServiceAccount is narrow, but a root shell can read `/etc/rancher/k3s/k3s.yaml` (cluster-admin) and every Secret, so a root-authorized key plus the Cloudflare service token would together be effectively cluster-admin. CI therefore logs in as a non-root `deploy` user whose key can only run `infrastructure/deploy/ci-dispatch.sh`, chosen by the `DEPLOY_SSH_USER` variable. The workflows have no default for that variable and refuse `root` (unless `ALLOW_ROOT_DEPLOY` is `true`, see the end of this section), so **deploys and migrations fail until steps 1–7 are done**.
+
+The `deploy` user needs **no sudo**, so there is no sudoers drop-in. Every remote command (`kubectl set image`, `kubectl rollout status`, `kubectl get pods`, `kubectl port-forward`, `tar`, the pinned `supabase` CLI download into `~/.local/share`) runs as `deploy`, using its own copy of the ci-deployer kubeconfig and files under `/home/deploy`. Nothing reads `/etc/rancher/k3s/k3s.yaml` or anything under `/root`. If you ever find a step that seems to need root, change the dispatcher or the RBAC rather than adding sudo.
 
 Do steps 1–5 on **each** of the three k3s nodes (the tunnel lands on whichever node holds the VIP), as root:
 
-1. **Create the user** (no password, no sudo):
+1. **Create the user** (no password, no sudo, and no file in `/etc/sudoers.d`):
 
    ```bash
    useradd --create-home --home-dir /home/deploy --shell /bin/bash deploy
    passwd -l deploy
-   id deploy   # must not list sudo, wheel, docker or any k3s-related group
+   id deploy           # must not list sudo, wheel, docker or any k3s-related group
+   sudo -l -U deploy   # must say deploy is not allowed to run sudo
    ```
 
 2. **Install the dispatcher** (copy `infrastructure/deploy/ci-dispatch.sh` from a checkout of `main`):
@@ -199,10 +203,18 @@ Do steps 1–5 on **each** of the three k3s nodes (the tunnel lands on whichever
 Then, from your machine (the key works the same over the LAN, without the tunnel):
 
 6. **Test** on each node: `ssh -i astraphe-ci deploy@<node-ip> ping` should print `ok: deploy@<node>` and `yes`. `ssh -i astraphe-ci deploy@<node-ip> id` should fail with `command not allowed: id`.
-7. **Switch CI**: in the `production` environment, replace `PROXMOX_SSH_KEY` with the contents of the new private key `astraphe-ci`, and add the variable `DEPLOY_SSH_USER` = `deploy`. Merge something to `main` and watch `migrate` and `deploy` pass.
+7. **Switch CI**: in the `production` environment (Settings → Environments → production), replace the secret `PROXMOX_SSH_KEY` with the contents of the new private key `astraphe-ci`, and add the variable `DEPLOY_SSH_USER` = `deploy`. With the GitHub CLI:
+
+   ```bash
+   gh secret set PROXMOX_SSH_KEY --env production < astraphe-ci
+   gh variable set DEPLOY_SSH_USER --env production --body deploy
+   gh variable delete ALLOW_ROOT_DEPLOY --env production 2>/dev/null || true
+   ```
+
+   Merge something to `main` and watch `migrate` and `deploy` pass. Then shred the local `astraphe-ci` private key.
 8. **Remove the old root access** on all three nodes: delete the old CI key's line from `/root/.ssh/authorized_keys`, and `rm -rf /root/ci-migrate`. Keep your own admin key. Consider `PermitRootLogin prohibit-password` (or `no`, if you reach root through your own user and sudo).
 
-Roll back by setting `DEPLOY_SSH_USER` back to `root` (with a root-authorized key in `PROXMOX_SSH_KEY`); the same dispatcher is then sent over the connection instead of being forced by the node.
+**Emergency rollback only:** set `DEPLOY_SSH_USER` to `root`, put a root-authorized key in `PROXMOX_SSH_KEY`, *and* set the variable `ALLOW_ROOT_DEPLOY` = `true`; without that last variable the workflows refuse root. The same dispatcher is then sent over the connection instead of being forced by the node, and each job logs a warning. Undo all three as soon as the `deploy` user works again.
 
 ## Dependency pinning
 
