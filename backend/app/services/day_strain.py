@@ -23,6 +23,7 @@ training days, 0-3 to rest days, and +24 to a 200-active-minute day.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -73,34 +74,62 @@ def drop_cross_source_duplicates(rows: list[dict[str, Any]]) -> list[dict[str, A
     higher-priority source (processing.SOURCE_PRIORITY) is kept. A guard for sums (TSS,
     day strain) in case ingest stored the same session twice; same-source rows are never
     merged (two real back-to-back sessions). Rows keep their original order.
+
+    Rows are visited in source-priority order and each is compared only against rows
+    already kept. Each row's start and duration are parsed once, and kept rows are
+    indexed per sport by start time so only those within the start tolerance are
+    checked: a bisect lookup instead of a scan of every kept row. (Inserts into the
+    per-sport lists are memmoves, which are cheap even for years of history.)
     """
     if len(rows) < 2:
         return list(rows)
-    order = sorted(range(len(rows)), key=lambda i: _source_rank(rows[i].get("source")))
-    kept: list[int] = []
+    # Resolved once per call (processing imports this module lazily; avoid a cycle).
+    from app.services.processing import SOURCE_PRIORITY, _workout_duration_seconds_from_row
+
+    rank_of = {s: i for i, s in reversed(list(enumerate(SOURCE_PRIORITY)))}
+    unknown = len(SOURCE_PRIORITY)
+    ranks = [rank_of.get(str(r.get("source") or "manual"), unknown) for r in rows]
+    order = sorted(range(len(rows)), key=ranks.__getitem__)
+    window = timedelta(seconds=DUPLICATE_START_TOLERANCE_S)
+    # sport -> (sorted kept start times, parallel (source, duration) entries)
+    index: dict[str, tuple[list[datetime], list[tuple[Any, float]]]] = {}
+    keep: set[int] = set()
     for i in order:
         w = rows[i]
+        source = w.get("source")
         start = _parse_ts(w.get("started_at"))
-        dur = _workout_seconds(w)
+        if not source or start is None:
+            # Can never match, nor be matched: keep without indexing.
+            keep.add(i)
+            continue
+        dur = float(_workout_duration_seconds_from_row(w))
         sport = str(w.get("sport") or "").lower()
+        bucket = index.get(sport)
+        if bucket is None:
+            bucket = index[sport] = ([], [])
+        starts, entries = bucket
+        try:
+            lo = bisect_left(starts, start - window)
+        except OverflowError:  # expected: start within the window of datetime.min
+            lo = 0
+        try:
+            hi = bisect_right(starts, start + window)
+        except OverflowError:  # expected: start within the window of datetime.max
+            hi = len(starts)
         duplicate = False
-        for k in kept:
-            o = rows[k]
-            if not w.get("source") or not o.get("source") or w.get("source") == o.get("source"):
+        for j in range(lo, hi):
+            o_source, o_dur = entries[j]
+            if o_source == source:
                 continue
-            if sport != str(o.get("sport") or "").lower():
-                continue
-            o_start = _parse_ts(o.get("started_at"))
-            if start is None or o_start is None or abs((start - o_start).total_seconds()) > DUPLICATE_START_TOLERANCE_S:
-                continue
-            o_dur = _workout_seconds(o)
             longest = max(dur, o_dur)
             if longest > 0 and abs(dur - o_dur) / longest <= DUPLICATE_DURATION_TOLERANCE:
                 duplicate = True
                 break
         if not duplicate:
-            kept.append(i)
-    keep = set(kept)
+            keep.add(i)
+            pos = bisect_right(starts, start)
+            starts.insert(pos, start)
+            entries.insert(pos, (source, dur))
     return [r for i, r in enumerate(rows) if i in keep]
 
 
