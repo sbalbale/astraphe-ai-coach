@@ -608,31 +608,103 @@ def fetch_rows_newest_first(build_query: Any, column: str, page_size: int = _PAG
     return rows
 
 
+_STRAIN_FIELDS = ("strain_score", "strain_load_cv", "strain_load_nm")
+
+
+def _strain_fields_equal(current: dict[str, Any], fields: dict[str, Any]) -> bool:
+    for k in _STRAIN_FIELDS:
+        old, new = current.get(k), fields.get(k)
+        if old is None or new is None:
+            if old is not new:
+                return False
+        elif float(old) != float(new):
+            return False
+    return True
+
+
 def refresh_all_daily_strain_sync(db: Any, athlete_id: str, *, propagate_forward: bool = True) -> dict[str, int]:
     """
     Fast path: refresh biometrics.strain_score for every day that has a workout or an
     all-day heart rate series (day strain counts the series too, so rest days change).
 
-    The days are refreshed without propagating one by one; afterwards one walk from the
-    first day refreshed re-runs only the nights whose sleep need went stale. (A full
-    reprocess passes propagate_forward=False: its biometrics pass already ran in order.)
+    Same result as ``_refresh_daily_strain_for_day_sync`` on each day, but read and written
+    in bulk (it was ~5 queries a day, thousands for a long history): all workouts are read
+    once (paged), the athlete row once, and then a month at a time the month's biometrics
+    strain columns (one query), its series (a query per week: whole-day sample arrays) and
+    one upsert of the changed days that sets only the strain columns. A month's series are
+    dropped before the next is read, and each month is written right after it's computed.
+    As before, a day without a biometrics row gets one only when its strain is > 0.
+
+    No day propagates on its own; afterwards one walk from the first day refreshed re-runs
+    only the nights whose sleep need went stale. (A full reprocess passes
+    propagate_forward=False: its biometrics pass already ran in order.)
     """
-    rows = _fetch_all_rows(
-        lambda: db.table("workouts").select("started_at").eq("athlete_id", athlete_id).order("started_at")
-    )
+    from app.core.perf_log import perf_span
+    from app.services.day_strain import compute_day_strain_parts
+    from app.services.heart_rate_series import load_series_for_days
     from app.services.time_utils import fetch_athlete_timezone_offset_min
 
-    offset = fetch_athlete_timezone_offset_min(db, athlete_id)
-    series_days = _fetch_all_rows(
-        lambda: db.table("heart_rate_series").select("date").eq("athlete_id", athlete_id).order("date")
-    )
-    days = sorted(
-        set(_workout_dates_for_athlete(rows, offset))
-        | {date.fromisoformat(str(r["date"])[:10]) for r in series_days if r.get("date")}
-    )
-    for d in days:
-        _refresh_daily_strain_for_day_sync(db, athlete_id, d, offset_min=offset, propagate_forward=False)
-    if propagate_forward and days:
+    with perf_span("refresh_all_daily_strain", athlete_id=athlete_id) as span:
+        rows = _fetch_all_rows(
+            lambda: db.table("workouts").select(DAY_STRAIN_WORKOUT_COLUMNS)
+            .eq("athlete_id", athlete_id).order("started_at").order("id")
+        )
+        offset = fetch_athlete_timezone_offset_min(db, athlete_id)
+        series_rows = _fetch_all_rows(
+            lambda: db.table("heart_rate_series").select("date")
+            .eq("athlete_id", athlete_id).order("date").order("source")
+        )
+        series_day_set = {date.fromisoformat(str(r["date"])[:10]) for r in series_rows if r.get("date")}
+
+        workouts_by_day: dict[date, list[dict[str, Any]]] = {}
+        for row in rows:
+            started = _parse_workout_dt(row.get("started_at"))
+            if started is not None:
+                workouts_by_day.setdefault(_local_day_of(started, offset), []).append(row)
+        days = sorted(set(workouts_by_day) | series_day_set)
+        span["days"] = len(days)
+        if not days:
+            return {"days": 0}
+
+        months: dict[tuple[int, int], list[date]] = {}
+        for d in days:
+            months.setdefault((d.year, d.month), []).append(d)
+
+        athlete: dict[str, Any] | None = None
+        written = 0
+        for month_days in months.values():
+            res = (
+                db.table("biometrics").select("date," + ",".join(_STRAIN_FIELDS))
+                .eq("athlete_id", athlete_id)
+                .gte("date", month_days[0].isoformat()).lte("date", month_days[-1].isoformat()).execute()
+            )
+            current_by_day = {
+                str(r["date"])[:10]: r for r in ((res.data if res else None) or []) if isinstance(r, dict) and r.get("date")
+            }
+            series_by_day = load_series_for_days(db, athlete_id, [d for d in month_days if d in series_day_set])
+            payloads: list[dict[str, Any]] = []
+            for d in month_days:
+                series = series_by_day.get(d)
+                if athlete is None and series is not None and series.samples:
+                    res = db.table("athletes").select("*").eq("id", athlete_id).maybe_single().execute()
+                    athlete = (res.data if res else None) or {}
+                day_rows = counted_workouts(workouts_by_day.get(d, []))  # pieces of another workout: no
+                parts = compute_day_strain_parts(db, athlete_id, d, day_rows, series=series, athlete=athlete)
+                fields = {"strain_score": parts["strain"], "strain_load_cv": parts["cv"], "strain_load_nm": parts["nm"]}
+                current = current_by_day.get(d.isoformat())
+                if current is not None:
+                    if _strain_fields_equal(current, fields):
+                        continue  # already stored: the update would write the same values
+                elif not parts["strain"] > 0:
+                    continue  # no row and nothing to record
+                # Upsert sets only these columns on conflict (the row's other columns stay).
+                payloads.append({"athlete_id": athlete_id, "date": d.isoformat(), **fields})
+            if payloads:
+                db.table("biometrics").upsert(payloads, on_conflict="athlete_id,date").execute()
+                written += len(payloads)
+        span["written"] = written
+
+    if propagate_forward:
         _propagate_sleep_forward_sync(db, athlete_id, days[0], offset, through=days[-1])
     return {"days": len(days)}
 

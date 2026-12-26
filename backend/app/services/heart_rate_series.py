@@ -164,17 +164,58 @@ def load_series(db: Any, athlete_id: str, day: date) -> HeartRateSeries | None:
     """The day's series from the best available source, or None."""
     res = (
         db.table(TABLE)
-        .select("athlete_id,date,source,start_at,offsets_sec,bpm,resting_hr")
+        .select(_SERIES_COLUMNS)
         .eq("athlete_id", athlete_id)
         .eq("date", day.isoformat())
         .execute()
     )
-    rows = sorted((res.data if res else None) or [], key=lambda r: _source_rank(r.get("source")))
-    for row in rows:
+    return best_series((res.data if res else None) or [])
+
+
+def best_series(rows: list[dict[str, Any]]) -> HeartRateSeries | None:
+    """The best-ranked source's series with samples among one day's stored rows, or None."""
+    for row in sorted(rows, key=lambda r: _source_rank(r.get("source"))):
         series = series_from_row(row)
         if series and series.samples:
             return series
     return None
+
+
+_SERIES_COLUMNS = "athlete_id,date,source,start_at,offsets_sec,bpm,resting_hr"
+
+
+def load_series_for_days(
+    db: Any, athlete_id: str, days: list[date], *, span_days: int = 7
+) -> dict[date, HeartRateSeries | None]:
+    """
+    ``load_series`` for many days in a few queries: one per window of up to ``span_days``
+    consecutive days holding any of ``days``. (Rows carry whole-day sample arrays from
+    every source, so a window is kept short to bound each response.)
+    Returns {day: series or None} for every day asked for.
+    """
+    wanted = sorted(set(days))
+    by_day: dict[date, list[dict[str, Any]]] = {}
+    i = 0
+    while i < len(wanted):
+        first = wanted[i]
+        last = first + timedelta(days=max(1, span_days) - 1)
+        while i < len(wanted) and wanted[i] <= last:
+            i += 1
+        res = (
+            db.table(TABLE)
+            .select(_SERIES_COLUMNS)
+            .eq("athlete_id", athlete_id)
+            .gte("date", first.isoformat())
+            .lte("date", last.isoformat())
+            .execute()
+        )
+        for row in (res.data if res else None) or []:
+            try:
+                d = date.fromisoformat(str(row.get("date"))[:10])
+            except ValueError:  # expected: malformed stored row reads as no series
+                continue
+            by_day.setdefault(d, []).append(row)
+    return {d: best_series(by_day.get(d, [])) for d in wanted}
 
 
 def _iso_z(value: Any) -> str | None:
