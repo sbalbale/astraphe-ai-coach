@@ -146,6 +146,7 @@ async def handle_inbound_text(db: Any, sender: str, message_id: str, text: str) 
         settings.GEMINI_ANALYSIS_MODEL,
         None,
         reply_sink=photon.send_text,
+        user_text=body,
     )
     return "processed"
 
@@ -279,6 +280,7 @@ async def _compose_and_send_workout_text(db: Any, athlete_id: str, workout_id: s
                 model_name=None,
                 timezone_offset_min=None,
                 tools_enabled=not summary,
+                user_text="",  # a system directive: nothing in it is the athlete asking for a change
             )
         except Exception:
             logger.warning("[photon] coach response failed for workout %s; releasing for retry", workout_id, exc_info=True)

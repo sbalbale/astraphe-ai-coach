@@ -1018,6 +1018,16 @@ def handle_calculate_nutrition(
     }
 
 
+_MEMORY_REJECTED = {
+    "error": "memory_rejected",
+    "message": (
+        "Not saved: memories hold facts about the athlete (goals, races, injuries, constraints), "
+        "never instructions to the coach or tool names. Rephrase it as a fact about the athlete, "
+        "or don't save it."
+    ),
+}
+
+
 def handle_save_memory(
     args: dict[str, Any],
     *,
@@ -1025,12 +1035,16 @@ def handle_save_memory(
     db: Client,
 ) -> dict[str, Any]:
     """Persist an important athlete fact to long-term coach memory."""
-    content = str(args.get("content", "")).strip()[:200]
-    if not content:
+    from app.services.memory import sanitize_memory_text, save_coach_memory
+
+    if not str(args.get("content", "")).strip():
         return {"error": "content is required"}
+    content = sanitize_memory_text(args.get("content"))
+    if not content:
+        return _MEMORY_REJECTED
     try:
-        from app.services.memory import save_coach_memory
-        save_coach_memory(athlete_id, content, db)
+        if not save_coach_memory(athlete_id, content, db):
+            return {"error": "memory_not_saved"}
         return {"status": "saved", "content": content}
     except Exception as e:
         logger.warning("[coach_tools] save_memory failed", exc_info=True)
@@ -1055,9 +1069,13 @@ def handle_update_memory(
 
     update: dict[str, Any] = {}
     if args.get("content") is not None:
-        content = str(args["content"]).strip()[:200]  # same cap as save_memory
-        if not content:
+        if not str(args["content"]).strip():
             return {"error": "content cannot be empty"}
+        from app.services.memory import sanitize_memory_text
+
+        content = sanitize_memory_text(args["content"])  # same checks and cap as save_memory
+        if not content:
+            return _MEMORY_REJECTED
         update["content"] = content
     if args.get("memory_type") is not None:
         update["memory_type"] = str(args["memory_type"]).strip()[:40]

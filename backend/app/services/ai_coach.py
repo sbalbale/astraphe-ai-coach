@@ -1,5 +1,6 @@
 from google.genai import types
 from app.config import settings
+from app.services import coach_guard
 from app.services import coach_tools
 from app.services import gemini_quota
 from app.services import plan_import
@@ -15,7 +16,7 @@ from app.services.algorithms import compute_z_score
 from app.services.llm_provider import chat_uses_openai, client_for_chat_model, get_llm_client, is_chat_openai_model
 from app.services.memory import (
     MEMORY_CONTEXT_RULE,
-    memories_for_context,
+    memory_data_block,
     retrieve_relevant_memories,
     should_skip_rag_for_message,
 )
@@ -539,8 +540,6 @@ def _build_system_context(
         "biometrics": bio,
         "athlete_profile": profile,
     }
-    if memories:
-        ctx["memories"] = memories_for_context(memories, today)
     if conversation_id:
         ctx["conversation"] = {
             "id": conversation_id,
@@ -549,7 +548,10 @@ def _build_system_context(
     recent = recent_workouts_teaser(db, athlete_id, limit=2)
     if recent:
         ctx["recent_workouts"] = recent
-    return "[SYSTEM CONTEXT - DO NOT SHOW TO USER]\n" + json.dumps(with_duration_text(ctx), ensure_ascii=False) + "\n[END CONTEXT]"
+    return (
+        "[SYSTEM CONTEXT - DO NOT SHOW TO USER]\n" + json.dumps(with_duration_text(ctx), ensure_ascii=False)
+        + "\n[END CONTEXT]" + memory_data_block(memories, today)
+    )
 
 
 def detect_anomalies(db: Client, athlete_id: str) -> dict[str, Any] | None:
@@ -987,7 +989,7 @@ def _attachment_preface(history: list[dict]) -> dict[int, str]:
                 continue
             text = text[:budget]
             budget -= len(text)
-            parts.append(f"[ATTACHED DOCUMENT: {name}]\n{text}")
+            parts.append(coach_guard.document_block(name, text))
         if parts:
             out[i] = "\n\n".join(parts)
     return out
@@ -2176,6 +2178,7 @@ def get_coach_response_agentic(
     max_tool_hops: int = 15,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     tools_enabled: bool = True,
+    user_text: str | None = None,
 ) -> tuple[str, list[dict[str, str]]]:
     """
     Non-streaming coach reply with manual Gemini function calling (tool loop); see
@@ -2188,7 +2191,7 @@ def get_coach_response_agentic(
         reply, sources = _get_coach_response_agentic(
             athlete_id, message, current_tss=current_tss, db=db, conversation_id=conversation_id,
             model_name=model_name, timezone_offset_min=timezone_offset_min, max_tool_hops=max_tool_hops,
-            progress_callback=progress_callback, tools_enabled=tools_enabled, _stats=stats,
+            progress_callback=progress_callback, tools_enabled=tools_enabled, user_text=user_text, _stats=stats,
         )
         outcome = "failure_reply" if reply in COACH_FAILURE_REPLIES else "ok"
         return reply, sources
@@ -2211,14 +2214,20 @@ def _get_coach_response_agentic(
     max_tool_hops: int = 15,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     tools_enabled: bool = True,
+    user_text: str | None = None,
     _stats: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, str]]]:
     """
     Non-streaming coach reply with manual Gemini function calling (tool loop).
     tools_enabled=False skips every tool: one model call, for callers that already put the
     data in the prompt (each extra tool hop is a full model round trip).
+    user_text: what the athlete typed this turn. `message` can carry attached documents' text
+    in front of it; destructive-tool checks only ever look at the athlete's own words.
+    Defaults to the part of `message` after the documents.
     Returns (athlete-facing message, web search citation sources when present).
     """
+    if user_text is None:
+        user_text = coach_guard.athlete_typed_text(message)
     system_instruction = load_coach_instructions()
     coach_t0 = time.perf_counter()
     stats = _stats if _stats is not None else {"hops": 0, "models": [], "fallback": None}
@@ -2384,8 +2393,13 @@ def _get_coach_response_agentic(
     read_nudged = False
     # clear_training_plans the athlete didn't ask for: held until sessions are scheduled, then
     # applied only to the days that get new sessions (so a partial reschedule can't wipe a plan).
-    explicit_clear = bool(_EXPLICIT_CLEAR_RE.search(message or ""))
+    # Only the athlete's own words count: an uploaded document saying "replace" doesn't.
+    explicit_clear = bool(_EXPLICIT_CLEAR_RE.search(user_text))
+    prev_coach = coach_guard.previous_coach_text(history)
+    has_documents = user_text.strip() != (message or "").strip()
     pending_clears: list[tuple[str, str]] = []
+    # Destructive/sensitive calls the athlete didn't ask for: held, and listed under the reply.
+    pending_confirmations: list[str] = []
     last_tool_names: list[str] = []
     max_hops = _agentic_max_tool_hops(message, has_images=history_has_images)
     if has_reference:
@@ -2404,6 +2418,13 @@ def _get_coach_response_agentic(
         _coach_progress(progress_callback, "thinking", hop=_hop)
         _hop_error: Exception | None = None
         hop_candidates = [m for m in candidates if not (self_hosted_failed and is_chat_openai_model(m))]
+        hop_config = (
+            read_config if (force_read_next and read_config is not None)
+            else forced_config if (force_tools_next and forced_config is not None)
+            else config
+        )
+        # Only functions this hop's request declared may run (not any name in TOOL_HANDLERS).
+        hop_offered = coach_guard.declared_tool_names(hop_config)
         for _model_idx, effective_model in enumerate(hop_candidates):
             _hop_error = None
             _transient = False
@@ -2436,14 +2457,7 @@ def _get_coach_response_agentic(
                     # below like any other overload signal.
                     gemini_quota.wait_for_slot(effective_model, max_wait_sec=20.0)
                     call_t0 = time.perf_counter()
-                    last_response = _generate(
-                        effective_model,
-                        contents,
-                        read_config if (force_read_next and read_config is not None)
-                        else forced_config if (force_tools_next and forced_config is not None)
-                        else config,
-                        timeout=chat_timeout,
-                    )
+                    last_response = _generate(effective_model, contents, hop_config, timeout=chat_timeout)
                     _log_model_call(_hop, effective_model, call_t0, last_response)
                     stats["models"].append(effective_model)
                     _hop_error = None
@@ -2576,8 +2590,24 @@ def _get_coach_response_agentic(
                 tool_t0 = time.perf_counter()
                 # Set when the backend answers instead of the tool (nothing was written).
                 held: dict[str, Any] | None = None
+                # Set when the call isn't allowed at all this turn: not offered, or a
+                # destructive change the athlete hasn't asked for or confirmed.
+                refused: dict[str, Any] | None = None
                 try:
-                    if (
+                    if name not in hop_offered:
+                        refused = coach_guard.not_offered_result(name)
+                    elif name in coach_guard.GUARDED_TOOLS:
+                        summary = coach_guard.confirmation_needed(
+                            name, args, user_text=user_text, prev_coach=prev_coach, db=db,
+                            athlete_id=athlete_id, has_documents=has_documents,
+                        )
+                        if summary:
+                            logger.info("[coach] tool %s held for the athlete's confirmation", name)
+                            pending_confirmations.append(summary)
+                            refused = coach_guard.needs_confirmation_result(summary, args)
+                    if refused:
+                        held = refused
+                    elif (
                         name == "update_planned_workout"
                         and isinstance(args.get("structure"), list)
                         and (not plans_read or blocked_this_hop)
@@ -2585,7 +2615,9 @@ def _get_coach_response_agentic(
                         held = _unread_plan(db, athlete_id, args)
                     elif name == "copy_planned_workout" and today:
                         held = _unnamed_copy_target(db, athlete_id, args, message, today, history)
-                    if held:
+                    if refused:
+                        result = refused
+                    elif held:
                         result = held
                         if name == "update_planned_workout":
                             # Every blind edit in this hop gets its blocks back, not just the first.
@@ -2642,7 +2674,7 @@ def _get_coach_response_agentic(
                         plans_read = True
                 if name in ("update_planned_workout", "copy_planned_workout") and _read_found_data(result):
                     plans_read = True  # the result carries the session's current blocks
-                if held and name == "update_planned_workout":
+                if held and not refused and name == "update_planned_workout":
                     plans_read = True  # it now has the current blocks (next hop's edit goes through)
                 if name in _CALENDAR_CHANGE_TOOLS and not held:
                     hop_dates.extend(_dates_touched(args, result))
@@ -2715,10 +2747,11 @@ def _get_coach_response_agentic(
                         continue
                     logger.warning("[coach] saved session still isn't what was asked (match=%s)", not match_changes)
                     final_text = f"{final_text}\n\n{mismatch['short']}"
-                return (
-                    _correct_relative_date_language(final_text, planned_dates_from_tools, calendar),
-                    _extract_grounding_sources(last_response),
-                )
+                final_text = _correct_relative_date_language(final_text, planned_dates_from_tools, calendar)
+                footer = coach_guard.confirmation_footer(pending_confirmations, final_text)
+                if footer:
+                    final_text = f"{final_text}\n\n{footer}"
+                return (final_text, _extract_grounding_sources(last_response))
         break
 
     fallback = _extract_non_thought_text_from_response(last_response) if last_response else ""
@@ -2751,6 +2784,9 @@ def _get_coach_response_agentic(
             logger.warning("[coach] out of tool rounds with a session that isn't what was asked")
             final = f"{final}\n\n{mismatch['short']}"
     final = _correct_relative_date_language(final, planned_dates_from_tools, calendar)
+    footer = coach_guard.confirmation_footer(pending_confirmations, final)
+    if final and footer:
+        final = f"{final}\n\n{footer}"
     grounding = _extract_grounding_sources(last_response) if last_response else []
     if not final and last_response is not None:
         part_kinds = []
@@ -2903,14 +2939,15 @@ async def _assemble_agentic_context_async(
         "biometrics": bio,
         "athlete_profile": profile,
     }
-    if memories:
-        ctx["memories"] = memories_for_context(memories, today)
     if conversation_id:
         ctx["conversation"] = {
             "id": conversation_id,
             "recent_messages": hist_rows,
         }
-    return "[SYSTEM CONTEXT - DO NOT SHOW TO USER]\n" + json.dumps(with_duration_text(ctx), ensure_ascii=False) + "\n[END CONTEXT]"
+    return (
+        "[SYSTEM CONTEXT - DO NOT SHOW TO USER]\n" + json.dumps(with_duration_text(ctx), ensure_ascii=False)
+        + "\n[END CONTEXT]" + memory_data_block(memories, today)
+    )
 
 
 async def _build_system_context_string_async(
@@ -2970,8 +3007,6 @@ async def _build_system_context_string_async(
         "biometrics": bio,
         "athlete_profile": profile,
     }
-    if memories:
-        ctx["memories"] = memories_for_context(memories, today)
     if conversation_id:
         ctx["conversation"] = {
             "id": conversation_id,
@@ -2979,7 +3014,10 @@ async def _build_system_context_string_async(
         }
     if recent_workouts:
         ctx["recent_workouts"] = recent_workouts
-    return "[SYSTEM CONTEXT - DO NOT SHOW TO USER]\n" + json.dumps(with_duration_text(ctx), ensure_ascii=False) + "\n[END CONTEXT]"
+    return (
+        "[SYSTEM CONTEXT - DO NOT SHOW TO USER]\n" + json.dumps(with_duration_text(ctx), ensure_ascii=False)
+        + "\n[END CONTEXT]" + memory_data_block(memories, today)
+    )
 
 
 def get_coach_response(
@@ -2992,6 +3030,7 @@ def get_coach_response(
     timezone_offset_min: int | None = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     tools_enabled: bool = True,
+    user_text: str | None = None,
 ) -> tuple[str, list[dict[str, str]]]:
     return get_coach_response_agentic(
         athlete_id=athlete_id,
@@ -3003,6 +3042,7 @@ def get_coach_response(
         timezone_offset_min=timezone_offset_min,
         progress_callback=progress_callback,
         tools_enabled=tools_enabled,
+        user_text=user_text,
     )
 
 async def get_coach_response_stream(
