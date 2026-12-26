@@ -307,7 +307,20 @@ When `APP_ENV=production` (also the default when `APP_ENV` is unset):
 - The debug router is not registered. (The check is `APP_ENV != "production"`, an exact match: any other value, including a typo, enables it.)
 - The admin router is always registered; every route on it requires an admin account.
 - Startup fails if `TEST_ATHLETE_ID` is set.
-- Startup fails without a valid `OAUTH_TOKEN_ENCRYPTION_KEY`.
+- Startup fails without a valid `OAUTH_TOKEN_ENCRYPTION_KEY`, or if any `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` entry is invalid.
 - CORS allows only the fixed origins in `backend/app/main.py` (no localhost or LAN origins).
+- OAuth connect callbacks need Redis (`REDIS_URL`) for the single-use state check: without it, or while Redis is down, WHOOP/Strava callbacks return 503 instead of skipping the check.
+- A post-OAuth `web_return` may only point at a host in `OAUTH_RETURN_HOSTS` (default `astrapheai.com,app.astrapheai.com`; exact hosts, https only, no wildcard subdomains). Add a staging or preview web host there if it starts provider connects.
+
+### Rotating the token key
+
+`OAUTH_TOKEN_ENCRYPTION_KEY` encrypts every provider token in `oauth_tokens`. `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` (comma-separated, optional) lists retired keys that are still tried on decrypt, so a rotation doesn't disconnect anyone:
+
+1. Generate a new key: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+2. Set `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` to the current key (append to any existing list), then set `OAUTH_TOKEN_ENCRYPTION_KEY` to the new key. Change both in the same rollout.
+3. Restart the API and workers. New writes (connects, WHOOP/Strava token refreshes) use the new key; old rows still decrypt.
+4. Keep the old key listed until every row has been rewritten. Intervals.icu API keys and Garmin sessions are only rewritten on reconnect, so in practice keep it until those users reconnect, or re-encrypt the rows (decrypt with `decrypt_token`, write back with `encrypt_token`) before removing it. A row whose key was removed reads as "not connected".
+
+If `OAUTH_STATE_SECRET` is unset, OAuth state signing falls back to `OAUTH_TOKEN_ENCRYPTION_KEY`, so a rotation also voids connect links started in the last 10 minutes. Set `OAUTH_STATE_SECRET` to avoid that.
 
 Security headers are added to every response in all environments: `X-Content-Type-Options`, `X-Frame-Options`, `Strict-Transport-Security`, `Referrer-Policy`. The API sets no Content-Security-Policy (it serves JSON); the web app's CSP comes from `mobile/firebase.json`.

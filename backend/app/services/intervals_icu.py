@@ -4,6 +4,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 import asyncio
 import logging
+import re
+from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException, status
@@ -51,14 +53,68 @@ def _request_kwargs(api_key: str) -> dict[str, Any]:
     return {"auth": httpx.BasicAuth("API_KEY", key)}
 
 
+# Intervals.icu athlete ids look like "i12345"; older accounts (and the API's "0" = "the
+# key's own athlete") are bare digits. Anything else never reaches the URL path.
+_ATHLETE_ID_RE = re.compile(r"^i?\d{1,15}$")
+
+# Upstream statuses that mean "these credentials / this athlete id don't work".
+_CREDENTIAL_ERROR_STATUSES = frozenset({401, 403, 404})
+
+
+class IntervalsUpstreamError(HTTPException):
+    """An Intervals.icu call failed. ``status_code``/``detail`` are what our client sees
+    (generic, no upstream body); ``upstream_status`` is Intervals.icu's own status, for
+    callers that branch on it (e.g. 404/422 streams = "unavailable")."""
+
+    def __init__(self, status_code: int, detail: str, upstream_status: int):
+        super().__init__(status_code=status_code, detail=detail)
+        self.upstream_status = upstream_status
+
+
+def validate_athlete_id(raw: Any) -> str:
+    """Return the trimmed, lowercased Intervals.icu athlete id, or raise 400 if it isn't one."""
+    athlete_id = str(raw or "").strip().lower()
+    if not _ATHLETE_ID_RE.match(athlete_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Intervals.icu athlete ID should look like i12345 (Settings → Developer in Intervals.icu).",
+        )
+    return athlete_id
+
+
+def _path_segment(value: Any) -> str:
+    return quote(str(value), safe="")
+
+
 def _intervals_error(response: httpx.Response, label: str) -> HTTPException:
+    upstream_status = int(getattr(response, "status_code", 0) or 0)
     try:
         body = response.text[:300]
-    except Exception:  # expected: undecodable body; error raised below
+    except Exception:  # expected: undecodable body; only logged
         body = "<unavailable>"
-    return HTTPException(
-        status_code=response.status_code,
-        detail=f"Intervals.icu {label} failed: {response.status_code} {body}",
+    # Upstream detail stays server-side: the body can echo request data, and the
+    # status code (e.g. 401) would otherwise read as *our* auth failing to the client.
+    # 404/422 are routine for activities without streams; keep those out of WARNING.
+    logger.log(
+        logging.INFO if upstream_status in (404, 422) else logging.WARNING,
+        "Intervals.icu %s failed: upstream_status=%s body=%r",
+        label,
+        upstream_status,
+        body,
+    )
+    if upstream_status in _CREDENTIAL_ERROR_STATUSES:
+        return IntervalsUpstreamError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Intervals.icu rejected the athlete ID or API key. "
+                "Check them and reconnect Intervals.icu."
+            ),
+            upstream_status=upstream_status,
+        )
+    return IntervalsUpstreamError(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail=f"Intervals.icu {label} failed. Please try again later.",
+        upstream_status=upstream_status,
     )
 
 
@@ -335,7 +391,7 @@ async def fetch_biometrics(
 ) -> list[DailyBiometrics]:
     params = {"oldest": start_date.isoformat(), "newest": end_date.isoformat()}
     payload = await _get_json(
-        f"/v1/athlete/{intervals_athlete_id}/wellness",
+        f"/v1/athlete/{_path_segment(validate_athlete_id(intervals_athlete_id))}/wellness",
         api_key,
         params=params,
         label="wellness fetch",
@@ -351,7 +407,7 @@ async def fetch_activity_summaries(
 ) -> list[dict[str, Any]]:
     params = {"oldest": start_date.isoformat(), "newest": end_date.isoformat()}
     payload = await _get_json(
-        f"/v1/athlete/{intervals_athlete_id}/activities",
+        f"/v1/athlete/{_path_segment(validate_athlete_id(intervals_athlete_id))}/activities",
         api_key,
         params=params,
         label="activities fetch",
@@ -424,16 +480,17 @@ async def fetch_activity_streams(activity_id: str, api_key: str) -> dict[str, li
         return {}
     try:
         payload = await _get_json(
-            f"/v1/activity/{activity_id}/streams.json",
+            f"/v1/activity/{_path_segment(activity_id)}/streams.json",
             api_key,
             label="activity streams fetch",
         )
     except HTTPException as exc:
-        if exc.status_code in (status.HTTP_404_NOT_FOUND, status.HTTP_422_UNPROCESSABLE_ENTITY):
+        upstream_status = getattr(exc, "upstream_status", exc.status_code)
+        if upstream_status in (status.HTTP_404_NOT_FOUND, status.HTTP_422_UNPROCESSABLE_ENTITY):
             logger.info(
                 "Intervals.icu activity streams unavailable activity_id=%s status=%s detail=%s",
                 activity_id,
-                exc.status_code,
+                upstream_status,
                 exc.detail,
             )
             return {}

@@ -160,9 +160,17 @@ class Settings(BaseSettings):
     # Existing plaintext rows keep working after the key is introduced (read
     # path accepts plaintext); new writes are encrypted immediately.
     OAUTH_TOKEN_ENCRYPTION_KEY: Optional[str] = None
+    # Optional comma-separated retired Fernet keys, still accepted on decrypt
+    # (MultiFernet) so rotating OAUTH_TOKEN_ENCRYPTION_KEY doesn't disconnect users.
+    # New writes always use OAUTH_TOKEN_ENCRYPTION_KEY. An invalid entry is treated
+    # like an invalid primary key (production refuses to start).
+    OAUTH_TOKEN_ENCRYPTION_KEYS_OLD: Optional[str] = None
     # HMAC secret for the signed OAuth `state` (app/services/oauth_state.py). Falls back to
     # OAUTH_TOKEN_ENCRYPTION_KEY, then SUPABASE_SERVICE_ROLE_KEY, when unset.
     OAUTH_STATE_SECRET: Optional[str] = None
+    # Hosts a post-OAuth `web_return` may redirect to (https only; exact match, no
+    # wildcard subdomains). Comma-separated. localhost/127.0.0.1 are added outside production.
+    OAUTH_RETURN_HOSTS: str = "astrapheai.com,app.astrapheai.com"
 
     # --- Strava API ---
     STRAVA_CLIENT_ID: str = ""

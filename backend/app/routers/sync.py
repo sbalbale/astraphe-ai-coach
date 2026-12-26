@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from app.core.cache_invalidation import invalidate_athlete_caches
 from app.core.log_config import bind
+from app.core.redis import get_redis
 from app.services.background import spawn as spawn_background
 from app.dependencies import get_current_athlete, get_user_db, get_admin_db, action_rate_limit, get_user_config, UserConfig
 from app.services import whoop
@@ -37,6 +38,7 @@ from app.services.ai_coach import invalidate_context_cache
 from app.services.token_crypto import decrypt_oauth_row, encrypt_oauth_fields
 from app.services.oauth_state import (
     OAuthStateError,
+    OAuthStateUnavailable,
     consume_nonce,
     sign_state,
     stash_pending_link,
@@ -50,13 +52,16 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix=f"{settings.API_PREFIX}/sync", tags=["Sync & Webhooks"])
 
-# Allowlist of hosts that may be used as a post-OAuth web_return redirect target.
-# Add your production and staging domains here.
-_ALLOWED_RETURN_HOSTS: frozenset[str] = frozenset({
-    "astrapheai.com",
-    "app.astrapheai.com",
-})
+# Hosts that may be used as a post-OAuth web_return redirect target: an explicit
+# list from settings.OAUTH_RETURN_HOSTS (no wildcard subdomains), plus localhost
+# outside production.
 _DEV_RETURN_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1"})
+
+
+def _allowed_return_hosts() -> frozenset[str]:
+    return frozenset(
+        h.strip().lower() for h in (settings.OAUTH_RETURN_HOSTS or "").split(",") if h.strip()
+    )
 
 
 def _safe_web_return(url: str | None) -> str | None:
@@ -83,7 +88,8 @@ def _safe_web_return(url: str | None) -> str | None:
     if is_dev_host:
         if p.scheme not in ("http", "https"):
             return None
-    elif p.scheme != "https" or not (host in _ALLOWED_RETURN_HOSTS or host.endswith(".astrapheai.com")):
+    elif p.scheme != "https" or host not in _allowed_return_hosts():
+        logger.info("[oauth] web_return rejected (host=%r scheme=%r); add it to OAUTH_RETURN_HOSTS if legitimate", host, p.scheme)
         return None
     rebuilt = f"{p.scheme}://{p.netloc}{p.path or '/'}"
     if p.query:
@@ -115,7 +121,13 @@ async def _athlete_from_oauth_state(state: str | None, provider: str) -> tuple[s
     except OAuthStateError as exc:
         logger.warning("[%s.oauth.callback] rejected state: %s", provider, exc)
         raise HTTPException(status_code=400, detail="This connect link is invalid or has expired. Please try again.")
-    if not await consume_nonce(parsed.nonce):
+    try:
+        fresh = await consume_nonce(parsed.nonce)
+    except OAuthStateUnavailable:
+        raise HTTPException(
+            status_code=503, detail="Connecting is temporarily unavailable. Please try again shortly."
+        )
+    if not fresh:
         raise HTTPException(status_code=400, detail="This connect link was already used. Please try again.")
     return parsed.athlete_id, parsed.web_return
 
@@ -130,7 +142,7 @@ def _clean_intervals_athlete_id(raw: str) -> str:
     athlete_id = (raw or "").strip()
     if not athlete_id:
         raise HTTPException(status_code=400, detail="Intervals.icu athlete ID is required")
-    return athlete_id
+    return intervals_icu_service.validate_athlete_id(athlete_id)
 
 
 def _clean_intervals_api_key(raw: str) -> str:
@@ -413,6 +425,41 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
         status_code=200,
     )
 
+# Garmin push bodies carry no delivery timestamp (startTimeInSeconds /
+# measurementTimeInSeconds are event times, and backfills legitimately push old
+# events), and the HMAC covers only the body. So replay protection is dedupe only:
+# an exact body already accepted within this window is acknowledged and skipped.
+GARMIN_WEBHOOK_DEDUPE_TTL_SEC = 7 * 24 * 3600
+
+
+def _garmin_dedupe_key(body: bytes) -> str:
+    return f"garmin_webhook_seen:{hashlib.sha256(body).hexdigest()}"
+
+
+async def _garmin_webhook_forget(body: bytes) -> None:
+    """Drop the seen-mark so Garmin's redelivery of a body we failed on is processed."""
+    redis = get_redis()
+    if redis is None:
+        return
+    try:
+        await redis.delete(_garmin_dedupe_key(body))
+    except Exception as exc:
+        logger.warning("[garmin.webhook] could not clear dedupe key (redis error): %s", exc)
+
+
+async def _garmin_webhook_is_replay(body: bytes) -> bool:
+    """True if this exact signed body was already accepted. Fails open without Redis
+    (activity saves are idempotent upserts; the endpoint is HMAC-gated and dormant)."""
+    redis = get_redis()
+    if redis is None:
+        return False
+    try:
+        return not await redis.set(_garmin_dedupe_key(body), "1", nx=True, ex=GARMIN_WEBHOOK_DEDUPE_TTL_SEC)
+    except Exception as exc:
+        logger.warning("[garmin.webhook] replay check skipped (redis error): %s", exc)
+        return False
+
+
 @router.post("/garmin/webhook")
 async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db=Depends(get_admin_db)):
     """Webhook receiver for Garmin Connect push notifications."""
@@ -435,6 +482,19 @@ async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db
     except Exception:
         logger.warning("[garmin.webhook] invalid JSON body — 400")
         return Response(status_code=400)
+
+    if await _garmin_webhook_is_replay(body):
+        logger.warning("[garmin.webhook] duplicate body ignored (replay or redelivery)")
+        return Response(status_code=200)
+    try:
+        await _process_garmin_push(payload, background_tasks, db)
+    except BaseException:
+        await _garmin_webhook_forget(body)
+        raise
+    return Response(status_code=200)
+
+
+async def _process_garmin_push(payload, background_tasks: BackgroundTasks, db) -> None:
     
     if "activities" in payload:
         for activity in payload["activities"]:
@@ -485,8 +545,6 @@ async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db
                     await invalidate_athlete_caches(athlete_id, profile=True)
             except Exception:
                 logger.warning("[garmin.webhook] failed to process body comp", exc_info=True)
-
-    return Response(status_code=200)
 
 
 WHOOP_RECOVERY_RETRY_DELAYS_SEC = (120, 600)
@@ -1839,6 +1897,15 @@ async def intervals_icu_backfill_now(
     intervals_athlete_id = (row or {}).get("external_user_id")
     if not api_key or not intervals_athlete_id:
         raise HTTPException(status_code=400, detail="Intervals.icu not connected")
+    # Check the stored id now: the backfill runs after we've answered, so a 400 there
+    # would be silent. A row saved before ids were validated gets a reconnect prompt.
+    try:
+        intervals_athlete_id = intervals_icu_service.validate_athlete_id(intervals_athlete_id)
+    except HTTPException:
+        raise HTTPException(
+            status_code=400,
+            detail="Your saved Intervals.icu athlete ID isn't valid. Please reconnect Intervals.icu.",
+        )
 
     spawn_background(
         intervals_icu_service.backfill_historical_data(

@@ -124,12 +124,19 @@ async def validate_production_config():
         )
     if settings.APP_ENV == "production":
         # Without a valid key, provider refresh tokens would be written in plaintext.
-        from app.services.token_crypto import _fernet
+        from app.services.token_crypto import _fernet, invalid_old_key_count
 
-        if _fernet() is None:
+        if _fernet() is None or invalid_old_key_count():
             raise RuntimeError(
-                "OAUTH_TOKEN_ENCRYPTION_KEY is missing or invalid; refusing to start in production "
+                "OAUTH_TOKEN_ENCRYPTION_KEY (or an OAUTH_TOKEN_ENCRYPTION_KEYS_OLD entry) is missing "
+                "or invalid; refusing to start in production "
                 "(provider tokens would be stored unencrypted)."
+            )
+        if not settings.REDIS_URL:
+            # Not fatal (the API still serves), but OAuth connect callbacks fail closed
+            # without Redis for the single-use state check (services/oauth_state.py).
+            logger.error(
+                "[startup] REDIS_URL is unset in production: WHOOP/Strava connect callbacks will return 503."
             )
     if not int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0):
         logger.warning(
