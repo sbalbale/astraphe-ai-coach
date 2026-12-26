@@ -55,6 +55,7 @@
   import { formatElevationMeters, normalizeUnits, weekDistanceParts } from '$lib/utils/units';
   import { supportsPaceChart } from '$lib/utils/paceChart';
   import { intervalsToSplits, lapsToSplits } from '$lib/utils/lapSplits';
+  import { newestByStart } from '$lib/utils/localDay';
   import StreamCharts from '$lib/components/workout/StreamCharts.svelte';
   import GpsTrace from '$lib/components/workout/GpsTrace.svelte';
   import LapStrip from '$lib/components/workout/LapStrip.svelte';
@@ -167,9 +168,7 @@
     if (!workouts?.length) return;
 
     // Background preload the most recent workout
-    const latest = [...workouts].sort(
-      (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime()
-    )[0];
+    const latest = newestByStart(workouts);
     if (latest?.id) {
       void preloadWorkoutDetail(latest.id);
     }

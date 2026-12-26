@@ -8,6 +8,7 @@
   import {
     deleteCachedSummary,
     getCachedSummary,
+    isCachedSummaryFresh,
     sanitizeAiSummary,
     setCachedSummary
   } from '$lib/stores/dashboardSummaryCache';
@@ -285,6 +286,7 @@
 
   let analysisText = $state<string | null>(null);
   let activeAnalysisKey: string | null = null;
+  let summaryRequestSeq = 0;
   $effect(() => {
     void analysisNavEpoch.epoch;
     void athleteStore.initialLoadDone;
@@ -298,7 +300,7 @@
     if (cached !== undefined) {
       const summary = sanitizeAiSummary(cached);
       if (summary) {
-        if (summary !== cached) setCachedSummary(endDay, summary);
+        if (summary !== cached) setCachedSummary(endDay, summary, false);
         analysisText = summary;
       } else {
         deleteCachedSummary(endDay);
@@ -309,14 +311,21 @@
     // fetching on both edges sent the (slowest) summary request twice on every app start.
     // A forced reload (new workout / sleep) still re-runs it when loading ends.
     if (athleteStore.loading || !athleteStore.initialLoadDone) return;
+    // Every navigation bumps the epoch; a summary this session fetched minutes ago is still
+    // current, so don't resend the (slowest) request. Any data change the store saw since the
+    // request was sent (forced reload, new workouts/biometrics, delete, connect, coach write)
+    // makes it stale.
+    if (untrack(() => isCachedSummaryFresh(endDay, { notBefore: athleteStore.dataChangedAt }))) return;
 
-    const requestKey = `dashboard-ai-summary:${endDay}`;
+    // Unique per request: an older response still in flight must not overwrite a newer one.
+    const requestKey = `dashboard-ai-summary:${endDay}:${++summaryRequestSeq}`;
     activeAnalysisKey = requestKey;
     // A summary that arrives after the account changed belongs to the previous user.
     const owner = getCacheOwner();
 
     (async () => {
       try {
+        const requestedAt = Date.now();
         const res = await api.getDashboardSummary(endDay);
         const content = typeof res?.analysis?.content === 'string'
           ? sanitizeAiSummary(res.analysis.content)
@@ -326,7 +335,7 @@
         const isProvisional =
           analysis?.fallback === true || analysis?.stale === true;
         if (getCacheOwner() !== owner) return;
-        if (next && !isProvisional) setCachedSummary(endDay, next);
+        if (next && !isProvisional) setCachedSummary(endDay, next, requestedAt);
 
         if (activeAnalysisKey !== requestKey) return;
         if (next) analysisText = next;

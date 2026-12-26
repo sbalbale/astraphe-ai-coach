@@ -7,7 +7,6 @@
 <script lang="ts">
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { untrack } from 'svelte';
-  import { localDay } from '$lib/utils/localDay';
   import Card from '$lib/components/Card.svelte';
   import RadialProgress from '$lib/components/RadialProgress.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
@@ -109,6 +108,27 @@
   const canGoForward = $derived(format(windowEnd, 'yyyy-MM-dd') !== todayStr);
   /** The day picked in the 7-day strip; the header shows it. */
   const selectedDayStr = $derived(format(addDays(windowStart, dayIndex), 'yyyy-MM-dd'));
+  /** Calendar dots: days with a workout or stored strain. Its own derived, so picking a day
+   * (which reruns the header effect) doesn't re-bucket every workout. */
+  const dateMarks = $derived(
+    Array.from(
+      new Set(
+        [
+          ...athleteStore.workoutsByLocalDay.keys(),
+          ...(athleteStore.biometrics?.series ?? []).filter((r: any) => Number(r?.strain_score) > 0).map((r: any) => r.date)
+        ].filter(Boolean)
+      )
+    )
+  );
+  /** Training-load rows by day (first row per day, as `.find` picked). */
+  const trainingLoadByDate = $derived.by(() => {
+    const m = new Map<string, any>();
+    for (const row of athleteStore.metrics?.trainingLoadData ?? []) {
+      const key = isoDate(row?.date);
+      if (key && !m.has(key)) m.set(key, row);
+    }
+    return m;
+  });
 
   $effect(() => {
     const releaseHeader = claimPageHeader();
@@ -119,7 +139,7 @@
     pageHeader.today = () => { endPickerValue = todayStr; dayIndex = 6; };
     pageHeader.dateMax = todayStr;
     pageHeader.dateLabel = selectedDayStr === todayStr ? 'Today' : format(addDays(windowStart, dayIndex), 'EEE d MMM');
-    pageHeader.dateMarks = Array.from(new Set([...(athleteStore.workouts ?? []).map((w: any) => localDay(w?.started_at)), ...(athleteStore.biometrics?.series ?? []).filter((r: any) => Number(r?.strain_score) > 0).map((r: any) => r.date)].filter(Boolean)));
+    pageHeader.dateMarks = dateMarks;
     pageHeader.dateValue = selectedDayStr;
     // Wide layouts show Recovery, Sleep and Strain as one "Body" screen.
     pageHeader.wideTitle = 'Body';
@@ -167,13 +187,13 @@
       const d = addDays(windowStart, i);
       const dateStr = format(d, 'yyyy-MM-dd');
       
-      const b = athleteStore.biometrics?.series?.find((s: any) => s.date === dateStr);
-      const history = athleteStore.metrics?.trainingLoadData?.find((m: any) => isoDate(m?.date) === dateStr);
+      const b = athleteStore.biometricsByDate.get(dateStr);
+      const history = trainingLoadByDate.get(dateStr);
       const dow = format(d, 'EE');
       const dayLabel = dow === 'Thu' ? 'Th' : dow.charAt(0);
       // The day's strain (workouts + all-day heart rate) and what built it: the same
       // dayStrain the wide layout uses, so the ring, bars and breakdown agree.
-      const workoutsForDay = athleteStore.workouts?.filter((w: any) => localDay(w?.started_at) === dateStr) || [];
+      const workoutsForDay = athleteStore.workoutsByLocalDay.get(dateStr) ?? [];
       const hasWorkout = workoutsForDay.length > 0;
       const strain = dayStrain(b, workoutsForDay);
       const computedScore = strain.score;
