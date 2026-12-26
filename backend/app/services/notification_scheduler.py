@@ -250,11 +250,11 @@ def send_readiness(db: Any, aid: str, local_now: datetime) -> None:
     if tiers.athlete_has_premium(cn.admin_db(), aid):
         plans = db.table("training_plans").select("title,duration_min,status").eq("athlete_id", aid).eq("planned_date", today).execute().data or []
         session = next((p for p in plans if p.get("status") != "done"), None)
-        body = (
-            f"Today: {session['title']}, {int(session.get('duration_min') or 0)} min."
-            if session
-            else "Nothing planned today. Rest well."
-        )
+        if session:
+            minutes = int(session.get("duration_min") or 0)
+            body = f"Today: {session['title']}, {minutes} min." if minutes > 0 else f"Today: {session['title']}."
+        else:
+            body = "Nothing planned today. Rest well."
     else:  # training plans are premium: no plan wording for free accounts
         body = "Tap to see last night's sleep and recovery."
     send_push_to_athlete(athlete_id=aid, title=title, body=body, db=db, data={"url": "/readiness", "type": "ready"})

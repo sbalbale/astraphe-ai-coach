@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifySession, classifyWorkout, sessionKicker, titleHasDuration, titleWithDuration } from './sessionLabels';
+import { classifySession, classifyWorkout, cleanDuration, formatPlanDuration, sessionKicker, titleHasDuration, titleWithDuration } from './sessionLabels';
 
 describe('classifyWorkout', () => {
   it('draws strength grey as "Strength", whatever its zone says', () => {
@@ -37,5 +37,32 @@ describe('titleWithDuration', () => {
     expect(titleWithDuration('Steady ride', undefined)).toBe('Steady ride');
     expect(titleHasDuration('Cat 1 erg – 90 min', '90 min')).toBe(true);
     expect(titleHasDuration('Cat 1 erg', '90 min')).toBe(false);
+  });
+});
+
+describe('missing planned durations', () => {
+  it('formatPlanDuration renders nothing for null, NaN and junk', () => {
+    expect(formatPlanDuration(null)).toBeUndefined();
+    expect(formatPlanDuration(undefined)).toBeUndefined();
+    expect(formatPlanDuration('None')).toBeUndefined();
+    expect(formatPlanDuration(Number.NaN)).toBeUndefined();
+    expect(formatPlanDuration(0)).toBeUndefined();
+    expect(formatPlanDuration('')).toBeUndefined();
+    expect(formatPlanDuration(60)).toBe('60 min');
+    expect(formatPlanDuration('45')).toBe('45 min');
+  });
+
+  it('cleanDuration drops stringified missing values', () => {
+    for (const bad of ['None', 'Nonem', 'None min', 'nullm', 'null min', 'NaNm', 'undefined', '  ', null, undefined]) {
+      expect(cleanDuration(bad)).toBeUndefined();
+    }
+    expect(cleanDuration('90m')).toBe('90m');
+    expect(cleanDuration('60 min')).toBe('60 min');
+  });
+
+  it('titleWithDuration never appends "Nonem"', () => {
+    expect(titleWithDuration('Gym', 'Nonem')).toBe('Gym');
+    expect(titleWithDuration('Gym', 'None min')).toBe('Gym');
+    expect(titleHasDuration('Gym None', 'None')).toBe(false);
   });
 });

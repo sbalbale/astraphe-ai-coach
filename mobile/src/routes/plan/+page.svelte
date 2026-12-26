@@ -15,7 +15,7 @@
   import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
   import { isPremiumRequired } from '$lib/apiError';
   import { zoneNumber } from '$lib/components/wide/today/todayWide';
-  import { classifySession, sessionKicker, titleHasDuration, titleWithDuration } from '$lib/components/plan/sessionLabels';
+  import { classifySession, formatPlanDuration, sessionKicker, titleHasDuration, titleWithDuration } from '$lib/components/plan/sessionLabels';
   import { plannedRpe, sessionIntervals } from '$lib/utils/sessionIntervals';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
@@ -148,7 +148,7 @@
         type: w.sport,
         intensity: w.primary_zone,
         zone: w.sport === 'strength' || w.sport === 'mobility' ? 0 : zoneNumber(w.primary_zone),
-        duration: w.duration_minutes != null ? `${w.duration_minutes} min` : undefined,
+        duration: formatPlanDuration(w.duration_minutes),
         tss: w.projected_tss,
         context: w.description,
         intervals: sessionIntervals(w),
