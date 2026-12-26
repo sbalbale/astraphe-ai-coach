@@ -259,7 +259,7 @@ class _Db:
 @pytest.fixture
 def client(monkeypatch):
     calls = []
-    monkeypatch.setattr(workouts_router, "recalculate_tss_history", lambda *a: calls.append("tss"))
+    monkeypatch.setattr(workouts_router, "recalculate_tss_history", lambda *a, **_k: calls.append("tss"))
     monkeypatch.setattr(workouts_router, "_refresh_daily_strain_for_instant_sync", lambda *a: calls.append("day"))
     monkeypatch.setattr(workouts_router, "invalidate_athlete_caches", lambda *a, **k: None)
     monkeypatch.setattr(workouts_router, "bump_body_cache_sync", lambda *a: None)
