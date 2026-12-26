@@ -110,20 +110,19 @@ def test_context_json_keeps_history_load_failure():
 
 
 def test_data_writing_tool_retires_context_cache():
-    bio = MagicMock(return_value={})
+    ai_coach._context_parts_cache["ath-1"] = ({"stale": True}, {}, {}, ai_coach.time.time() + 600, None)
     responses = [
         _response([_fc_part("log_biometrics", {"date": "2026-12-01", "hrv": 60})]),
         _response([_text_part("<response>Logged.</response>")]),
-        _response([_text_part("<response>ok</response>")]),
     ]
-    with _turn_patches(MagicMock(return_value=[]), bio=bio), patch.object(
+    with _turn_patches(MagicMock(return_value=[])), patch.object(
         ai_coach._client.models, "generate_content", side_effect=responses
     ), patch.dict(
         coach_tools.TOOL_HANDLERS, {"log_biometrics": lambda args, athlete_id, db: {"ok": True}}
-    ):
+    ), patch("app.core.body_cache.bump_body_cache_sync") as bump:
         ai_coach.get_coach_response_agentic("ath-1", "log hrv 60", db=MagicMock())
-        ai_coach.get_coach_response_agentic("ath-1", "thanks", db=MagicMock())
-    assert bio.call_count == 2
+    assert "ath-1" not in ai_coach._context_parts_cache
+    bump.assert_called_once_with("ath-1")
 
 
 def test_invalidation_during_fetch_is_not_overwritten():
@@ -132,34 +131,93 @@ def test_invalidation_during_fetch_is_not_overwritten():
         return {"stale": True}
 
     with _turn_patches(MagicMock(return_value=[]), bio=MagicMock(side_effect=bio)):
-        ai_coach.asyncio.run(ai_coach._get_context_parts_cached_async(MagicMock(), "ath-1"))
+        ai_coach._get_context_parts_cached(MagicMock(), "ath-1")
     assert "ath-1" not in ai_coach._context_parts_cache
 
 
-def test_agentic_context_uses_parts_cache_across_turns():
-    bio = MagicMock(return_value={"b": 1})
-    profile = MagicMock(return_value={"timezone_offset_min": 60})
-    load = MagicMock(return_value={"latest_pmc": None, "most_recent_workout_tss": 0.0})
-    with _turn_patches(MagicMock(return_value=[]), bio=bio, profile=profile, load=load):
+# Review Major 2: not every write path retires _context_parts_cache, so the agentic turn
+# reads training load / biometrics / profile fresh instead of through it.
+def test_agentic_context_reads_fresh_not_cross_turn_cache():
+    ai_coach._context_parts_cache["ath-1"] = (
+        {"strain_score": "STALE"}, {"timezone_offset_min": 0}, {"latest_pmc": None}, ai_coach.time.time() + 600, "1"
+    )
+    bio = MagicMock(return_value={"strain_score": "FRESH"})
+    with _turn_patches(MagicMock(return_value=[]), bio=bio), patch.object(ai_coach, "_data_version", return_value="1"):
         for tss in (10.0, 42.0):
             block = ai_coach.asyncio.run(
                 ai_coach._assemble_agentic_context_async(MagicMock(), "ath-1", "hi", current_tss=tss)
             )
-            assert f'"most_recent_workout_tss": {tss}' in block
-        # The synchronous readers share the same entry.
-        ai_coach._get_context_parts_cached(MagicMock(), "ath-1")
-    assert bio.call_count == profile.call_count == load.call_count == 1
-
-
-def test_agentic_context_cache_respects_body_version():
-    bio = MagicMock(side_effect=[{"n": 1}, {"n": 2}])
-    versions = iter(["1", "1", "2"])
-    with _turn_patches(MagicMock(return_value=[]), bio=bio), patch.object(
-        ai_coach, "_data_version", side_effect=lambda _a: next(versions)
-    ):
-        for _ in range(3):
-            ai_coach.asyncio.run(ai_coach._assemble_agentic_context_async(MagicMock(), "ath-1", "hi"))
+            assert "FRESH" in block and "STALE" not in block
     assert bio.call_count == 2
+
+
+# Review Major 1: a swallowed query error must not be cached for the whole TTL.
+def test_query_errors_are_not_cached():
+    profile = MagicMock(side_effect=[{"error": "athlete_profile_query_failed: timeout"}, {"timezone_offset_min": -300}])
+    with _turn_patches(MagicMock(return_value=[]), profile=profile), patch.object(ai_coach, "_data_version", return_value="1"):
+        first = ai_coach._get_context_parts_cached(MagicMock(), "ath-1")
+        second = ai_coach._get_context_parts_cached(MagicMock(), "ath-1")
+        third = ai_coach._get_context_parts_cached(MagicMock(), "ath-1")
+    assert "error" in first[1]
+    assert second[1] == third[1] == {"timezone_offset_min": -300}
+    assert profile.call_count == 2
+
+
+# Review Major 3: the generation check and the insert must be atomic against invalidation.
+def test_invalidation_racing_the_store_wins():
+    import threading
+
+    racer: list[threading.Thread] = []
+
+    class RacingDict(dict):
+        def __setitem__(self, key, value):
+            # An invalidation from another thread lands between the generation check
+            # and the insert.
+            t = threading.Thread(target=ai_coach.invalidate_context_cache, args=(key,))
+            racer.append(t)
+            t.start()
+            t.join(timeout=0.2)
+            super().__setitem__(key, value)
+
+    with patch.object(ai_coach, "_context_parts_cache", RacingDict()):
+        gen = ai_coach._context_cache_generation
+        ai_coach._store_context_parts("ath-1", None, {"stale": True}, {}, {}, gen)
+        racer[0].join()
+        assert "ath-1" not in ai_coach._context_parts_cache
+
+
+def test_overflow_never_evicts_the_entry_just_stored():
+    with patch.object(ai_coach, "_CONTEXT_CACHE_MAX_ENTRIES", 4):
+        for i in range(4):
+            ai_coach._store_context_parts(f"live-{i}", "1", {}, {}, {})
+        ai_coach._store_context_parts("redis-blip", None, {}, {}, {})  # 60s TTL < the others' 600s
+        assert "redis-blip" in ai_coach._context_parts_cache
+        assert len(ai_coach._context_parts_cache) == 4
+
+
+def test_entry_cached_with_redis_expires_on_short_ttl_when_redis_drops():
+    now = ai_coach.time.time()
+    stored_at = now - (ai_coach._CONTEXT_CACHE_TTL_NO_REDIS + 1)
+    ai_coach._context_parts_cache["ath-1"] = ({}, {}, {}, stored_at + ai_coach._CONTEXT_CACHE_TTL, "1")
+    assert ai_coach._cached_context_parts("ath-1", "1") is not None
+    assert ai_coach._cached_context_parts("ath-1", None) is None
+
+
+# Review Minor 4: message_times lists exactly the rows sent as contents, in order.
+def test_message_times_align_with_contents():
+    rows = [
+        {"role": "user", "content": "first", "image_urls": [], "attachments": [], "created_at": "t0"},
+        {"role": "user", "content": "", "image_urls": ["https://x/p.jpg"], "attachments": [], "created_at": "t1"},
+        {"role": "ai", "content": "reply", "image_urls": [], "attachments": [], "created_at": "t2"},
+    ]
+    with _turn_patches(MagicMock(return_value=rows)):
+        block, hist, _ = ai_coach.asyncio.run(
+            ai_coach._assemble_agentic_context_parts_async(MagicMock(), "ath-1", "hi", conversation_id="conv-1")
+        )
+    contents = ai_coach._history_to_gemini_contents(hist)
+    assert len(contents) == 2
+    assert '"created_at": "t1"' not in block
+    assert '"created_at": "t0"' in block and '"created_at": "t2"' in block
 
 
 def test_calendar_skips_profile_lookup_when_offset_given():
@@ -213,3 +271,7 @@ def test_prompt_file_read_once_across_turns(tmp_path):
         os.utime(prompt, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
         assert ai_coach.load_coach_instructions() == "version 2"
         assert len(reads) == 2
+        # A deleted file falls back and drops the cached text.
+        prompt.unlink()
+        assert "ASTRAPHE" in ai_coach.load_coach_instructions()
+        assert ai_coach._coach_instructions_cache is None

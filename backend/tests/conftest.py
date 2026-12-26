@@ -342,5 +342,7 @@ def fresh_coach_context_cache():
     from app.services import ai_coach
 
     ai_coach._context_parts_cache.clear()
+    ai_coach._coach_instructions_cache = None
     yield
     ai_coach._context_parts_cache.clear()
+    ai_coach._coach_instructions_cache = None

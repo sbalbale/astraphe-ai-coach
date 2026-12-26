@@ -116,6 +116,7 @@ def run(turns: int) -> None:
         return _response([_txt("<response>Here is your week.</response>")])
 
     ai_coach._context_parts_cache.clear()
+    ai_coach._coach_instructions_cache = None  # count the first read even if run() is called twice
     per_turn = []
     with patch.object(ai_coach._client.models, "generate_content", side_effect=fake_generate), patch.object(
         ai_coach, "chat_uses_openai", return_value=False

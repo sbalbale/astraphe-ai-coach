@@ -31,6 +31,7 @@ import asyncio
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -69,23 +70,28 @@ def _should_fallback_chat_model(err_str: str) -> bool:
 
 # The coach prompt file is ~30 KB and read on every turn. Keep the text keyed by path and
 # (mtime, size) so an edit on disk is still picked up on the next turn without a restart.
-_coach_instructions_cache: dict[str, tuple[int, int, str]] = {}
+# One tuple, replaced whole, so concurrent turns never see a half-updated entry.
+_coach_instructions_cache: tuple[str, int, int, str] | None = None
 
 
 def load_coach_instructions() -> str:
+    global _coach_instructions_cache
     prompt_file = settings.PROMPTS_DIR / settings.COACH_PROMPT_FILE
     key = str(prompt_file)
     try:
         st = os.stat(prompt_file)
-        cached = _coach_instructions_cache.get(key)
-        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-            return cached[2]
+        cached = _coach_instructions_cache
+        if cached and cached[0] == key and cached[1] == st.st_mtime_ns and cached[2] == st.st_size:
+            return cached[3]
         with open(prompt_file, "r", encoding="utf-8") as f:
             text = f.read()
-        _coach_instructions_cache.clear()  # only one prompt file is live at a time
-        _coach_instructions_cache[key] = (st.st_mtime_ns, st.st_size, text)
+            # Stamp the metadata of the file actually read (an atomic replace between the
+            # stat above and the open would otherwise pair old metadata with new text).
+            fst = os.fstat(f.fileno())
+        _coach_instructions_cache = (key, fst.st_mtime_ns, fst.st_size, text)
         return text
     except FileNotFoundError:
+        _coach_instructions_cache = None
         logger.warning("[coach] prompt file %s not found; using built-in default", prompt_file)
         return "You are ASTRAPHE, an elite, data-driven performance coach."
 
@@ -315,12 +321,23 @@ _CONTEXT_CACHE_MAX_ENTRIES = 1024
 # Bumped by every invalidate_context_cache: a fetch that started before an invalidation
 # must not store what it read (without Redis there is no body_version to catch it).
 _context_cache_generation = 0
+# Guards _context_parts_cache and _context_cache_generation. Readers run in worker threads
+# while syncs invalidate from others; never held across DB or Redis I/O.
+_context_cache_lock = threading.Lock()
 
 
 def _cached_context_parts(athlete_id: str, version: str | None) -> tuple[dict, dict, dict] | None:
     """The cached (biometrics, profile, training_load_base), if still fresh for ``version``."""
-    cached = _context_parts_cache.get(athlete_id)
-    if cached and time.time() < cached[3] and (version is None or cached[4] == version):
+    with _context_cache_lock:
+        cached = _context_parts_cache.get(athlete_id)
+    if not cached:
+        return None
+    expires_at, cached_version = cached[3], cached[4]
+    if version is None and cached_version is not None:
+        # Cached while Redis could vouch for it, but Redis can't now: bound staleness to
+        # the no-Redis TTL rather than the rest of the 10-minute window.
+        expires_at -= _CONTEXT_CACHE_TTL - _CONTEXT_CACHE_TTL_NO_REDIS
+    if time.time() < expires_at and (version is None or cached_version == version):
         return cached[0], cached[1], cached[2]
     return None
 
@@ -335,25 +352,35 @@ def _store_context_parts(
 ) -> None:
     """Cache freshly fetched parts, stamped with the body_version read *before* the fetch,
     and drop expired entries so the dict stays bounded. Skipped when an invalidation ran
-    since ``generation`` was read."""
-    if generation is not None and generation != _context_cache_generation:
+    since ``generation`` was read, and when any part is a swallowed query error (a
+    transient DB failure must not be served for the whole TTL)."""
+    if any(isinstance(part, dict) and part.get("error") for part in (bio, profile, tss_base)):
         return
     now = time.time()
     ttl = _CONTEXT_CACHE_TTL if version is not None else _CONTEXT_CACHE_TTL_NO_REDIS
-    _context_parts_cache[athlete_id] = (bio, profile, tss_base, now + ttl, version)
-    if len(_context_parts_cache) > _CONTEXT_CACHE_MAX_ENTRIES // 2:
-        for key in [k for k, v in list(_context_parts_cache.items()) if v[3] <= now]:
-            _context_parts_cache.pop(key, None)
-    overflow = len(_context_parts_cache) - _CONTEXT_CACHE_MAX_ENTRIES
-    if overflow > 0:
-        # Still too many live entries: drop the ones closest to expiry.
-        for key, _ in sorted(list(_context_parts_cache.items()), key=lambda kv: kv[1][3])[:overflow]:
-            _context_parts_cache.pop(key, None)
+    with _context_cache_lock:
+        if generation is not None and generation != _context_cache_generation:
+            return
+        _context_parts_cache[athlete_id] = (bio, profile, tss_base, now + ttl, version)
+        if len(_context_parts_cache) > _CONTEXT_CACHE_MAX_ENTRIES // 2:
+            for key in [k for k, v in _context_parts_cache.items() if v[3] <= now]:
+                del _context_parts_cache[key]
+        overflow = len(_context_parts_cache) - _CONTEXT_CACHE_MAX_ENTRIES
+        if overflow > 0:
+            # Still too many live entries: drop the ones closest to expiry, never the
+            # entry just stored (a short no-Redis TTL would otherwise evict it at once).
+            others = sorted(
+                (kv for kv in _context_parts_cache.items() if kv[0] != athlete_id),
+                key=lambda kv: kv[1][3],
+            )
+            for key, _ in others[:overflow]:
+                del _context_parts_cache[key]
 
 
 def _get_context_parts_cached(db: Client, athlete_id: str) -> tuple[dict, dict, dict]:
     """Return (biometrics, profile, training_load_base) from cache or fetch fresh."""
-    generation = _context_cache_generation
+    with _context_cache_lock:
+        generation = _context_cache_generation
     version = _data_version(athlete_id)
     cached = _cached_context_parts(athlete_id, version)
     if cached is not None:
@@ -365,28 +392,12 @@ def _get_context_parts_cached(db: Client, athlete_id: str) -> tuple[dict, dict, 
     return bio, profile, tss_base
 
 
-async def _get_context_parts_cached_async(db: Client, athlete_id: str) -> tuple[dict, dict, dict]:
-    """``_get_context_parts_cached`` for the async context step: the cache-miss fetch runs
-    the three queries in parallel instead of one after another."""
-    generation = _context_cache_generation
-    version = await asyncio.to_thread(_data_version, athlete_id)
-    cached = _cached_context_parts(athlete_id, version)
-    if cached is not None:
-        return cached
-    bio, profile, tss_base = await asyncio.gather(
-        asyncio.to_thread(_summarize_biometrics, db, athlete_id),
-        asyncio.to_thread(_summarize_athlete_profile, db, athlete_id),
-        asyncio.to_thread(_summarize_training_load, db, athlete_id, 0.0),
-    )
-    _store_context_parts(athlete_id, version, bio, profile, tss_base, generation)
-    return bio, profile, tss_base
-
-
 def invalidate_context_cache(athlete_id: str) -> None:
     """Call after a data sync so the next message rebuilds context from fresh DB rows."""
     global _context_cache_generation
-    _context_cache_generation += 1
-    _context_parts_cache.pop(athlete_id, None)
+    with _context_cache_lock:
+        _context_cache_generation += 1
+        _context_parts_cache.pop(athlete_id, None)
 
 
 def _time_of_day_greeting(local_now: Any) -> str:
@@ -1075,7 +1086,6 @@ def _history_to_gemini_contents(
     (they used to be stored and shown in the chat but never reached the model).
     """
     out: list[types.Content] = []
-    docs_before = _attachment_preface(history)
     with_images: set[int] = set()
     if image_parts is not None:
         for i in range(len(history) - 1, -1, -1):
@@ -1083,6 +1093,20 @@ def _history_to_gemini_contents(
                 break
             if history[i].get("role") == "user" and history[i].get("image_urls"):
                 with_images.add(i)
+    for idx, raw_role, content in _history_rows_for_model(history):
+        grole = "user" if raw_role == "user" else "model"
+        parts = [types.Part.from_text(text=content)]
+        if idx in with_images and image_parts is not None:
+            parts.extend(image_parts(list(history[idx].get("image_urls") or [])))
+        out.append(types.Content(role=grole, parts=parts))
+    return out
+
+
+def _history_rows_for_model(history: list[dict]) -> list[tuple[int, str, str]]:
+    """(index, role, text) of the history rows that become model `contents`, in order:
+    user/ai rows with text (a document preface counts), AI text extracted from its tags."""
+    docs_before = _attachment_preface(history)
+    rows: list[tuple[int, str, str]] = []
     for idx, r in enumerate(history):
         raw_role = (r.get("role") or "").strip()
         content = (r.get("content") or "").strip()
@@ -1096,12 +1120,8 @@ def _history_to_gemini_contents(
             content = _extract_athlete_message_from_text(content).strip()
             if not content:
                 continue
-        grole = "user" if raw_role == "user" else "model"
-        parts = [types.Part.from_text(text=content)]
-        if idx in with_images and image_parts is not None:
-            parts.extend(image_parts(list(r.get("image_urls") or [])))
-        out.append(types.Content(role=grole, parts=parts))
-    return out
+        rows.append((idx, raw_role, content))
+    return rows
 
 
 def _extract_grounding_sources(response: Any) -> list[dict[str, str]]:
@@ -2995,13 +3015,16 @@ async def _assemble_agentic_context_parts_async(
             _load_conversation_history, db, athlete_id, conversation_id, 24
         )
 
-    (bio, profile, tss_base), memories, hist_rows = await asyncio.gather(
-        _get_context_parts_cached_async(db, athlete_id),
+    # Read fresh each turn, not through _context_parts_cache: not every write path (strain
+    # refresh, TSS recalculation, device syncs) retires that cache, and the coach must see
+    # what was just written.
+    training, bio, profile, memories, hist_rows = await asyncio.gather(
+        asyncio.to_thread(_summarize_training_load, db, athlete_id, current_tss),
+        asyncio.to_thread(_summarize_biometrics, db, athlete_id),
+        asyncio.to_thread(_summarize_athlete_profile, db, athlete_id),
         load_memories(),
         load_hist(),
     )
-    # Patch the per-message workout TSS into the cached training load (as _build_system_context does).
-    training = {**tss_base, "most_recent_workout_tss": _safe_float(current_tss) or 0.0}
     offset = coerce_timezone_offset_min(
         profile.get("timezone_offset_min") if timezone_offset_min is None else timezone_offset_min
     )
@@ -3021,7 +3044,7 @@ async def _assemble_agentic_context_parts_async(
         },
         "athlete_id": athlete_id,
         "training_load": training,
-        "biometrics": dict(bio),
+        "biometrics": bio,
         "athlete_profile": profile,
     }
     if memories:
@@ -3030,10 +3053,10 @@ async def _assemble_agentic_context_parts_async(
         # The messages themselves go to the model as `contents`; keep only what those lack
         # (when each was sent, and a history load failure) so they are not sent twice.
         conversation: dict[str, Any] = {"id": conversation_id}
+        # Same rows, same order as the `contents` _history_to_gemini_contents builds.
         timeline = [
-            {"role": r.get("role"), "created_at": r.get("created_at")}
-            for r in hist_rows
-            if r.get("role") in ("user", "ai") and r.get("created_at")
+            {"role": hist_rows[idx].get("role"), "created_at": hist_rows[idx].get("created_at")}
+            for idx, _role, _text in _history_rows_for_model(hist_rows)
         ]
         if timeline:
             conversation["message_times"] = timeline
