@@ -5,17 +5,32 @@ pace is written in (table athlete_anchor_history).
 A workout is scored with the values in effect on its (athlete-local) date. With no history row
 for that date the athlete's profile values apply. Changing an anchor records a row from that day
 and re-scores only the workouts from that day on.
+
+The heart-rate anchors (max / resting / threshold HR and the zone method) aren't dated: every
+heart-rate-scored workout and every day's all-day heart-rate strain use the profile's current
+values. Changing one re-scores those workouts across the whole history and rebuilds the PMC and
+daily strain (``schedule_hr_rescore``), so the numbers match what a reprocess would give.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 ANCHOR_FIELDS = ("ftp_watts", "threshold_pace", "measurement_units")
+# Profile columns heart-rate TSS (compute_hrss_from_zones) and all-day strain zones read.
+HR_ANCHOR_FIELDS = ("max_hr", "resting_hr", "threshold_hr", "hr_zone_method")
+
+
+def hr_anchors_changed(before: dict[str, Any] | None, after: dict[str, Any] | None) -> bool:
+    """Whether any heart-rate anchor differs between two profile snapshots."""
+    before, after = before or {}, after or {}
+    return any(before.get(k) != after.get(k) for k in HR_ANCHOR_FIELDS)
 
 
 def load_history(db: Any, athlete_id: str) -> list[dict[str, Any]]:
@@ -65,17 +80,27 @@ def record_change(db: Any, athlete_id: str, values: dict[str, Any], effective_fr
     db.table("athlete_anchor_history").upsert(row, on_conflict="athlete_id,effective_from").execute()
 
 
-def rescore_tss(db: Any, athlete_id: str, since: date | None = None, apply: bool = True) -> list[tuple[str, float, float]]:
+def rescore_tss(
+    db: Any, athlete_id: str, since: date | None = None, apply: bool = True, hr: bool = False
+) -> list[tuple[str, float, float]]:
     """Re-score power- and pace-based workout TSS with the anchors in effect on each workout's
     date (the same branches and order as process_and_save_workout). Returns
     [(workout_id, old_tss, new_tss)] for workouts whose TSS changes; writes them when ``apply``.
-    Callers rebuild the PMC afterwards."""
-    from app.services.algorithms import compute_trss_pace, compute_tss_power
-    from app.services.processing import _fetch_all_rows, _parse_pace_to_sec_per_km, workout_ftp
+    Callers rebuild the PMC afterwards.
 
+    ``hr``: re-score only the workouts process_and_save_workout scores from heart-rate zones
+    (no power / pace TSS for them), with the profile's current heart-rate anchors. A TSS the
+    athlete edited by hand is kept, and a zero result (anchors that can't score) never
+    replaces a stored TSS."""
+    from app.services.algorithms import compute_hrss_from_zones, compute_trss_pace, compute_tss_power
+    from app.services.processing import _fetch_all_rows, _parse_pace_to_sec_per_km, _sport_for_db, normalize_sport, workout_ftp
+
+    cols = "ftp_watts,threshold_pace,measurement_units,timezone_offset_min"
+    if hr:
+        cols += ",max_hr,resting_hr,threshold_hr,threshold_hr_source,hr_zone_method,gender"
     profile = (
         db.table("athletes")
-        .select("ftp_watts,threshold_pace,measurement_units,timezone_offset_min")
+        .select(cols)
         .eq("id", athlete_id)
         .maybe_single()
         .execute()
@@ -90,6 +115,7 @@ def rescore_tss(db: Any, athlete_id: str, since: date | None = None, apply: bool
             .select(
                 "id,sport,started_at,duration_seconds,norm_power_w,avg_power_w,avg_pace_sec_km,tss,"
                 "hr_zone_1_pct,hr_zone_2_pct,hr_zone_3_pct,hr_zone_4_pct,hr_zone_5_pct"
+                + (",hr_zone_0_pct,max_hr,user_edited_fields" if hr else "")
             )
             .eq("athlete_id", athlete_id)
         )
@@ -107,10 +133,30 @@ def rescore_tss(db: Any, athlete_id: str, since: date | None = None, apply: bool
         thr = _parse_pace_to_sec_per_km(a.get("threshold_pace"), a.get("measurement_units"))
         secs = r.get("duration_seconds") or 0
         new = None
+        zones = _row_hr_zones(r)
         if secs and r.get("sport") == "bike" and (r.get("norm_power_w") or 0) > 0 and ftp:
-            new = compute_tss_power(secs, r["norm_power_w"], ftp)
+            if not hr:
+                new = compute_tss_power(secs, r["norm_power_w"], ftp)
         elif secs and r.get("sport") == "run" and (r.get("avg_pace_sec_km") or 0) > 0 and thr > 0:
-            new = compute_trss_pace(duration_sec=secs, avg_pace_sec_km=float(r["avg_pace_sec_km"]), threshold_pace_sec_km=thr)
+            if not hr:
+                new = compute_trss_pace(duration_sec=secs, avg_pace_sec_km=float(r["avg_pace_sec_km"]), threshold_pace_sec_km=thr)
+        elif hr and secs and any(v is not None for v in zones.values()):
+            if "tss" in (r.get("user_edited_fields") or []):
+                continue
+            new = compute_hrss_from_zones(
+                zone_minutes={k: (float(v or 0.0) / 100.0) * (secs / 60.0) for k, v in zones.items()},
+                max_hr=int(profile.get("max_hr") or r.get("max_hr") or 0),
+                resting_hr=int(profile.get("resting_hr") or 0),
+                threshold_hr=int(profile.get("threshold_hr") or 0),
+                sport=_sport_for_db(normalize_sport(r.get("sport") or "other")),
+                gender=str(profile.get("gender") or "male"),
+                threshold_hr_source=profile.get("threshold_hr_source"),
+                hr_zone_method=profile.get("hr_zone_method"),
+            )
+            if not new:
+                continue
+        elif hr:
+            continue
         elif (
             secs and r.get("sport") == "row" and (r.get("avg_power_w") or 0) > 0 and ftp
             and not any(r.get(f"hr_zone_{i}_pct") is not None for i in range(1, 6))
@@ -128,6 +174,16 @@ def rescore_tss(db: Any, athlete_id: str, since: date | None = None, apply: bool
     return changes
 
 
+def _row_hr_zones(r: dict[str, Any]) -> dict[int, Any]:
+    """A workout row's zone percents as process_and_save_workout reads them (zone 0 folded into
+    zone 1)."""
+    z0 = int(r.get("hr_zone_0_pct") or 0)
+    z1 = r.get("hr_zone_1_pct")
+    zones: dict[int, Any] = {1: None if (z1 is None and z0 == 0) else int(z1 or 0) + z0}
+    zones.update({i: r.get(f"hr_zone_{i}_pct") for i in range(2, 6)})
+    return zones
+
+
 def rescore_and_rebuild(db: Any, athlete_id: str, since: date | None = None) -> int:
     """Re-score from ``since`` and rebuild the PMC and daily strain. Returns workouts changed."""
     from app.services.processing import recalculate_tss_history, refresh_all_daily_strain_sync
@@ -137,3 +193,80 @@ def rescore_and_rebuild(db: Any, athlete_id: str, since: date | None = None) -> 
         recalculate_tss_history(athlete_id, db)
         refresh_all_daily_strain_sync(db, athlete_id)
     return len(changes)
+
+
+def rescore_hr_and_rebuild(db: Any, athlete_id: str) -> int:
+    """After a heart-rate anchor change: re-score heart-rate-based workout TSS, rebuild the PMC
+    when any changed, and refresh daily strain (its all-day heart-rate part reads the zones and
+    max HR, so it moves even when no workout TSS does). Returns workouts changed."""
+    from app.services.processing import recalculate_tss_history, refresh_all_daily_strain_sync
+
+    changes = rescore_tss(db, athlete_id, hr=True, apply=True)
+    if changes:
+        recalculate_tss_history(athlete_id, db)
+    refresh_all_daily_strain_sync(db, athlete_id)
+    logger.info("hr anchor rescore athlete=%s workouts_changed=%d", athlete_id, len(changes))
+    return len(changes)
+
+
+# One heart-rate re-score per athlete at a time (per process). A change that lands while one
+# runs marks it to run again, so the last values always win.
+_hr_lock = threading.Lock()
+_hr_running: set[str] = set()
+_hr_rerun: set[str] = set()
+
+
+def _claim_hr_rescore(athlete_id: str) -> bool:
+    with _hr_lock:
+        if athlete_id in _hr_running:
+            _hr_rerun.add(athlete_id)
+            return False
+        _hr_running.add(athlete_id)
+        return True
+
+
+def _run_hr_rescore(db: Any, athlete_id: str) -> None:
+    """Re-score until no change arrived meanwhile; releases the claim. Never raises."""
+    try:
+        while True:
+            try:
+                rescore_hr_and_rebuild(db, athlete_id)
+            except Exception as exc:  # noqa: BLE001 - background job: log, the next change retries
+                logger.exception("hr anchor rescore failed athlete=%s: %s", athlete_id, exc)
+            with _hr_lock:
+                if athlete_id not in _hr_rerun:
+                    return
+                _hr_rerun.discard(athlete_id)
+    finally:
+        with _hr_lock:
+            _hr_running.discard(athlete_id)
+            _hr_rerun.discard(athlete_id)
+
+
+def schedule_hr_rescore(db: Any, athlete_id: str) -> bool:
+    """Run ``rescore_hr_and_rebuild`` off the caller's path, then clear the athlete's cached
+    views: a background task when called from the event loop, else a daemon thread. Returns
+    False when one is already running for the athlete (it then runs once more)."""
+    if not _claim_hr_rescore(athlete_id):
+        return False
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        def _thread_job() -> None:
+            _run_hr_rescore(db, athlete_id)
+            from app.services.athlete_profile import _invalidate_profile_caches_sync
+
+            _invalidate_profile_caches_sync(athlete_id)
+
+        threading.Thread(target=_thread_job, name=f"hr-rescore-{athlete_id}", daemon=True).start()
+        return True
+
+    from app.core.cache_invalidation import invalidate_athlete_caches
+    from app.services.background import spawn
+
+    async def _job() -> None:
+        await asyncio.to_thread(_run_hr_rescore, db, athlete_id)
+        await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
+
+    spawn(_job(), job="hr_anchor_rescore")
+    return True
