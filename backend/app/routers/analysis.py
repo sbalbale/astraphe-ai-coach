@@ -650,7 +650,7 @@ def _base_prompt(analysis_type: str, context: Dict[str, Any]) -> str:
             "Rules:\n"
             "- Output 1–2 sentences only. No bullets, no headings, no emojis.\n"
             "- If you mention duration, convert duration_secs to minutes or hours+minutes (e.g., 45 min, 1h 15m). Do not quote raw seconds.\n"
-            "- Mention at least one specific metric value from the JSON (TSS, strain_score, avg_hr/max_hr, avg_power/max_power, duration_secs, distance_meters, elevation_gain_meters).\n"
+            "- Mention at least one specific metric value from the JSON (TSS, strain_score, avg_hr/max_hr, avg_power/normalized_power/max_power in watts, duration_secs, distance_meters, elevation_gain_meters).\n"
             "- Interpret the effort (easy/moderate/hard) using the metrics, not generic praise.\n"
             "- Include one actionable next step (e.g., keep it easy tomorrow, add carbs/hydration, include strides, schedule a recovery day) that matches the inferred effort.\n"
             "- If key workout metrics are missing (TSS or strain_score and either HR or duration), say what is missing in one sentence.\n\n"
@@ -1356,6 +1356,15 @@ async def dashboard_summary_analysis(
     }
 
 
+def _first_present(row: Dict[str, Any], *keys: str) -> Any:
+    """The first of ``keys`` whose value in ``row`` is not None (so a real 0 is kept)."""
+    for key in keys:
+        val = row.get(key)
+        if val is not None:
+            return val
+    return None
+
+
 @router.get("/workout/{workout_id}")
 async def workout_analysis(
     workout_id: UUID,
@@ -1397,10 +1406,13 @@ async def workout_analysis(
     _put("strain_score", row.get("strain_score"))
     _put("avg_hr", row.get("avg_hr") or row.get("average_hr"))
     _put("max_hr", row.get("max_hr"))
-    _put("avg_power", row.get("avg_power") or row.get("average_power"))
+    # The workouts columns are avg_power_w / norm_power_w / elevation_gain_m; the
+    # older names stay as fallbacks. Elevation stays in meters like distance_meters.
+    _put("avg_power", _first_present(row, "avg_power_w", "avg_power", "average_power"))
+    _put("normalized_power", row.get("norm_power_w"))
     _put("max_power", row.get("max_power"))
     _put("distance_meters", row.get("distance_meters") or row.get("distance_m") or row.get("distance"))
-    _put("elevation_gain_meters", row.get("elevation_gain_meters") or row.get("elevation_gain"))
+    _put("elevation_gain_meters", _first_present(row, "elevation_gain_m", "elevation_gain_meters", "elevation_gain"))
     _put("notes", row.get("notes"))
 
     analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "workout", workout_id, ctx, model_name=model_name, budget=_budget(athlete_id))
