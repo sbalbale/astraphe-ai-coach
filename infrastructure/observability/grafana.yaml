@@ -9,6 +9,9 @@ metadata:
   name: grafana
   labels: { app: grafana }
 spec:
+  # NodePort is the documented LAN access path (README.md "Open Grafana"). It skips
+  # Cloudflare Access, so it relies on Grafana's own login (anonymous auth and sign-up
+  # are off below). Change to ClusterIP to keep Grafana reachable only through the tunnel.
   type: NodePort
   selector: { app: grafana }
   ports:
@@ -42,14 +45,18 @@ spec:
     metadata:
       labels: { app: grafana }
     spec:
+      automountServiceAccountToken: false   # Grafana never talks to the Kubernetes API
       securityContext:
         runAsNonRoot: true
         runAsUser: 472
         runAsGroup: 472
         fsGroup: 472
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: grafana
-          image: grafana/grafana:12.0.0
+          # Pinned by tag and digest (multi-arch index). 12.0.0 had CVE-2025-4123,
+          # CVE-2025-6023 and CVE-2025-6197; bump both parts together.
+          image: grafana/grafana:12.4.18@sha256:89a5cff883122647a8e6bedd628d747264cc657c0bdedc04e9e281388bff8dcc
           ports:
             - { name: http, containerPort: 3000 }
           env:
@@ -62,6 +69,8 @@ spec:
             - { name: GF_ANALYTICS_REPORTING_ENABLED, value: "false" }
             - { name: GF_ANALYTICS_CHECK_FOR_UPDATES, value: "false" }
             - { name: GF_NEWS_NEWS_FEED_ENABLED, value: "false" }
+            # Log to stdout only (Alloy ships it to Loki); no grafana.log on disk.
+            - { name: GF_LOG_MODE, value: "console" }
             # Alert email goes out through Resend's SMTP relay (same account as the backend).
             - { name: GF_SMTP_ENABLED, value: "true" }
             - { name: GF_SMTP_HOST, value: "smtp.resend.com:587" }
@@ -83,10 +92,17 @@ spec:
             requests: { cpu: 25m, memory: 96Mi }
             limits: { memory: 256Mi }
           securityContext:
+            runAsNonRoot: true
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+          # Writable paths with a read-only root: /var/lib/grafana (PVC: SQLite DB,
+          # plugins, CSV/PNG output), /tmp and /var/log/grafana (emptyDir).
           volumeMounts:
             - { name: data, mountPath: /var/lib/grafana }
+            - { name: tmp, mountPath: /tmp }
+            - { name: logs, mountPath: /var/log/grafana }
             - { name: provisioning, mountPath: /etc/grafana/provisioning/datasources/datasources.yaml, subPath: datasources.yaml }
             - { name: provisioning, mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml, subPath: dashboards.yaml }
             - { name: provisioning, mountPath: /etc/grafana/provisioning/alerting/alerts.yaml, subPath: alerts.yaml }
@@ -95,6 +111,10 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim: { claimName: grafana-data }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+        - name: logs
+          emptyDir: { sizeLimit: 64Mi }
         - name: provisioning
           configMap: { name: grafana-provisioning }
         - name: dashboards
