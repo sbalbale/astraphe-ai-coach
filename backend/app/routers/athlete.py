@@ -643,6 +643,7 @@ async def delete_athlete_account(
     except Exception as e:
         logger.exception("[athlete.delete] auth delete failed user_id=%s: %r", user_id, e)
         raise HTTPException(status_code=500, detail="Couldn't delete the account. Please try again.")
+    await invalidate_user_config(user_id)  # before the slower cleanup below
 
     # Normally already gone via ON DELETE CASCADE; make sure.
     try:
@@ -652,5 +653,4 @@ async def delete_athlete_account(
     removed = await asyncio.to_thread(delete_storage_objects, admin_db, athlete_id, user_id)
     logger.info("[athlete.delete] storage cleanup athlete_id=%s: %s", athlete_id, removed)
     await clear_account_caches(athlete_id, user_id)
-    await invalidate_user_config(user_id)
     return {"status": "success", "message": "Account deleted successfully"}

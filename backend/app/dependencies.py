@@ -530,25 +530,44 @@ def _resolve_rate_limits(app_meta: dict, tier: str) -> tuple[int, int]:
 
 # get_user_config asked GoTrue (auth.get_user, ~50 ms) on every request, chat polling
 # included. What it reads (app_metadata, created_at) only changes through admin edits,
-# trial starts and premium approvals, which call invalidate_user_config, and the trial
-# write-back, which is harmless to serve stale (the trial end is re-checked against the
-# clock on every request). So those fields are kept briefly, per user and session: each
-# session (JWT session_id) still gets its own GoTrue check, so a signed-out session isn't
-# kept alive by another one, and stays usable for at most the TTL after sign-out.
+# trial starts, premium approvals and account deletion, which call
+# invalidate_user_config, and the trial write-back, which is harmless to serve stale
+# (the trial end is re-checked against the clock on every request). So those fields are
+# kept briefly, per user and session: each session (JWT session_id) still gets its own
+# GoTrue check, so a signed-out session isn't kept alive by another one, and stays
+# usable for at most the TTL after sign-out.
 #
-# Redis (when configured) holds one hash per user, so an invalidation on one replica
-# reaches the other: field <session_id> -> {app_metadata, created_at, fetched_at,
-# expires_at}, field "_inv" -> when it was last invalidated. An entry fetched before
-# the last invalidation is ignored, so a GoTrue read that was in flight during an admin
-# edit can't put the old values back. This process keeps the same shape as the fallback.
+# With Redis configured, Redis is the only copy, so an invalidation on one replica
+# reaches the other: hash user_config:{uid}, field s:{session_id} -> the fields plus the
+# version they were read under; user_config_ver:{uid} is bumped by every invalidation.
+# The version is read before asking GoTrue, so a read that was in flight during an
+# invalidation stores under the old version and is never served (no wall clocks
+# involved). If Redis errors, GoTrue is asked. Without Redis, this process keeps the
+# same shape, with a per-user generation counter in place of the version.
 _USER_CONFIG_CACHE_MAX = 10_000
-_user_config_cache: dict[str, dict[str, tuple[dict, Any, float, float]]] = {}
-_user_config_invalidated: dict[str, float] = {}
-_USER_CONFIG_INV_FIELD = "_inv"
+# Only what get_user_config reads is cached.
+_USER_CONFIG_META_KEYS = (
+    "tier",
+    "trial_ends_at",
+    "gemini_model",
+    "gemini_analysis_model",
+    "rate_limit_rpm",
+    "rate_limit_rph",
+    "is_admin",
+)
+_user_config_cache: dict[str, dict[str, tuple[dict, Any, int, float]]] = {}
+# user id -> (generation, monotonic time of the last bump)
+_user_config_gen: dict[str, tuple[int, float]] = {}
+# An in-flight GoTrue read never outlives this, so older generation marks can go.
+_USER_CONFIG_GEN_KEEP_SEC = 3600
 
 
 def _user_config_cache_key(user_id: str) -> str:
     return f"user_config:{user_id}"
+
+
+def _user_config_version_key(user_id: str) -> str:
+    return f"user_config_ver:{user_id}"
 
 
 def _user_config_ttl() -> int:
@@ -558,90 +577,100 @@ def _user_config_ttl() -> int:
         return 0
 
 
-def _local_auth_fields(user_id: str, session_id: str) -> tuple[dict, Any] | None:
-    import time
-
-    entry = (_user_config_cache.get(user_id) or {}).get(session_id)
-    if entry is None:
-        return None
-    app_meta, created_at, fetched_at, expires_at = entry
-    if expires_at <= time.time() or fetched_at < _user_config_invalidated.get(user_id, 0.0):
-        return None
-    return app_meta, created_at
+def _cacheable_meta(app_meta: dict) -> dict:
+    return {k: app_meta[k] for k in _USER_CONFIG_META_KEYS if k in app_meta}
 
 
-async def _cached_auth_fields(user_id: str, session_id: str) -> tuple[dict, Any] | None:
-    """(app_metadata, created_at) for this user's session if cached and fresh, else None."""
+async def _cached_auth_fields(user_id: str, session_id: str) -> tuple[tuple[dict, Any] | None, Any]:
+    """
+    ((app_metadata, created_at) or None, version). The version is what a GoTrue answer
+    for this request is stored under; None means don't store it (Redis unreachable).
+    """
     import time
 
     if _user_config_ttl() <= 0:
-        return None
+        return None, None
     from app.core.redis import get_redis
 
     r = get_redis()
     if r is None:
-        return _local_auth_fields(user_id, session_id)
+        gen = _user_config_gen.get(user_id, (0, 0.0))[0]
+        entry = (_user_config_cache.get(user_id) or {}).get(session_id)
+        if entry is None or entry[2] != gen or entry[3] <= time.monotonic():
+            return None, gen
+        return (entry[0], entry[1]), gen
     try:
-        raw, inv = await r.hmget(_user_config_cache_key(user_id), [session_id, _USER_CONFIG_INV_FIELD])
-    except Exception:  # noqa: BLE001 - Redis down: use this process's copy
+        async with r.pipeline(transaction=False) as pipe:
+            pipe.get(_user_config_version_key(user_id))
+            pipe.hget(_user_config_cache_key(user_id), f"s:{session_id}")
+            ver, raw = await pipe.execute()
+    except Exception:  # noqa: BLE001 - Redis down: ask GoTrue (a process copy would miss other replicas' invalidations)
         logger.debug("user config cache: redis read failed", exc_info=True)
-        return _local_auth_fields(user_id, session_id)
+        return None, None
+    version = str(ver or "0")
     if not raw:
-        return None
+        return None, version
     try:
         data = json.loads(raw)
         app_meta = data["app_metadata"]
-        fresh = float(data["expires_at"]) > time.time() and float(data["fetched_at"]) >= float(inv or 0)
+        fresh = str(data["version"]) == version and float(data["expires_at"]) > time.time()
     except (ValueError, TypeError, KeyError):  # expected: malformed entry reads as a miss
-        return None
+        return None, version
     if not fresh or not isinstance(app_meta, dict):
-        return None
-    return app_meta, data.get("created_at")
+        return None, version
+    return (app_meta, data.get("created_at")), version
 
 
-def _evict_user_config_entries(now: float) -> None:
+def _evict_user_config_entries() -> None:
+    import time
+
+    now = time.monotonic()
     for uid in list(_user_config_cache):
         sessions = _user_config_cache.get(uid) or {}
         for sid in [k for k, v in sessions.items() if v[3] <= now]:
             sessions.pop(sid, None)
         if not sessions:
             _user_config_cache.pop(uid, None)
-    for uid in [k for k, v in _user_config_invalidated.items() if v < now - 3600]:
-        _user_config_invalidated.pop(uid, None)
     if len(_user_config_cache) >= _USER_CONFIG_CACHE_MAX:
         _user_config_cache.clear()
+    if len(_user_config_gen) >= _USER_CONFIG_CACHE_MAX:
+        cutoff = now - _USER_CONFIG_GEN_KEEP_SEC
+        for uid in [k for k, v in _user_config_gen.items() if v[1] < cutoff]:
+            _user_config_gen.pop(uid, None)
 
 
 async def _store_auth_fields(
-    user_id: str, session_id: str, app_meta: dict, created_at: Any, fetched_at: float
+    user_id: str, session_id: str, app_meta: dict, created_at: Any, version: Any
 ) -> None:
-    """Cache GoTrue's answer; fetched_at is when the GoTrue read started."""
+    """Cache GoTrue's answer under the version read before GoTrue was asked."""
     import time
 
     ttl = _user_config_ttl()
-    if ttl <= 0:
+    if ttl <= 0 or version is None:
         return
     if hasattr(created_at, "isoformat"):
         created_at = created_at.isoformat()
     elif created_at is not None and not isinstance(created_at, str):
         created_at = str(created_at)
-    now = time.time()
-    if len(_user_config_cache) >= _USER_CONFIG_CACHE_MAX:
-        _evict_user_config_entries(now)
-    _user_config_cache.setdefault(user_id, {})[session_id] = (dict(app_meta), created_at, fetched_at, now + ttl)
+    meta = _cacheable_meta(app_meta)
     from app.core.redis import get_redis
 
     r = get_redis()
     if r is None:
+        if _user_config_gen.get(user_id, (0, 0.0))[0] != version:
+            return  # invalidated while GoTrue was being asked
+        if len(_user_config_cache) >= _USER_CONFIG_CACHE_MAX or len(_user_config_gen) >= _USER_CONFIG_CACHE_MAX:
+            _evict_user_config_entries()
+        _user_config_cache.setdefault(user_id, {})[session_id] = (meta, created_at, version, time.monotonic() + ttl)
         return
     try:
         payload = json.dumps(
-            {"app_metadata": app_meta, "created_at": created_at, "fetched_at": fetched_at, "expires_at": now + ttl},
+            {"app_metadata": meta, "created_at": created_at, "version": version, "expires_at": time.time() + ttl},
             default=str,
         )
         key = _user_config_cache_key(user_id)
         async with r.pipeline(transaction=False) as pipe:
-            pipe.hset(key, session_id, payload)
+            pipe.hset(key, f"s:{session_id}", payload)
             pipe.expire(key, ttl)
             await pipe.execute()
     except Exception:  # noqa: BLE001 - the cache is best effort
@@ -649,23 +678,22 @@ async def _store_auth_fields(
 
 
 async def invalidate_user_config(user_id: str) -> None:
-    """Drop a user's cached config (after an admin edit) here and in Redis. Never raises."""
+    """Drop a user's cached config (after an admin edit) on every replica. Never raises."""
     import time
 
-    now = time.time()
+    gen = _user_config_gen.get(user_id, (0, 0.0))[0] + 1
+    _user_config_gen[user_id] = (gen, time.monotonic())
     _user_config_cache.pop(user_id, None)
-    _user_config_invalidated[user_id] = now
     from app.core.redis import get_redis
 
     r = get_redis()
     if r is None:
         return
     try:
-        key = _user_config_cache_key(user_id)
         async with r.pipeline(transaction=True) as pipe:
-            pipe.delete(key)
-            pipe.hset(key, _USER_CONFIG_INV_FIELD, repr(now))
-            pipe.expire(key, max(_user_config_ttl(), 60) * 2)
+            pipe.incr(_user_config_version_key(user_id))
+            pipe.expire(_user_config_version_key(user_id), 86400)
+            pipe.delete(_user_config_cache_key(user_id))
             await pipe.execute()
     except Exception:  # noqa: BLE001 - expires on its TTL instead
         logger.warning("user config cache invalidation failed for user_id=%s", user_id, exc_info=True)
@@ -674,7 +702,7 @@ async def invalidate_user_config(user_id: str) -> None:
 def clear_user_config_cache() -> None:
     """This process's copy only (tests)."""
     _user_config_cache.clear()
-    _user_config_invalidated.clear()
+    _user_config_gen.clear()
 
 
 async def get_user_config(
@@ -699,22 +727,21 @@ async def get_user_config(
             claims = await asyncio.to_thread(verify_jwt_locally, token)
             if claims is not None and isinstance(claims.get("session_id"), str) and claims["session_id"]:
                 cache_user_id, session_id = claims["sub"], claims["session_id"]
-        cached = await _cached_auth_fields(cache_user_id, session_id) if cache_user_id else None
+        cached, version = (
+            await _cached_auth_fields(cache_user_id, session_id) if cache_user_id else (None, None)
+        )
         if cached is not None:
             reject_third_party_oauth_token(token)
             app_meta, created_at = cached
             u = SimpleNamespace(id=cache_user_id, created_at=created_at)
         else:
-            import time
-
-            fetched_at = time.time()
             user_res = await _auth_get_user(db, token)
             reject_third_party_oauth_token(token)
             u = user_res.user
             app_meta = getattr(u, "app_metadata", None) or {}
             if cache_user_id and getattr(u, "id", None) == cache_user_id:
                 await _store_auth_fields(
-                    cache_user_id, session_id, app_meta, getattr(u, "created_at", None), fetched_at
+                    cache_user_id, session_id, app_meta, getattr(u, "created_at", None), version
                 )
 
         tier_raw = str(app_meta.get("tier") or "free").strip().lower()

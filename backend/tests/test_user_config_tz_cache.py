@@ -61,15 +61,24 @@ def _config(token=None):
 class _FakeRedis:
     def __init__(self):
         self.data: dict = {}
+        self.ttls: dict = {}
 
-    async def hmget(self, key, fields):
+    async def get(self, key):
+        v = self.data.get(key)
+        return None if v is None else str(v)
+
+    async def hmget(self, key, fields):  # used by the previous design; kept for the regression check
         h = self.data.get(key) or {}
         return [h.get(f) for f in fields]
+
+    async def hget(self, key, field):
+        return (self.data.get(key) or {}).get(field)
 
     async def hset(self, key, field, value):
         self.data.setdefault(key, {})[field] = value
 
     async def expire(self, key, ttl):
+        self.ttls[key] = ttl
         return True
 
     async def delete(self, *keys):
@@ -96,8 +105,7 @@ class _FakeRedis:
                 return lambda *a, **k: self.ops.append((name, a, k))
 
             async def execute(self):
-                for name, a, k in self.ops:
-                    await getattr(redis, name)(*a, **k)
+                return [await getattr(redis, name)(*a, **k) for name, a, k in self.ops]
 
         return _Pipe()
 
@@ -118,8 +126,8 @@ def test_cache_expires(monkeypatch):
     gotrue = _GoTrue()
     monkeypatch.setattr(deps, "_auth_get_user", gotrue)
     _config()
-    meta, created, fetched, _exp = deps._user_config_cache["user-1"]["sess-1"]
-    deps._user_config_cache["user-1"]["sess-1"] = (meta, created, fetched, time.time() - 1)
+    meta, created, gen, _exp = deps._user_config_cache["user-1"]["sess-1"]
+    deps._user_config_cache["user-1"]["sess-1"] = (meta, created, gen, time.monotonic() - 1)
     _config()
     assert gotrue.calls == 2
 
@@ -220,12 +228,13 @@ def test_third_party_tokens_rejected_on_cache_hit(monkeypatch):
     _config()
     claims = {
         "sub": "user-1", "aud": "authenticated", "role": "authenticated",
-        "exp": int(time.time()) + 600, "client_id": "mcp-client",
+        "exp": int(time.time()) + 600, "client_id": "mcp-client", "session_id": "sess-1",
     }
     oauth_token = jwt.encode(claims, KEY, algorithm="ES256", headers={"kid": "k1"})
     with pytest.raises(HTTPException) as e:
         _config(oauth_token)
     assert e.value.status_code == 403
+    assert gotrue.calls == 1  # rejected on the cache hit, without asking GoTrue
 
 
 def test_invalidate_user_config_drops_entry(monkeypatch):
@@ -246,14 +255,85 @@ def test_redis_backed_cache_shared_and_invalidated(monkeypatch):
     gotrue = _GoTrue({"tier": "premium"}, created_at=created)
     monkeypatch.setattr(deps, "_auth_get_user", gotrue)
     _config()
-    assert "sess-1" in redis.data["user_config:user-1"]
-    deps.clear_user_config_cache()  # another replica: nothing in its process
+    assert "s:sess-1" in redis.data["user_config:user-1"]
+    assert deps._user_config_cache == {}  # Redis is the only copy
     assert _config().tier == "premium"
     assert gotrue.calls == 1
     asyncio.run(deps.invalidate_user_config("user-1"))
-    assert "sess-1" not in redis.data["user_config:user-1"]
+    assert "user_config:user-1" not in redis.data
     _config()
     assert gotrue.calls == 2
+
+
+def test_redis_payload_keeps_only_the_fields_get_user_config_reads(monkeypatch):
+    import json
+
+    redis = _FakeRedis()
+    monkeypatch.setattr("app.core.redis.get_redis", lambda: redis)
+    meta = {"tier": "premium", "is_admin": True, "rate_limit_rpm": 5, "provider": "email", "secret": "x"}
+    monkeypatch.setattr(deps, "_auth_get_user", _GoTrue(meta))
+    first = _config()
+    stored = json.loads(redis.data["user_config:user-1"]["s:sess-1"])["app_metadata"]
+    assert stored == {"tier": "premium", "is_admin": True, "rate_limit_rpm": 5}
+    assert _config() == first
+
+
+def test_redis_blip_never_serves_a_copy_another_replica_invalidated(monkeypatch):
+    # Regression: this replica cached the user, another replica invalidated (Redis
+    # only), then a Redis read error here must ask GoTrue, not serve a process copy.
+    redis = _FakeRedis()
+    monkeypatch.setattr("app.core.redis.get_redis", lambda: redis)
+    gotrue = _GoTrue({"tier": "premium", "is_admin": True})
+    monkeypatch.setattr(deps, "_auth_get_user", gotrue)
+    _config()
+    # The other replica's invalidate_user_config: same Redis, not this process.
+    redis.data["user_config_ver:user-1"] = 1
+    redis.data.pop("user_config:user-1", None)
+    gotrue.app_meta = {"tier": "free"}
+
+    async def down(*a, **k):
+        raise ConnectionError("redis timeout")
+
+    def down_pipe(*a, **k):
+        raise ConnectionError("redis timeout")
+
+    for name in ("get", "hget", "hmget"):
+        monkeypatch.setattr(redis, name, down)
+    monkeypatch.setattr(redis, "pipeline", down_pipe)
+    cfg = _config()
+    assert gotrue.calls == 2
+    assert cfg.tier == "free" and cfg.is_admin is False
+
+
+def test_clock_skew_and_hash_expiry_cant_resurrect_stale_read(monkeypatch):
+    # Regression: the in-flight guard used wall clocks across replicas, and a store's
+    # EXPIRE could drop the invalidation marker. Here the invalidating replica's clock
+    # is 5 s behind the reader's, and the hash expires before the stale write lands.
+    import time as time_mod
+
+    redis = _FakeRedis()
+    monkeypatch.setattr("app.core.redis.get_redis", lambda: redis)
+    real_time = time_mod.time
+
+    class _SlowGoTrue(_GoTrue):
+        async def __call__(self, db, token):
+            res = await super().__call__(db, token)
+            if self.calls == 1:
+                monkeypatch.setattr(time_mod, "time", lambda: real_time() - 5)
+                await deps.invalidate_user_config("user-1")  # on the replica behind
+                monkeypatch.setattr(time_mod, "time", real_time)
+                redis.data.pop("user_config:user-1", None)  # hash TTL ran out
+                self.app_meta = {"tier": "free", "is_admin": False}
+            return res
+
+    gotrue = _SlowGoTrue({"tier": "premium", "is_admin": True})
+    monkeypatch.setattr(deps, "_auth_get_user", gotrue)
+    _config()  # the in-flight read
+    cfg = _config()
+    assert cfg.tier == "free" and cfg.is_admin is False
+    assert gotrue.calls == 2
+    # The version key isn't shortened by cache writes.
+    assert redis.ttls["user_config_ver:user-1"] == 86400
 
 
 @pytest.mark.parametrize("use_redis", [False, True])
@@ -278,29 +358,25 @@ def test_read_in_flight_during_invalidation_is_not_stored(monkeypatch, use_redis
     assert gotrue.calls == 2
 
 
-def test_redis_errors_fall_back_to_process_cache(monkeypatch):
+def test_redis_errors_ask_gotrue(monkeypatch):
     class _Broken:
-        async def hmget(self, *a):
-            raise ConnectionError("down")
-
         def pipeline(self, *a, **k):
             raise ConnectionError("down")
 
     monkeypatch.setattr("app.core.redis.get_redis", lambda: _Broken())
     gotrue = _GoTrue()
     monkeypatch.setattr(deps, "_auth_get_user", gotrue)
-    _config()
-    _config()
-    assert gotrue.calls == 1
-    asyncio.run(deps.invalidate_user_config("user-1"))  # never raises
-    _config()
+    assert _config().tier == "premium"
+    assert _config().tier == "premium"
     assert gotrue.calls == 2
+    assert deps._user_config_cache == {}
+    asyncio.run(deps.invalidate_user_config("user-1"))  # never raises
 
 
 def test_cache_size_is_bounded(monkeypatch):
     monkeypatch.setattr(deps, "_USER_CONFIG_CACHE_MAX", 3)
     for i in range(10):
-        asyncio.run(deps._store_auth_fields(f"u{i}", "s", {"tier": "free"}, None, time.time()))
+        asyncio.run(deps._store_auth_fields(f"u{i}", "s", {"tier": "free"}, None, 0))
     assert len(deps._user_config_cache) <= 3
 
 
@@ -433,6 +509,26 @@ def test_tz_read_in_flight_during_invalidation_is_not_stored():
     db.table = table
     assert time_utils.fetch_athlete_timezone_offset_min(db, "a1") == -240
     assert "a1" not in time_utils._tz_cache
+
+
+def test_tz_ttl_zero_ignores_cached_entries(monkeypatch):
+    db = _TzDb(60)
+    time_utils.fetch_athlete_timezone_offset_min(db, "a1")
+    monkeypatch.setattr(settings, "TIMEZONE_CACHE_TTL_SEC", 0)
+    db.offset = 120
+    assert time_utils.fetch_athlete_timezone_offset_min(db, "a1") == 120
+
+
+def test_account_deletion_clears_both_caches(monkeypatch):
+    from app.services import account_deletion
+
+    monkeypatch.setattr(deps, "_auth_get_user", _GoTrue())
+    _config()
+    db = _TzDb(60)
+    time_utils.fetch_athlete_timezone_offset_min(db, "a1")
+    asyncio.run(account_deletion.clear_account_caches("a1", "user-1"))
+    assert "a1" not in time_utils._tz_cache
+    assert "user-1" not in deps._user_config_cache
 
 
 def test_tz_cache_size_is_bounded(monkeypatch):
