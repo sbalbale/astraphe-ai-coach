@@ -667,10 +667,12 @@ export const api = {
     return await send('DELETE', `/v1/coach/conversations/${conversationId}`, undefined, "Couldn't delete the chat. Try again.");
   },
 
-  async getCoachMessages(conversationId: string) {
+  /** The conversation's messages; with `after` (a message's created_at), only newer ones. */
+  async getCoachMessages(conversationId: string, after?: string | null) {
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch(`${API_URL}/v1/coach/conversations/${conversationId}/messages`, { headers });
+      const query = after ? `?after=${encodeURIComponent(after)}` : '';
+      const res = await fetch(`${API_URL}/v1/coach/conversations/${conversationId}/messages${query}`, { headers });
       if (res.ok) return await res.json();
     } catch (e) {
       console.warn("Failed to fetch coach messages.", e);

@@ -488,6 +488,16 @@ describe('coach conversations', () => {
     expect(await api.getCoachMessages('c1')).toBeNull();
   });
 
+  it('getCoachMessages passes an encoded after cursor', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ messages: [] }));
+    await api.getCoachMessages('c1', '2026-05-25T19:00:00.1+00:00');
+    expect(String(fetchMock.mock.calls.at(-1)?.[0])).toMatch(
+      /\/v1\/coach\/conversations\/c1\/messages\?after=2026-05-25T19%3A00%3A00\.1%2B00%3A00$/
+    );
+    await api.getCoachMessages('c1', null);
+    expect(String(fetchMock.mock.calls.at(-1)?.[0])).toMatch(/\/messages$/);
+  });
+
   it('createCoachConversation delegates to post', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ id: 'c1' }));
     const result = await api.createCoachConversation('My chat');
