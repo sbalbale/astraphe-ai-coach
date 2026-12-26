@@ -1103,18 +1103,30 @@ async def _save_one_activity(
     athlete_id: str,
     db: Any,
     fit_cache: dict[Any, Any] | None = None,
+    outcome: dict[str, Any] | None = None,
 ) -> tuple[bool, bool]:
     """Store one activity with its FIT streams and laps. A multisport leg (``multisportParentId``
     set) gets its own slice of the parent's FIT file, downloaded once per parent into
     ``fit_cache``: each leg's download is the whole multisport file, so every leg used to store
-    the full session's stream and zones."""
+    the full session's stream and zones.
+
+    Returns ``(saved, streams_saved)``. ``outcome``, when given, gets ``changed``: True when the
+    workout row is new or its TSS / strain / timing changed, or its streams were stored now
+    (they set its zones and TSS). An activity the poll sees again unchanged (each tick re-reads
+    the last two days) is not changed, so it doesn't set off a TSS recompute and PMC rebuild.
+    It is set as soon as the row is saved, so it holds even when a later step raises."""
     payload = build_workout_payload(activity)
     if payload is None:
         return False, False
 
+    if outcome is None:
+        outcome = {}
+    saved: dict[str, Any] = {}
     workout_id = await process_and_save_workout(
-        payload, athlete_id, db, skip_tss_recalc=True, skip_daily_strain_refresh=True
+        payload, athlete_id, db, skip_tss_recalc=True, skip_daily_strain_refresh=True,
+        outcome=saved,
     )
+    outcome["changed"] = bool(saved.get("changed"))
 
     activity_id = activity.get("activityId")
     streams: dict[str, Any] = {}
@@ -1164,17 +1176,23 @@ async def _save_one_activity(
 
     spawn_background(post_workout_debrief(db, athlete_id, str(workout_id)))
 
+    if streams_saved:
+        outcome["changed"] = True
     return True, streams_saved
 
 
-async def split_multisport(client: Garmin, db: Any, athlete_id: str, parent_id: Any) -> list[dict[str, Any]]:
+async def split_multisport(
+    client: Garmin, db: Any, athlete_id: str, parent_id: Any, stats: dict[str, int] | None = None
+) -> list[dict[str, Any]]:
     """The legs of a multisport parent still to be stored (list-entry shape); also deletes a
-    stored copy of the parent. Legs already stored aren't fetched again (the poll sees the
-    same parent every 15 minutes)."""
+    stored copy of the parent (counted in ``stats["deleted"]`` when given). Legs already stored
+    aren't fetched again (the poll sees the same parent every 15 minutes)."""
     if parent_id is None:
         return []
     leg_ids = await asyncio.to_thread(multisport_leg_ids, client, parent_id)
-    await asyncio.to_thread(_delete_garmin_parent, db, athlete_id, parent_id)
+    deleted = await asyncio.to_thread(_delete_garmin_parent, db, athlete_id, parent_id)
+    if stats is not None and isinstance(deleted, int):
+        stats["deleted"] = stats.get("deleted", 0) + deleted
     have = await asyncio.to_thread(_stored_garmin_ids, db, athlete_id, leg_ids)
     legs: list[dict[str, Any]] = []
     for leg_id in leg_ids:
@@ -1189,9 +1207,13 @@ async def split_multisport(client: Garmin, db: Any, athlete_id: str, parent_id: 
 
 
 async def sync_activities_for_athlete(
-    athlete_id: str, db: Any, start_date: date, end_date: date
+    athlete_id: str, db: Any, start_date: date, end_date: date, *, force_recompute: bool = False
 ) -> dict[str, int]:
-    """Fetch and store Garmin activities in ``[start_date, end_date]`` (inclusive)."""
+    """Fetch and store Garmin activities in ``[start_date, end_date]`` (inclusive).
+
+    Workout TSS and the PMC are recomputed only when a workout was created, changed or removed
+    (or ``force_recompute``): the poll re-reads the last two days every tick, and re-seen
+    activities used to rebuild both every time."""
     client = await asyncio.to_thread(get_client_for_athlete, athlete_id, db)
     if client is None:
         return {"workouts": 0, "streams": 0, "connected": 0}
@@ -1206,7 +1228,9 @@ async def sync_activities_for_athlete(
 
     workout_count = 0
     stream_count = 0
+    changed_count = 0  # new / changed / removed workouts: these need the recompute
     rate_limited = False
+    multisport_stats: dict[str, int] = {}
     expanded: list[dict[str, Any]] = []
     for activity in activities:
         if not is_multisport_parent(activity):
@@ -1215,19 +1239,26 @@ async def sync_activities_for_athlete(
         # Garmin is the source of truth for multisport: store its legs (each scored as its own
         # sport), not the parent, which double-counted the whole session next to the legs.
         try:
-            legs = await split_multisport(client, db, athlete_id, activity.get("activityId"))
+            legs = await split_multisport(
+                client, db, athlete_id, activity.get("activityId"), stats=multisport_stats
+            )
         except GarminConnectTooManyRequestsError as exc:
             await asyncio.to_thread(persist_session, db, athlete_id, client)
             raise GarminRateLimitedError(str(exc)) from exc
         expanded.extend(legs)
 
+    changed_count += multisport_stats.get("deleted", 0)
+
     fit_cache: dict[Any, Any] = {}  # multisport parent id -> parsed FIT (one download per parent)
     for activity in expanded:
+        outcome: dict[str, Any] = {}
         try:
             saved_workout, saved_streams = await _save_one_activity(
-                client, activity, athlete_id, db, fit_cache=fit_cache
+                client, activity, athlete_id, db, fit_cache=fit_cache, outcome=outcome
             )
         except GarminRateLimitedError:
+            # The row may be saved already (the FIT download is what hit the limit).
+            changed_count += bool(outcome.get("changed"))
             # Stop immediately rather than keep requesting the next activity
             # at the same pace — that's what actually risks compounding a
             # light API throttle into a much longer lockout. Whatever we
@@ -1241,6 +1272,7 @@ async def sync_activities_for_athlete(
             rate_limited = True
             break
         except Exception as exc:
+            changed_count += bool(outcome.get("changed"))
             # One activity that can't be stored mustn't abort the rest of the sync (and, in a
             # backfill, the biometrics after it): log it and carry on.
             logger.warning(
@@ -1252,6 +1284,8 @@ async def sync_activities_for_athlete(
             continue
         if saved_workout:
             workout_count += 1
+            # Without an outcome (a stub), count every saved workout as changed, as before.
+            changed_count += bool(outcome.get("changed", True))
         if saved_streams:
             stream_count += 1
         # Pace requests so a large backfill doesn't trip Garmin's rate limiter
@@ -1260,8 +1294,9 @@ async def sync_activities_for_athlete(
 
     await asyncio.to_thread(persist_session, db, athlete_id, client)
 
-    # Recompute for whatever we did save, whether or not we finished the pass.
-    if workout_count:
+    # Recompute for whatever we did save, whether or not we finished the pass. Activities the
+    # poll window sees again unchanged don't count.
+    if changed_count or force_recompute:
         await recompute_workout_tss_for_athlete(athlete_id, db)
         await asyncio.to_thread(recalculate_tss_history, athlete_id, db)
         invalidate_context_cache(athlete_id)
@@ -1276,9 +1311,10 @@ async def sync_activities_for_athlete(
         )
 
     logger.info(
-        "Garmin activity sync complete athlete=%s workouts=%s streams=%s window=%s..%s",
+        "Garmin activity sync complete athlete=%s workouts=%s changed=%s streams=%s window=%s..%s",
         athlete_id,
         workout_count,
+        changed_count,
         stream_count,
         start_date,
         end_date,
@@ -1762,7 +1798,10 @@ async def backfill_historical_data(athlete_id: str, db: Any, days: int = 90) -> 
     workouts = {"workouts": 0, "streams": 0}
     biometrics_count = 0
     try:
-        workouts = await sync_activities_for_athlete(athlete_id, db, start_date, end_date)
+        # A backfill is rare and user-triggered: it always rebuilds TSS / the PMC, as before.
+        workouts = await sync_activities_for_athlete(
+            athlete_id, db, start_date, end_date, force_recompute=True
+        )
         biometrics_count = await sync_biometrics_for_athlete(athlete_id, db, start_date, end_date)
     except GarminRateLimitedError as exc:
         logger.warning(
@@ -1858,7 +1897,12 @@ async def _poll_one_athlete(athlete_id: str, db: Any) -> None:
         end_date = await asyncio.to_thread(_sync_end_date, db, athlete_id)
         cursor = await asyncio.to_thread(_read_poll_cursor, db, athlete_id)
         start_date = poll_window(end_date, cursor)
-        result = await sync_activities_for_athlete(athlete_id, db, start_date, end_date)
+        # The first completed poll of a new day still rebuilds TSS / the PMC with nothing new,
+        # so CTL/ATL decay into today on a rest day (and a failed rebuild is retried).
+        result = await sync_activities_for_athlete(
+            athlete_id, db, start_date, end_date,
+            force_recompute=cursor is None or cursor < end_date,
+        )
         await sync_biometrics_for_athlete(athlete_id, db, start_date, end_date)
         if (result or {}).get("connected"):
             # Only a completed pass moves the cursor (a rate limit or error raises above).

@@ -110,7 +110,7 @@ def test_the_sync_stores_legs_instead_of_the_parent():
         saved.append(activity["activityId"])
         return True, False
 
-    async def _split(client, db, athlete_id, parent_id):
+    async def _split(client, db, athlete_id, parent_id, **_kw):
         return [garmin.leg_as_list_activity(_LEGS[24300692603]), garmin.leg_as_list_activity(_LEGS[24300692605])]
 
     client = MagicMock()
