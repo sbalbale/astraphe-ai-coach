@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCoachSteps, coachStatusText, coachToolLabel } from './coachProgress';
+import { athleteEndpointsWrittenBy, buildCoachSteps, coachStatusText, coachToolLabel } from './coachProgress';
 
 describe('coachToolLabel', () => {
   it('maps known tools and humanises unknown ones', () => {
@@ -69,5 +69,23 @@ describe('coachStatusText', () => {
     expect(coachStatusText([{ status: 'tool', tool: 'get_athlete_zones' }])).toBe('Looked up your zones…');
     expect(coachStatusText([{ status: 'done' }])).toBe('Writing the reply…');
     expect(coachStatusText([{ status: 'mystery' }])).toBe('Thinking…');
+  });
+});
+
+describe('athleteEndpointsWrittenBy', () => {
+  it('maps coach data-write tools to the athleteStore endpoints they make stale', () => {
+    const events = [
+      { status: 'started' },
+      { status: 'tool', tool: 'list_workouts' },
+      { status: 'tool', tool: 'log_workout' },
+      { status: 'tool', tool: 'update_profile' }
+    ];
+    expect(new Set(athleteEndpointsWrittenBy(events))).toEqual(
+      new Set(['workouts', 'state', 'metrics', 'biometrics', 'profile'])
+    );
+  });
+  it('is empty for read-only turns', () => {
+    expect(athleteEndpointsWrittenBy([{ status: 'tool', tool: 'get_workout_summary' }])).toEqual([]);
+    expect(athleteEndpointsWrittenBy(undefined)).toEqual([]);
   });
 });

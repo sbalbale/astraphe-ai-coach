@@ -78,3 +78,14 @@ describe('isCachedSummaryFresh', () => {
     expect(isCachedSummaryFresh('2026-12-08')).toBe(false);
   });
 });
+
+describe('isCachedSummaryFresh vs in-flight requests (PR #126 review)', () => {
+  it('a slow response sent before a data change is not fresh, however late it lands', () => {
+    const sentAt = 1_000;
+    const dataChangedAt = 1_500; // workout logged while the request was in flight
+    setCachedSummary('2026-12-08', 'Pre-workout summary', sentAt); // arrives at ~3 000
+    expect(isCachedSummaryFresh('2026-12-08', { now: 4_000, notBefore: dataChangedAt })).toBe(false);
+    setCachedSummary('2026-12-08', 'Post-workout summary', 2_000);
+    expect(isCachedSummaryFresh('2026-12-08', { now: 4_000, notBefore: dataChangedAt })).toBe(true);
+  });
+});

@@ -23,3 +23,11 @@ describe('sameData', () => {
     expect(sameData(before, after)).toBe(false);
   });
 });
+
+describe('sameData (non-JSON objects)', () => {
+  it('never treats distinct Dates/Maps/Sets as equal', () => {
+    expect(sameData(new Date(0), new Date(1))).toBe(false);
+    expect(sameData(new Map([[1, 1]]), new Map())).toBe(false);
+    expect(sameData({ d: new Set([1]) }, { d: new Set([2]) })).toBe(false);
+  });
+});

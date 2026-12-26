@@ -122,12 +122,14 @@ export class AthleteState {
   recent_tss = $state(0);
   days_on_platform = $state(0);
 
-  // New datasets
-  metrics = $state<any>(null);
-  biometrics = $state<any>(null);
-  plan = $state<any>(null);
-  profile = $state<any>(null);
-  workouts = $state<any[]>([]);
+  // Datasets. `$state.raw`: each is always replaced wholesale, never mutated in place, so
+  // deep proxies only cost time (every read of a row went through a Proxy trap, including
+  // the structural compare in assignIfChanged).
+  metrics = $state.raw<any>(null);
+  biometrics = $state.raw<any>(null);
+  plan = $state.raw<any>(null);
+  profile = $state.raw<any>(null);
+  workouts = $state.raw<any[]>([]);
   /** Device UTC offset, re-read on every fetchAll() (i.e. navigation); keys the day buckets. */
   tzOffset = $state(typeof Date === 'function' ? new Date().getTimezoneOffset() : 0);
   /** Workouts grouped by device-local start day (newest first within a day, like `workouts`). */
@@ -137,16 +139,18 @@ export class AthleteState {
   });
   /** Biometrics series rows by `date` (YYYY-MM-DD). */
   biometricsByDate = $derived(indexByDate<any>(this.biometrics?.series));
-  syncStatus = $state<any>(null);
+  syncStatus = $state.raw<any>(null);
   loading = $state(false);
   initialLoadDone = $state(false);
   biometricsLoadingMore = $state(false);
   /**
-   * When the last full (non-SWR) load finished: app start, or a forced refresh after a
-   * workout/sleep was logged or "Check again". Lets screens with their own cached, derived
-   * data (the dashboard AI summary) tell whether it predates new data. Not reactive.
+   * When the athlete's data last changed as far as the store knows: a full load finished
+   * (app start, forced refresh after logging a workout/sleep, "Check again"), a background
+   * refresh brought back different workouts/biometrics/metrics, or a write elsewhere
+   * (delete, provider connect, coach tool) invalidated it. Lets screens with their own cached,
+   * derived data (the dashboard AI summary) tell whether it predates new data. Not reactive.
    */
-  lastFullLoadAt = 0;
+  dataChangedAt = 0;
   /** True once every older workout has been loaded (see ensureWorkoutsFrom). */
   workoutsComplete = $state(false);
   private _workoutsLoadingMore: Promise<void> | null = null;
@@ -172,11 +176,42 @@ export class AthleteState {
 
   /** Endpoints whose last answer is older than their staleness window. */
   dueEndpoints(now = Date.now()): Endpoint[] {
-    return ENDPOINTS.filter((e) => now - this._fetchedAt[e] > STALE_AFTER_MS[e]);
+    return ENDPOINTS.filter((e) => this.fetchable(e) && now - this._fetchedAt[e] > STALE_AFTER_MS[e]);
+  }
+
+  /** Legacy /v1/plan is premium-only: free accounts never send it, so it's never "fetched". */
+  private fetchable(e: Endpoint): boolean {
+    return e !== 'plan' || authStore.premium;
   }
 
   private markFetched(endpoints: Iterable<Endpoint>, at = Date.now()): void {
-    for (const e of endpoints) this._fetchedAt[e] = at;
+    for (const e of endpoints) if (this.fetchable(e)) this._fetchedAt[e] = at;
+  }
+
+  /**
+   * Data changed behind the store's back (a write it didn't make through fetchAll): mark
+   * those endpoints stale, mark the data changed (dashboard summary refetches), and refresh
+   * them now in the background.
+   */
+  invalidate(endpoints: Iterable<Endpoint>): void {
+    for (const e of endpoints) this._fetchedAt[e] = 0;
+    this.dataChangedAt = Date.now();
+    if (this.loading) this._forceQueued = true;
+    else if (this.initialLoadDone) void this.fetchAll();
+  }
+
+  /**
+   * Apply a sync-status response read outside fetchAll (the Connections screen). With
+   * `connected`, a provider was just linked and is backfilling: workouts, biometrics and
+   * metrics are invalidated so they're refreshed now, not when their windows run out.
+   */
+  applySyncStatus(syncData: any, { connected = false }: { connected?: boolean } = {}): void {
+    if (!syncData) return;
+    this.markFetched(['sync']);
+    this.assignIfChanged('syncStatus', syncData);
+    const athleteId = authStore.user?.id ?? null;
+    if (athleteId) this.persistCurrent(athleteId);
+    if (connected) this.invalidate(['state', 'metrics', 'biometrics', 'workouts']);
   }
 
   /** A request failed: let the next navigation retry it after RETRY_FAILED_AFTER_MS, not its full window. */
@@ -194,6 +229,11 @@ export class AthleteState {
     next: this[K]
   ): boolean {
     if (sameData(this[key], next)) return false;
+    // New training data from a refresh (not the first fill): anything derived server-side
+    // from it, like the dashboard summary, is out of date.
+    if ((key === 'workouts' || key === 'biometrics' || key === 'metrics') && this.initialLoadDone && this[key] != null) {
+      this.dataChangedAt = Date.now();
+    }
     this[key] = next;
     return true;
   }
@@ -219,7 +259,7 @@ export class AthleteState {
     this.loading = false;
     this._refreshing = false;
     this._fetchedAt = emptyFetchedAt();
-    this.lastFullLoadAt = 0;
+    this.dataChangedAt = 0;
     this.cancelPersist();
     this._lastWritten = null;
     this._forceQueued = false;
@@ -311,8 +351,21 @@ export class AthleteState {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') flush();
+        // Back from the background: the device may have changed time zone (travel, DST),
+        // and screens like Strain never call fetchAll(), so re-key the day buckets here too.
+        else this.syncTzOffset();
       });
     }
+  }
+
+  /** Re-read the device UTC offset; the day buckets rebuild when it changed. */
+  syncTzOffset(): void {
+    const offset = new Date().getTimezoneOffset();
+    if (offset !== this.tzOffset) this.tzOffset = offset;
+  }
+
+  constructor() {
+    this.listenForFlush();
   }
 
   /** What the last cache write contained, by identity (see writeCache). */
@@ -386,8 +439,7 @@ export class AthleteState {
 
     const athleteId = authStore.user?.id ?? null;
     const gen = this._gen;
-    const offset = new Date().getTimezoneOffset();
-    if (offset !== this.tzOffset) this.tzOffset = offset;
+    this.syncTzOffset();
 
     // 1. Hydrate synchronously from cache so the dashboard can render immediately.
     this.hydrateFromCache(athleteId);
@@ -414,7 +466,7 @@ export class AthleteState {
 
       this.initialLoadDone = true;
       this.loading = false;
-      this.lastFullLoadAt = Date.now();
+      this.dataChangedAt = Date.now();
 
       console.log('[AthleteStore] Tier 1 complete — dashboard ready');
 
@@ -468,8 +520,10 @@ export class AthleteState {
         recent_tss: state.recent_tss || 0,
         days_on_platform: state.days_on_platform || 0
       });
-      // Biometrics isn't being refreshed: keep its readiness/HRV/sleep over state's.
-      if (!due.has('biometrics')) this.applyRecoveryFromSeries(state);
+      // Keep the loaded biometrics row's readiness/HRV/sleep over state's (no-op without a
+      // series). If biometrics is also being refreshed, tier 2 re-applies it from the new rows;
+      // if that request fails, the shown values still don't flip to state's.
+      this.applyRecoveryFromSeries(state);
     }
     if (due.has('state') && !state) this.markFailed('state');
     if (due.has('profile') && !profileData) this.markFailed('profile');
@@ -738,6 +792,8 @@ export class AthleteState {
       this.persistCurrent(athleteId);
       this.flushPersist();
     }
+    // The server recomputes load (CTL/ATL/TSB) and day strain without it.
+    this.invalidate(['state', 'metrics', 'biometrics']);
   }
 
   /** Logs a workout by hand, then refreshes. Throws ApiError on failure. */
@@ -764,11 +820,7 @@ export class AthleteState {
   async unlinkIntegration(provider: string): Promise<void> {
     const res = await api.unlinkIntegration(provider);
     if (res?.status !== 'success') throw new ApiError("Couldn't disconnect. Try again.", 0);
-    const syncData = await api.getSyncStatus();
-    if (syncData) {
-      this.markFetched(['sync']);
-      this.syncStatus = syncData;
-    }
+    this.applySyncStatus(await api.getSyncStatus());
   }
 }
 

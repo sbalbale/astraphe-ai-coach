@@ -25,7 +25,7 @@
   import ConversationList from '$lib/components/wide/coach/ConversationList.svelte';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import CoachContextPane from '$lib/components/wide/coach/CoachContextPane.svelte';
-  import { buildCoachSteps, coachStatusText, type CoachStep } from '$lib/coachProgress';
+  import { athleteEndpointsWrittenBy, buildCoachSteps, coachStatusText, type CoachStep } from '$lib/coachProgress';
   import { COACH_REPLY_WAIT_MS, remainingReplyWaitMs } from '$lib/utils/coachReply';
   import { CHAT_FILE_ACCEPT, documentBadge, documentProblem, fileExtension, isDocumentFile, isImageFile } from '$lib/utils/chatAttachments';
   import CoachThreadHeader from '$lib/components/coach/CoachThreadHeader.svelte';
@@ -276,6 +276,9 @@
         const rows = res?.messages || [];
         if (rows.length > knownMessageCount) {
           const last = rows[rows.length - 1];
+          // The coach logged/edited data: refresh what it changed (other screens cache it).
+          const written = athleteEndpointsWrittenBy(events);
+          if (written.length) athleteStore.invalidate(written);
           if (token === activePollToken && conversationId === cid) {
             const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
             if (msgIndex !== -1) {

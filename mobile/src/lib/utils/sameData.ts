@@ -21,6 +21,9 @@ export function sameData(a: unknown, b: unknown, depth = 0): boolean {
     for (let i = 0; i < x.length; i++) if (!sameData(x[i], y[i], depth + 1)) return false;
     return true;
   }
+  // Plain (JSON) objects only: a Date, Map or Set has no own enumerable keys, so two
+  // different ones would otherwise compare equal.
+  if (!isPlain(a) || !isPlain(b)) return false;
   const x = a as Record<string, unknown>;
   const y = b as Record<string, unknown>;
   let n = 0;
@@ -31,4 +34,9 @@ export function sameData(a: unknown, b: unknown, depth = 0): boolean {
   }
   for (const k in y) if (Object.prototype.hasOwnProperty.call(y, k)) n--;
   return n === 0;
+}
+
+function isPlain(v: object): boolean {
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
 }

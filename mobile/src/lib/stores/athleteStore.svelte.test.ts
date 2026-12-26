@@ -757,9 +757,9 @@ describe('review fixes', () => {
 
   it('records when the last full load finished', async () => {
     resolveAllTier2();
-    expect(athleteStore.lastFullLoadAt).toBe(0);
+    expect(athleteStore.dataChangedAt).toBe(0);
     await athleteStore.fetchAll();
-    expect(athleteStore.lastFullLoadAt).toBe(Date.now());
+    expect(athleteStore.dataChangedAt).toBe(Date.now());
   });
 
   it('writes the cache immediately after a user deletes a workout', async () => {
@@ -799,5 +799,119 @@ describe('skipping unchanged cache writes', () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(writes()).toBe(2);
     expect(JSON.parse(localStorage.getItem(CACHE_KEY)!).workouts[0].id).toBe('w2');
+  });
+});
+
+describe('writes outside fetchAll invalidate the cached windows (PR #126 review)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resolveAllTier1();
+    resolveAllTier2({ getCompletedWorkouts: [{ id: 'w1', started_at: '2026-06-01T10:00:00Z' }] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function loaded() {
+    await athleteStore.fetchAll();
+    await settle();
+    Object.values(apiMock).forEach((fn) => fn.mockClear());
+  }
+
+  it('deleteWorkout refetches load/strain now and marks the data changed', async () => {
+    await loaded();
+    const before = athleteStore.dataChangedAt;
+    await vi.advanceTimersByTimeAsync(10);
+    apiMock.deleteWorkout.mockResolvedValue({ status: 'success' });
+    await athleteStore.deleteWorkout('w1');
+    await settle();
+    expect(athleteStore.dataChangedAt).toBeGreaterThan(before);
+    expect(apiMock.getAthleteState).toHaveBeenCalledTimes(1);
+    expect(apiMock.getAthleteMetrics).toHaveBeenCalledTimes(1);
+    expect(apiMock.getBiometricsPage).toHaveBeenCalledTimes(1);
+    expect(apiMock.getCompletedWorkouts).not.toHaveBeenCalled();
+  });
+
+  it('connecting a provider refetches workouts/biometrics/metrics now and persists sync status', async () => {
+    await loaded();
+    athleteStore.applySyncStatus({ integrations: { garmin: { connected: true } } }, { connected: true });
+    await settle();
+    expect(athleteStore.syncStatus.integrations.garmin.connected).toBe(true);
+    expect(apiMock.getCompletedWorkouts).toHaveBeenCalledTimes(1);
+    expect(apiMock.getBiometricsPage).toHaveBeenCalledTimes(1);
+    expect(apiMock.getAthleteMetrics).toHaveBeenCalledTimes(1);
+    expect(apiMock.getSyncStatus).not.toHaveBeenCalled(); // just applied
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(JSON.parse(localStorage.getItem(CACHE_KEY)!).syncStatus.integrations.garmin.connected).toBe(true);
+  });
+
+  it('a plain status read (no connect) does not refetch data', async () => {
+    await loaded();
+    athleteStore.applySyncStatus({ integrations: {} });
+    await settle();
+    expect(apiMock.getCompletedWorkouts).not.toHaveBeenCalled();
+  });
+
+  it('invalidate (coach writes) refetches only the named endpoints', async () => {
+    await loaded();
+    athleteStore.invalidate(['profile']);
+    await settle();
+    expect(apiMock.getAthleteProfile).toHaveBeenCalledTimes(1);
+    expect(apiMock.getCompletedWorkouts).not.toHaveBeenCalled();
+    expect(apiMock.getAthleteState).not.toHaveBeenCalled();
+  });
+
+  it('a background refresh that brings new biometrics marks the data changed', async () => {
+    await loaded();
+    const before = athleteStore.dataChangedAt;
+    await vi.advanceTimersByTimeAsync(130_000);
+    apiMock.getBiometricsPage.mockResolvedValue({ series: [{ date: '2026-06-01', hrv_rmssd: 70 }], page: {} });
+    await athleteStore.fetchAll();
+    await settle();
+    expect(athleteStore.dataChangedAt).toBeGreaterThan(before);
+  });
+
+  it('an unchanged background refresh does not', async () => {
+    await loaded();
+    const before = athleteStore.dataChangedAt;
+    await vi.advanceTimersByTimeAsync(400_000);
+    await athleteStore.fetchAll();
+    await settle();
+    expect(athleteStore.dataChangedAt).toBe(before);
+  });
+
+  it('readiness keeps the biometrics row when state refreshes and biometrics fails', async () => {
+    const today = localDay(new Date().toISOString());
+    apiMock.getBiometricsPage.mockResolvedValue({
+      series: [{ date: today, readiness_score: 82, recovery_score: 82, hrv_rmssd: 61, sleep_duration_min: 450 }],
+      page: {}
+    });
+    await loaded();
+    expect(athleteStore.readiness).toBe(82);
+    await vi.advanceTimersByTimeAsync(130_000); // state + biometrics due
+    apiMock.getAthleteState.mockResolvedValue({ readiness_score: 70, hrv_rmssd: 40, sleep_hours: 7 });
+    apiMock.getBiometricsPage.mockResolvedValue(null);
+    await athleteStore.fetchAll();
+    await settle();
+    expect(apiMock.getBiometricsPage).toHaveBeenCalledTimes(1);
+    expect([athleteStore.readiness, athleteStore.hrv, athleteStore.sleep]).toEqual([82, 61, 7.5]);
+  });
+
+  it('free accounts never stamp or wait on the premium-only plan endpoint', async () => {
+    authStoreMock.premium = false;
+    await loaded();
+    expect(athleteStore.dueEndpoints()).toEqual([]);
+    authStoreMock.premium = true; // trial started
+    expect(athleteStore.dueEndpoints()).toEqual(['plan']);
+  });
+
+  it('re-reads the time zone when the app comes back to the foreground', () => {
+    const spy = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(athleteStore.tzOffset + 60);
+    const expected = athleteStore.tzOffset + 60;
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(athleteStore.tzOffset).toBe(expected);
+    spy.mockRestore();
+    athleteStore.syncTzOffset();
   });
 });

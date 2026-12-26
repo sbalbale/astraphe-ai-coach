@@ -84,13 +84,17 @@ export function deleteCachedSummary(day: string): void {
   storedAt.delete(day);
 }
 
-/** `fromServer: false` re-stores a value already cached (it doesn't make it fresh). */
-export function setCachedSummary(day: string, content: string, fromServer = true): void {
+/**
+ * `fetchedAt`: when the server request for this summary was *sent* (its freshness counts
+ * from then, so a slow response can't look newer than data that changed while it was in
+ * flight). `false` re-stores a value already cached (it doesn't make it fresh).
+ */
+export function setCachedSummary(day: string, content: string, fetchedAt: number | false = Date.now()): void {
   const m = currentMemo();
   const summary = sanitizeAiSummary(content);
   if (!summary) return;
   m.set(day, summary);
-  if (fromServer) storedAt.set(day, Date.now());
+  if (fetchedAt !== false) storedAt.set(day, fetchedAt);
   const key = storageKey(memoOwner);
   if (!key || typeof localStorage === 'undefined') return;
   try {
