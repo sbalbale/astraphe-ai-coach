@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { assessClientTrust, isSameRedirectTarget, nameClaimsAstraphe, parseVerifiedClients } from './oauthClientTrust';
 
+
 const CLAUDE_REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
 
 describe('parseVerifiedClients', () => {
@@ -16,6 +17,12 @@ describe('parseVerifiedClients', () => {
       []
     );
     expect([...list.clientIds]).toEqual(['abc-123', 'other-id']);
+    expect([...list.redirectUris]).toEqual(['https://example.com/cb']);
+  });
+
+  it('drops non-https and userinfo URLs instead of treating them as client ids', () => {
+    const list = parseVerifiedClients('com.example.app:/cb https://user@claude.ai/cb https:example.com/cb', []);
+    expect(list.clientIds.size).toBe(0);
     expect([...list.redirectUris]).toEqual(['https://example.com/cb']);
   });
 });
@@ -70,7 +77,16 @@ describe('assessClientTrust', () => {
   });
 
   it('marks a malformed or dangerous redirect URI as unverified and unapprovable', () => {
-    for (const uri of ['not a url', '', 'javascript:alert(1)', 'data:text/html,x', undefined, null]) {
+    for (const uri of [
+      'not a url',
+      '',
+      'javascript:alert(1)',
+      'data:text/html,x',
+      'intent://claude.ai#Intent;package=com.evil;scheme=https;end',
+      'filesystem:https://x.example/temporary/a',
+      undefined,
+      null,
+    ]) {
       const t = assessClientTrust({ id: 'known-client-id', name: 'Astraphe' }, uri, list);
       expect(t.malformedRedirect).toBe(true);
       expect(t.verified).toBe(false);
@@ -98,6 +114,13 @@ describe('assessClientTrust', () => {
     expect(assessClientTrust({ id: 'x', name: 'CLI' }, 'myapp://callback', list).redirectHost).toBe('myapp://callback');
   });
 
+  it('never verifies a plain-http redirect, even for an allow-listed client id', () => {
+    const t = assessClientTrust({ id: 'known-client-id', name: 'App' }, 'http://evil.example/cb', list);
+    expect(t).toMatchObject({ verified: false, insecureRedirect: true, requiresConfirmation: true });
+    // Loopback http (RFC 8252 native apps) is still fine.
+    expect(assessClientTrust({ id: 'known-client-id', name: 'App' }, 'http://127.0.0.1:5000/cb', list).verified).toBe(true);
+  });
+
   it('handles missing client details', () => {
     const t = assessClientTrust(null, 'https://evil.example/cb', list);
     expect(t.verified).toBe(false);
@@ -107,7 +130,22 @@ describe('assessClientTrust', () => {
 
 describe('nameClaimsAstraphe', () => {
   it('catches disguised spellings', () => {
-    for (const name of ['Astraphe', 'astraphe coach', 'A s t r a p h e', 'Astr4phe', '\u0410straphe', 'Astr\u200Baphe', 'ＡＳＴＲＡＰＨＥ']) {
+    for (const name of [
+      'Astraphe',
+      'astraphe coach',
+      'A s t r a p h e',
+      'Astr4phe',
+      '\u0410straphe',
+      'Astr\u200Baphe',
+      'ＡＳＴＲＡＰＨＥ',
+      // Accents (precomposed and combining) and Greek capital Eta.
+      'Ástraphe',
+      'Astraphé',
+      'A\u0301straphe',
+      'Astraphe\u0301',
+      'Astraph\u0451',
+      'ASTRAP\u0397E',
+    ]) {
       expect(nameClaimsAstraphe(name)).toBe(true);
     }
   });
@@ -131,5 +169,12 @@ describe('isSameRedirectTarget', () => {
     expect(isSameRedirectTarget(CLAUDE_REDIRECT, 'https://claude.ai/other?code=1')).toBe(false);
     expect(isSameRedirectTarget('not a url', CLAUDE_REDIRECT)).toBe(false);
     expect(isSameRedirectTarget(undefined, CLAUDE_REDIRECT)).toBe(false);
+    expect(isSameRedirectTarget(CLAUDE_REDIRECT, 'https://user:pass@claude.ai/api/mcp/auth_callback?code=1')).toBe(false);
+  });
+
+  it('never matches a dangerous scheme, even against itself', () => {
+    expect(isSameRedirectTarget('javascript:alert(1)//', 'javascript:alert(1)//?error=access_denied&state=x')).toBe(false);
+    expect(isSameRedirectTarget('data:text/html,x', 'data:text/html,x?error=access_denied')).toBe(false);
+    expect(isSameRedirectTarget('intent://cb#Intent;end', 'intent://cb?code=1#Intent;end')).toBe(false);
   });
 });

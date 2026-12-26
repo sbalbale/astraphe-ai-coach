@@ -36,7 +36,8 @@ function normalizeUrl(raw: string): string | null {
 
 /**
  * Build the allow-list from a comma/whitespace-separated config string. Entries that
- * contain "://" are redirect URIs (only https ones are kept); anything else is a client_id.
+ * start with a URL scheme are redirect URIs (only https ones are kept); anything else is a
+ * client_id.
  */
 export function parseVerifiedClients(
   config: string | undefined,
@@ -48,10 +49,13 @@ export function parseVerifiedClients(
   for (const entry of entries) {
     const value = entry.trim();
     if (!value) continue;
-    if (value.includes('://')) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
       const normalized = normalizeUrl(value);
-      // Only https redirect URIs can be allow-listed: anything else is too easy to spoof.
-      if (normalized && normalized.startsWith('https://')) redirectUris.add(normalized);
+      // Only plain https redirect URIs (no userinfo) can be allow-listed: anything else is
+      // too easy to spoof.
+      if (normalized && normalized.startsWith('https://') && !/^https:\/\/[^/]*@/.test(normalized)) {
+        redirectUris.add(normalized);
+      }
       continue;
     }
     clientIds.add(value);
@@ -60,7 +64,7 @@ export function parseVerifiedClients(
 }
 
 export type ClientTrust = {
-  /** On the allow-list: no extra warning or confirmation needed. */
+  /** On the allow-list (and not plain http): no extra warning or confirmation needed. */
   verified: boolean;
   /** Unverified and its name claims to be Astraphe: show the strongest warning. */
   impersonatesAstraphe: boolean;
@@ -80,7 +84,22 @@ export type ClientTrust = {
 
 const LOOPBACK_HOST_RE = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/;
 /** Schemes that can't be a legitimate OAuth redirect target. */
-const DANGEROUS_SCHEMES = new Set(['javascript:', 'data:', 'vbscript:', 'file:', 'blob:', 'about:']);
+const DANGEROUS_SCHEMES = new Set([
+  'javascript:',
+  'data:',
+  'vbscript:',
+  'file:',
+  'blob:',
+  'about:',
+  'filesystem:',
+  // Android intent URLs route via the #Intent;package=... fragment, which we don't display.
+  'intent:',
+]);
+
+/** Whether a URL uses a scheme that must never be navigated to from the consent page. */
+export function isDangerousRedirect(url: URL): boolean {
+  return DANGEROUS_SCHEMES.has(url.protocol);
+}
 
 // Common lookalikes for the letters of "astraphe" (Cyrillic/Greek homoglyphs, leetspeak).
 const CONFUSABLES: Record<string, string> = {
@@ -89,16 +108,18 @@ const CONFUSABLES: Record<string, string> = {
   т: 't', τ: 't', '7': 't',
   г: 'r',
   р: 'p', ρ: 'p',
-  һ: 'h', н: 'h',
+  һ: 'h', н: 'h', η: 'h', հ: 'h',
   е: 'e', ε: 'e', '3': 'e',
 };
 
 /** Whether a self-chosen client name claims to be Astraphe, allowing for simple disguises. */
 export function nameClaimsAstraphe(name: string | null | undefined): boolean {
   if (!name) return false;
-  const folded = [...name.normalize('NFKC').toLowerCase()]
+  // NFKD (not NFKC) splits accented letters into base letter + combining mark, so "Ástraphé"
+  // folds to "astraphe" once the marks are dropped below; it also folds full-width letters.
+  const folded = [...name.normalize('NFKD').toLowerCase()]
     .map((ch) => CONFUSABLES[ch] ?? ch)
-    .filter((ch) => /[a-z]/.test(ch)) // drops spaces, punctuation, zero-width characters
+    .filter((ch) => /[a-z]/.test(ch)) // drops spaces, punctuation, combining marks, zero-width characters
     .join('');
   return folded.includes('astraphe');
 }
@@ -106,14 +127,22 @@ export function nameClaimsAstraphe(name: string | null | undefined): boolean {
 /**
  * Whether the URL the consent API sent us back to matches the declared redirect URI
  * (same scheme, host and path; the query carries the code). Compares more than origin,
- * which is "null" for every custom scheme.
+ * which is "null" for every custom scheme. Never true for a dangerous scheme (javascript:,
+ * data:, ...), so the caller never navigates to one.
  */
 export function isSameRedirectTarget(declared: string | null | undefined, actual: string): boolean {
   try {
     if (!declared) return false;
     const a = new URL(declared);
     const b = new URL(actual);
-    return a.protocol === b.protocol && a.host === b.host && a.pathname === b.pathname;
+    if (isDangerousRedirect(a) || isDangerousRedirect(b)) return false;
+    return (
+      a.protocol === b.protocol &&
+      a.username === b.username &&
+      a.password === b.password &&
+      a.host === b.host &&
+      a.pathname === b.pathname
+    );
   } catch {
     return false;
   }
@@ -140,7 +169,8 @@ export function assessClientTrust(
 
   const idVerified = !!client?.id && verifiedList.clientIds.has(client.id);
   const uriVerified = !malformedRedirect && verifiedList.redirectUris.has(parsed!.toString());
-  const verified = !malformedRedirect && (idVerified || uriVerified);
+  // A plain-http redirect is never "verified", even for an allow-listed client_id.
+  const verified = !malformedRedirect && !insecureRedirect && (idVerified || uriVerified);
 
   const impersonatesAstraphe = !verified && nameClaimsAstraphe(client?.name);
 

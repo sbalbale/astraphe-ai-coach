@@ -59,12 +59,16 @@
     return session?.access_token ?? null;
   }
 
-  let status = $state<'loading' | 'ready' | 'submitting' | 'error' | 'missing_id'>('loading');
+  let status = $state<'loading' | 'ready' | 'submitting' | 'denied' | 'error' | 'missing_id'>('loading');
+  /** Which button was pressed, for the in-progress label. */
+  let pending = $state<'approve' | 'deny' | null>(null);
   let errorMsg = $state('');
   let details = $state<AuthorizationDetails | null>(null);
   /** "I trust <host>" checkbox: required before Allow for unverified clients. */
   let trustConfirmed = $state(false);
   let trust = $derived(details ? assessClientTrust(details.client, details.redirect_uri, VERIFIED_CLIENTS) : null);
+  /** Self-chosen name, trimmed; blank names fall back to a neutral label. */
+  let clientName = $derived(details?.client.name?.trim() || 'An app');
   let canApprove = $derived(
     !!trust && !trust.malformedRedirect && (!trust.requiresConfirmation || trustConfirmed) && status !== 'submitting'
   );
@@ -113,9 +117,11 @@
     if (action === 'approve' && !canApprove) return;
     // Set before any await so a double click can't send two consent POSTs.
     status = 'submitting';
+    pending = action;
     const token = await accessToken();
     if (!token) {
       status = 'ready';
+      pending = null;
       return;
     }
 
@@ -129,15 +135,23 @@
         }
       );
       const body = await res.json().catch(() => ({}));
-      if (!res.ok || !body.redirect_url) {
+      if (!res.ok) {
         throw new Error(body.msg || `Request failed (${res.status})`);
       }
-      // Only follow a redirect to the destination this request declared.
-      const target = new URL(String(body.redirect_url));
-      if (!isSameRedirectTarget(details?.redirect_uri, target.toString())) {
+      // Only follow a redirect to the destination this request declared, and never to a
+      // dangerous scheme (isSameRedirectTarget refuses javascript:, data:, ...).
+      const redirectOk =
+        !!body.redirect_url && !trust?.malformedRedirect && isSameRedirectTarget(details?.redirect_uri, String(body.redirect_url));
+      if (!redirectOk) {
+        // A denial is already recorded server-side: just confirm it here instead of sending
+        // the user anywhere.
+        if (action === 'deny') {
+          status = 'denied';
+          return;
+        }
         throw new Error('Unexpected redirect; the connection was not completed.');
       }
-      window.location.href = target.toString();
+      window.location.href = new URL(String(body.redirect_url)).toString();
     } catch (e) {
       errorMsg = e instanceof Error ? e.message : 'Failed to submit your decision';
       status = 'error';
@@ -180,6 +194,12 @@
       Sign in
     </a>
   </AuthShell>
+{:else if status === 'denied'}
+  <AuthShell centered>
+    <BrandMark size={56} class="mb-8" />
+    <h1 class="font-display text-[36px] leading-[1.1] text-text0 mb-4">Connection denied</h1>
+    <FormAlert tone="info">The app was not given access. You can close this page.</FormAlert>
+  </AuthShell>
 {:else if status === 'error'}
   <AuthShell centered>
     <BrandMark size={56} class="mb-8" />
@@ -194,8 +214,10 @@
       <BrandMark size={56} />
     </div>
 
-    {#if trust && !trust.verified}
+    {#if trust && (!trust.verified || trust.insecureRedirect)}
+      <!-- One assertive region for every warning, so screen readers read them in order. -->
       <div
+        id="consent-warning"
         role="alert"
         class="mb-6 px-4 py-3 border rounded-[14px] text-[14px] leading-relaxed text-text0 {trust.impersonatesAstraphe ||
         trust.malformedRedirect
@@ -204,30 +226,38 @@
       >
         <p class="flex items-center gap-2 font-medium text-[16px] mb-1">
           <UiIcon name="alert" size={18} class="text-red shrink-0" />
-          {trust.impersonatesAstraphe ? 'Warning: this app is not Astraphe' : 'Unverified app'}
+          {#if trust.malformedRedirect}
+            Invalid request
+          {:else if trust.impersonatesAstraphe}
+            Warning: this app is not Astraphe
+          {:else if trust.verified}
+            Insecure connection
+          {:else}
+            Unverified app
+          {/if}
         </p>
         {#if trust.malformedRedirect}
           <p>This request has an invalid return address, so it can't be approved.</p>
         {:else if trust.impersonatesAstraphe}
-          <p>
-            This app calls itself “{details.client.name}”, but it was registered by a third party, not by
+          <p class="break-words">
+            This app calls itself “{clientName}”, but it was registered by a third party, not by
             Astraphe. Astraphe never asks you to approve access for itself. If you didn't start this
             connection from an app you trust, deny it.
           </p>
-        {:else}
+        {:else if !trust.verified}
           <p>
             Astraphe hasn't verified this app. Anyone can register an app with any name, so check the
             address below rather than the name.
           </p>
         {/if}
+        {#if trust.insecureRedirect}
+          <p class="mt-1">The return address doesn't use HTTPS, so your access could be intercepted.</p>
+        {/if}
       </div>
-    {/if}
-    {#if trust?.insecureRedirect}
-      <FormAlert class="mb-6">The return address doesn't use HTTPS, so your access could be intercepted.</FormAlert>
     {/if}
 
     <h1 class="font-display text-[40px] leading-[1.08] text-text0 mb-3">
-      {details.client.name || 'An app'} wants to connect to Astraphe
+      <span class="break-words">{clientName}</span> wants to connect to Astraphe
     </h1>
     <p class="text-[16px] text-text2 mb-6">Signed in as {details.user.email}</p>
 
@@ -237,6 +267,8 @@
       <p class="text-[14px] text-text2 leading-relaxed mt-1">
         {#if trust?.verified}
           A known app address.
+        {:else if trust?.malformedRedirect}
+          This request can't be approved.
         {:else}
           This is the site that will get access, whatever the app's name says. Only continue if you
           recognise it and started this connection yourself.
@@ -266,15 +298,8 @@
       </ul>
     </section>
 
-    {#if !trust?.verified}
-      <p class="text-[14px] text-text2 leading-relaxed mt-6">
-        The app name is chosen by whoever registered it and isn't verified by Astraphe; only
-        allow this if you started the connection yourself.
-      </p>
-    {/if}
-
     {#if trust?.requiresConfirmation && !trust.malformedRedirect}
-      <label class="flex items-start gap-3 mt-6 text-[16px] text-text0 cursor-pointer">
+      <label id="consent-confirm" class="flex items-start gap-3 mt-6 text-[16px] text-text0 cursor-pointer">
         <input
           type="checkbox"
           bind:checked={trustConfirmed}
@@ -286,11 +311,19 @@
     {/if}
 
     <div class="mt-auto pt-8 flex flex-col gap-3">
-      <Button onclick={() => respond('approve')} disabled={!canApprove}>
-        {status === 'submitting' ? 'Connecting…' : 'Allow access'}
+      <Button
+        onclick={() => respond('approve')}
+        disabled={!canApprove}
+        describedby={trust?.malformedRedirect
+          ? 'consent-warning'
+          : trust?.requiresConfirmation && !trustConfirmed
+            ? 'consent-confirm'
+            : undefined}
+      >
+        {status === 'submitting' && pending === 'approve' ? 'Connecting…' : 'Allow access'}
       </Button>
       <Button variant="secondary" onclick={() => respond('deny')} disabled={status === 'submitting'}>
-        Deny
+        {status === 'submitting' && pending === 'deny' ? 'Denying…' : 'Deny'}
       </Button>
     </div>
   </AuthShell>
