@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifySession, classifyWorkout, cleanDuration, formatPlanDuration, sessionKicker, titleHasDuration, titleWithDuration } from './sessionLabels';
+import { classifySession, classifyWorkout, cleanDuration, formatPlanDuration, planDurationMinutes, sessionKicker, titleHasDuration, titleWithDuration } from './sessionLabels';
 
 describe('classifyWorkout', () => {
   it('draws strength grey as "Strength", whatever its zone says', () => {
@@ -64,5 +64,15 @@ describe('missing planned durations', () => {
     expect(titleWithDuration('Gym', 'Nonem')).toBe('Gym');
     expect(titleWithDuration('Gym', 'None min')).toBe('Gym');
     expect(titleHasDuration('Gym None', 'None')).toBe(false);
+  });
+});
+
+describe('planDurationMinutes (Today session cards)', () => {
+  it('is undefined for a missing duration so the card shows "—", not " min"', () => {
+    for (const bad of [null, undefined, '', 'None', Number.NaN, 0, -5, true]) {
+      expect(planDurationMinutes(bad)).toBeUndefined();
+    }
+    expect(planDurationMinutes(75)).toBe(75);
+    expect(planDurationMinutes('30')).toBe(30);
   });
 });

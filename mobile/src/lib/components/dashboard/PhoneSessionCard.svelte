@@ -3,7 +3,7 @@
   import { resolve } from '$app/paths';
   import type { Workout } from '$lib/types/training';
   import { ZONE_RANGE_LABEL, profileBars, workPctFtp, workWattRange } from '$lib/components/wide/today/todayWide';
-  import { classifyWorkout, sessionKicker } from '$lib/components/plan/sessionLabels';
+  import { classifyWorkout, planDurationMinutes, sessionKicker } from '$lib/components/plan/sessionLabels';
   import { sessionNotesSummary } from '$lib/utils/sessionNotes';
 
   let {
@@ -37,6 +37,8 @@
   /** Same blocks as the Plan session sheet: width by duration, height by %FTP, zone colour. */
   const bars = $derived(workout.structure?.length ? profileBars(workout) : []);
   const notes = $derived(sessionNotesSummary(workout.description));
+  /** Planned minutes; undefined when the session has none (shown as "—", never " min"). */
+  const minutes = $derived(planDurationMinutes(workout.duration_minutes));
 </script>
 
 <a
@@ -63,7 +65,7 @@
   </div>
   <div class="grid grid-cols-2 gap-3 border-t border-border">
     <div class="flex flex-col gap-0.5 pt-2.5">
-      <span class="text-[26px] font-medium tracking-[-0.02em]">{workout.duration_minutes}<span class="text-[13px] text-text2 font-normal">{' min'}</span></span>
+      <span class="text-[26px] font-medium tracking-[-0.02em]">{#if minutes !== undefined}{minutes}<span class="text-[13px] text-text2 font-normal">{' min'}</span>{:else}—{/if}</span>
       <span class="text-xs text-text2">Duration</span>
     </div>
     <div class="flex flex-col gap-0.5 pt-2.5">

@@ -23,6 +23,7 @@
     swapPartner,
     zoneNumber
   } from './todayWide';
+  import { planDurationMinutes } from '$lib/components/plan/sessionLabels';
 
   let {
     workout,
@@ -151,7 +152,7 @@
     </div>
     {#if workout}
       <dl class="m-0 flex gap-7">
-        <div class="flex flex-col-reverse gap-0.5"><dt class="text-[12px] text-text2">Duration</dt><dd class="m-0 text-[28px] font-medium tracking-[-0.02em]">{statDuration(workout.duration_minutes)}</dd></div>
+        <div class="flex flex-col-reverse gap-0.5"><dt class="text-[12px] text-text2">Duration</dt><dd class="m-0 text-[28px] font-medium tracking-[-0.02em]">{planDurationMinutes(workout.duration_minutes) === undefined ? '—' : statDuration(workout.duration_minutes)}</dd></div>
         <div class="flex flex-col-reverse gap-0.5"><dt class="text-[12px] text-text2">Target</dt><dd class="m-0 text-[28px] font-medium tracking-[-0.02em]">{sessionTarget(workout, ftp)}</dd></div>
         <div class="flex flex-col-reverse gap-0.5"><dt class="text-[12px] text-text2">TSS</dt><dd class="m-0 text-[28px] font-medium tracking-[-0.02em]">{workout.projected_tss ? Math.round(workout.projected_tss) : '—'}</dd></div>
       </dl>

@@ -66,11 +66,17 @@ export function titleWithDuration(title: string, duration: string | undefined | 
   return d && !titleHasDuration(title, d) ? `${title} · ${d}` : title;
 }
 
-/** "90 min" for a planned session's minutes, or undefined when there's no usable duration. */
-export function formatPlanDuration(minutes: unknown): string | undefined {
+/** A planned session's minutes as a positive number, or undefined when missing (null, NaN, "None", 0). */
+export function planDurationMinutes(minutes: unknown): number | undefined {
   if (minutes == null || minutes === '' || typeof minutes === 'boolean') return undefined;
   const n = Number(minutes);
-  return Number.isFinite(n) && n > 0 ? `${n} min` : undefined;
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+/** "90 min" for a planned session's minutes, or undefined when there's no usable duration. */
+export function formatPlanDuration(minutes: unknown): string | undefined {
+  const n = planDurationMinutes(minutes);
+  return n === undefined ? undefined : `${n} min`;
 }
 
 /**
