@@ -1,0 +1,116 @@
+# Ingress policies for namespace astraphe: astraphe-api (2 replicas), astraphe-mcp,
+# photon-bridge, astraphe-redis and the Cloudflare tunnel. Those Deployments are not in
+# the repo; the `app=<deployment name>` labels used below are the ones ci-dispatch.sh
+# relies on (`kubectl get pods -l app=<deployment>`).
+#
+# Ingress only. Egress stays open: the API and MCP server call Supabase, Gemini and
+# other LLM providers, Garmin, Strava, push and email services, SearXNG in another
+# namespace and Tempo, and that set can't be listed reliably as IP blocks.
+#
+# Traffic from a pod's own node (kubelet readiness/liveness probes) is always allowed
+# by kube-router, so the probes need no rule.
+
+# 1. Deny all ingress unless a policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: astraphe
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# 2. Pods in the namespace talk to each other freely: API <-> Redis, MCP -> Redis,
+#    photon-bridge -> astraphe-api-lb:8000, API -> photon-bridge:8790, tunnel -> API/MCP.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+  namespace: astraphe
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+---
+# 3. Public API port, from anywhere. The API is reached through the Cloudflare tunnel
+#    and Nginx Proxy Manager on the cluster VIP, whose source addresses (node IPs after
+#    NodePort/LoadBalancer SNAT, svclb pods) aren't stable enough to pin.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-http
+  namespace: astraphe
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchLabels: { app: astraphe-api }
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8080 }
+---
+# 4. Public MCP port, from anywhere (same reasoning as the API; Kong in the supabase
+#    namespace may also front it).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-mcp-http
+  namespace: astraphe
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchLabels: { app: astraphe-mcp }
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8090 }
+---
+# 5. Metrics port 9464 (API and MCP /metrics), only from monitoring/prometheus-server,
+#    which scrapes pods by IP via the prometheus.io/* annotations.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+  namespace: astraphe
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: In, values: [astraphe-api, astraphe-mcp] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/component: server
+              app.kubernetes.io/instance: prometheus
+      ports:
+        - { protocol: TCP, port: 9464 }
+---
+# 6. Redis port, from observability/redis-exporter only (besides the namespace itself).
+#    Selects every pod because the astraphe-redis pod's labels aren't recorded in the
+#    repo; once checked (`kubectl -n astraphe get pods --show-labels`), narrow it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-redis-exporter
+  namespace: astraphe
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: observability }
+          podSelector:
+            matchLabels: { app: redis-exporter }
+      ports:
+        - { protocol: TCP, port: 6379 }

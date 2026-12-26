@@ -1,0 +1,34 @@
+# Ingress policy for the Prometheus server pod in namespace monitoring (Helm release
+# "prometheus", chart prometheus-community/prometheus 29.37.0; see
+# infrastructure/observability/prometheus-values.yaml). Prometheus has no auth, so only
+# Grafana may query it.
+#
+# This selects only the prometheus-server pod, not the whole namespace: other workloads in
+# monitoring (kube-state-metrics, anything else the homelab runs there) are unaffected.
+# If another client needs Prometheus, add it under `from`.
+#
+# Pod labels come from the chart's prometheus.server.matchLabels helper. Prometheus's
+# scrapes are egress from this pod and its self-scrape is on localhost, so neither is
+# affected. Kubelet probes come from the pod's own node, which kube-router always allows.
+# For the UI, use: kubectl -n monitoring port-forward svc/prometheus-server 9090:80
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus-server-ingress
+  namespace: monitoring
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+      app.kubernetes.io/component: server
+      app.kubernetes.io/instance: prometheus
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: observability }
+          podSelector:
+            matchLabels: { app: grafana }
+      ports:
+        - { protocol: TCP, port: 9090 }

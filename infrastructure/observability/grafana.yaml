@@ -1,6 +1,6 @@
 # Grafana: log search, infra dashboards (Prometheus) and alerts.
 #   https://logs.astrapheai.com   Cloudflare Tunnel "Astraphe AI" -> nginx (10.1.1.60) + Access
-#   http://10.1.1.60:30300   LAN: cluster VIP + NodePort (like prometheus-server on 30090)
+#   http://10.1.1.60:30300   LAN: cluster VIP + NodePort
 # Needs the Secrets grafana-admin (keys admin-user, admin-password) and grafana-smtp
 # (keys password, from, alert-email): see README.md.
 apiVersion: v1
