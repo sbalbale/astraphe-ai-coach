@@ -98,7 +98,8 @@ def _pdf_with_text(pages: list[str]) -> bytes:
     }
     for i, text in enumerate(pages):
         page_id, content_id = 3 + 2 * i, 4 + 2 * i
-        stream = f"BT /F1 12 Tf 10 50 Td ({text}) Tj ET".encode()
+        escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        stream = f"BT /F1 12 Tf 10 50 Td ({escaped}) Tj ET".encode()
         objs[page_id] = (
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] "
             f"/Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {content_id} 0 R >>"
@@ -121,12 +122,12 @@ def _pdf_with_text(pages: list[str]) -> bytes:
 
 
 def test_parse_pdf_extracts_real_text_through_pypdf():
-    pdf = _pdf_with_text(["Week 1 easy run 5k", "Week 2 tempo 8k"])
+    pdf = _pdf_with_text(["Week 1 easy run 5k (Z2)", "Week 2 tempo 8k \\ 4x2k"])
 
     result = file_parser.parse_pdf(pdf)
 
-    assert "[Page 1]\nWeek 1 easy run 5k" in result
-    assert "[Page 2]\nWeek 2 tempo 8k" in result
+    assert "[Page 1]\nWeek 1 easy run 5k (Z2)" in result
+    assert "[Page 2]\nWeek 2 tempo 8k \\ 4x2k" in result
 
 
 def test_parse_pdf_stops_at_page_cap(monkeypatch):
@@ -140,11 +141,42 @@ def test_parse_pdf_stops_at_page_cap(monkeypatch):
 
 
 def test_openpyxl_uses_defusedxml():
-    # openpyxl switches to defusedxml for XML parsing when it's importable; the lock
-    # installs it so spreadsheet uploads get entity-expansion protection.
+    # openpyxl switches its iterparse (worksheets and shared strings, which is what the
+    # read-only parse_xlsx path streams) to defusedxml when it's importable. With lxml also
+    # installed (python-docx pulls it in), openpyxl's fromstring (workbook.xml, rels,
+    # content types) stays on lxml's own hardened parser instead, which blocks external
+    # entities and entity-amplification bombs but isn't defusedxml.
     from openpyxl import DEFUSEDXML
 
     assert DEFUSEDXML is True
+
+
+def test_parse_xlsx_rejects_entity_declarations_in_worksheet_xml():
+    import zipfile
+
+    import openpyxl
+    import pytest
+
+    wb = openpyxl.Workbook()
+    wb.active.append(["a", "b"])
+    src = io.BytesIO()
+    wb.save(src)
+
+    # Rewrite the sheet with an internal entity declaration: plain ElementTree expands
+    # it, defusedxml refuses it (EntitiesForbidden is a ValueError).
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(src.getvalue())) as zin, zipfile.ZipFile(out, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "xl/worksheets/sheet1.xml":
+                text = data.decode()
+                body_start = text.index("<worksheet")
+                text = text[:body_start] + '<!DOCTYPE x [<!ENTITY a "lol">]>' + text[body_start:]
+                data = text.encode()
+            zout.writestr(info, data)
+
+    with pytest.raises(ValueError):
+        file_parser.parse_xlsx(out.getvalue())
 
 
 def test_parse_document_dispatches_by_extension():
