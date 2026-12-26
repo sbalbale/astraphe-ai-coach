@@ -8,8 +8,10 @@ import {
   recoveryWhy,
   sourcesLabel,
   workoutMeta,
-  workoutStrainSplit
+  workoutStrainSplit,
+  workoutsOn
 } from './bodyWide';
+import { groupByLocalDay } from './localDay';
 
 describe('nightWindowLabel / sourcesLabel / bodyEyebrow', () => {
   it('labels the night ending on the wake day', () => {
@@ -174,5 +176,19 @@ describe('ownStrainNote', () => {
     const { dayStrain, ownStrainNote } = await import('./bodyWide');
     const day = dayStrain({ strain_score: 50 }, [{ id: 'a', strain_score: 50 }]);
     expect(ownStrainNote(day.workouts[0])).toBeNull();
+  });
+});
+
+describe('workoutsOn', () => {
+  const ws = [
+    { id: 'a', started_at: '2026-11-03T15:00:00Z' },
+    { id: 'b', started_at: '2026-11-01T12:00:00Z' }
+  ];
+  it('gives the same answer with or without the memoized day map', () => {
+    const byDay = groupByLocalDay(ws);
+    for (const day of ['2026-11-01', '2026-11-02', '2026-11-03']) {
+      expect(workoutsOn(ws, day, byDay)).toEqual(workoutsOn(ws, day));
+    }
+    expect(workoutsOn(undefined, '2026-11-01')).toEqual([]);
   });
 });
