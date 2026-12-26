@@ -432,3 +432,55 @@ def test_hr_detection_does_not_remove_other_detections():
     db = _CanonicalDb(rows=[dict(detected)])
     processing._find_or_create_canonical_workout_sync(db, "a1", "hr_detected", "other", _now(), 2400, external_id="a1:1")
     assert any(r["id"] == "det-1" for r in db.rows)
+
+
+class _RecordingQuery(_CanonicalQuery):
+    def select(self, *a, **_k):
+        self.columns = a[0] if a else "*"
+        return self
+
+
+class _RecordingDb(_CanonicalDb):
+    def __init__(self, rows=None):
+        super().__init__(rows)
+        self.queries: list[_RecordingQuery] = []
+
+    def table(self, name):
+        assert name == "workouts"
+        q = _RecordingQuery(self)
+        self.queries.append(q)
+        return q
+
+
+def test_overlap_queries_bound_started_at_from_below():
+    db = _RecordingDb(rows=[])
+    processing._find_or_create_canonical_workout_sync(db, "a1", "strava", "run", _now(), 1800)
+    lower = (_now() - processing.MAX_WORKOUT_SPAN).isoformat()
+    hr_cleanup = [q for q in db.queries if q._delete]
+    assert len(hr_cleanup) == 1
+    assert hr_cleanup[0]._filters["source"] == "hr_detected"
+    assert hr_cleanup[0]._range[("started_at", "gte")] == lower
+    containment = [q for q in db.queries if ("ended_at", "gt") in q._range and not q._delete]
+    assert len(containment) == 1
+    assert containment[0]._range[("started_at", "gte")] == lower
+    assert containment[0].columns == "id,source,duplicate_of,started_at,duration_seconds"
+
+
+def test_max_workout_span_covers_multi_day_events():
+    # The bound must never exclude a real workout: well past a 48 h ultra.
+    assert processing.MAX_WORKOUT_SPAN.total_seconds() >= 72 * 3600
+
+
+def test_containment_still_marks_long_container_with_narrow_select():
+    container = {
+        "id": "whoop-1", "athlete_id": "a1", "source": "whoop", "sport": "other", "external_id": "9",
+        "duration_seconds": 3 * 3600, "started_at": "2026-05-20T09:00:00+00:00",
+        "ended_at": "2026-05-20T12:00:00+00:00", "duplicate_of": None,
+    }
+    db = _RecordingDb(rows=[dict(container)])
+    row, created = processing._find_or_create_canonical_workout_sync(
+        db, "a1", "strava", "bike", _now(), 1800, strava_activity_id=5
+    )
+    assert created is True
+    assert row["duplicate_of"] == "whoop-1"
+
