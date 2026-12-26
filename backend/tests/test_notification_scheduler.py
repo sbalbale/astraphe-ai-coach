@@ -361,7 +361,7 @@ def test_run_tick_pages_push_tokens_and_chunks_athletes():
         ns.run_tick(datetime(2026, 11, 4, 12, tzinfo=timezone.utc))
     assert sorted(seen) == ids
     athlete_chunks = [c for t, c in db.in_calls if t == "athletes"]
-    assert len(athlete_chunks) == 8 and all(len(c) <= ns.ID_CHUNK for c in athlete_chunks)
+    assert len(athlete_chunks) == -(-1500 // ns.ID_CHUNK) and all(len(c) <= ns.ID_CHUNK for c in athlete_chunks)
 
 
 # --- batched tick: a few queries per chunk, same decisions as per athlete -------------------
@@ -386,13 +386,13 @@ def _tick(db, now, claim=None):
     return push
 
 
-def test_a_200_athlete_chunk_costs_a_constant_number_of_queries():
+def test_a_full_chunk_costs_a_constant_number_of_queries():
     # 08:05 local: held-debrief + readiness checks for everyone (no sleep yet, nothing sent).
-    _, db = _chunk_db()
+    _, db = _chunk_db(n=ns.ID_CHUNK)
     _tick(db, datetime(2026, 11, 4, 8, 5, tzinfo=timezone.utc))
     assert sorted(db.executed) == ["athletes", "biometrics", "notification_log", "push_tokens"]
     # 09:05 local: plus sync problems for everyone (all have recent data, so nothing sent).
-    _, db = _chunk_db()
+    _, db = _chunk_db(n=ns.ID_CHUNK)
     _tick(db, datetime(2026, 11, 4, 9, 5, tzinfo=timezone.utc))
     assert sorted(db.executed) == ["athletes", "biometrics", "notification_log", "oauth_tokens", "push_tokens", "workouts"]
 
@@ -505,32 +505,109 @@ def test_tick_lease_lets_one_replica_run():
     assert ns.TICK_LEASE_SECONDS < ns.TICK_SECONDS  # the next tick can take it again
 
 
+def test_each_lease_attempt_has_its_own_token():
+    r = MagicMock()
+    r.set.return_value = True
+    with patch("app.core.redis.get_sync_redis", return_value=r):
+        (_, t1), (_, t2) = ns.acquire_tick_lease(), ns.acquire_tick_lease()
+    assert t1 and t2 and t1 != t2
+
+
 def test_tick_runs_without_redis():
     with patch("app.core.redis.get_sync_redis", return_value=None), patch.object(ns, "run_tick") as run:
         assert ns.run_leased_tick() is True
     run.assert_called_once()
     r = MagicMock()
     r.set.side_effect = ConnectionError("down")
-    with patch("app.core.redis.get_sync_redis", return_value=r), patch.object(ns, "run_tick") as run:
-        assert ns.run_leased_tick() is True
-    run.assert_called_once()
+    with patch("app.core.redis.get_sync_redis", return_value=r), patch.object(ns, "run_tick", side_effect=RuntimeError("db down")):
+        with pytest.raises(RuntimeError):
+            ns.run_leased_tick()
+    # Never held a lease: nothing to release (no second round trip to a down Redis).
+    r.eval.assert_not_called()
 
 
-def test_a_failed_tick_releases_the_lease():
+def test_a_failed_tick_releases_only_its_own_lease_atomically():
     r = MagicMock()
     r.set.return_value = True
-    r.get.return_value = ns._lease_holder()
     with patch("app.core.redis.get_sync_redis", return_value=r), patch.object(ns, "run_tick", side_effect=RuntimeError("db down")):
         with pytest.raises(RuntimeError):
             ns.run_leased_tick()
-    r.delete.assert_called_once_with(ns._lease_key())
-    # Another replica's lease is left alone.
-    r.reset_mock()
-    r.get.return_value = "other-host:1"
-    with patch("app.core.redis.get_sync_redis", return_value=r), patch.object(ns, "run_tick", side_effect=RuntimeError("db down")):
-        with pytest.raises(RuntimeError):
-            ns.run_leased_tick()
-    r.delete.assert_not_called()
+    token = r.set.call_args.args[1]
+    r.eval.assert_called_once_with(ns._LEASE_RELEASE_LUA, 1, ns._lease_key(), token)
+    r.get.assert_not_called() and r.delete.assert_not_called()
+
+
+def test_the_lease_is_renewed_after_each_chunk():
+    ids, db = _chunk_db(n=ns.ID_CHUNK * 2 + 1)
+    r = MagicMock()
+    r.set.return_value = True
+    with patch("app.core.redis.get_sync_redis", return_value=r), patch.object(ns.cn, "admin_db", return_value=db), \
+            patch.object(ns, "tick_athlete"):
+        assert ns.run_leased_tick(datetime(2026, 11, 4, 8, 5, tzinfo=timezone.utc))
+    token = r.set.call_args.args[1]
+    assert r.eval.call_args_list == [((ns._LEASE_RENEW_LUA, 1, ns._lease_key(), token, ns.TICK_LEASE_SECONDS),)] * 3
+
+
+def test_batched_readiness_matches_each_athletes_own_local_date():
+    # 18:05 UTC: 08:05 on Nov 4 in UTC-10, 07:05 on Nov 5 in UTC+13. Both in the readiness
+    # window and outside the default quiet hours.
+    db = _Db(
+        push_tokens=[{"athlete_id": "west"}, {"athlete_id": "east"}],
+        athletes=[{"id": "west", "timezone_offset_min": -600, "notification_settings": None},
+                  {"id": "east", "timezone_offset_min": 780, "notification_settings": None}],
+        notification_log=[], oauth_tokens=[], workouts=[], training_plans=[],
+        biometrics=[
+            # Each athlete has a slept row only on the *other* athlete's local date.
+            {"id": "b1", "athlete_id": "west", "date": "2026-11-05", "sleep_duration_min": 450, "readiness_score": 80},
+            {"id": "b2", "athlete_id": "west", "date": "2026-11-04", "sleep_duration_min": None, "readiness_score": 40},
+            {"id": "b3", "athlete_id": "east", "date": "2026-11-04", "sleep_duration_min": 450, "readiness_score": 80},
+            {"id": "b4", "athlete_id": "east", "date": "2026-11-05", "sleep_duration_min": 420, "readiness_score": 60},
+        ],
+    )
+    claim, held = _claims_per_athlete()
+    push = _tick(db, datetime(2026, 11, 4, 18, 5, tzinfo=timezone.utc), claim)
+    assert [c.kwargs["athlete_id"] for c in push.call_args_list] == ["east"]
+    assert push.call_args.kwargs["title"] == "Readiness 60 · train as planned"
+    assert held == {("east", "ready", "2026-11-05")}
+
+
+def test_batched_request_urls_stay_well_under_the_gateway_limit():
+    """Real postgrest-py request building with real UUIDs: every request line of a full tick
+    (including keyset page 2) must leave headroom under Kong/Nginx's 8 KiB limit."""
+    import uuid as _uuid
+
+    import httpx
+    import postgrest._sync.request_builder as rb
+    from postgrest import SyncPostgrestClient
+
+    ids = sorted(str(_uuid.uuid4()) for _ in range(ns.ID_CHUNK))
+    offsets = [-540, 0, 780]  # at 18:05 UTC: 09:05 Nov 4 (readiness + sync), 18:05, 07:05 Nov 5
+    targets: list[str] = []
+
+    def send(req):
+        url = httpx.URL(str(req.path), params=req.params)
+        targets.append(url.raw_path.decode())
+        table = req.path.path.rsplit("/", 1)[-1]
+        params = str(req.params)
+        if table == "push_tokens":
+            rows = [{"athlete_id": i} for i in ids]
+        elif table == "athletes":
+            rows = [{"id": i, "timezone_offset_min": offsets[n % 3], "notification_settings": None} for n, i in enumerate(ids)]
+        elif table in ("notification_log", "biometrics") and "id=gt." not in params and "limit=1000" in params:
+            rows = [{"id": str(_uuid.uuid4()), "athlete_id": "x"} for _ in range(ns.PAGE_SIZE)]  # force page 2
+        elif table == "oauth_tokens":
+            rows = [{"id": str(_uuid.uuid4()), "athlete_id": i, "provider": "garmin"} for i in ids]
+        else:
+            rows = []
+        return httpx.Response(200, json=rows, request=httpx.Request(req.http_method, url))
+
+    db = SyncPostgrestClient("https://project.supabase.co/rest/v1")
+    with patch.object(rb, "send_with_retry", side_effect=send), patch.object(ns.cn, "admin_db", return_value=db), \
+            patch.object(ns.cn, "claim", return_value=None), patch("app.core.redis.get_sync_redis", return_value=None):
+        ns.run_tick(datetime(2026, 11, 4, 18, 5, tzinfo=timezone.utc))
+    assert any("id=gt." in t for t in targets)  # page 2 was built
+    longest = max(len(f"GET {t} HTTP/1.1") for t in targets)
+    assert longest <= 6 * 1024, longest  # 2 KiB of headroom under 8 KiB
 
 
 def test_batched_reads_page_past_1000_rows():

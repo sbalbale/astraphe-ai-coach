@@ -16,9 +16,10 @@ import json
 import logging
 import os
 import socket
+import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from app.core.log_config import log_context
 from app.core.metrics import loop_iteration
@@ -52,12 +53,23 @@ SYNC_FIRST_GAP_DAYS = 3
 # Composing a weekly note with the LLM: at most this many tries per notification.
 COMPOSE_MAX_ATTEMPTS = 2
 PAGE_SIZE = 1000
-ID_CHUNK = 200
+# Athletes per batch. Each batched read sends the chunk's UUIDs in the URL (39 B each,
+# commas encoded), and the Supabase gateway (Kong/Nginx) rejects request lines over 8 KiB:
+# 100 keeps the longest read (a notification_log page 2) near 4 KiB.
+ID_CHUNK = 100
 # One replica runs each tick: the first to set this key (per APP_ENV, so deployments that
 # share a Redis don't block each other); it expires a little before the next tick is due, so
-# the replica that held it (or any other) can take the next one. A failed tick releases it.
+# the replica that held it (or any other) can take the next one. The holder renews it after
+# each chunk, so a long tick (weekly notes call the LLM) keeps it; a failed tick releases it.
+# One athlete taking longer than the TTL can still let another replica start a tick: the
+# notification_log claims keep that from sending anything twice.
 TICK_LEASE_KEY = "notify:tick-lease"
 TICK_LEASE_SECONDS = TICK_SECONDS - 30
+# Compare-and-delete / compare-and-expire: only the attempt that took the lease touches it.
+_LEASE_RELEASE_LUA = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+_LEASE_RENEW_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end"
+)
 _UNSET: Any = object()  # "not read by the tick": the function reads it itself
 
 
@@ -112,48 +124,62 @@ def _lease_key() -> str:
     return f"{TICK_LEASE_KEY}:{settings.APP_ENV}"
 
 
-def _lease_holder() -> str:
-    return f"{socket.gethostname()}:{os.getpid()}"
-
-
-def acquire_tick_lease() -> bool:
-    """SET NX EX on the tick lease. True when this replica should run the tick: it took the
-    lease, or Redis is not configured / not reachable (then every replica ticks, as before;
-    the notification_log claims still keep each send to one)."""
+def acquire_tick_lease() -> tuple[bool, Optional[str]]:
+    """SET NX EX on the tick lease. Returns (run, token): run is True when this replica
+    should run the tick, because it took the lease (token identifies this attempt) or Redis
+    is not configured / not reachable (token None: every replica ticks, as before; the
+    notification_log claims still keep each send to one)."""
     try:
         from app.core.redis import get_sync_redis
 
         r = get_sync_redis()
         if r is None:
-            return True
-        return bool(r.set(_lease_key(), _lease_holder(), nx=True, ex=TICK_LEASE_SECONDS))
+            return True, None
+        token = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex}"
+        if r.set(_lease_key(), token, nx=True, ex=TICK_LEASE_SECONDS):
+            return True, token
+        return False, None
     except Exception:
         logger.warning("[notify] tick lease unavailable; ticking without it", exc_info=True)
-        return True
+        return True, None
 
 
-def release_tick_lease() -> None:
-    """Drop the lease if this replica still holds it, so a replica whose ticks fail can't
+def _lease_script(script: str, token: str, *args: Any) -> None:
+    from app.core.redis import get_sync_redis
+
+    r = get_sync_redis()
+    if r is not None:
+        r.eval(script, 1, _lease_key(), token, *args)
+
+
+def release_tick_lease(token: str) -> None:
+    """Drop the lease if this attempt still holds it, so a replica whose ticks fail can't
     keep the healthy ones from ticking."""
     try:
-        from app.core.redis import get_sync_redis
-
-        r = get_sync_redis()
-        if r is not None and r.get(_lease_key()) == _lease_holder():
-            r.delete(_lease_key())
+        _lease_script(_LEASE_RELEASE_LUA, token)
     except Exception:
         logger.warning("[notify] releasing tick lease failed", exc_info=True)
 
 
+def renew_tick_lease(token: str) -> None:
+    """Restart the lease's TTL if this attempt still holds it (between chunks)."""
+    try:
+        _lease_script(_LEASE_RENEW_LUA, token, TICK_LEASE_SECONDS)
+    except Exception:
+        logger.warning("[notify] renewing tick lease failed", exc_info=True)
+
+
 def run_leased_tick(now_utc: Optional[datetime] = None) -> bool:
     """run_tick, unless another replica holds this tick's lease. True when it ran."""
-    if not acquire_tick_lease():
+    run, token = acquire_tick_lease()
+    if not run:
         logger.debug("[notify] tick skipped: another replica holds the lease")
         return False
     try:
-        run_tick(now_utc)
+        run_tick(now_utc, on_chunk=(lambda: renew_tick_lease(token)) if token else None)
     except Exception:
-        release_tick_lease()
+        if token:
+            release_tick_lease(token)
         raise
     return True
 
@@ -248,7 +274,7 @@ def prefetch_chunk(db: Any, ticks: list[_AthleteTick], now_utc: datetime) -> Chu
     since = now_utc - timedelta(hours=HELD_LOOKBACK_HOURS)
     log = _fetch_pages(
         lambda: db.table("notification_log")
-        .select("id,athlete_id,kind,dedupe_key,pushed,conversation_id,created_at")
+        .select("id,athlete_id,kind,dedupe_key,pushed,conversation_id")
         .in_("athlete_id", log_ids)
         .in_("kind", ["debrief", "ready", "sync"])
         .gte("created_at", since.isoformat())
@@ -310,8 +336,8 @@ def prefetch_chunk(db: Any, ticks: list[_AthleteTick], now_utc: datetime) -> Chu
     return pre
 
 
-def run_tick(now_utc: Optional[datetime] = None) -> None:
-    """One pass over athletes that can receive push."""
+def run_tick(now_utc: Optional[datetime] = None, on_chunk: Optional[Callable[[], None]] = None) -> None:
+    """One pass over athletes that can receive push. on_chunk runs after each chunk."""
     db = cn.admin_db()
     now_utc = now_utc or datetime.now(timezone.utc)
     with perf_span("notify.tick") as span:
@@ -340,6 +366,8 @@ def run_tick(now_utc: Optional[datetime] = None) -> None:
                     except Exception:
                         failed += 1
                         logger.warning("[notify] tick failed for %s", a.get("id"), exc_info=True)
+            if on_chunk is not None:
+                on_chunk()
         span.update(athletes=len(athlete_ids), failed=failed)
     if failed:
         logger.warning("[notify] tick done: %s athletes, %s failed", len(athlete_ids), failed)
