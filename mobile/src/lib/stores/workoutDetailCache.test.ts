@@ -174,6 +174,91 @@ describe('races', () => {
   });
 });
 
+describe('review regressions', () => {
+  /** Fill storage to the cap so the next new save evicts, and block that eviction. */
+  async function saveBlockedInEviction(id: string, tag: number) {
+    for (let i = 0; i < MAX_ENTRIES; i++) await saveWorkoutDetailToCache(`f${i}`, sampleData());
+    let release!: () => void;
+    const realRemove = store.remove.bind(store);
+    vi.spyOn(store, 'remove').mockImplementationOnce(
+      (o, ids) => new Promise<void>((r) => (release = () => void realRemove(o, ids).then(r)))
+    );
+    const saving = saveWorkoutDetailToCache(id, sampleData(tag));
+    await new Promise((r) => setTimeout(r, 0));
+    return { saving, release: () => release() };
+  }
+
+  it('a save superseded by clearWorkoutDetailFromCache is not written back', async () => {
+    const { saving, release } = await saveBlockedInEviction('w1', 1);
+    await clearWorkoutDetailFromCache('w1');
+    release();
+    await saving;
+    relaunch();
+    expect(await loadCachedWorkoutDetail('w1')).toBeNull();
+  });
+
+  it('an older save does not overwrite a newer one for the same id', async () => {
+    const { saving, release } = await saveBlockedInEviction('w1', 1);
+    await saveWorkoutDetailToCache('w1', sampleData(2));
+    release();
+    await saving;
+    relaunch();
+    expect((await loadCachedWorkoutDetail('w1'))?.laps).toEqual([{ lap_index: 2 }]);
+  });
+
+  it('a save whose quota retry fails stays memory-only and is not advertised or touched', async () => {
+    await saveWorkoutDetailToCache('w0', sampleData());
+    vi.spyOn(store, 'put').mockRejectedValue(new DOMException('full', 'QuotaExceededError'));
+    const touch = vi.spyOn(store, 'touch');
+    await saveWorkoutDetailToCache('w1', sampleData(1));
+    expect(getCachedWorkoutDetail('w1')?.laps).toEqual([{ lap_index: 1 }]); // memory still serves it
+    expect(touch).not.toHaveBeenCalled();
+    // Pushed out of memory: no longer claimed as cached.
+    vi.mocked(store.put).mockRestore();
+    for (let i = 0; i < 10; i++) await saveWorkoutDetailToCache(`x${i}`, sampleData());
+    expect(hasCachedWorkoutDetail('w1')).toBe(false);
+  });
+
+  it('an orphan meta row (no detail) is removed from storage when found', async () => {
+    await saveWorkoutDetailToCache('w1', sampleData());
+    relaunch();
+    vi.spyOn(store, 'get').mockResolvedValueOnce(undefined);
+    const remove = vi.spyOn(store, 'remove');
+    expect(await loadCachedWorkoutDetail('w1')).toBeNull();
+    expect(remove).toHaveBeenCalledWith('user-a', ['w1']);
+  });
+
+  it('a clear before the index loads keeps the id out of the loaded index', async () => {
+    await saveWorkoutDetailToCache('w1', sampleData());
+    let releaseList!: () => void;
+    const realList = store.listMeta.bind(store);
+    vi.spyOn(store, 'listMeta').mockImplementationOnce(
+      (o) => new Promise((r) => (releaseList = () => void realList(o).then(r)))
+    );
+    relaunch();
+    const clearing = clearWorkoutDetailFromCache('w1');
+    releaseList();
+    await clearing;
+    expect(hasCachedWorkoutDetail('w1')).toBe(false);
+    // A save right after a clear still counts.
+    await saveWorkoutDetailToCache('w1', sampleData());
+    expect(hasCachedWorkoutDetail('w1')).toBe(true);
+  });
+
+  it('a preload waiting on the index does not fetch after sign-out', async () => {
+    let releaseList!: () => void;
+    vi.spyOn(store, 'listMeta').mockImplementationOnce(
+      () => new Promise((r) => (releaseList = () => r([])))
+    );
+    relaunch();
+    const p = preloadWorkoutDetail('w1');
+    setCacheOwner('user-b');
+    releaseList();
+    await p;
+    expect(getActivityDetailMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('expiry', () => {
   it('drops expired records when the index loads', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });

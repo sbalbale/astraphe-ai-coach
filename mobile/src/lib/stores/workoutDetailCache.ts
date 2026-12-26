@@ -58,6 +58,8 @@ export interface WorkoutDetailBackend {
   touch(owner: string, meta: WorkoutDetailMeta): Promise<void>;
   remove(owner: string, ids: string[]): Promise<void>;
   clearAll(): Promise<void>;
+  /** Sign-out wipe that must not fail quietly: clearAll, else delete the whole database. */
+  wipe?(): Promise<void>;
   /** True when nothing outlives memory (no IndexedDB). */
   readonly ephemeral?: boolean;
 }
@@ -122,7 +124,7 @@ function promisify<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
-function txDone(tx: IDBTransaction): Promise<void> {
+export function txDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     // A failing request (e.g. QuotaExceededError) reports here before the transaction
     // aborts; tx.error is only set by then, so keep the request's own error.
@@ -144,39 +146,100 @@ function ownerRange(owner: string): IDBKeyRange {
   return IDBKeyRange.bound([owner], [owner, []]);
 }
 
-export function createIndexedDbBackend(factory: IDBFactory): WorkoutDetailBackend {
+export function createIndexedDbBackend(
+  factory: IDBFactory,
+  openTimeoutMs = OPEN_TIMEOUT_MS
+): WorkoutDetailBackend {
   let dbPromise: Promise<IDBDatabase> | null = null;
+  let openDb: IDBDatabase | null = null;
   function db(): Promise<IDBDatabase> {
-    if (!dbPromise) {
-      dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-        const req = factory.open(DB_NAME, DB_VERSION);
-        req.onupgradeneeded = () => {
-          const d = req.result;
-          if (!d.objectStoreNames.contains(DETAIL_STORE)) d.createObjectStore(DETAIL_STORE);
-          if (!d.objectStoreNames.contains(META_STORE)) d.createObjectStore(META_STORE);
+    if (dbPromise) return dbPromise;
+    const p: Promise<IDBDatabase> = new Promise<IDBDatabase>((resolve, reject) => {
+      let settled = false;
+      const fail = (e: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(e);
+      };
+      const timer = setTimeout(
+        () => fail(new DOMException('IndexedDB open timed out', 'TimeoutError')),
+        openTimeoutMs
+      );
+      let req: IDBOpenDBRequest;
+      try {
+        req = factory.open(DB_NAME, DB_VERSION);
+      } catch (e) {
+        fail(e);
+        return;
+      }
+      req.onupgradeneeded = () => {
+        const d = req.result;
+        if (!d.objectStoreNames.contains(DETAIL_STORE)) d.createObjectStore(DETAIL_STORE);
+        if (!d.objectStoreNames.contains(META_STORE)) d.createObjectStore(META_STORE);
+      };
+      req.onsuccess = () => {
+        const d = req.result;
+        if (settled) {
+          // We already gave up on this open (timeout / blocked): don't leak the connection.
+          d.close();
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        const drop = () => {
+          if (dbPromise === p) dbPromise = null;
+          if (openDb === d) openDb = null;
         };
-        req.onsuccess = () => {
-          const d = req.result;
-          // Another tab upgrading the schema: let it, and reopen on next use.
-          d.onversionchange = () => {
-            d.close();
-            dbPromise = null;
-          };
-          resolve(d);
+        // Another tab upgrading the schema: let it, and reopen on next use.
+        d.onversionchange = () => {
+          d.close();
+          drop();
         };
-        req.onerror = () => reject(req.error);
-        req.onblocked = () => reject(new DOMException('IndexedDB open blocked', 'AbortError'));
-        setTimeout(() => {
-          reject(new DOMException('IndexedDB open timed out', 'TimeoutError'));
-          // If it opens after all, don't leak the connection.
-          req.addEventListener('success', () => req.result.close());
-        }, OPEN_TIMEOUT_MS);
-      });
-      dbPromise.catch(() => {
-        dbPromise = null;
-      });
-    }
-    return dbPromise;
+        // WebKit closes connections when the app backgrounds or its storage process
+        // restarts: reopen on next use instead of failing every call.
+        d.onclose = drop;
+        openDb = d;
+        resolve(d);
+      };
+      req.onerror = () => fail(req.error);
+      req.onblocked = () => fail(new DOMException('IndexedDB open blocked', 'AbortError'));
+    });
+    dbPromise = p;
+    p.catch(() => {
+      if (dbPromise === p) dbPromise = null;
+    });
+    return p;
+  }
+
+  async function clearAll(): Promise<void> {
+    const d = await db();
+    const tx = d.transaction([DETAIL_STORE, META_STORE], 'readwrite');
+    tx.objectStore(DETAIL_STORE).clear();
+    tx.objectStore(META_STORE).clear();
+    await txDone(tx);
+  }
+
+  function deleteDatabase(): Promise<void> {
+    openDb?.close();
+    openDb = null;
+    dbPromise = null;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new DOMException('IndexedDB delete timed out', 'TimeoutError')),
+        openTimeoutMs
+      );
+      const req = factory.deleteDatabase(DB_NAME);
+      req.onsuccess = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      req.onerror = () => {
+        clearTimeout(timer);
+        reject(req.error);
+      };
+      // Blocked by another tab's connection: the delete still runs once it closes.
+    });
   }
 
   return {
@@ -200,7 +263,13 @@ export function createIndexedDbBackend(factory: IDBFactory): WorkoutDetailBacken
     async touch(owner, meta) {
       const d = await db();
       const tx = d.transaction(META_STORE, 'readwrite');
-      tx.objectStore(META_STORE).put(meta, [owner, meta.id]);
+      const store = tx.objectStore(META_STORE);
+      const key = [owner, meta.id];
+      // Only refresh a record that exists: never create a meta row without its detail.
+      const probe = store.getKey(key);
+      probe.onsuccess = () => {
+        if (probe.result !== undefined) store.put(meta, key);
+      };
       await txDone(tx);
     },
     async remove(owner, ids) {
@@ -213,12 +282,13 @@ export function createIndexedDbBackend(factory: IDBFactory): WorkoutDetailBacken
       }
       await txDone(tx);
     },
-    async clearAll() {
-      const d = await db();
-      const tx = d.transaction([DETAIL_STORE, META_STORE], 'readwrite');
-      tx.objectStore(DETAIL_STORE).clear();
-      tx.objectStore(META_STORE).clear();
-      await txDone(tx);
+    clearAll,
+    async wipe() {
+      try {
+        await clearAll();
+      } catch {
+        await deleteDatabase();
+      }
     },
   };
 }
@@ -238,6 +308,8 @@ function defaultBackend(): WorkoutDetailBackend {
 // Cache state
 
 let backend: WorkoutDetailBackend | null = null;
+/** The persistent backend we degraded away from, still wiped on sign-out. */
+let degradedFrom: WorkoutDetailBackend | null = null;
 let legacyCleared = false;
 /** Bumped by clearAll: writes started under an older generation are dropped. */
 let generation = 0;
@@ -255,6 +327,7 @@ function getBackend(): WorkoutDetailBackend {
 /** IndexedDB failed at runtime: stop using it for this session, keep what's in memory. */
 function degrade(e: unknown, where: string): void {
   reportError(e, `workoutCache.${where}`, 'warning');
+  if (backend && !backend.ephemeral) degradedFrom = backend;
   backend = createNullBackend();
   // Only what's in memory survives: stop advertising records we can no longer read.
   if (state) for (const id of [...state.index.keys()]) if (!state.memory.has(id)) state.index.delete(id);
@@ -273,6 +346,10 @@ interface OwnerState {
   /** Resolves once the index has been read from storage. */
   ready: Promise<void>;
   isReady: boolean;
+  /** Ids cleared before the index loaded: the loaded index must not bring them back. */
+  clearedWhileLoading: Set<string>;
+  /** In-flight preloads, by workout id. */
+  preloads: Set<string>;
 }
 
 let state: OwnerState | null = null;
@@ -293,15 +370,20 @@ function current(): OwnerState | null {
     memory: new Map(),
     ready: Promise.resolve(),
     isReady: false,
+    clearedWhileLoading: new Set(),
+    preloads: new Set(),
   };
   const b = getBackend();
   s.ready = b
     .listMeta(owner)
     .then(
       (metas) => {
+        // Signed out, switched account, or degraded while loading: nothing to index.
+        if (state !== s || backend !== b) return;
         const now = Date.now();
         const expired: string[] = [];
         for (const m of metas) {
+          if (s.clearedWhileLoading.has(m.id)) continue;
           if (isFresh(m.savedAt, now)) {
             // Don't clobber an entry saved while the index was loading.
             if (!s.index.has(m.id)) s.index.set(m.id, m);
@@ -313,6 +395,7 @@ function current(): OwnerState | null {
     )
     .finally(() => {
       s.isReady = true;
+      s.clearedWhileLoading.clear();
     });
   state = s;
   return s;
@@ -406,7 +489,11 @@ export async function loadCachedWorkoutDetail(workoutId: string): Promise<Workou
   // Cleared (or replaced) while we read: what we got is stale.
   if (s.index.get(workoutId) !== meta) return null;
   if (!entry) {
+    // A meta row with no detail (orphan): drop it from storage too, or it returns on relaunch.
     forget(s, [workoutId]);
+    getBackend()
+      .remove(s.owner, [workoutId])
+      .catch((e) => degrade(e, 'remove'));
     return null;
   }
   rememberInMemory(s, workoutId, entry);
@@ -432,6 +519,7 @@ export function saveWorkoutDetailToCache(workoutId: string, data: WorkoutDetailD
   const meta: WorkoutDetailMeta = { id: workoutId, savedAt: now, lastAccess: now };
   rememberInMemory(s, workoutId, entry);
   s.index.set(workoutId, meta);
+  s.clearedWhileLoading.delete(workoutId);
   return persist(s, workoutId, entry, meta);
 }
 
@@ -441,10 +529,12 @@ async function persist(
   entry: WorkoutDetailEntry,
   meta: WorkoutDetailMeta
 ): Promise<void> {
-  await s.ready;
-  if (state !== s) return;
   const gen = generation;
-  const live = () => state === s && gen === generation;
+  // Still the current account and cache generation, and this save is still the one the
+  // index holds for `id` (not cleared, superseded by a newer save, or evicted).
+  const live = () => state === s && gen === generation && s.index.get(id) === meta;
+  await s.ready;
+  if (!live()) return;
   const b = getBackend();
   // LRU: keep the newest MAX_ENTRIES (by last access), this one included.
   const evict = [...s.index.values()]
@@ -465,15 +555,20 @@ async function persist(
         .filter((m) => m.id !== id)
         .sort((a, b2) => a.lastAccess - b2.lastAccess);
       const drop = older.slice(0, Math.ceil(older.length / 2)).map((m) => m.id);
-      forget(s, drop);
-      try {
-        await b.remove(s.owner, drop);
-        if (!live()) return;
-        await b.put(s.owner, id, entry, { ...meta });
-        return;
-      } catch {
-        // fall through: kept in memory only
+      if (drop.length) {
+        forget(s, drop);
+        try {
+          await b.remove(s.owner, drop);
+          if (!live()) return;
+          await b.put(s.owner, id, entry, { ...meta });
+          return;
+        } catch {
+          // fall through
+        }
       }
+      // Not persisted: keep it in memory only, and don't advertise (or touch) a record
+      // storage doesn't hold.
+      if (s.index.get(id) === meta) s.index.delete(id);
     } else {
       degrade(e, 'put');
     }
@@ -484,6 +579,7 @@ export async function clearWorkoutDetailFromCache(workoutId: string): Promise<vo
   const s = current();
   if (!s) return;
   forget(s, [workoutId]);
+  if (!s.isReady) s.clearedWhileLoading.add(workoutId);
   await s.ready;
   if (state !== s) return;
   try {
@@ -498,16 +594,24 @@ export async function clearAllWorkoutDetailCache(): Promise<void> {
   if (!browser) return;
   generation++;
   state = null;
-  activePreloads.clear();
   removeStorageKeysWithPrefix([LEGACY_PREFIX]);
+  // Wipe what's on disk even if this session degraded to memory (connection lost, open
+  // timed out): the signed-out user's streams must not stay on a shared device.
+  const active = getBackend();
+  const target = active.ephemeral ? degradedFrom : active;
+  if (!target) return;
   try {
-    await getBackend().clearAll();
+    await (target.wipe ? target.wipe() : target.clearAll());
+    if (target === degradedFrom) {
+      // Storage works again: the next user gets it back.
+      backend = target;
+      degradedFrom = null;
+    }
   } catch (e) {
-    degrade(e, 'clearAll');
+    if (target === active) degrade(e, 'clearAll');
+    else reportError(e, 'workoutCache.clearAll', 'warning');
   }
 }
-
-const activePreloads = new Set<string>();
 
 /**
  * Fetch and cache a workout's detail ahead of the user opening it (row hover/touch).
@@ -517,13 +621,14 @@ export async function preloadWorkoutDetail(workoutId: string): Promise<void> {
   if (!browser || !workoutId) return;
   const s = current();
   if (!s) return;
-  const key = `${s.owner}\u0000${workoutId}`;
-  if (activePreloads.has(key)) return;
+  if (s.preloads.has(workoutId)) return;
   if (hasCachedWorkoutDetail(workoutId)) return;
-  activePreloads.add(key);
+  s.preloads.add(workoutId);
   try {
     if (!s.isReady) {
       await s.ready;
+      // Signed out or switched account meanwhile: don't fetch under the new session.
+      if (current() !== s) return;
       if (hasCachedWorkoutDetail(workoutId)) return;
     }
     const detail = await getActivityDetail(workoutId);
@@ -538,15 +643,15 @@ export async function preloadWorkoutDetail(workoutId: string): Promise<void> {
   } catch (e) {
     reportError(e, 'workoutCache.preload', 'warning');
   } finally {
-    activePreloads.delete(key);
+    s.preloads.delete(workoutId);
   }
 }
 
 /** Test/benchmark hook: swap the storage backend and drop all in-memory state. */
 export function __setWorkoutDetailBackend(b: WorkoutDetailBackend | null): void {
   backend = b;
+  degradedFrom = null;
   generation++;
   state = null;
   legacyCleared = false;
-  activePreloads.clear();
 }

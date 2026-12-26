@@ -54,6 +54,7 @@
     preloadWorkoutDetail,
     type WorkoutDetailEntry,
   } from '$lib/stores/workoutDetailCache';
+  import { getCacheOwner } from '$lib/stores/cacheOwner';
   import { formatElevationMeters, normalizeUnits, weekDistanceParts } from '$lib/utils/units';
   import { supportsPaceChart } from '$lib/utils/paceChart';
   import { intervalsToSplits, lapsToSplits } from '$lib/utils/lapSplits';
@@ -652,6 +653,7 @@
         .catch(() => {});
     }
 
+    const ownerAtStart = getCacheOwner();
     (async () => {
       try {
         let detail = await getActivityDetail(w.id);
@@ -680,14 +682,15 @@
               detailLaps = detail.laps ?? [];
               detailIntervals = detail.intervals;
               detailZones = detail.zones;
-              void clearWorkoutDetailFromCache(w.id);
+              // (The save below replaces the cached pre-hydration record.)
             }
           } finally {
             if (!cancelled) detailHydrating = false;
           }
         }
 
-        if (cancelled) return;
+        // Account switched without unmounting: don't file user A's detail under user B.
+        if (cancelled || getCacheOwner() !== ownerAtStart) return;
 
         void saveWorkoutDetailToCache(w.id, {
           streams: detail.streams,

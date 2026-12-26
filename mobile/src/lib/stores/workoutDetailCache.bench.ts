@@ -51,7 +51,6 @@ const data = (i: number) => {
 };
 
 // ---- before: the old single-key localStorage implementation, reproduced ----
-const OLD_KEY = 'astraphe:workout-detail:v3:bench';
 const oldBlob = JSON.stringify(Object.fromEntries(entries.map((e, i) => [`w${i}`, e])));
 // jsdom's localStorage enforces a 5 MB quota (as WKWebView does); this blob is larger,
 // so model storage as a plain string slot to measure the parse/stringify cost alone.
