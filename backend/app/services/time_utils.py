@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -46,7 +48,56 @@ def local_date_from_timezone_offset(
     return local_datetime_from_timezone_offset(offset_min, now_utc).date()
 
 
+# athletes.timezone_offset_min was read on almost every request (athlete_local_date).
+# It changes only when the app reports a new offset (profile PATCH), which drops the
+# entry through invalidate_athlete_caches(profile=True); other replicas catch up within
+# the TTL. Plain dict operations, so sync callers in worker threads can share it.
+_TZ_CACHE_MAX = 10_000
+_tz_cache: dict[str, tuple[int, float]] = {}
+# Bumped by invalidation; a read that started before the bump doesn't store its result.
+_tz_generation: dict[str, int] = {}
+_tz_lock = threading.Lock()
+
+
+def _tz_cache_ttl() -> int:
+    try:
+        from app.config import settings
+
+        return max(0, int(settings.TIMEZONE_CACHE_TTL_SEC))
+    except Exception:  # noqa: BLE001 - expected: missing/bad setting disables the cache
+        return 0
+
+
+def invalidate_timezone_offset(athlete_id: str) -> None:
+    with _tz_lock:
+        _tz_cache.pop(athlete_id, None)
+        _tz_generation[athlete_id] = _tz_generation.get(athlete_id, 0) + 1
+
+
+def clear_timezone_offset_cache() -> None:
+    with _tz_lock:
+        _tz_cache.clear()
+        _tz_generation.clear()
+
+
+def _store_timezone_offset(athlete_id: str, offset: int, generation: int, ttl: int) -> None:
+    now = time.monotonic()
+    with _tz_lock:
+        if _tz_generation.get(athlete_id, 0) != generation:
+            return
+        if len(_tz_cache) >= _TZ_CACHE_MAX:
+            for key in [k for k, v in _tz_cache.items() if v[1] <= now]:
+                _tz_cache.pop(key, None)
+            if len(_tz_cache) >= _TZ_CACHE_MAX:
+                _tz_cache.clear()
+        _tz_cache[athlete_id] = (offset, now + ttl)
+
+
 def fetch_athlete_timezone_offset_min(db: Any, athlete_id: str) -> int:
+    hit = _tz_cache.get(athlete_id)
+    if hit is not None and hit[1] > time.monotonic():
+        return hit[0]
+    generation = _tz_generation.get(athlete_id, 0)
     try:
         res = (
             db.table("athletes")
@@ -55,8 +106,12 @@ def fetch_athlete_timezone_offset_min(db: Any, athlete_id: str) -> int:
             .maybe_single()
             .execute()
         )
-        row = (res.data if res else None) or {}
-        return coerce_timezone_offset_min(row.get("timezone_offset_min"))
+        row = res.data if res else None
+        offset = coerce_timezone_offset_min((row or {}).get("timezone_offset_min"))
+        ttl = _tz_cache_ttl()
+        if row and ttl > 0:  # a missing row (not onboarded yet) isn't cached
+            _store_timezone_offset(athlete_id, offset, generation, ttl)
+        return offset
     except Exception:
         logger.warning("timezone offset lookup failed for athlete_id=%s; using UTC", athlete_id, exc_info=True)
         return 0
