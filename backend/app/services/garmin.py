@@ -1157,6 +1157,8 @@ async def _save_one_activity(
     # process, so on-loop DB work stalled every HTTP request on the replica).
     streams_saved = await asyncio.to_thread(_upsert_activity_streams, db, workout_id, athlete_id, streams)
     if streams_saved:
+        # Set now: the zones / TSS written next must reach the PMC even if a later step raises.
+        outcome["changed"] = True
         await asyncio.to_thread(
             lambda: _update_workout_hr_zones_from_streams(
                 db, workout_id, athlete_id, streams,
@@ -1176,8 +1178,6 @@ async def _save_one_activity(
 
     spawn_background(post_workout_debrief(db, athlete_id, str(workout_id)))
 
-    if streams_saved:
-        outcome["changed"] = True
     return True, streams_saved
 
 
@@ -1204,6 +1204,13 @@ async def split_multisport(
         legs.append(leg)
         await asyncio.sleep(GARMIN_REQUEST_GAP_S)
     return legs
+
+
+async def _recompute_tss_and_pmc(athlete_id: str, db: Any) -> None:
+    """Score workouts still missing TSS, rebuild the PMC and drop the cached coach context."""
+    await recompute_workout_tss_for_athlete(athlete_id, db)
+    await asyncio.to_thread(recalculate_tss_history, athlete_id, db)
+    invalidate_context_cache(athlete_id)
 
 
 async def sync_activities_for_athlete(
@@ -1244,6 +1251,9 @@ async def sync_activities_for_athlete(
             )
         except GarminConnectTooManyRequestsError as exc:
             await asyncio.to_thread(persist_session, db, athlete_id, client)
+            if multisport_stats.get("deleted"):
+                # A parent deleted earlier in this pass is gone next time: rebuild now.
+                await _recompute_tss_and_pmc(athlete_id, db)
             raise GarminRateLimitedError(str(exc)) from exc
         expanded.extend(legs)
 
@@ -1297,9 +1307,7 @@ async def sync_activities_for_athlete(
     # Recompute for whatever we did save, whether or not we finished the pass. Activities the
     # poll window sees again unchanged don't count.
     if changed_count or force_recompute:
-        await recompute_workout_tss_for_athlete(athlete_id, db)
-        await asyncio.to_thread(recalculate_tss_history, athlete_id, db)
-        invalidate_context_cache(athlete_id)
+        await _recompute_tss_and_pmc(athlete_id, db)
 
     if rate_limited:
         # Re-raise after persisting/recomputing whatever progress we made, so
@@ -1526,6 +1534,55 @@ def _sync_end_date(db: Any, athlete_id: str) -> date:
     utc_today = datetime.now(timezone.utc).date()
     local_today = (datetime.now(timezone.utc) + timedelta(minutes=_athlete_offset_min(db, athlete_id))).date()
     return max(utc_today, local_today)
+
+
+def _local_today(offset_min: int | None) -> date:
+    return (datetime.now(timezone.utc) + timedelta(minutes=int(offset_min or 0))).date()
+
+
+def _poll_athlete_state(db: Any, athlete_id: str) -> dict[str, Any]:
+    """The athlete's UTC offset and heart-rate scoring anchors (``hr_anchors``: max HR,
+    threshold HR, and whether a resting HR is set; None when unreadable)."""
+    try:
+        res = (
+            db.table("athletes")
+            .select("timezone_offset_min,max_hr,threshold_hr,resting_hr")
+            .eq("id", athlete_id)
+            .maybe_single()
+            .execute()
+        )
+        row = (getattr(res, "data", None) if res else None) or {}
+        if not isinstance(row, dict):
+            return {"offset": 0, "hr_anchors": None}
+        anchors = tuple(_round_int(row.get(k)) for k in ("max_hr", "threshold_hr")) + (
+            row.get("resting_hr") is not None,
+        )
+        return {"offset": int(row.get("timezone_offset_min") or 0), "hr_anchors": anchors}
+    except Exception:
+        logger.warning("garmin poll: athlete state read failed athlete_id=%s", athlete_id, exc_info=True)
+        return {"offset": 0, "hr_anchors": None}
+
+
+def _pmc_behind_local_today(db: Any, athlete_id: str, offset_min: int | None) -> bool:
+    """True when the athlete's newest PMC (tss_history) row is before their local today. An
+    athlete without one (no workouts) is not behind."""
+    try:
+        res = (
+            db.table("tss_history")
+            .select("date")
+            .eq("athlete_id", athlete_id)
+            .order("date", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = getattr(res, "data", None) if res else None
+        if not isinstance(rows, list) or not rows:
+            return False
+        latest = date.fromisoformat(str(rows[0].get("date"))[:10])
+    except Exception:
+        logger.warning("garmin poll: PMC date read failed athlete_id=%s", athlete_id, exc_info=True)
+        return False
+    return latest < _local_today(offset_min)
 
 
 def _athlete_offset_min(db: Any, athlete_id: str) -> int:
@@ -1897,13 +1954,28 @@ async def _poll_one_athlete(athlete_id: str, db: Any) -> None:
         end_date = await asyncio.to_thread(_sync_end_date, db, athlete_id)
         cursor = await asyncio.to_thread(_read_poll_cursor, db, athlete_id)
         start_date = poll_window(end_date, cursor)
-        # The first completed poll of a new day still rebuilds TSS / the PMC with nothing new,
-        # so CTL/ATL decay into today on a rest day (and a failed rebuild is retried).
+        state = await asyncio.to_thread(_poll_athlete_state, db, athlete_id)
+        # With nothing new, TSS / the PMC are still rebuilt when the PMC stops before the
+        # athlete's local today (so CTL/ATL decay into a rest day, and a failed rebuild is
+        # retried), and on the first poll of a new sync day. end_date / the cursor are the later
+        # of UTC and local today, so west of UTC they turn over hours before local midnight:
+        # they alone left the local rest day without a PMC row.
+        force = (
+            cursor is None
+            or cursor < end_date
+            or await asyncio.to_thread(_pmc_behind_local_today, db, athlete_id, state.get("offset"))
+        )
         result = await sync_activities_for_athlete(
-            athlete_id, db, start_date, end_date,
-            force_recompute=cursor is None or cursor < end_date,
+            athlete_id, db, start_date, end_date, force_recompute=force,
         )
         await sync_biometrics_for_athlete(athlete_id, db, start_date, end_date)
+        anchors_before = state.get("hr_anchors")
+        if anchors_before is not None:
+            after = await asyncio.to_thread(_poll_athlete_state, db, athlete_id)
+            if after.get("hr_anchors") is not None and after["hr_anchors"] != anchors_before:
+                # The biometrics just filled / moved the heart-rate anchors (an estimated max or
+                # threshold HR): workouts scored 0 without them can score now.
+                await _recompute_tss_and_pmc(athlete_id, db)
         if (result or {}).get("connected"):
             # Only a completed pass moves the cursor (a rate limit or error raises above).
             await asyncio.to_thread(_write_poll_cursor, db, athlete_id, end_date)

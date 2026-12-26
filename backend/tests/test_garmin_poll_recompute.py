@@ -4,7 +4,7 @@ and the recompute itself reads only what it needs (fewer round trips and rows)."
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -354,3 +354,178 @@ def test_recompute_round_trips_per_workout_drop():
         _run(processing.recompute_workout_tss_for_athlete("a1", db))
     assert db.tables.count("athletes") == 1
     assert db.tables.count("athlete_anchor_history") == 1
+
+
+# --------------------------------------------------------------------------
+# Daily forced rebuild follows the athlete's local day (regression: west of UTC)
+# --------------------------------------------------------------------------
+
+
+class _PollDB:
+    """athletes / oauth_tokens / tss_history, enough for _poll_one_athlete's own reads."""
+
+    def __init__(self, offset_min: int, cursor: str | None, pmc_latest: str | None, max_hr=190):
+        self.athlete = {"timezone_offset_min": offset_min, "max_hr": max_hr, "threshold_hr": 170, "resting_hr": 50}
+        self.cursor = cursor
+        self.pmc_latest = pmc_latest
+
+    def table(self, name):
+        db = self
+
+        class Q:
+            op = "select"
+
+            def update(self, payload):
+                self.op, self.payload = "update", payload
+                return self
+
+            def __getattr__(self, _name):
+                return lambda *a, **k: self
+
+            def execute(self):
+                if name == "athletes":
+                    return SimpleNamespace(data=dict(db.athlete))
+                if name == "oauth_tokens":
+                    if self.op == "update":
+                        db.cursor = self.payload["last_synced_on"]
+                        return SimpleNamespace(data=[])
+                    return SimpleNamespace(data={"last_synced_on": db.cursor})
+                if name == "tss_history":
+                    return SimpleNamespace(data=[{"date": db.pmc_latest}] if db.pmc_latest else [])
+                return SimpleNamespace(data=[])
+
+        return Q()
+
+
+def _frozen(now_utc: datetime):
+    real = garmin_service.datetime
+
+    class Frozen(real):  # type: ignore[misc, valid-type]
+        @classmethod
+        def now(cls, tz=None):
+            return now_utc if tz is not None else now_utc.replace(tzinfo=None)
+
+    return patch.object(garmin_service, "datetime", Frozen)
+
+
+def _tick(db: _PollDB, now_utc: datetime, *, on_biometrics=None) -> tuple[bool, int]:
+    """One poll at ``now_utc`` (real _sync_end_date / cursor / PMC reads). A forced sync stands
+    in for recalculate_tss_history: it writes the PMC through the athlete's local today.
+    Returns (force_recompute passed, extra recomputes run by the poll itself)."""
+    seen: dict = {}
+
+    async def fake_sync(athlete_id, db_, start, end, *, force_recompute=False):
+        seen["force"] = force_recompute
+        if force_recompute:
+            db.pmc_latest = (now_utc + timedelta(minutes=db.athlete["timezone_offset_min"])).date().isoformat()
+        return {"connected": 1}
+
+    async def fake_bio(*_a, **_k):
+        if on_biometrics:
+            on_biometrics(db)
+        return 0
+
+    with _frozen(now_utc), patch.object(garmin_service, "_claim_sync_lock", return_value=True), patch.object(
+        garmin_service, "_release_sync_lock"
+    ), patch.object(garmin_service, "sync_activities_for_athlete", side_effect=fake_sync), patch.object(
+        garmin_service, "sync_biometrics_for_athlete", side_effect=fake_bio
+    ), patch.object(garmin_service, "_recompute_tss_and_pmc", AsyncMock(), create=True) as extra:
+        _run(garmin_service._poll_one_athlete("a1", db))
+    return seen["force"], extra.await_count
+
+
+
+
+
+def test_rest_day_west_of_utc_rebuilds_after_local_midnight():
+    # US Eastern (UTC-5). Worked out May 1, rests May 2.
+    db = _PollDB(-300, cursor="2026-05-01", pmc_latest="2026-05-01")
+    # 00:05Z May 2 = 19:05 May 1 local: the sync day (max of UTC / local) turns over first.
+    force, _ = _tick(db, datetime(2026, 5, 2, 0, 5, tzinfo=timezone.utc))
+    assert force is True
+    assert db.cursor == "2026-05-02" and db.pmc_latest == "2026-05-01"
+    # Later that local evening: nothing to do.
+    assert _tick(db, datetime(2026, 5, 2, 3, 0, tzinfo=timezone.utc))[0] is False
+    # 05:05Z = 00:05 May 2 local: the cursor already says May 2, but the PMC stops at May 1.
+    force, _ = _tick(db, datetime(2026, 5, 2, 5, 5, tzinfo=timezone.utc))
+    assert force is True
+    assert db.pmc_latest == "2026-05-02"
+    # Once rebuilt, the rest of the local day doesn't rebuild again.
+    assert _tick(db, datetime(2026, 5, 2, 12, 0, tzinfo=timezone.utc))[0] is False
+    assert _tick(db, datetime(2026, 5, 2, 23, 50, tzinfo=timezone.utc))[0] is False
+
+
+def test_rest_day_east_of_utc_rebuilds_at_local_midnight():
+    # UTC+9: local midnight comes before UTC midnight; the sync day follows local today.
+    db = _PollDB(540, cursor="2026-05-01", pmc_latest="2026-05-01")
+    assert _tick(db, datetime(2026, 5, 1, 14, 0, tzinfo=timezone.utc))[0] is False  # 23:00 local
+    assert _tick(db, datetime(2026, 5, 1, 15, 5, tzinfo=timezone.utc))[0] is True  # 00:05 May 2
+    assert db.pmc_latest == "2026-05-02"
+    assert _tick(db, datetime(2026, 5, 2, 0, 5, tzinfo=timezone.utc))[0] is False
+
+
+def test_no_pmc_rows_does_not_force_every_tick():
+    db = _PollDB(-300, cursor="2026-05-02", pmc_latest=None)
+    assert _tick(db, datetime(2026, 5, 2, 12, 0, tzinfo=timezone.utc))[0] is False
+
+
+def test_hr_anchors_filled_by_biometrics_rescore_workouts():
+    db = _PollDB(0, cursor="2026-05-02", pmc_latest="2026-05-02", max_hr=None)
+
+    def fill(d):
+        d.athlete["max_hr"] = 188
+
+    force, extra = _tick(db, datetime(2026, 5, 2, 12, 0, tzinfo=timezone.utc), on_biometrics=fill)
+    assert force is False and extra == 1
+    # Unchanged anchors: no extra rebuild.
+    assert _tick(db, datetime(2026, 5, 2, 12, 15, tzinfo=timezone.utc)) == (False, 0)
+
+
+def test_streams_saved_marks_changed_before_a_later_step_raises():
+    out: dict = {}
+
+    async def fake_save(payload, athlete_id, db, **kwargs):
+        kwargs["outcome"].update({"created": False, "changed": False})
+        return "w1"
+
+    payload = SimpleNamespace(duration_seconds=1800, workout_type="run", start_time=datetime(2026, 5, 1, tzinfo=timezone.utc))
+    with patch.object(garmin_service, "build_workout_payload", return_value=payload), patch.object(
+        garmin_service, "process_and_save_workout", side_effect=fake_save
+    ), patch.object(garmin_service, "_streams_already_stored", return_value=False), patch.object(
+        garmin_service, "download_and_parse_fit", return_value=({"heartrate": [140]}, [{"lap_index": 1}])
+    ), patch.object(garmin_service, "_upsert_activity_streams", return_value=True), patch.object(
+        garmin_service, "_update_workout_hr_zones_from_streams"
+    ), patch.object(garmin_service, "_persist_activity_laps", side_effect=RuntimeError("laps")):
+        try:
+            _run(garmin_service._save_one_activity(MagicMock(), {"activityId": 9}, "a1", MagicMock(), outcome=out))
+        except RuntimeError:
+            pass
+    assert out["changed"] is True
+
+
+def test_rate_limit_in_split_after_a_parent_delete_still_rebuilds():
+    from garminconnect.exceptions import GarminConnectTooManyRequestsError
+
+    calls = {"n": 0}
+
+    async def fake_split(client, db, athlete_id, parent_id, stats=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            stats["deleted"] = stats.get("deleted", 0) + 1
+            return []
+        raise GarminConnectTooManyRequestsError("429")
+
+    client = MagicMock()
+    client.get_activities_by_date.return_value = [{"activityId": 1, "p": 1}, {"activityId": 2, "p": 1}]
+    with patch.object(garmin_service, "get_client_for_athlete", return_value=client), patch.object(
+        garmin_service, "persist_session"
+    ), patch.object(garmin_service, "is_multisport_parent", side_effect=lambda a: bool(a.get("p"))), patch.object(
+        garmin_service, "split_multisport", side_effect=fake_split
+    ), patch.object(garmin_service, "_recompute_tss_and_pmc", AsyncMock()) as rebuild:
+        try:
+            _run(garmin_service.sync_activities_for_athlete("a1", MagicMock(), date(2026, 5, 1), date(2026, 5, 2)))
+        except garmin_service.GarminRateLimitedError:
+            pass
+        else:
+            raise AssertionError("expected a rate limit")
+    rebuild.assert_awaited_once()
