@@ -78,7 +78,8 @@ jobs:
 
   mcp-server:
     # Imports app.dependencies / app.services.coach_tools directly from backend/app
-    # (see docs/MCP_SERVER.md's reuse strategy) — install both requirements files.
+    # (see docs/MCP_SERVER.md's reuse strategy) — mcp-server/requirements.lock covers both
+    # requirements files (same lock the image installs).
     # Fully hermetic, same as `backend`: no Supabase instance or secrets needed, see
     # mcp-server/tests/conftest.py.
     runs-on: ubuntu-latest
@@ -91,12 +92,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            mcp-server/requirements.txt
+          cache-dependency-path: mcp-server/requirements.lock
 
       - name: Install dependencies
-        run: pip install -r backend/requirements.txt -r mcp-server/requirements.txt
+        run: pip install --require-hashes -r mcp-server/requirements.lock
 
       - name: Run mcp-server tests with coverage gate (80%)
         run: python -m pytest --cov=astraphe_mcp --cov-report=term-missing --cov-fail-under=80
