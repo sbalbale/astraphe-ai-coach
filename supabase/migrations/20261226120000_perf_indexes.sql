@@ -1,6 +1,11 @@
 -- Performance indexes for ingest dedup, notification debrief lookups and FK cascades,
 -- plus drops of btrees that duplicate an existing unique index. Idempotent; no data change.
 
+-- The migration runs in one transaction: CREATE INDEX holds SHARE (blocks writes) and DROP
+-- INDEX takes ACCESS EXCLUSIVE. Fail fast rather than queue behind a long query and stall
+-- traffic on these tables; a timed-out run rolls back cleanly and can simply be retried.
+SET LOCAL lock_timeout = '5s';
+
 -- 1. hr_detected cleanup on every recorded-workout save
 --    (processing._find_or_create_canonical_workout_sync): athlete + source + started_at range.
 CREATE INDEX IF NOT EXISTS workouts_hr_detected_athlete_started
@@ -56,3 +61,8 @@ DROP INDEX IF EXISTS public.tss_history_athlete_date;
 DROP INDEX IF EXISTS public.biometrics_athlete_date;
 DROP INDEX IF EXISTS public.athlete_analyses_athlete_type_scope;
 DROP INDEX IF EXISTS public.idx_activity_streams_workout;
+
+-- Expression-index statistics aren't gathered by CREATE INDEX; refresh them so the planner
+-- has real selectivity for (source_ids ->> '<src>') instead of defaults until autovacuum.
+ANALYZE public.workouts;
+ANALYZE public.notification_log;

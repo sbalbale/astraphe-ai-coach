@@ -439,6 +439,16 @@ class _RecordingQuery(_CanonicalQuery):
         self.columns = a[0] if a else "*"
         return self
 
+    def execute(self):
+        res = super().execute()
+        plain_read = not self._delete and self._insert_payload is None and self._update_payload is None
+        if plain_read and getattr(self, "columns", "*") != "*" and isinstance(res.data, list):
+            # Return only the selected columns, like PostgREST, so a column the code reads
+            # but no longer selects shows up as a failing test.
+            cols = [c.strip() for c in self.columns.split(",")]
+            res.data = [{c: r.get(c) for c in cols} for r in res.data]
+        return res
+
 
 class _RecordingDb(_CanonicalDb):
     def __init__(self, rows=None):
@@ -484,3 +494,19 @@ def test_containment_still_marks_long_container_with_narrow_select():
     assert created is True
     assert row["duplicate_of"] == "whoop-1"
 
+
+
+def test_containment_skips_container_already_marked_duplicate():
+    # duplicate_of must be in the narrowed select: a row that is itself a piece of
+    # another workout is never a container.
+    marked = {
+        "id": "whoop-1", "athlete_id": "a1", "source": "whoop", "sport": "other", "external_id": "9",
+        "duration_seconds": 3 * 3600, "started_at": "2026-05-20T09:00:00+00:00",
+        "ended_at": "2026-05-20T12:00:00+00:00", "duplicate_of": "garmin-1",
+    }
+    db = _RecordingDb(rows=[dict(marked)])
+    row, created = processing._find_or_create_canonical_workout_sync(
+        db, "a1", "strava", "bike", _now(), 1800, strava_activity_id=5
+    )
+    assert created is True
+    assert row.get("duplicate_of") is None
