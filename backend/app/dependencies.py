@@ -227,9 +227,11 @@ def unverified_jwt_claims(token: str) -> dict:
 # asymmetric key (ES256 here) and publishes the public half at
 # /auth/v1/.well-known/jwks.json, so the signature can be checked here, as supabase-js
 # getClaims() does. Trade-off (Supabase's own): a token stays valid until it expires
-# after sign-out (GOTRUE_JWT_EXP, default 1 h); a deleted account still fails the
-# athlete lookup. Anything not verified here goes to GoTrue as before, so a bad key
-# config degrades to the old path instead of locking users out.
+# after sign-out (GOTRUE_JWT_EXP, default 1 h). A deleted account's token also still
+# verifies here until it expires; what stops it is the athlete lookup, which finds no
+# row once the cache entry for that user is gone (see _ATHLETE_ID_TTL_SEC). Anything not
+# verified here goes to GoTrue as before, so a bad key or issuer config degrades to the
+# old path instead of locking users out.
 _LOCAL_JWT_ALGS = ("ES256", "RS256")
 _jwks_client = None
 _jwks_lock = threading.Lock()
@@ -251,11 +253,30 @@ def _jwks():
     return _jwks_client
 
 
+def _expected_jwt_issuers() -> frozenset[str]:
+    """
+    Issuers accepted on locally verified tokens. Supabase Auth sets `iss` to its public
+    API URL plus /auth/v1 (GOTRUE_JWT_ISSUER), which is SUPABASE_URL's, or
+    SUPABASE_PUBLIC_URL's when the backend reaches Supabase at an internal address.
+    """
+    issuers = {
+        f"{url.rstrip('/')}/auth/v1"
+        for url in (settings.SUPABASE_URL, settings.SUPABASE_PUBLIC_URL)
+        if url
+    }
+    if settings.SUPABASE_JWT_ISSUER:
+        issuers.add(settings.SUPABASE_JWT_ISSUER.rstrip("/"))
+    return frozenset(issuers)
+
+
+_warned_issuers: set[str] = set()
+
+
 def verify_jwt_locally(token: str) -> dict | None:
     """
     The token's claims if its signature verifies against Supabase Auth's published
-    public key and it's a live user token (exp, aud, role), else None (caller asks
-    GoTrue). Never trusts symmetric or unsigned algorithms locally.
+    public key and it's a live user token from our Supabase Auth (exp, aud, iss, role),
+    else None (caller asks GoTrue). Never trusts symmetric or unsigned algorithms locally.
     """
     import jwt
 
@@ -269,10 +290,23 @@ def verify_jwt_locally(token: str) -> dict | None:
             key,
             algorithms=[alg],
             audience="authenticated",
-            options={"require": ["exp", "sub", "aud"]},
+            options={"require": ["exp", "sub", "aud", "iss"]},
         )
     except Exception:  # expected: invalid/expired token or JWKS miss -> caller asks GoTrue
         logger.debug("auth: local JWT verification failed, falling back to GoTrue", exc_info=True)
+        return None
+    iss = str(claims.get("iss") or "").rstrip("/")
+    if iss not in _expected_jwt_issuers():
+        # Most likely a config mismatch (every request then pays the GoTrue round trip),
+        # so say so once per issuer rather than at debug level.
+        if iss not in _warned_issuers and len(_warned_issuers) < 10:
+            _warned_issuers.add(iss)
+            logger.warning(
+                "auth: JWT issuer %r is not one of %s; verifying with GoTrue instead "
+                "(set SUPABASE_JWT_ISSUER if this is the right issuer)",
+                iss,
+                sorted(_expected_jwt_issuers()),
+            )
         return None
     if claims.get("role") != "authenticated" or not claims.get("sub"):
         return None
@@ -302,8 +336,11 @@ def _dev_auth_fallback_allowed() -> bool:
 
 # user id -> athlete id never changes once the athlete row exists, and every request
 # looked it up. Found ids are kept briefly (a miss isn't cached: onboarding creates
-# the row moments later); per process is enough for a fixed mapping.
-_ATHLETE_ID_TTL_SEC = 600
+# the row moments later). The cache is per process: account deletion clears the entry
+# in the process that served the delete (services/account_deletion.py), but the other
+# replicas keep theirs until it expires. The short TTL bounds that window, in which a
+# deleted account's still-unexpired token would resolve to its (now empty) athlete id.
+_ATHLETE_ID_TTL_SEC = 60
 _athlete_ids: dict[str, tuple[str, float]] = {}
 
 

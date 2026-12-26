@@ -13,7 +13,6 @@ When Redis is unavailable or not configured:
 import asyncio
 import logging
 import os
-from collections import defaultdict
 from time import time
 
 from fastapi import HTTPException
@@ -47,8 +46,19 @@ class RateLimiter:
     Uses Redis when available; falls back to in-process state otherwise.
     """
 
+    # The in-memory fallback keys on caller IPs and user ids, so without pruning it grows
+    # with every distinct caller for as long as Redis is down. Empty windows are swept
+    # every _SWEEP_EVERY checks. Past _MAX_KEYS it sweeps first, and only if that isn't
+    # enough drops the least recently touched keys (dicts keep insertion order and each
+    # check re-inserts its key). A dropped key starts a fresh window: the price of a
+    # bounded fallback, and only reachable with 50k live callers at once.
+    _MAX_KEYS = 50_000
+    _SWEEP_EVERY = 1_000
+
     def __init__(self) -> None:
-        self._memory: dict[str, list[float]] = defaultdict(list)
+        self._memory: dict[str, list[float]] = {}
+        self._windows: dict[str, int] = {}
+        self._checks = 0
         self._lock = asyncio.Lock()
 
     async def check(self, key: str, limit: int, window_seconds: int) -> bool:
@@ -84,8 +94,26 @@ class RateLimiter:
         async with self._lock:
             now = time()
             cutoff = now - window_seconds
-            self._memory[key] = [t for t in self._memory[key] if t > cutoff]
-            if len(self._memory[key]) >= limit:
-                return False
-            self._memory[key].append(now)
-            return True
+            hits = [t for t in self._memory.pop(key, ()) if t > cutoff]
+            self._windows[key] = window_seconds
+            allowed = len(hits) < limit
+            if allowed:
+                hits.append(now)
+            if hits:
+                self._memory[key] = hits  # re-inserted: now the most recently touched
+            else:
+                self._windows.pop(key, None)
+            self._checks += 1
+            if self._checks % self._SWEEP_EVERY == 0 or len(self._memory) > self._MAX_KEYS:
+                self._sweep(now)
+            while len(self._memory) > self._MAX_KEYS:
+                oldest = next(iter(self._memory))
+                del self._memory[oldest]
+                self._windows.pop(oldest, None)
+            return allowed
+
+    def _sweep(self, now: float) -> None:
+        """Drop keys whose every hit has left its window."""
+        for k in [k for k, hits in self._memory.items() if not hits or hits[-1] <= now - self._windows.get(k, 0)]:
+            del self._memory[k]
+            self._windows.pop(k, None)

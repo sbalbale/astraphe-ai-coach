@@ -170,3 +170,31 @@ def test_cache_cleanup_without_redis_or_on_failure():
 
     with patch("app.core.redis.get_redis", return_value=Broken()):
         assert asyncio.run(account_deletion.clear_account_caches("ath-1", "user-1")) == 0
+
+
+def test_other_replicas_drop_a_deleted_users_athlete_id_quickly(monkeypatch):
+    """The user -> athlete cache is per process; a replica that didn't serve the delete
+    must find the row gone within a short TTL, not keep serving it (audit Info)."""
+    import time
+
+    import pytest
+    from fastapi import HTTPException
+
+    from app import dependencies
+
+    assert dependencies._ATHLETE_ID_TTL_SEC <= 60
+    rows = [[{"id": "ath-1"}]]
+
+    async def fake_call(fn, *args, timeout=None):
+        return SimpleNamespace(data=rows[0])
+
+    monkeypatch.setattr(dependencies, "_run_supabase_call", fake_call)
+    assert asyncio.run(dependencies._fetch_athlete_id_for_user(object(), "user-1")) == "ath-1"
+    _, expires = dependencies._athlete_ids["user-1"]
+    assert expires <= time.monotonic() + dependencies._ATHLETE_ID_TTL_SEC
+    rows[0] = []  # deleted by the other replica
+    assert asyncio.run(dependencies._fetch_athlete_id_for_user(object(), "user-1")) == "ath-1"  # still cached
+    dependencies._athlete_ids["user-1"] = ("ath-1", time.monotonic() - 1)  # TTL elapsed
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(dependencies._fetch_athlete_id_for_user(object(), "user-1"))
+    assert e.value.status_code == 404

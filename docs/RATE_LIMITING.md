@@ -1,12 +1,12 @@
 # Rate Limiting — AI Context
 
-All limiters use `RateLimiter` (`backend/app/core/rate_limiter.py`): a sliding window stored in Redis as a sorted set `rl:{key}` and updated by an atomic Lua script, so limits are shared across API replicas. Without Redis, or when a Redis call fails, it falls back to an in-process dict (per process, reset on restart). See [REDIS.md](REDIS.md).
+All limiters use `RateLimiter` (`backend/app/core/rate_limiter.py`): a sliding window stored in Redis as a sorted set `rl:{key}` and updated by an atomic Lua script, so limits are shared across API replicas. Without Redis, or when a Redis call fails, it falls back to an in-process dict (per process, reset on restart; keys whose window has emptied are swept, and it holds at most 50,000 keys, dropping the least recently used once expired keys are gone). See [REDIS.md](REDIS.md).
 
 ## Limiters
 
 ### 1. Per-IP (all endpoints)
 - **File:** `backend/app/main.py`, `IPRateLimitMiddleware` (singleton `_ip_rate_limiter`)
-- **Keyed on:** `client_ip()`: `CF-Connecting-IP` (set by Cloudflare) when valid, else the right-most `X-Forwarded-For` hop, else `request.client.host`
+- **Keyed on:** `client_ip()`. When the TCP peer is a trusted proxy (`TRUSTED_PROXY_CIDRS`, default loopback plus the k3s pod CIDR `10.42.0.0/16`): `CF-Connecting-IP` (set by Cloudflare) when valid, else the right-most `X-Forwarded-For` hop, else the peer. From any other peer the headers are ignored and the peer address is the key, so a caller reaching the pod directly can't choose its bucket (one relayed by an in-cluster proxy such as the ingress still can, unless the ingress drops the header)
 - **Limit:** `settings.IP_RATE_LIMIT_RPM` (default 100 requests/min per IP)
 - **Exempt:** `/health` and provider webhooks (`/v1/sync/.../webhook`, verified by signature/ownership)
 - **On breach:** HTTP 429 JSON with `Retry-After: 60`
