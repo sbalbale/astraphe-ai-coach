@@ -567,14 +567,25 @@
     if (!map || route.length < 2 || key !== routeLayersKey) return;
     const inputs = [route, hrStream, zoneList, timeSec];
     if (inputs.every((v, i) => v === routeDataInputs[i])) return;
+    // Casing and endpoints depend on the route alone: an HR / zone / time update leaves them be.
+    const routeChanged = route !== routeDataInputs[0];
     routeDataInputs = inputs;
     try {
-      const data = buildRouteSourcesData(routeCoordsLngLat(), hrStream, zoneList, timeSec);
-      (map.getSource('route-casing') as GeoJSONSource | undefined)?.setData(data.casing);
-      (map.getSource('route') as GeoJSONSource | undefined)?.setData(data.route);
-      (map.getSource('endpoints') as GeoJSONSource | undefined)?.setData(data.endpoints);
+      const coords = routeCoordsLngLat();
+      if (routeChanged) {
+        (map.getSource('route-casing') as GeoJSONSource | undefined)?.setData(
+          buildRouteCasingGeoJson(coords)
+        );
+        (map.getSource('endpoints') as GeoJSONSource | undefined)?.setData(
+          buildEndpointsGeoJson(coords)
+        );
+      }
+      (map.getSource('route') as GeoJSONSource | undefined)?.setData(
+        buildRouteGeoJson(coords, hrStream, zoneList, timeSec)
+      );
       if (map.getLayer('route-line')) {
-        map.setPaintProperty('route-line', 'line-color', routeLineColor(data.useHr));
+        const useHr = Boolean(hrStream?.length && zoneList?.length);
+        map.setPaintProperty('route-line', 'line-color', routeLineColor(useHr));
       }
     } catch (err) {
       console.warn('[GpsTrace] Failed to update route data', err);
@@ -632,8 +643,12 @@
 
       map.on('load', () => {
         if (cancelled) return;
+        // The route may have changed (or emptied) after this map was built but before the
+        // effect's teardown ran; that map is about to be replaced, so leave it bare.
+        if (untrack(() => routeKey) !== key) return;
         // Draw the current data straight away; the data effect takes over from here.
         const inputs = untrack(() => [routeLatLng, heartrate, zones, time] as const);
+        if (inputs[0].length < 2) return;
         const coords = inputs[0].map(([lat, lng]) => [lng, lat] as [number, number]);
         const data = buildRouteSourcesData(coords, inputs[1], inputs[2], inputs[3]);
         routeDataInputs = inputs;

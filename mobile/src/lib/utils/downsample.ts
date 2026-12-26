@@ -36,8 +36,13 @@ function allIndices(n: number): number[] {
  *   samples each on top of the budget, and only where the data really has visible holes.
  * - The first and last index are always kept.
  * - `ys` holds one or more series indexed like `x`; several series give the union of their
- *   picks, so they share the same x samples. An empty list keeps only the endpoints.
- * - When the input already has `targetPoints` samples or fewer, every index is returned.
+ *   picks, so they share the same x samples. An empty list keeps only the endpoints (both
+ *   of them, or the lone sample).
+ * - When the input already has `targetPoints` samples or fewer, every index is returned. A
+ *   `targetPoints` that is not a number (NaN) also returns every index: drawing everything is
+ *   slow but never wrong. Below 4 it counts as 4.
+ * - There is always at least one bucket, so the result can exceed a tiny target: up to
+ *   `2 + 2 * ys.length` samples (plus gap edges) however small `targetPoints` is.
  *
  * The result is strictly increasing.
  */
@@ -47,11 +52,14 @@ export function minMaxDownsampleIndices(
   targetPoints: number
 ): number[] {
   const n = x.length;
+  if (n === 0) return [];
+  if (ys.length === 0) return n === 1 ? [0] : [0, n - 1];
+  if (Number.isNaN(targetPoints)) return allIndices(n);
   const target = Math.max(4, Math.floor(targetPoints));
   if (n <= target) return allIndices(n);
 
   // Each bucket emits up to two points per series (min and max); first and last are extra.
-  const bucketCount = Math.max(1, Math.floor((target - 2) / (2 * Math.max(1, ys.length))));
+  const bucketCount = Math.max(1, Math.floor((target - 2) / (2 * ys.length)));
   const x0 = x[0];
   const span = x[n - 1] - x0;
   const byX = Number.isFinite(span) && span > 0;
@@ -125,6 +133,7 @@ export const DOWNSAMPLE_WIDTH_STEP_PX = 32;
  * rounded up to {@link DOWNSAMPLE_WIDTH_STEP_PX}.
  */
 export function downsampleTargetForWidth(widthPx: number): number {
+  if (!Number.isFinite(widthPx) || widthPx <= 0) return DOWNSAMPLE_WIDTH_STEP_PX * 2;
   const w = Math.max(DOWNSAMPLE_WIDTH_STEP_PX, Math.ceil(widthPx / DOWNSAMPLE_WIDTH_STEP_PX) * DOWNSAMPLE_WIDTH_STEP_PX);
   return w * 2;
 }

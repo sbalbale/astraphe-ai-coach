@@ -29,7 +29,31 @@ describe('minMaxDownsampleIndices', () => {
 
   it('handles empty and single-sample input', () => {
     expect(minMaxDownsampleIndices([], [[]], 100)).toEqual([]);
+    expect(minMaxDownsampleIndices([], [[]], NaN)).toEqual([]);
     expect(minMaxDownsampleIndices([0], [[1]], 100)).toEqual([0]);
+  });
+
+  it('returns every index for a NaN target, and treats tiny targets as 4', () => {
+    const { t, hr } = ride(1000);
+    expect(minMaxDownsampleIndices(t, [hr], NaN)).toEqual(t.map((_, i) => i));
+    const idx = minMaxDownsampleIndices(t, [hr], 1);
+    expect(idx.length).toBeLessThanOrEqual(4);
+    expect(idx[0]).toBe(0);
+    expect(idx[idx.length - 1]).toBe(999);
+  });
+
+  it('keeps only the endpoints when there are no series', () => {
+    const t = Array.from({ length: 10 }, (_, i) => i);
+    expect(minMaxDownsampleIndices(t, [], 20)).toEqual([0, 9]);
+    expect(minMaxDownsampleIndices([5], [], 20)).toEqual([0]);
+  });
+
+  it('caps a tiny target at 2 + 2 per series (one bucket)', () => {
+    const { t, hr } = ride(1000);
+    const six = Array.from({ length: 6 }, (_, k) => hr.map((h) => h * (k + 1)));
+    const idx = minMaxDownsampleIndices(t, six, 10);
+    expect(idx.length).toBeLessThanOrEqual(2 + 2 * 6);
+    expect(strictlyIncreasing(idx)).toBe(true);
   });
 
   it('keeps first and last, stays within budget and increasing', () => {
@@ -149,5 +173,11 @@ describe('downsampleTargetForWidth', () => {
     expect(downsampleTargetForWidth(342)).toBe(352 * 2);
     expect(downsampleTargetForWidth(343)).toBe(352 * 2);
     expect(downsampleTargetForWidth(0)).toBe(DOWNSAMPLE_WIDTH_STEP_PX * 2);
+  });
+
+  it('falls back to the minimum for non-finite or negative widths', () => {
+    expect(downsampleTargetForWidth(NaN)).toBe(DOWNSAMPLE_WIDTH_STEP_PX * 2);
+    expect(downsampleTargetForWidth(Infinity)).toBe(DOWNSAMPLE_WIDTH_STEP_PX * 2);
+    expect(downsampleTargetForWidth(-50)).toBe(DOWNSAMPLE_WIDTH_STEP_PX * 2);
   });
 });
