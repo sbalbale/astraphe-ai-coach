@@ -6,6 +6,7 @@ callers can degrade gracefully rather than crashing.
 """
 
 import logging
+import threading
 from urllib.parse import urlsplit, urlunsplit
 from typing import Optional
 
@@ -52,6 +53,7 @@ def get_redis():
 
 
 _sync_client = None
+_sync_client_lock = threading.Lock()
 
 
 def get_sync_redis():
@@ -62,11 +64,16 @@ def get_sync_redis():
     callers treat any error as "Redis unavailable" and fall back to process memory.
     """
     global _sync_client
-    if _sync_client is None:
-        from app.config import settings
+    if _sync_client is not None:
+        return _sync_client
+    from app.config import settings
 
-        if not settings.REDIS_URL:
-            return None
+    if not settings.REDIS_URL:
+        return None
+    # Double-checked: worker threads can reach a cold start together; build one client.
+    with _sync_client_lock:
+        if _sync_client is not None:
+            return _sync_client
         try:
             from redis import Redis
 

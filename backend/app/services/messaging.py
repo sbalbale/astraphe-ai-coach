@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from app.config import settings
+from app.core.executors import run_llm_blocking
 from app.services import photon
 
 logger = logging.getLogger(__name__)
@@ -90,7 +91,7 @@ async def _opening_message(db: Any, athlete_id: str) -> Optional[str]:
     try:
         from app.services.ai_coach import build_initialization_message
 
-        message, _is_proactive = await asyncio.to_thread(
+        message, _is_proactive = await run_llm_blocking(
             build_initialization_message, athlete_id, db, None, None
         )
         return (message or "").strip() or None
@@ -269,7 +270,7 @@ async def _compose_and_send_workout_text(db: Any, athlete_id: str, workout_id: s
                 "the advice you gave.]"
             )
         try:
-            reply, _sources = await asyncio.to_thread(
+            reply, _sources = await run_llm_blocking(
                 get_coach_response,
                 athlete_id=athlete_id,
                 message=directive,
