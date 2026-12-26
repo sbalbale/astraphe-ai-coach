@@ -12,10 +12,12 @@ RUN apt-get update && apt-get install -y \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy only requirements first to leverage Docker layer caching.
-COPY backend/requirements.txt backend-requirements.txt
-COPY mcp-server/requirements.txt mcp-requirements.txt
-RUN pip install --no-cache-dir -r backend-requirements.txt -r mcp-requirements.txt
+# Copy only the lock first to leverage Docker layer caching. requirements.lock is the full,
+# hashed closure of backend/requirements.txt + mcp-server/requirements.txt (regenerate with
+# scripts/lock-mcp-requirements.sh); --require-hashes makes pip refuse any file whose hash
+# differs, and any package missing from the lock.
+COPY mcp-server/requirements.lock requirements.lock
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 
 # Only the pieces this service actually needs from backend/ — not the FastAPI app itself.
 COPY backend/app ./backend/app
@@ -30,7 +32,7 @@ USER app
 
 EXPOSE 8090
 # Prometheus /metrics (astraphe_mcp/metrics.py, METRICS_PORT). prometheus-client comes in via
-# mcp-requirements.txt above. Scraped in-cluster only; not part of the Service.
+# requirements.lock above. Scraped in-cluster only; not part of the Service.
 EXPOSE 9464
 
 CMD ["uvicorn", "astraphe_mcp.asgi:app", "--host", "0.0.0.0", "--port", "8090"]
