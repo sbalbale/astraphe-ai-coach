@@ -334,3 +334,15 @@ def coach_client(fake_db):
         yield test_client
 
     app.dependency_overrides = {}
+
+@pytest.fixture(autouse=True)
+def fresh_coach_context_cache():
+    """The coach caches each athlete's biometrics/profile/training load per process;
+    tests stub those summaries differently for the same athlete id."""
+    from app.services import ai_coach
+
+    ai_coach._context_parts_cache.clear()
+    ai_coach._coach_instructions_cache = None
+    yield
+    ai_coach._context_parts_cache.clear()
+    ai_coach._coach_instructions_cache = None
