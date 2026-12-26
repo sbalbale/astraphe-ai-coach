@@ -1,0 +1,169 @@
+"""BodySizeLimitMiddleware: upload bodies are capped before anything parses them."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from fastapi import FastAPI, Request, UploadFile
+from fastapi.testclient import TestClient
+
+from app.core.body_limit import BodySizeLimitMiddleware
+
+LIMIT = 1000
+
+
+def _make_app():
+    calls = {"upload": 0, "other": 0}
+    inner = FastAPI()
+
+    @inner.post("/upload")
+    async def upload(file: UploadFile):
+        calls["upload"] += 1
+        data = await file.read()
+        return {"size": len(data), "head": data[:4].decode()}
+
+    @inner.post("/raw")
+    async def raw(request: Request):
+        data = await request.body()  # reads the stream itself; must never get past this
+        calls["upload"] += 1
+        return {"size": len(data)}
+
+    @inner.post("/other")
+    async def other(request: Request):
+        calls["other"] += 1
+        return {"size": len(await request.body())}
+
+    inner.add_middleware(BodySizeLimitMiddleware, max_bytes=LIMIT, path_prefixes=("/upload", "/raw"))
+    return inner, calls
+
+
+def _chunks(total: int, size: int = 100):
+    sent = 0
+    while sent < total:
+        n = min(size, total - sent)
+        sent += n
+        yield b"x" * n
+
+
+def test_content_length_over_limit_is_rejected_before_the_handler():
+    app, calls = _make_app()
+    with TestClient(app) as c:
+        r = c.post("/upload", files={"file": ("a.pdf", b"x" * (LIMIT * 2))})
+    assert r.status_code == 413
+    assert "too large" in r.json()["detail"]
+    assert calls["upload"] == 0
+
+
+def test_chunked_body_over_limit_is_rejected():
+    app, calls = _make_app()
+    with TestClient(app) as c:
+        r = c.post("/raw", content=_chunks(LIMIT * 5))
+    assert r.status_code == 413
+    assert calls["upload"] == 0
+
+
+def test_chunked_multipart_over_limit_is_rejected():
+    app, calls = _make_app()
+    boundary = "b0undary"
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n"
+            "Content-Type: application/pdf\r\n\r\n").encode()
+
+    def gen():
+        yield head
+        yield from _chunks(LIMIT * 5)
+        yield f"\r\n--{boundary}--\r\n".encode()
+
+    with TestClient(app) as c:
+        r = c.post("/upload", content=gen(), headers={"content-type": f"multipart/form-data; boundary={boundary}"})
+    assert r.status_code == 413
+    assert calls["upload"] == 0
+
+
+def test_under_limit_passes_through_intact():
+    app, calls = _make_app()
+    with TestClient(app) as c:
+        r = c.post("/upload", files={"file": ("a.pdf", b"%PDF" + b"y" * 400)})
+        r2 = c.post("/raw", content=_chunks(LIMIT))  # exactly at the limit, chunked
+    assert r.status_code == 200 and r.json() == {"size": 404, "head": "%PDF"}
+    assert r2.status_code == 200 and r2.json() == {"size": LIMIT}
+    assert calls["upload"] == 2
+
+
+def test_other_routes_are_unaffected():
+    app, calls = _make_app()
+    with TestClient(app) as c:
+        r = c.post("/other", content=b"z" * (LIMIT * 10))
+        r2 = c.post("/uploadx", content=b"z" * (LIMIT * 10))  # prefix match is per path segment
+    assert r.status_code == 200 and r.json() == {"size": LIMIT * 10}
+    assert r2.status_code == 404
+    assert calls["other"] == 1
+
+
+def _drive(app, path, chunks, headers=()):
+    """Run one request through the ASGI app; return (sent messages, chunks consumed)."""
+    consumed = 0
+    sent = []
+    pending = list(chunks)
+
+    async def receive():
+        nonlocal consumed
+        if not pending:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        consumed += 1
+        body = pending.pop(0)
+        return {"type": "http.request", "body": body, "more_body": bool(pending)}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": path, "raw_path": path.encode(),
+             "query_string": b"", "headers": list(headers), "http_version": "1.1",
+             "scheme": "http", "server": ("test", 80), "client": ("1.2.3.4", 1), "root_path": ""}
+    asyncio.run(app(scope, receive, send))
+    return sent, consumed
+
+
+def test_chunked_body_is_not_read_past_the_limit():
+    app, _ = _make_app()
+    chunks = [b"x" * 100 for _ in range(1000)]  # 100 KB against a 1 KB cap
+    sent, consumed = _drive(app, "/raw", chunks)
+    assert sent[0]["status"] == 413
+    assert consumed == LIMIT // 100 + 1  # stopped on the first chunk over the limit
+    assert len([m for m in sent if m["type"] == "http.response.start"]) == 1
+
+
+def test_declared_length_over_limit_reads_nothing():
+    app, _ = _make_app()
+    sent, consumed = _drive(app, "/upload", [b"x" * 100] * 50, headers=[(b"content-length", b"5000")])
+    assert sent[0]["status"] == 413
+    assert consumed == 0
+
+
+def test_limit_passed_after_response_started_closes_the_connection():
+    async def streaming_echo(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        while True:
+            msg = await receive()
+            await send({"type": "http.response.body", "body": b".", "more_body": True})
+            if not msg.get("more_body"):
+                break
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    app = BodySizeLimitMiddleware(streaming_echo, max_bytes=LIMIT, path_prefixes=("/s",))
+    from app.core.body_limit import BodyTooLarge
+    with pytest.raises(BodyTooLarge):
+        _drive(app, "/s", [b"x" * 600, b"x" * 600, b"x" * 600])
+
+
+def test_real_app_rejects_unauthenticated_oversized_upload_without_reading_it():
+    from app.main import app as real_app
+    from app.config import settings
+
+    limit = settings.UPLOAD_MAX_BODY_BYTES
+    chunk = b"x" * (1024 * 1024)
+    chunks = [chunk] * ((limit // len(chunk)) + 20)  # ~20 MB past the cap, chunked, no auth
+    sent, consumed = _drive(real_app, "/v1/coach/upload-document", chunks,
+                            headers=[(b"content-type", b"multipart/form-data; boundary=zz")])
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    assert start["status"] == 413
+    assert consumed <= limit // len(chunk) + 1

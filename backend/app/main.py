@@ -6,6 +6,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from app.core.metrics import start_metrics_server
 from app.core.request_context import RequestContextMiddleware
+from app.core.body_limit import BodySizeLimitMiddleware
 from app.services.background import spawn
 from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
 from app.config import settings
@@ -269,11 +270,19 @@ if _DEV_CORS:
 
 # Middleware order matters — Starlette wraps in reverse add order, so the last
 # add_middleware call becomes the outermost layer (first to see incoming requests).
-# Desired request flow: CORS → RequestContext → IPRateLimit → SecurityHeaders → app routes
+# Desired request flow: CORS → RequestContext → IPRateLimit → BodySizeLimit → SecurityHeaders → app routes
 # This ensures 429 responses still carry CORS headers, and OPTIONS preflights
 # are resolved by CORS before they ever reach the rate limiter. RequestContext sits
 # inside CORS so its last-resort 500 (with request_id) is still readable by the app.
 app.add_middleware(SecurityHeadersMiddleware)   # innermost
+# Upload body cap: rejects oversized multipart bodies before Starlette spools them (and
+# before auth runs). Inside IPRateLimit so rejected uploads still count against the IP.
+# Upload routes only: chat accepts inline images in JSON.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.UPLOAD_MAX_BODY_BYTES,
+    path_prefixes=(f"{coach.router.prefix}/upload-document",),
+)
 app.add_middleware(IPRateLimitMiddleware)        # middle
 app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s
 app.add_middleware(                             # outermost
