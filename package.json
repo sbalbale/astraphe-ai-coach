@@ -1,4 +1,5 @@
 {
+  "name": "astraphe-ai-coach",
   "scripts": {
     "supabase:migrate": "supabase migration up --local --yes",
     "supabase:migrate:linked": "supabase migration up --linked --yes",
