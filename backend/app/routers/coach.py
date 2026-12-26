@@ -21,7 +21,7 @@ from app.services.ai_coach import (
 )
 from app.services.gemini_quota import GeminiQuotaExceededError
 from app.services.memory import extract_and_save_memories
-from app.services import coach_progress
+from app.services import coach_guard, coach_progress
 from app.dependencies import (
     action_rate_limit,
     get_current_athlete,
@@ -148,11 +148,13 @@ def _message_documents(payload: "ChatMessage") -> list[dict]:
 
 
 def _message_with_documents(message: str, docs: list[dict]) -> str:
-    """What the model sees for this turn: each document's text, then the athlete's message."""
+    """What the model sees for this turn: each document's text as a delimited data block, then
+    the athlete's message. Document text can't fake the [ATHLETE MESSAGE] marker (see
+    coach_guard.document_block), so the part after the last marker is what the athlete typed."""
     if not docs:
         return message
-    parts = [f"[ATTACHED DOCUMENT: {d['name']}]\n{d['content']}" for d in docs]
-    return "\n\n".join(parts) + "\n\n[ATHLETE MESSAGE]\n" + message
+    parts = [coach_guard.document_block(d["name"], d["content"]) for d in docs]
+    return "\n\n".join(parts) + "\n\n" + coach_guard.ATHLETE_MESSAGE_MARKER + "\n" + message
 
     @field_validator("timezone_offset_min")
     @classmethod
@@ -657,6 +659,8 @@ async def _run_coach_response_and_notify(
     analysis_model_name: str | None,
     timezone_offset_min: Optional[int],
     reply_sink=None,
+    user_text: Optional[str] = None,
+    has_documents: Optional[bool] = None,
 ) -> None:
     """
     reply_sink: optional async callable(reply_text). When set (the Photon text
@@ -702,6 +706,8 @@ async def _run_coach_response_and_notify(
             model_name=model_name,
             timezone_offset_min=timezone_offset_min,
             progress_callback=_progress,
+            user_text=user_text,
+            has_documents=has_documents,
         )
     except GeminiQuotaExceededError as e:
         # Both the primary and fallback chat models' free-tier RPM budgets
@@ -809,6 +815,8 @@ async def submit_coach_message(
         config.gemini_model,
         config.gemini_analysis_model,
         payload.timezone_offset_min,
+        user_text=payload.message,
+        has_documents=bool(docs),
     )
 
     return {
@@ -846,6 +854,8 @@ async def chat_with_coach(
             conversation_id=conversation_id,
             model_name=config.gemini_model,
             timezone_offset_min=payload.timezone_offset_min,
+            user_text=payload.message,
+            has_documents=bool(docs),
         )
         _insert_message(db, athlete_id, conversation_id, role="ai", content=coach_reply, image_urls=None)
 
@@ -918,6 +928,8 @@ async def _stream_coach_agentic(
     conversation_id: str,
     model_name: str | None,
     timezone_offset_min: int | None,
+    user_text: str | None = None,
+    has_documents: bool | None = None,
 ):
     """Run agentic coach in a worker thread; yield progress dicts and final result."""
     loop = asyncio.get_running_loop()
@@ -937,6 +949,8 @@ async def _stream_coach_agentic(
                 model_name,
                 timezone_offset_min,
                 progress_callback=progress,
+                user_text=user_text,
+                has_documents=has_documents,
             )
             loop.call_soon_threadsafe(queue.put_nowait, ("done", result))
         except Exception as exc:
@@ -1010,6 +1024,8 @@ async def stream_chat_with_coach(
                 conversation_id=conversation_id,
                 model_name=config.gemini_model,
                 timezone_offset_min=payload.timezone_offset_min,
+                user_text=payload.message,
+                has_documents=bool(docs),
             ):
                 if event.get("_keepalive"):
                     yield ": ping\n\n"
