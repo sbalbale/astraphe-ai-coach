@@ -29,6 +29,7 @@ from app.services.time_utils import (
 )
 import asyncio
 import json
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -66,11 +67,24 @@ def _should_fallback_chat_model(err_str: str) -> bool:
         )
     )
 
+# The coach prompt file is ~30 KB and read on every turn. Keep the text keyed by path and
+# (mtime, size) so an edit on disk is still picked up on the next turn without a restart.
+_coach_instructions_cache: dict[str, tuple[int, int, str]] = {}
+
+
 def load_coach_instructions() -> str:
     prompt_file = settings.PROMPTS_DIR / settings.COACH_PROMPT_FILE
+    key = str(prompt_file)
     try:
+        st = os.stat(prompt_file)
+        cached = _coach_instructions_cache.get(key)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
         with open(prompt_file, "r", encoding="utf-8") as f:
-            return f.read()
+            text = f.read()
+        _coach_instructions_cache.clear()  # only one prompt file is live at a time
+        _coach_instructions_cache[key] = (st.st_mtime_ns, st.st_size, text)
+        return text
     except FileNotFoundError:
         logger.warning("[coach] prompt file %s not found; using built-in default", prompt_file)
         return "You are ASTRAPHE, an elite, data-driven performance coach."
@@ -297,23 +311,81 @@ def _data_version(athlete_id: str) -> str | None:
 _TIME_OF_DAY_GREETING_RE = re.compile(r"^\s*good\s+(morning|afternoon|evening)\b[\s,!.:-]*", re.IGNORECASE)
 
 
+_CONTEXT_CACHE_MAX_ENTRIES = 1024
+# Bumped by every invalidate_context_cache: a fetch that started before an invalidation
+# must not store what it read (without Redis there is no body_version to catch it).
+_context_cache_generation = 0
+
+
+def _cached_context_parts(athlete_id: str, version: str | None) -> tuple[dict, dict, dict] | None:
+    """The cached (biometrics, profile, training_load_base), if still fresh for ``version``."""
+    cached = _context_parts_cache.get(athlete_id)
+    if cached and time.time() < cached[3] and (version is None or cached[4] == version):
+        return cached[0], cached[1], cached[2]
+    return None
+
+
+def _store_context_parts(
+    athlete_id: str,
+    version: str | None,
+    bio: dict,
+    profile: dict,
+    tss_base: dict,
+    generation: int | None = None,
+) -> None:
+    """Cache freshly fetched parts, stamped with the body_version read *before* the fetch,
+    and drop expired entries so the dict stays bounded. Skipped when an invalidation ran
+    since ``generation`` was read."""
+    if generation is not None and generation != _context_cache_generation:
+        return
+    now = time.time()
+    ttl = _CONTEXT_CACHE_TTL if version is not None else _CONTEXT_CACHE_TTL_NO_REDIS
+    _context_parts_cache[athlete_id] = (bio, profile, tss_base, now + ttl, version)
+    if len(_context_parts_cache) > _CONTEXT_CACHE_MAX_ENTRIES // 2:
+        for key in [k for k, v in list(_context_parts_cache.items()) if v[3] <= now]:
+            _context_parts_cache.pop(key, None)
+    overflow = len(_context_parts_cache) - _CONTEXT_CACHE_MAX_ENTRIES
+    if overflow > 0:
+        # Still too many live entries: drop the ones closest to expiry.
+        for key, _ in sorted(list(_context_parts_cache.items()), key=lambda kv: kv[1][3])[:overflow]:
+            _context_parts_cache.pop(key, None)
+
+
 def _get_context_parts_cached(db: Client, athlete_id: str) -> tuple[dict, dict, dict]:
     """Return (biometrics, profile, training_load_base) from cache or fetch fresh."""
-    now = time.time()
+    generation = _context_cache_generation
     version = _data_version(athlete_id)
-    cached = _context_parts_cache.get(athlete_id)
-    if cached and now < cached[3] and (version is None or cached[4] == version):
-        return cached[0], cached[1], cached[2]
+    cached = _cached_context_parts(athlete_id, version)
+    if cached is not None:
+        return cached
     bio = _summarize_biometrics(db, athlete_id)
     profile = _summarize_athlete_profile(db, athlete_id)
     tss_base = _summarize_training_load(db, athlete_id, current_tss=0.0)
-    ttl = _CONTEXT_CACHE_TTL if version is not None else _CONTEXT_CACHE_TTL_NO_REDIS
-    _context_parts_cache[athlete_id] = (bio, profile, tss_base, now + ttl, version)
+    _store_context_parts(athlete_id, version, bio, profile, tss_base, generation)
+    return bio, profile, tss_base
+
+
+async def _get_context_parts_cached_async(db: Client, athlete_id: str) -> tuple[dict, dict, dict]:
+    """``_get_context_parts_cached`` for the async context step: the cache-miss fetch runs
+    the three queries in parallel instead of one after another."""
+    generation = _context_cache_generation
+    version = await asyncio.to_thread(_data_version, athlete_id)
+    cached = _cached_context_parts(athlete_id, version)
+    if cached is not None:
+        return cached
+    bio, profile, tss_base = await asyncio.gather(
+        asyncio.to_thread(_summarize_biometrics, db, athlete_id),
+        asyncio.to_thread(_summarize_athlete_profile, db, athlete_id),
+        asyncio.to_thread(_summarize_training_load, db, athlete_id, 0.0),
+    )
+    _store_context_parts(athlete_id, version, bio, profile, tss_base, generation)
     return bio, profile, tss_base
 
 
 def invalidate_context_cache(athlete_id: str) -> None:
     """Call after a data sync so the next message rebuilds context from fresh DB rows."""
+    global _context_cache_generation
+    _context_cache_generation += 1
     _context_parts_cache.pop(athlete_id, None)
 
 
@@ -352,11 +424,11 @@ def _calendar_context_for_offset(timezone_offset_min: int) -> dict[str, Any]:
 
 
 def _athlete_local_calendar(db: Client, athlete_id: str, timezone_offset_min: int | None = None) -> dict[str, Any]:
-    _, profile, _ = _get_context_parts_cached(db, athlete_id)
-    offset = coerce_timezone_offset_min(
-        profile.get("timezone_offset_min") if timezone_offset_min is None else timezone_offset_min
-    )
-    return _calendar_context_for_offset(offset)
+    if timezone_offset_min is None:
+        # Only the stored profile can say; with an offset from the client, skip the lookup.
+        _, profile, _ = _get_context_parts_cached(db, athlete_id)
+        timezone_offset_min = profile.get("timezone_offset_min")
+    return _calendar_context_for_offset(coerce_timezone_offset_min(timezone_offset_min))
 
 
 _ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
@@ -2148,6 +2220,26 @@ def _claims_plan_change(text: str) -> bool:
     return bool(_PLAN_CHANGE_CLAIM_RE.search(statements))
 
 
+# Coach tools that change what the cached SYSTEM CONTEXT parts (training load, biometrics,
+# profile) are built from: the next turn must not reuse the pre-write copy.
+_CONTEXT_DATA_WRITE_TOOLS = frozenset({
+    "log_workout",
+    "update_workout",
+    "log_biometrics",
+    "update_profile",
+})
+
+
+def _retire_context_after_write(athlete_id: str) -> None:
+    invalidate_context_cache(athlete_id)
+    try:
+        from app.core.body_cache import bump_body_cache_sync
+
+        bump_body_cache_sync(athlete_id)  # the other replica's copy too
+    except Exception:
+        logger.debug("[coach] body_version bump after tool write failed", exc_info=True)
+
+
 _MUTATING_TOOL_NAMES = frozenset({
     "import_plan",
     "copy_planned_workout",
@@ -2222,12 +2314,14 @@ def _get_coach_response_agentic(
     system_instruction = load_coach_instructions()
     coach_t0 = time.perf_counter()
     stats = _stats if _stats is not None else {"hops": 0, "models": [], "fallback": None}
+    history: list[dict] = []
+    context_offset: int | None = None
     if db:
         try:
             asyncio.get_running_loop()
         except RuntimeError:  # expected: no running loop, run the coroutine here
-            context_block = asyncio.run(
-                _assemble_agentic_context_async(
+            context_block, history, context_offset = asyncio.run(
+                _assemble_agentic_context_parts_async(
                     db,
                     athlete_id,
                     message,
@@ -2277,12 +2371,12 @@ def _get_coach_response_agentic(
             _extract_grounding_sources(response),
         )
 
-    history = (
-        _load_conversation_history(db, athlete_id, conversation_id, limit=24)
-        if conversation_id
-        else []
+    # History was loaded once in the context step; it goes to the model as `contents` only
+    # (not also in the SYSTEM CONTEXT JSON, which is resent on every tool hop). The offset was
+    # resolved there too, so the calendar needs no second profile lookup.
+    calendar = _athlete_local_calendar(
+        db, athlete_id, timezone_offset_min=timezone_offset_min if context_offset is None else context_offset
     )
-    calendar = _athlete_local_calendar(db, athlete_id, timezone_offset_min=timezone_offset_min)
     contents = _history_to_gemini_contents(history, image_parts=_image_loader(db, athlete_id))
     last_user = next((r for r in reversed(history) if r.get("role") == "user"), None)
     history_has_images = bool(last_user and last_user.get("image_urls"))
@@ -2636,6 +2730,8 @@ def _get_coach_response_agentic(
                 )
                 if name in _MUTATING_TOOL_NAMES and not held:
                     mutations_run.append(name)
+                    if name in _CONTEXT_DATA_WRITE_TOOLS:
+                        _retire_context_after_write(athlete_id)
                 if name in _SESSION_READ_TOOLS and _read_found_data(result):
                     sessions_read = True
                     if name == "list_planned_workouts":
@@ -2857,7 +2953,32 @@ async def _assemble_agentic_context_async(
     conversation_id: str | None = None,
     timezone_offset_min: int | None = None,
 ) -> str:
-    """Parallel DB reads + optional RAG for agentic coach."""
+    """The SYSTEM CONTEXT block for the agentic coach (see _assemble_agentic_context_parts_async)."""
+    context_block, _, _ = await _assemble_agentic_context_parts_async(
+        db,
+        athlete_id,
+        message,
+        current_tss=current_tss,
+        conversation_id=conversation_id,
+        timezone_offset_min=timezone_offset_min,
+    )
+    return context_block
+
+
+async def _assemble_agentic_context_parts_async(
+    db: Client,
+    athlete_id: str,
+    message: str,
+    current_tss: float = 0.0,
+    conversation_id: str | None = None,
+    timezone_offset_min: int | None = None,
+) -> tuple[str, list[dict], int]:
+    """Parallel DB reads + optional RAG for agentic coach.
+
+    Returns (SYSTEM CONTEXT block, conversation history, resolved timezone offset). The
+    history is returned for the caller to send as model `contents`; the context block only
+    names the conversation, so the messages are not sent twice on every tool hop.
+    """
     use_rag = not should_skip_rag_for_message(message)
 
     async def load_memories() -> list[dict]:
@@ -2874,13 +2995,13 @@ async def _assemble_agentic_context_async(
             _load_conversation_history, db, athlete_id, conversation_id, 24
         )
 
-    training, bio, profile, memories, hist_rows = await asyncio.gather(
-        asyncio.to_thread(_summarize_training_load, db, athlete_id, current_tss),
-        asyncio.to_thread(_summarize_biometrics, db, athlete_id),
-        asyncio.to_thread(_summarize_athlete_profile, db, athlete_id),
+    (bio, profile, tss_base), memories, hist_rows = await asyncio.gather(
+        _get_context_parts_cached_async(db, athlete_id),
         load_memories(),
         load_hist(),
     )
+    # Patch the per-message workout TSS into the cached training load (as _build_system_context does).
+    training = {**tss_base, "most_recent_workout_tss": _safe_float(current_tss) or 0.0}
     offset = coerce_timezone_offset_min(
         profile.get("timezone_offset_min") if timezone_offset_min is None else timezone_offset_min
     )
@@ -2900,17 +3021,32 @@ async def _assemble_agentic_context_async(
         },
         "athlete_id": athlete_id,
         "training_load": training,
-        "biometrics": bio,
+        "biometrics": dict(bio),
         "athlete_profile": profile,
     }
     if memories:
         ctx["memories"] = memories_for_context(memories, today)
     if conversation_id:
-        ctx["conversation"] = {
-            "id": conversation_id,
-            "recent_messages": hist_rows,
-        }
-    return "[SYSTEM CONTEXT - DO NOT SHOW TO USER]\n" + json.dumps(with_duration_text(ctx), ensure_ascii=False) + "\n[END CONTEXT]"
+        # The messages themselves go to the model as `contents`; keep only what those lack
+        # (when each was sent, and a history load failure) so they are not sent twice.
+        conversation: dict[str, Any] = {"id": conversation_id}
+        timeline = [
+            {"role": r.get("role"), "created_at": r.get("created_at")}
+            for r in hist_rows
+            if r.get("role") in ("user", "ai") and r.get("created_at")
+        ]
+        if timeline:
+            conversation["message_times"] = timeline
+        errors = [r.get("content") for r in hist_rows if r.get("role") == "system"]
+        if errors:
+            conversation["history_errors"] = errors
+        ctx["conversation"] = conversation
+    context_block = (
+        "[SYSTEM CONTEXT - DO NOT SHOW TO USER]\n"
+        + json.dumps(with_duration_text(ctx), ensure_ascii=False)
+        + "\n[END CONTEXT]"
+    )
+    return context_block, hist_rows, offset
 
 
 async def _build_system_context_string_async(
