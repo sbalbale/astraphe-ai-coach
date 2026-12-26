@@ -27,7 +27,7 @@
   import CoachContextPane from '$lib/components/wide/coach/CoachContextPane.svelte';
   import { buildCoachSteps, coachStatusText, type CoachStep } from '$lib/coachProgress';
   import { COACH_REPLY_WAIT_MS, remainingReplyWaitMs } from '$lib/utils/coachReply';
-  import { startReplyPoller } from '$lib/utils/coachReplyPoller';
+  import { replyBaseline, startReplyPoller, type ReplyBaseline } from '$lib/utils/coachReplyPoller';
   import { CHAT_FILE_ACCEPT, documentBadge, documentProblem, fileExtension, isDocumentFile, isImageFile } from '$lib/utils/chatAttachments';
   import CoachThreadHeader from '$lib/components/coach/CoachThreadHeader.svelte';
   import QuickReplies from '$lib/components/coach/QuickReplies.svelte';
@@ -227,7 +227,7 @@
         const aiMsgId = `local-ai-${Date.now()}`;
         messages.push({ id: aiMsgId, role: 'ai', text: '', streaming: true });
         loading = true; // keep send/attach disabled until the resumed poll resolves
-        pollForCoachReply(cid, aiMsgId, baselineFrom(rows), waitMs);
+        pollForCoachReply(cid, aiMsgId, replyBaseline(rows), waitMs);
       }
     }
     // A freshly opened thread starts at its latest message (from its start when it's long).
@@ -241,41 +241,27 @@
   let activePollToken = 0;
   let activePoller: { stop: () => void } | null = null;
 
-  /**
-   * Where the server's message list stood before the reply could have landed:
-   * `after` is the created_at of its last row (only newer rows are fetched), or,
-   * when unknown, `knownCount` is its row count (the whole list is fetched and
-   * a longer one means the reply arrived). The list is append-only and ordered
-   * by created_at, so a new last row is always the new reply.
-   */
-  type ReplyBaseline = { after?: string | null; knownCount: number };
-
-  /** created_at of the newest message on screen that came from the server, if any. */
-  function lastServerCreatedAt(): string | null {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (m.created_at && !m.id.startsWith('local-')) return m.created_at;
-    }
-    return null;
+  /** Stop waiting on a reply right away: invalidate the loop and drop its timer + listener. */
+  function stopReplyPoll() {
+    activePollToken++;
+    activePoller?.stop();
+    activePoller = null;
   }
 
-  /**
-   * The cursor is the athlete's latest message, not simply the last row: a reply that
-   * already landed before this baseline was taken (a fast error reply) must still be
-   * found by the first message check.
-   */
-  function baselineFrom(rows: any[], previous?: string | null): ReplyBaseline {
-    let i = rows.length - 1;
-    while (i >= 0 && rows[i]?.role !== 'user') i--;
-    const anchor = i >= 0 ? rows[i] : rows[rows.length - 1];
-    if (anchor?.created_at) return { after: String(anchor.created_at), knownCount: 0 };
-    return previous ? { after: previous, knownCount: 0 } : { knownCount: i >= 0 ? i + 1 : rows.length };
+  /** Cursor at the newest message on screen that came from the server, if any. */
+  function lastServerCursor(): { after: string; afterId: string } | null {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.created_at && !m.id.startsWith('local-')) return { after: m.created_at, afterId: m.id };
+    }
+    return null;
   }
 
   /**
    * Wait for the reply to whatever the last message in this conversation
    * was, submitted via submitCoachMessageAsync(). Polls only the reply's
    * progress and fetches new messages when it's done (see startReplyPoller).
+   * `landed` is a reply already found in the baseline: it's shown at once.
    *
    * Callers must set `loading = true` before calling this — send() and
    * loadConversationMessages()'s resume-on-reopen path both do — so the
@@ -284,55 +270,68 @@
    * before the first reply lands would bump activePollToken and orphan the
    * first placeholder mid-flight (see PR #18 review). This function is the
    * only thing that resets `loading` back to false once it's set true for a
-   * pending reply — every terminal path below (resolved / timeout) clears it,
-   * gated the same way as the UI update right above it so a stale/superseded
-   * poll never touches the wrong conversation's state.
+   * pending reply — every terminal path below (resolved / timeout / the
+   * conversation left without a new poll) clears it, gated so a
+   * stale/superseded poll never touches the wrong conversation's state.
    */
   function pollForCoachReply(
     cid: string,
     aiMsgId: string,
-    baseline: ReplyBaseline,
+    { baseline, landed = null }: { baseline: ReplyBaseline; landed?: any | null },
     waitMs: number = COACH_REPLY_WAIT_MS
   ) {
-    const token = ++activePollToken;
-    activePoller?.stop();
+    stopReplyPoll();
+    const token = activePollToken;
     const isCurrent = () => token === activePollToken && conversationId === cid;
-    // A terminal callback for a wait that's still ours but no longer on screen (the
-    // conversation changed without a new poll): just release the composer.
-    const settledElsewhere = () => {
-      if (token === activePollToken && conversationId !== cid) loading = false;
+
+    const applyReply = (last: any, events: { status: string; tool?: string; hop?: number; at?: number }[]) => {
+      const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
+      if (msgIndex !== -1) {
+        const finalSteps = events.length ? buildCoachSteps(events, false) : messages[msgIndex].steps;
+        messages[msgIndex] = {
+          id: String(last.id),
+          role: 'ai',
+          text: String(last.content ?? ''),
+          image_urls: appStorageImageUrls(last.image_urls),
+          quick_replies: Array.isArray(last.quick_replies) ? last.quick_replies : [],
+          created_at: last.created_at,
+          streaming: false,
+          steps: finalSteps?.length ? finalSteps.map((st) => ({ ...st, done: true })) : undefined
+        };
+      }
+      loading = false;
+      // Show the reply from its first line, and only if the reader was following
+      // along at the bottom: someone who scrolled up to read stays where they are.
+      if (pinnedToBottom) void revealMessage(String(last.id));
     };
+
+    if (landed) {
+      if (isCurrent()) applyReply(landed, []);
+      else loading = false;
+      return;
+    }
 
     activePoller = startReplyPoller<any>({
       waitMs,
-      isActive: () => token === activePollToken && !destroyed,
+      isActive: () => {
+        if (token !== activePollToken || destroyed) return false;
+        if (conversationId !== cid) {
+          // The conversation changed without a new poll: stop (no more visible=1 progress
+          // reads suppressing its push) and release the composer.
+          loading = false;
+          return false;
+        }
+        return true;
+      },
       fetchProgress: () => api.getCoachProgress(cid),
       checkReply: async () => {
-        const res = await api.getCoachMessages(cid, baseline.after);
+        const res = await api.getCoachMessages(cid, baseline.after, baseline.afterId);
         const rows: any[] = res?.messages || [];
         const fresh = (baseline.after ? rows : rows.slice(baseline.knownCount)).filter((m) => m?.role !== 'user');
         return fresh.length ? fresh[fresh.length - 1] : null;
       },
       onReply: (last, events) => {
-        if (!isCurrent()) return settledElsewhere();
-        const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
-        if (msgIndex !== -1) {
-          const finalSteps = events.length ? buildCoachSteps(events, false) : messages[msgIndex].steps;
-          messages[msgIndex] = {
-            id: String(last.id),
-            role: 'ai',
-            text: String(last.content ?? ''),
-            image_urls: appStorageImageUrls(last.image_urls),
-            quick_replies: Array.isArray(last.quick_replies) ? last.quick_replies : [],
-            created_at: last.created_at,
-            streaming: false,
-            steps: finalSteps?.length ? finalSteps.map((st) => ({ ...st, done: true })) : undefined
-          };
-        }
-        loading = false;
-        // Show the reply from its first line, and only if the reader was following
-        // along at the bottom: someone who scrolled up to read stays where they are.
-        if (pinnedToBottom) void revealMessage(String(last.id));
+        if (isCurrent()) applyReply(last, events);
       },
       onProgress: (events) => {
         if (!isCurrent()) return;
@@ -344,7 +343,7 @@
         }
       },
       onTimeout: () => {
-        if (!isCurrent()) return settledElsewhere();
+        if (!isCurrent()) return;
         const msgIndex = messages.findIndex((m) => m.id === aiMsgId);
         if (msgIndex !== -1 && !messages[msgIndex].text.trim()) {
           messages[msgIndex].streaming = false;
@@ -360,8 +359,7 @@
   /** The page is gone: late async callbacks must not read its state (Svelte derived_inert). */
   let destroyed = false;
   onDestroy(() => {
-    activePollToken++; // invalidate any in-flight poll loop
-    activePoller?.stop();
+    stopReplyPoll(); // invalidate any in-flight poll loop
     destroyed = true;
   });
 
@@ -466,7 +464,7 @@
 
   /** A fresh, empty chat: nothing staged, no error left over from the last one. */
   function resetToNewChat() {
-    activePollToken++; // stop waiting on a reply for the conversation we're leaving
+    stopReplyPoll(); // stop waiting on a reply for the conversation we're leaving
     loading = false;
     switchDraft(null);
     pendingImageUrls = [];
@@ -489,7 +487,7 @@
 
   /** Shows a thread. False when its messages couldn't be loaded (the screen falls back to a new chat). */
   async function openConversation(cid: string): Promise<boolean> {
-    activePollToken++; // stop waiting on a reply for the conversation we're leaving
+    stopReplyPoll(); // stop waiting on a reply for the conversation we're leaving
     loading = false; // that poll invalidation means nothing will clear it otherwise
     sendError = null;
     switchDraft(cid);
@@ -830,10 +828,10 @@
       // `messages` array isn't a reliable proxy for them (it may hold a
       // synthetic, never-persisted greeting row for a new chat). Only rows newer
       // than the last one this thread already got from the server are fetched.
-      const shownAfter = cid === data.conversation_id ? lastServerCreatedAt() : null;
-      const baselineRes = await api.getCoachMessages(data.conversation_id, shownAfter);
+      const shown = cid === data.conversation_id ? lastServerCursor() : null;
+      const baselineRes = await api.getCoachMessages(data.conversation_id, shown?.after, shown?.afterId);
       if (sendToken !== activePollToken) return;
-      pollForCoachReply(data.conversation_id, aiMsgId, baselineFrom(baselineRes?.messages || [], shownAfter));
+      pollForCoachReply(data.conversation_id, aiMsgId, replyBaseline(baselineRes?.messages || [], shown));
     } catch (e) {
       console.warn('[Chat] Failed to send coach message:', e);
       // 422: the server refused the request shape (too many photos, or a photo it doesn't

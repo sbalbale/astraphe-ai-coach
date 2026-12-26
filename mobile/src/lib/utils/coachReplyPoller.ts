@@ -65,6 +65,9 @@ export function startReplyPoller<R>(opts: ReplyPollerOptions<R>): { stop: () => 
   let paused = false;
   let running = false;
   let stopped = false;
+  /** The page was hidden while a tick was in flight; showing it again should re-check at once. */
+  let hiddenWhileRunning = false;
+  let resumePending = false;
 
   const stop = () => {
     if (stopped) return;
@@ -90,8 +93,10 @@ export function startReplyPoller<R>(opts: ReplyPollerOptions<R>): { stop: () => 
     if (stopped || running) return;
     if (!opts.isActive()) return stop();
     running = true;
+    hiddenWhileRunning = false;
+    resumePending = false;
     tick += 1;
-    const timedOut = now() - start >= opts.waitMs;
+    let timedOut = false;
     try {
       let events: ReplyProgressEvent[] = [];
       try {
@@ -101,6 +106,8 @@ export function startReplyPoller<R>(opts: ReplyPollerOptions<R>): { stop: () => 
         opts.onError?.(e);
       }
       if (stopped || !opts.isActive()) return stop();
+      // Measured after the request: a slow (or frozen-in-background) one may outlast the deadline.
+      timedOut = now() - start >= opts.waitMs;
       if (events.length) lastEvents = events;
       if (shouldFetchMessages(tick, events, forceMessages || timedOut)) {
         let reply: R | null = null;
@@ -125,6 +132,12 @@ export function startReplyPoller<R>(opts: ReplyPollerOptions<R>): { stop: () => 
       opts.onTimeout();
       return;
     }
+    if (resumePending && !vis?.hidden) {
+      // Shown again while that tick was in flight: check for the reply now, not a tick later.
+      resumePending = false;
+      void run(true);
+      return;
+    }
     schedule();
   }
 
@@ -136,7 +149,13 @@ export function startReplyPoller<R>(opts: ReplyPollerOptions<R>): { stop: () => 
         clearTimeout(timer);
         timer = null;
         paused = true;
+      } else if (running) {
+        hiddenWhileRunning = true;
       }
+      return;
+    }
+    if (running) {
+      if (hiddenWhileRunning) resumePending = true;
       return;
     }
     if (paused) {
@@ -149,4 +168,41 @@ export function startReplyPoller<R>(opts: ReplyPollerOptions<R>): { stop: () => 
   vis?.addEventListener('visibilitychange', onVisibility);
   schedule();
   return { stop };
+}
+
+/**
+ * Where the server's message list stood before the reply could have landed.
+ * `after`/`afterId` are the created_at and id of an anchor row: only rows created at
+ * or after it, other than the anchor itself, are fetched (no row sharing its
+ * timestamp is skipped). When unknown, `knownCount` is the row count (the whole
+ * list is fetched and a longer one means the reply arrived).
+ */
+export type ReplyBaseline = { after?: string | null; afterId?: string | null; knownCount: number };
+
+type Row = { id?: unknown; role?: unknown; created_at?: unknown };
+
+/**
+ * Baseline for a reply wait from the server's rows. The cursor is the athlete's latest
+ * message, not simply the last row, so the reply is never behind it. A reply that
+ * already landed after that message (a fast error reply) comes back as `landed`, to
+ * show straight away.
+ */
+export function replyBaseline<T extends Row>(
+  rows: T[],
+  previous?: { after: string; afterId?: string | null } | null
+): { baseline: ReplyBaseline; landed: T | null } {
+  let i = rows.length - 1;
+  while (i >= 0 && rows[i]?.role !== 'user') i--;
+  const fromPrevious = previous ? { after: previous.after, afterId: previous.afterId ?? null, knownCount: 0 } : null;
+  if (i < 0) {
+    // No athlete message in view: keep the earlier cursor rather than jumping past an AI row.
+    return { baseline: fromPrevious ?? { knownCount: rows.length }, landed: null };
+  }
+  const anchor = rows[i];
+  const later = rows.slice(i + 1).filter((m) => m?.role !== 'user');
+  const landed = later.length ? later[later.length - 1] : null;
+  const baseline: ReplyBaseline = anchor.created_at
+    ? { after: String(anchor.created_at), afterId: anchor.id != null ? String(anchor.id) : null, knownCount: 0 }
+    : (fromPrevious ?? { knownCount: i + 1 });
+  return { baseline, landed };
 }

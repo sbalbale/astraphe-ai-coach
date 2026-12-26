@@ -667,11 +667,21 @@ export const api = {
     return await send('DELETE', `/v1/coach/conversations/${conversationId}`, undefined, "Couldn't delete the chat. Try again.");
   },
 
-  /** The conversation's messages; with `after` (a message's created_at), only newer ones. */
-  async getCoachMessages(conversationId: string, after?: string | null) {
+  /**
+   * The conversation's messages. With `after` (a message's created_at), only newer ones;
+   * adding that message's id as `afterId` also returns rows sharing its timestamp
+   * (all but that message itself).
+   */
+  async getCoachMessages(conversationId: string, after?: string | null, afterId?: string | null) {
     try {
       const headers = await getAuthHeaders();
-      const query = after ? `?after=${encodeURIComponent(after)}` : '';
+      const params = new URLSearchParams();
+      if (after) {
+        params.set('after', after);
+        if (afterId) params.set('after_id', afterId);
+      }
+      const qs = params.toString();
+      const query = qs ? `?${qs}` : '';
       const res = await fetch(`${API_URL}/v1/coach/conversations/${conversationId}/messages${query}`, { headers });
       if (res.ok) return await res.json();
     } catch (e) {

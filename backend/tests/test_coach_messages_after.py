@@ -12,7 +12,7 @@ def _record_message_queries(fake_db):
         q = orig_table(name)
         if name != "coach_messages":
             return q
-        orig_select, orig_gt = q.select, q.gt
+        orig_select, orig_gt, orig_gte, orig_neq = q.select, q.gt, q.gte, q.neq
 
         def select(*a, **k):
             calls.append(("select", a))
@@ -22,7 +22,15 @@ def _record_message_queries(fake_db):
             calls.append(("gt", a))
             return orig_gt(*a, **k)
 
-        q.select, q.gt = select, gt
+        def gte(*a, **k):
+            calls.append(("gte", a))
+            return orig_gte(*a, **k)
+
+        def neq(*a, **k):
+            calls.append(("neq", a))
+            return orig_neq(*a, **k)
+
+        q.select, q.gt, q.gte, q.neq = select, gt, gte, neq
         return q
 
     fake_db.table = table
@@ -104,3 +112,45 @@ def test_messages_raw_attachments_still_stripped(coach_client, fake_db):
     res = coach_client.get(f"/v1/coach/conversations/{CID}/messages")
     assert res.json()["messages"][0]["attachments"] == [{"name": "a.pdf", "kind": "pdf"}]
     assert "SECRET TEXT" not in res.text
+
+
+def test_messages_after_id_is_inclusive_minus_the_anchor(coach_client, fake_db):
+    calls = _record_message_queries(fake_db)
+    anchor = "00000000-0000-4000-8000-0000000000aa"
+    res = coach_client.get(
+        f"/v1/coach/conversations/{CID}/messages",
+        params={"after": "2026-05-25T19:00:00+00:00", "after_id": anchor},
+    )
+    assert res.status_code == 200, res.text
+    assert [c for c in calls if c[0] == "gt"] == []
+    assert [c[1] for c in calls if c[0] == "gte"] == [("created_at", "2026-05-25T19:00:00+00:00")]
+    assert [c[1] for c in calls if c[0] == "neq"] == [("id", anchor)]
+
+
+def test_messages_after_id_alone_is_ignored(coach_client, fake_db):
+    calls = _record_message_queries(fake_db)
+    res = coach_client.get(
+        f"/v1/coach/conversations/{CID}/messages",
+        params={"after_id": "00000000-0000-4000-8000-0000000000aa"},
+    )
+    assert res.status_code == 200, res.text
+    assert [c for c in calls if c[0] in ("gt", "gte", "neq")] == []
+
+
+def test_messages_after_id_rejects_garbage(coach_client, fake_db):
+    res = coach_client.get(
+        f"/v1/coach/conversations/{CID}/messages",
+        params={"after": "2026-05-25T19:00:00Z", "after_id": "nope"},
+    )
+    assert res.status_code == 422
+
+
+def test_messages_after_still_404s_for_someone_elses_conversation(coach_client, fake_db):
+    fake_db._table_seeds["coach_conversations"] = []  # ownership query finds nothing
+    fake_db._table_seeds["coach_messages"] = [{"id": "m1", "role": "ai", "content": "x", "created_at": "2026-05-26T00:00:00Z"}]
+    res = coach_client.get(
+        "/v1/coach/conversations/00000000-0000-4000-8000-0000000000ee/messages",
+        params={"after": "2026-05-25T19:00:00Z", "after_id": "00000000-0000-4000-8000-0000000000aa"},
+    )
+    assert res.status_code == 404
+    assert "m1" not in res.text

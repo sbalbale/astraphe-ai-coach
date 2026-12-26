@@ -4,6 +4,7 @@ import {
   POLL_FAST_MS,
   POLL_SLOW_MS,
   pollDelayMs,
+  replyBaseline,
   shouldFetchMessages,
   startReplyPoller,
   type ReplyProgressEvent
@@ -168,5 +169,86 @@ describe('startReplyPoller', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(t.onReply).toHaveBeenCalledWith({ id: 'r1' }, []);
     expect(t.onTimeout).not.toHaveBeenCalled();
+  });
+
+  it('re-checks at once when the page is hidden and shown while a tick is in flight', async () => {
+    const vis = new FakeVisibility();
+    let release: (() => void) | null = null;
+    let messages = 0;
+    const onReply = vi.fn();
+    startReplyPoller({
+      waitMs: 180_000,
+      visibility: vis,
+      isActive: () => true,
+      fetchProgress: () =>
+        new Promise<ReplyProgressEvent[]>((resolve) => {
+          release = () => resolve([{ status: 'thinking' }]);
+        }),
+      checkReply: async () => (++messages >= 1 ? { id: 'r1' } : null),
+      onReply,
+      onProgress: () => {},
+      onTimeout: () => {}
+    });
+    await vi.advanceTimersByTimeAsync(POLL_FAST_MS); // tick 1 now waiting on progress
+    vis.set(true);
+    vis.set(false);
+    release!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(messages).toBe(0); // tick 1 itself isn't a message tick
+    release!(); // the immediate resume tick (forced message check)
+    await vi.advanceTimersByTimeAsync(0);
+    expect(messages).toBe(1);
+    expect(onReply).toHaveBeenCalledTimes(1);
+  });
+
+  it('notices a deadline that passed while the progress request was in flight', async () => {
+    let messages = 0;
+    const onTimeout = vi.fn();
+    startReplyPoller({
+      waitMs: 5000,
+      visibility: null,
+      isActive: () => true,
+      fetchProgress: () => new Promise<ReplyProgressEvent[]>((resolve) => setTimeout(() => resolve([]), 10_000)),
+      checkReply: async () => {
+        messages++;
+        return null;
+      },
+      onReply: () => {},
+      onProgress: () => {},
+      onTimeout
+    });
+    await vi.advanceTimersByTimeAsync(POLL_FAST_MS + 10_000);
+    expect(messages).toBe(1); // the deadline's final check, made on tick 1
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('replyBaseline', () => {
+  const u = (id: string, at: string) => ({ id, role: 'user', created_at: at });
+  const a = (id: string, at: string) => ({ id, role: 'ai', created_at: at });
+
+  it('anchors on the latest athlete message', () => {
+    expect(replyBaseline([a('a1', 't1'), u('u1', 't2')])).toEqual({
+      baseline: { after: 't2', afterId: 'u1', knownCount: 0 },
+      landed: null
+    });
+  });
+
+  it('returns a reply that already landed after the athlete message', () => {
+    const r = replyBaseline([u('u1', 't2'), a('a2', 't3')], { after: 't1', afterId: 'a1' });
+    expect(r.landed?.id).toBe('a2');
+    expect(r.baseline).toEqual({ after: 't2', afterId: 'u1', knownCount: 0 });
+  });
+
+  it('never moves the cursor past an AI row when no athlete message came back', () => {
+    expect(replyBaseline([a('a2', 't3')], { after: 't1', afterId: 'a1' })).toEqual({
+      baseline: { after: 't1', afterId: 'a1', knownCount: 0 },
+      landed: null
+    });
+  });
+
+  it('falls back to a row count without timestamps', () => {
+    expect(replyBaseline([{ id: 'x', role: 'ai' }, { id: 'y', role: 'user' }]).baseline).toEqual({ knownCount: 2 });
+    expect(replyBaseline([]).baseline).toEqual({ knownCount: 0 });
   });
 });

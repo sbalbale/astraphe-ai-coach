@@ -509,6 +509,7 @@ def _attachment_chips(m: dict) -> list[dict]:
 def get_conversation_messages(
     conversation_id: str = PathParam(..., pattern=_UUID_PATTERN),
     after: Optional[datetime] = None,
+    after_id: Optional[UUID] = None,
     athlete_id: str = Depends(get_current_athlete),
     config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),
@@ -516,7 +517,9 @@ def get_conversation_messages(
     """
     The conversation's messages, oldest first. `after` (a message's created_at, ISO 8601)
     returns only rows created strictly later, so a client waiting on a reply fetches just
-    the new rows instead of the whole thread.
+    the new rows instead of the whole thread. With `after_id` (that message's id) the
+    cursor is inclusive of its timestamp, minus the message itself, so a row created in
+    the same instant is never skipped.
     """
     _require_premium(config)
     _require_own_conversation(db, athlete_id, conversation_id)
@@ -529,7 +532,10 @@ def get_conversation_messages(
     if after is not None:
         if after.tzinfo is None:
             after = after.replace(tzinfo=timezone.utc)
-        query = query.gt("created_at", after.isoformat())
+        if after_id is not None:
+            query = query.gte("created_at", after.isoformat()).neq("id", str(after_id))
+        else:
+            query = query.gt("created_at", after.isoformat())
     res = query.order("created_at").limit(500).execute()
     messages = res.data or []
     for m in messages:

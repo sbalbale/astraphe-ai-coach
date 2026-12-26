@@ -494,7 +494,9 @@ describe('coach conversations', () => {
     expect(String(fetchMock.mock.calls.at(-1)?.[0])).toMatch(
       /\/v1\/coach\/conversations\/c1\/messages\?after=2026-05-25T19%3A00%3A00\.1%2B00%3A00$/
     );
-    await api.getCoachMessages('c1', null);
+    await api.getCoachMessages('c1', '2026-05-25T19:00:00Z', 'm9');
+    expect(String(fetchMock.mock.calls.at(-1)?.[0])).toMatch(/\?after=2026-05-25T19%3A00%3A00Z&after_id=m9$/);
+    await api.getCoachMessages('c1', null, 'm9');
     expect(String(fetchMock.mock.calls.at(-1)?.[0])).toMatch(/\/messages$/);
   });
 
