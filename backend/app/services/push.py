@@ -241,3 +241,12 @@ def send_push_to_athlete(
     except Exception as exc:
         logger.exception("send_push_to_athlete failed for %s: %s", athlete_id, exc)
         return 0
+
+
+async def send_push_to_athlete_async(**kwargs) -> int:
+    """send_push_to_athlete() for async callers: the whole send (settings and token reads,
+    FCM / web push requests) runs in a worker thread instead of on the event loop.
+    Looks the sync function up at call time, so patching it in tests still applies."""
+    import asyncio
+
+    return await asyncio.to_thread(send_push_to_athlete, **kwargs)

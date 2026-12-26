@@ -2183,8 +2183,9 @@ async def reprocess_athlete_metrics(athlete_id: str, db) -> dict[str, int]:
     from app.services.hr_anchors import ensure_hr_anchors
 
     await asyncio.to_thread(ensure_hr_anchors, db, athlete_id)
-    workouts_res = SimpleNamespace(data=_fetch_all_rows(
-        lambda: db.table("workouts").select("*").eq("athlete_id", athlete_id).order("started_at")
+    workouts_res = SimpleNamespace(data=await asyncio.to_thread(
+        _fetch_all_rows,
+        lambda: db.table("workouts").select("*").eq("athlete_id", athlete_id).order("started_at"),
     ))
     workout_count = 0
     for row in workouts_res.data or []:
@@ -2200,15 +2201,25 @@ async def reprocess_athlete_metrics(athlete_id: str, db) -> dict[str, int]:
 
     await asyncio.to_thread(recalculate_tss_history, athlete_id, db)
 
-    biometrics_res = SimpleNamespace(data=_fetch_all_rows(
-        lambda: db.table("biometrics").select("*").eq("athlete_id", athlete_id).order("date")
+    biometrics_res = SimpleNamespace(data=await asyncio.to_thread(
+        _fetch_all_rows,
+        lambda: db.table("biometrics").select("*").eq("athlete_id", athlete_id).order("date"),
     ))
-    bio_count = 0
-    for b in biometrics_res.data or []:
-        payload = _biometrics_row_to_payload(b)
-        # Days run oldest first, so each reads the day before's fresh strain / debt.
-        process_and_save_biometrics(payload, athlete_id, db, skip_pmc_recalc=True, propagate_forward=False)
-        bio_count += 1
+
+    def _reprocess_biometrics() -> int:
+        bio_count = 0
+        for b in biometrics_res.data or []:
+            payload = _biometrics_row_to_payload(b)
+            # Days run oldest first, so each reads the day before's fresh strain / debt.
+            process_and_save_biometrics(payload, athlete_id, db, skip_pmc_recalc=True, propagate_forward=False)
+            bio_count += 1
+        return bio_count
+
+    # One worker thread for the whole pass (in order), not the event loop; on the long-work
+    # pool so it doesn't hold a default-pool thread short DB calls need.
+    from app.core.executors import run_long_blocking
+
+    bio_count = await run_long_blocking(_reprocess_biometrics)
 
     await asyncio.to_thread(
         lambda: refresh_all_daily_strain_sync(db, athlete_id, propagate_forward=False)

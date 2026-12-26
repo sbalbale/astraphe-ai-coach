@@ -12,6 +12,7 @@ from fastapi import APIRouter, Request, Response, HTTPException, Depends, Backgr
 from fastapi.responses import RedirectResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
+from app.core.executors import run_long_blocking
 from app.core.cache_invalidation import invalidate_athlete_caches
 from app.core.log_config import bind
 from app.services.background import spawn as spawn_background
@@ -673,7 +674,8 @@ async def _whoop_sync_whoop_body_measurements(
         height_cm = None if have_height else _parse_whoop_height_cm(profile, body)
         weight_kg = _parse_whoop_weight_kg(profile, body) if sync_weight_kg else None
 
-        fields = write_body_metrics(
+        fields = await asyncio.to_thread(
+            write_body_metrics,
             db,
             athlete_id,
             bio_date,
@@ -818,7 +820,8 @@ async def _whoop_retry_recovery_vitals(
             continue
         bio_payload = DailyBiometrics(date=bio_date, source="whoop")
         _apply_whoop_recovery_vitals(bio_payload, recovery_data)
-        process_and_save_biometrics(bio_payload, athlete_id, db)
+        # A full biometrics pass (plus PMC rebuild): seconds of DB work, kept off the loop.
+        await run_long_blocking(process_and_save_biometrics, bio_payload, athlete_id, db)
         logger.info(
             "[whoop.recovery.retry] success after %ss athlete_id=%s sleep_id=%s", delay_sec, athlete_id, sleep_id
         )
@@ -1149,7 +1152,9 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
                 bio_date = _whoop_local_date_from_iso(end, offset) or _whoop_local_date_from_iso(
                     start, offset
                 )
-                if bio_date and _whoop_biometrics_weight_kg_missing(db, athlete_id, bio_date):
+                if bio_date and await asyncio.to_thread(
+                    _whoop_biometrics_weight_kg_missing, db, athlete_id, bio_date
+                ):
                     background_tasks.add_task(
                         _whoop_sync_whoop_body_measurements,
                         athlete_id,

@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     # reachable through the API or its Service. 0 disables; unset picks 0 in development
     # and 9464 everywhere else.
     METRICS_PORT: Optional[int] = None
+    # Thread pools (app/core/executors.py). LLM_EXECUTOR_WORKERS bounds the pool for long
+    # model calls (coach turns, analysis generation) so they can't starve the default
+    # executor that short DB calls (run_supabase_call) share. DEFAULT_EXECUTOR_WORKERS, when
+    # set above 0, replaces asyncio's default pool (min(32, cpu+4)) at startup.
+    LLM_EXECUTOR_WORKERS: int = 16
+    DEFAULT_EXECUTOR_WORKERS: int = 0
     PORT: int = 8000
     APP_BASE_URL: str = "http://localhost:8000"
     API_PREFIX: str = "/v1"

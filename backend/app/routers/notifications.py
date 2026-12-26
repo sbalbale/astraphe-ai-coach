@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Literal
@@ -67,14 +69,16 @@ async def send_test_notification(
     import time
 
     from app.services.coach_notifications import claim
-    from app.services.push import send_push_to_athlete
+    from app.services.push import send_push_to_athlete_async
 
-    if not claim(athlete_id, "test", str(int(time.time() // 30))):
+    if not await asyncio.to_thread(claim, athlete_id, "test", str(int(time.time() // 30))):
         raise HTTPException(status_code=429, detail="A test was just sent. Try again in a few seconds.")
-    devices = db.table("push_tokens").select("platform").eq("athlete_id", athlete_id).execute().data or []
+    devices = (
+        await asyncio.to_thread(db.table("push_tokens").select("platform").eq("athlete_id", athlete_id).execute)
+    ).data or []
     if not devices:
         return {"status": "no_devices"}
-    send_push_to_athlete(
+    await send_push_to_athlete_async(
         athlete_id=athlete_id,
         title="Test notification",
         body="Notifications are working. Tap to open settings.",

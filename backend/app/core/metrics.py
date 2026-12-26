@@ -30,15 +30,20 @@ LLM calls (generate_content / generate_content_stream, app/services/llm_provider
   astraphe_llm_requests_total{provider, model, outcome}      Counter  provider: gemini|openai, outcome: success|error
   astraphe_llm_request_duration_seconds{provider, model}     Histogram
   astraphe_llm_tokens_total{provider, model, kind}           Counter  kind: prompt|completion
+
+Event loop (start_loop_lag_monitor(), started from main.py when /metrics is served)
+  astraphe_event_loop_lag_seconds                            Gauge    last sample
+  astraphe_event_loop_lag_max_seconds                        Gauge    worst sample since the last scrape window (10 samples)
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
@@ -116,6 +121,58 @@ LLM_TOKENS = Counter(
     "LLM tokens used, by kind (prompt, completion).",
     ["provider", "model", "kind"],
 )
+
+# --- Event loop ----------------------------------------------------------------------------
+
+EVENT_LOOP_LAG = Gauge(
+    "astraphe_event_loop_lag_seconds",
+    "How late the event loop woke from a 0.5 s sleep (blocking work on the loop), last sample.",
+)
+EVENT_LOOP_LAG_MAX = Gauge(
+    "astraphe_event_loop_lag_max_seconds",
+    "Worst event loop lag over the last 10 samples (5 s).",
+)
+
+LOOP_LAG_INTERVAL_SEC = 0.5
+_LOOP_LAG_WINDOW = 10
+
+
+async def _sample_loop_lag(interval: float = LOOP_LAG_INTERVAL_SEC) -> None:
+    window: list[float] = []
+    while True:
+        start = time.perf_counter()
+        await asyncio.sleep(interval)
+        lag = max(0.0, time.perf_counter() - start - interval)
+        EVENT_LOOP_LAG.set(lag)
+        window.append(lag)
+        if len(window) > _LOOP_LAG_WINDOW:
+            window.pop(0)
+        EVENT_LOOP_LAG_MAX.set(max(window))
+
+
+_loop_lag_task: asyncio.Task | None = None
+
+
+def start_loop_lag_monitor(interval: float = LOOP_LAG_INTERVAL_SEC) -> asyncio.Task:
+    """Start sampling event loop lag on the running loop. Idempotent."""
+    global _loop_lag_task
+    if _loop_lag_task is None or _loop_lag_task.done():
+        _loop_lag_task = asyncio.get_running_loop().create_task(
+            _sample_loop_lag(interval), name="metrics.loop_lag"
+        )
+    return _loop_lag_task
+
+
+async def stop_loop_lag_monitor() -> None:
+    global _loop_lag_task
+    task, _loop_lag_task = _loop_lag_task, None
+    if task is None or task.done():
+        return
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:  # expected: we just cancelled it
+        pass
 
 
 # --- Series initialisation ---------------------------------------------------------------

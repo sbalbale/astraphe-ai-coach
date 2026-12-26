@@ -691,7 +691,7 @@ async def backfill_historical_data(
     # activity used to write its own: the last one processed won and per-sport LTHRs flip-flopped).
     newest = _newest_activity_with_anchors(activities)
     if newest is not None:
-        _update_athlete_hr_anchors_from_activity(db, athlete_id, newest)
+        await asyncio.to_thread(_update_athlete_hr_anchors_from_activity, db, athlete_id, newest)
     workout_count = 0
     stream_count = 0
     for activity in activities:
@@ -710,10 +710,18 @@ async def backfill_historical_data(
     await asyncio.to_thread(recalculate_tss_history, athlete_id, db)
 
     biometrics = await fetch_biometrics(intervals_athlete_id, api_key, start_date, end_date)
-    biometric_count = 0
-    for daily in biometrics:
-        process_and_save_biometrics(daily, athlete_id, db, skip_pmc_recalc=True)
-        biometric_count += 1
+
+    def _save_biometrics() -> int:
+        # In order, oldest first, in one worker thread: each day reads the one before.
+        count = 0
+        for daily in biometrics:
+            process_and_save_biometrics(daily, athlete_id, db, skip_pmc_recalc=True)
+            count += 1
+        return count
+
+    from app.core.executors import run_long_blocking
+
+    biometric_count = await run_long_blocking(_save_biometrics)
 
     invalidate_context_cache(athlete_id)
     logger.info(
