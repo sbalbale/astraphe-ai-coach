@@ -4,6 +4,7 @@ vi.mock('$app/environment', () => ({ browser: true }));
 vi.mock('$lib/api', () => ({ api: { clearUserCaches: vi.fn() } }));
 vi.mock('$lib/stores/athleteStore.svelte', () => ({ athleteStore: { reset: vi.fn() } }));
 vi.mock('$lib/stores/trainingStore.svelte', () => ({ trainingStore: { reset: vi.fn() } }));
+vi.mock('$lib/stores/planStore.svelte', () => ({ planStore: { reset: vi.fn() } }));
 vi.mock('$lib/stores/bodyDate.svelte', () => ({ resetBodyDate: vi.fn() }));
 
 import { syncUserScope } from './userSession';

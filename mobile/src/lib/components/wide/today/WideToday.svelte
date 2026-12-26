@@ -7,6 +7,8 @@
    */
   import { addDays, format, startOfWeek } from 'date-fns';
   import { api, errorMessage } from '$lib/api';
+  import { planStore } from '$lib/stores/planStore.svelte';
+  import { untrack } from 'svelte';
   import { isPremiumRequired } from '$lib/apiError';
   import { authStore } from '$lib/stores/authStore.svelte';
   import PremiumNote from '$lib/components/ui/PremiumNote.svelte';
@@ -54,8 +56,9 @@
   const startIso = $derived(format(days[0], 'yyyy-MM-dd'));
   const endIso = $derived(format(days[6], 'yyyy-MM-dd'));
 
-  let week = $state<Workout[]>([]);
   let reloadTick = $state(0);
+  /** The next reload follows a write of ours: refetch instead of serving the held week. */
+  let forceReload = false;
   /** The week's plan request failed: show Retry, not a week of rest days. */
   let weekFailed = $state(false);
   /** The first answer (rows or failure) is in: until then show a placeholder, not "Rest day". */
@@ -64,17 +67,22 @@
     const from = startIso;
     const to = endIso;
     void reloadTick;
+    void planStore.version; // the plan changed elsewhere (or access was lost): ask again
+    // Mid-move: the reload after the saves follows (forced), so skip the per-save bumps.
+    if (untrack(() => saving)) return;
+    // After our own move, wait for the server's answer rather than showing the old days.
+    const force = untrack(() => forceReload);
+    forceReload = false;
     if (!premium) {
-      week = [];
       weekFailed = false;
       weekLoaded = true;
       return;
     }
     let cancelled = false;
-    api.getWorkoutsOrThrow(from, to).then(
-      (rows) => {
+    // Shared plan cache: after a move this serves the held week and refreshes it behind.
+    planStore.ensureRange(from, to, { force }).then(
+      () => {
         if (cancelled) return;
-        week = rows;
         weekFailed = false;
         weekLoaded = true;
       },
@@ -83,7 +91,6 @@
         weekLoaded = true;
         if (isPremiumRequired(e)) {
           // No plan access after all: no error card; the tier refresh shows the premium note.
-          week = [];
           weekFailed = false;
           void authStore.refreshUser({ token: true });
           return;
@@ -96,6 +103,9 @@
       cancelled = true;
     };
   });
+
+  /** The week's sessions from the shared plan cache. */
+  const week = $derived<Workout[]>(premium && !weekFailed ? planStore.slice(startIso, endIso) : []);
 
   const byIso = $derived.by(() => {
     const out: Record<string, Workout[]> = {};
@@ -140,6 +150,8 @@
         // Put back what already saved, so a half-done swap never leaves two sessions on one day.
         for (const w of done.reverse()) await api.saveWorkout(w).catch(() => {});
       }
+      forceReload = true;
+      saving = false; // before the reload, so the effect doesn't skip it
       reloadTick++;
       onPlanChanged?.();
       return ok;

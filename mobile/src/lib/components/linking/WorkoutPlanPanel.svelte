@@ -26,6 +26,7 @@
   import { untrack } from 'svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { api, errorMessage } from '$lib/api';
+  import { planStore } from '$lib/stores/planStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { confirm } from '$lib/confirm';
   import type { ActivityStreams } from '$lib/services/activityService';
@@ -83,7 +84,7 @@
     if (res?.linked) {
       // The plan summary has no intervals; read them from the plan list for that day.
       const day = res.linked.date;
-      const rows = await api.getWorkouts(day, day).catch(() => []);
+      const rows = await planStore.ensureRange(day, day).catch(() => []);
       steps = rows.find((r) => r.id === res.linked?.id)?.structure ?? [];
     }
     if (res) cache.set(id, { at: Date.now(), data: res, structure: steps });

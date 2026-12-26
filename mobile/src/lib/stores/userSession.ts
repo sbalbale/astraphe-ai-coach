@@ -1,6 +1,7 @@
 import { api } from '$lib/api';
 import { athleteStore } from '$lib/stores/athleteStore.svelte';
 import { trainingStore } from '$lib/stores/trainingStore.svelte';
+import { planStore } from '$lib/stores/planStore.svelte';
 import { clearAllWorkoutDetailCache } from '$lib/stores/workoutDetailCache';
 import { clearDashboardSummaryCache } from '$lib/stores/dashboardSummaryCache';
 import { resetBodyDate } from '$lib/stores/bodyDate.svelte';
@@ -15,6 +16,7 @@ import { clearAllRpeDismissals } from '$lib/utils/rpePrompt';
 export function clearUserScopedState(): void {
   athleteStore.reset();
   trainingStore.reset();
+  planStore.reset();
   api.clearUserCaches();
   clearAllWorkoutDetailCache();
   clearDashboardSummaryCache();

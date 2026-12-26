@@ -8,6 +8,7 @@
   import { onMount, untrack } from 'svelte';
   import { addDays, differenceInCalendarDays, format, startOfWeek } from 'date-fns';
   import { api } from '$lib/api';
+  import { planStore } from '$lib/stores/planStore.svelte';
   import { isPremiumRequired } from '$lib/apiError';
   import type { Workout } from '$lib/types/training';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
@@ -26,7 +27,6 @@
   const MAX_WEEKS = 26;
   const today = new Date();
   let rows = $state<LoadRow[]>([]);
-  let planned = $state<Workout[]>([]);
   let loaded = $state(false);
 
   /** Plans are premium: free accounts don't fetch them, so no planned bars or legend. */
@@ -44,11 +44,13 @@
   /** The plan request failed: say so with Retry rather than drawing weeks with no plan. */
   let planFailed = $state(false);
   let planRetrying = $state(false);
+  const planStart = format(rangeStart(today, MAX_WEEKS), 'yyyy-MM-dd');
+  const planEnd = format(addDays(startOfWeek(today, { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
+  /** 26 weeks of plan from the shared cache (the phone Trends' 12 weeks then need no request). */
+  const planned = $derived<Workout[]>(planStore.slice(planStart, planEnd));
   async function loadPlan() {
-    const start = format(rangeStart(today, MAX_WEEKS), 'yyyy-MM-dd');
-    const end = format(addDays(startOfWeek(today, { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
     try {
-      planned = (await api.getWorkoutsOrThrow(start, end)) ?? [];
+      await planStore.ensureRange(planStart, planEnd);
       planFailed = false;
     } catch (e) {
       planFailed = !isPremiumRequired(e);

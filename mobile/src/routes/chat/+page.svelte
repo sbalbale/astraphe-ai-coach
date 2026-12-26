@@ -25,7 +25,8 @@
   import ConversationList from '$lib/components/wide/coach/ConversationList.svelte';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import CoachContextPane from '$lib/components/wide/coach/CoachContextPane.svelte';
-  import { buildCoachSteps, coachStatusText, type CoachStep } from '$lib/coachProgress';
+  import { buildCoachSteps, coachChangedPlan, coachStatusText, type CoachStep } from '$lib/coachProgress';
+  import { planStore } from '$lib/stores/planStore.svelte';
   import { COACH_REPLY_WAIT_MS, remainingReplyWaitMs } from '$lib/utils/coachReply';
   import { CHAT_FILE_ACCEPT, documentBadge, documentProblem, fileExtension, isDocumentFile, isImageFile } from '$lib/utils/chatAttachments';
   import CoachThreadHeader from '$lib/components/coach/CoachThreadHeader.svelte';
@@ -275,6 +276,9 @@
         const [res, events] = await Promise.all([api.getCoachMessages(cid), api.getCoachProgress(cid)]);
         const rows = res?.messages || [];
         if (rows.length > knownMessageCount) {
+          // The coach scheduled / moved / removed sessions (or we can't tell: no progress
+          // events): every screen's cached plan is stale.
+          if (!events.length || coachChangedPlan(events)) planStore.invalidate();
           const last = rows[rows.length - 1];
           if (token === activePollToken && conversationId === cid) {
             const msgIndex = messages.findIndex((m) => m.id === aiMsgId);

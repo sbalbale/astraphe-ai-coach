@@ -5,6 +5,7 @@ import { api } from '../api';
 import { ApiError, isPremiumRequired } from '../apiError';
 import { compareWorkouts } from '../utils/sessionOrder';
 import { reportError } from '$lib/clientLog';
+import { planStore } from './planStore.svelte';
 
 function parseIsoLocal(yyyyMmDd: string): Date {
   // Create a local-time Date at noon to avoid timezone/DST edge shifting.
@@ -52,6 +53,25 @@ export class TrainingState {
   premiumRequired = $state(false);
   /** Ignores stale HTTP completions when month/range changes quickly or effects overlap. */
   private fetchGeneration = 0;
+  /** The range `workouts` shows, kept in step with the shared plan cache. */
+  private range: { start: string; end: string } | null = null;
+  /** Optimistic writes in flight: the cache doesn't hold them yet, so don't sync from it. */
+  private pendingWrites = 0;
+
+  constructor() {
+    // A background refresh (or another screen's load) changed the shared cache: show it.
+    planStore.subscribe(() => {
+      const r = this.range;
+      if (!r || this.premiumRequired || this.pendingWrites) return;
+      this.workouts = this.rangeRows(r.start, r.end);
+    });
+  }
+
+  private rangeRows(start: string, end: string): Workout[] {
+    return dedupeWorkoutsById(planStore.slice(start, end))
+      .filter((w) => withinInclusive(w.date, start, end))
+      .sort(sortByDateThenTitle);
+  }
 
   workoutsForSelectedDate = $derived.by(() =>
     this.workouts.filter((w) => w.date === this.selectedDate),
@@ -65,6 +85,7 @@ export class TrainingState {
   /** Forget the signed-in user's plan (sign-out / user switch). */
   reset() {
     this.fetchGeneration++; // drop any in-flight response
+    this.range = null;
     this.workouts = [];
     this.isLoading = false;
     this.loadError = false;
@@ -72,21 +93,27 @@ export class TrainingState {
     this.selectedDate = format(new SvelteDate(), 'yyyy-MM-dd');
   }
 
-  async fetchWorkouts(startDate: string, endDate: string) {
+  /**
+   * Load [startDate, endDate] through the shared plan cache: a range already held shows at
+   * once (refreshed in the background when stale). `force` always asks the server (Retry, and
+   * the refresh after a write).
+   */
+  async fetchWorkouts(startDate: string, endDate: string, opts: { force?: boolean } = {}) {
     const generation = ++this.fetchGeneration;
-    this.isLoading = true;
     const reqStart = startDate;
     const reqEnd = endDate;
+    this.range = { start: reqStart, end: reqEnd };
+    // After a premium 403 only the server may say access is back, never the cache.
+    const force = opts.force || this.premiumRequired;
+    const cached = !force && planStore.covers(reqStart, reqEnd);
+    if (cached && !this.premiumRequired) this.workouts = this.rangeRows(reqStart, reqEnd);
+    this.isLoading = !cached;
     try {
-      const realWorkouts = await api.getWorkoutsOrThrow(reqStart, reqEnd);
+      await planStore.ensureRange(reqStart, reqEnd, { force });
       if (generation !== this.fetchGeneration) return;
       this.loadError = false;
       this.premiumRequired = false;
-      const filtered = dedupeWorkoutsById(realWorkouts || [])
-        .filter((w) => withinInclusive(w.date, reqStart, reqEnd))
-        .slice()
-        .sort(sortByDateThenTitle);
-      this.workouts = filtered;
+      this.workouts = this.rangeRows(reqStart, reqEnd);
     } catch (error) {
       if (generation !== this.fetchGeneration) return;
       if (isPremiumRequired(error)) {
@@ -106,12 +133,22 @@ export class TrainingState {
   }
 
   async injectAIWorkout(workout: Workout) {
+    this.pendingWrites++;
+    try {
+      await this.injectAIWorkoutUnguarded(workout);
+    } finally {
+      this.pendingWrites--;
+    }
+  }
+
+  private async injectAIWorkoutUnguarded(workout: Workout) {
     const idx = this.workouts.findIndex((w) => w.id === workout.id);
     const next = idx >= 0 ? this.workouts.toSpliced(idx, 1, workout) : [...this.workouts, workout];
     this.workouts = dedupeWorkoutsById(next).slice().sort(sortByDateThenTitle);
 
     // Throws ApiError on failure (see lib/apiError.ts); the optimistic copy stays until the next fetch.
-    const saved = await api.saveWorkout(workout);
+    // (api.saveWorkout marks the shared plan cache stale.)
+    const saved = await api.saveWorkout(workout).finally(() => planStore.invalidate());
     if (saved?.id && saved.id !== workout.id) {
       const j = this.workouts.findIndex((w) => w.id === workout.id);
       if (j >= 0) {
@@ -162,7 +199,8 @@ export class TrainingState {
         await api.saveWorkout(w).catch(() => {});
       }
     }
-    await this.fetchWorkouts(rangeStartIso, rangeEndIso);
+    planStore.invalidate();
+    await this.fetchWorkouts(rangeStartIso, rangeEndIso, { force: true });
     if (failure) throw failure;
   }
 
@@ -171,17 +209,21 @@ export class TrainingState {
     const current = this.workouts.find((w) => w.id === id);
     if (!current) throw new ApiError("Couldn't find that session. Refresh and try again.", 0);
     // Optimistic, so the toggle answers at once; the refetch below settles it.
+    this.pendingWrites++;
     this.workouts = this.workouts.map((w) => (w.id === id ? { ...w, completed } : w));
     try {
       await api.saveWorkout({ ...current, completed });
     } finally {
-      await this.fetchWorkouts(rangeStartIso, rangeEndIso);
+      this.pendingWrites--;
+      planStore.invalidate();
+      await this.fetchWorkouts(rangeStartIso, rangeEndIso, { force: true });
     }
   }
 
   /** Saves a manually edited planned session; refreshes the range. Throws ApiError (and rolls back) on failure. */
   async updateWorkout(workout: Workout, rangeStartIso: string, rangeEndIso: string): Promise<void> {
     const before = this.workouts;
+    this.pendingWrites++;
     this.workouts = this.workouts.map((w) => (w.id === workout.id ? workout : w));
     try {
       await api.saveWorkout(workout);
@@ -189,14 +231,20 @@ export class TrainingState {
       this.workouts = before;
       throw e;
     } finally {
-      await this.fetchWorkouts(rangeStartIso, rangeEndIso);
+      this.pendingWrites--;
+      planStore.invalidate();
+      await this.fetchWorkouts(rangeStartIso, rangeEndIso, { force: true });
     }
   }
 
   /** Removes a planned session; refreshes the range. Throws ApiError on failure. */
   async deleteTrainingPlan(planId: string, rangeStartIso: string, rangeEndIso: string): Promise<void> {
-    await api.deleteTrainingPlan(planId);
-    await this.fetchWorkouts(rangeStartIso, rangeEndIso);
+    try {
+      await api.deleteTrainingPlan(planId);
+    } finally {
+      planStore.invalidate();
+    }
+    await this.fetchWorkouts(rangeStartIso, rangeEndIso, { force: true });
   }
 }
 

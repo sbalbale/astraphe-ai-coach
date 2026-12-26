@@ -12,6 +12,7 @@ vi.mock('../api', () => ({
 }));
 
 import { trainingStore } from './trainingStore.svelte';
+import { planStore } from './planStore.svelte';
 import { ApiError } from '../apiError';
 import type { Workout } from '$lib/types/training';
 
@@ -35,8 +36,8 @@ beforeEach(() => {
   getWorkoutsMock.mockReset();
   saveWorkoutMock.mockReset();
   deleteTrainingPlanMock.mockReset();
-  trainingStore.workouts = [];
-  trainingStore.isLoading = false;
+  planStore.reset();
+  trainingStore.reset();
 });
 
 afterEach(() => {
@@ -89,29 +90,50 @@ describe('fetchWorkouts', () => {
     expect(trainingStore.loadError).toBe(false);
 
     getWorkoutsMock.mockRejectedValueOnce(new Error('HTTP 429'));
-    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25', { force: true });
     expect(trainingStore.loadError).toBe(true);
     expect(trainingStore.workouts.map((w) => w.id)).toEqual(['a']);
 
     getWorkoutsMock.mockResolvedValueOnce([]);
-    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25', { force: true });
     expect(trainingStore.loadError).toBe(false);
   });
 
   it('treats the premium 403 as no plan, not a load error', async () => {
     getWorkoutsMock.mockResolvedValueOnce([workout({ id: 'a', date: '2026-05-21' })]);
-    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25', { force: true });
 
     getWorkoutsMock.mockRejectedValueOnce(new ApiError('Premium membership required for Training Plan.', 403));
-    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25', { force: true });
     expect(trainingStore.loadError).toBe(false);
     expect(trainingStore.premiumRequired).toBe(true);
     expect(trainingStore.workouts).toEqual([]);
     expect(trainingStore.isLoading).toBe(false);
 
     getWorkoutsMock.mockResolvedValueOnce([]);
-    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25');
+    await trainingStore.fetchWorkouts('2026-05-20', '2026-05-25', { force: true });
     expect(trainingStore.premiumRequired).toBe(false);
+  });
+
+  it('serves a held range from the shared cache without a request', async () => {
+    getWorkoutsMock.mockResolvedValue([workout({ id: 'a', date: '2026-05-21' })]);
+    await trainingStore.fetchWorkouts('2026-05-01', '2026-05-31');
+    await trainingStore.fetchWorkouts('2026-05-18', '2026-05-24');
+    expect(getWorkoutsMock).toHaveBeenCalledTimes(1);
+    expect(trainingStore.workouts.map((w) => w.id)).toEqual(['a']);
+  });
+
+  it('asks the server again after a premium 403, even for a held range', async () => {
+    getWorkoutsMock.mockResolvedValueOnce([workout({ id: 'a', date: '2026-05-21' })]);
+    await trainingStore.fetchWorkouts('2026-05-01', '2026-05-07');
+    getWorkoutsMock.mockRejectedValueOnce(new ApiError('Premium membership required for Training Plan.', 403));
+    await trainingStore.fetchWorkouts('2026-06-01', '2026-06-07');
+    expect(trainingStore.premiumRequired).toBe(true);
+    getWorkoutsMock.mockRejectedValueOnce(new ApiError('Premium membership required for Training Plan.', 403));
+    await trainingStore.fetchWorkouts('2026-05-01', '2026-05-07');
+    expect(getWorkoutsMock).toHaveBeenCalledTimes(3);
+    expect(trainingStore.premiumRequired).toBe(true);
+    expect(trainingStore.workouts).toEqual([]);
   });
 
   it('ignores a stale completion when a newer fetch has started', async () => {
