@@ -6,7 +6,7 @@ Ingress NetworkPolicies for the `astraphe` and `observability` namespaces and fo
 
 ## Allowed flows
 
-Everything not listed here is denied at ingress in `astraphe` and `observability`, and to the `prometheus-server` pod, except traffic from a pod's own node (see below).
+Everything not listed here is denied at ingress in `astraphe` and `observability`, and to the `prometheus-server` pod, except traffic from the backend pod's own node (see below).
 
 | Destination | Port | Allowed from | Why |
 |---|---|---|---|
@@ -24,7 +24,7 @@ Everything not listed here is denied at ingress in `astraphe` and `observability
 
 Not affected:
 
-- **Traffic from a pod's own node:** kube-router always allows it, so kubelet probes need no rule. The same exemption covers hostNetwork pods and node processes on that node, and NodePort/LoadBalancer traffic that kube-proxy SNATs to that node's IP. The policies are a network layer, not a replacement for auth: Redis still has no password, and adding Redis AUTH is a separate follow-up.
+- **Traffic from the backend pod's own node:** kube-router always allows it, so kubelet probes need no rule. The exemption also covers hostNetwork pods and node processes on that same node, and NodePort/LoadBalancer requests that happen to land on the node running the backend pod. It does **not** cover other nodes. A NodePort/LB request that arrives on node A for a pod on node B is SNATed by kube-proxy to node A's flannel address (`10.42.A.0`), which counts as an ordinary remote source and needs an allow rule. Today every NodePort/LB backend (Grafana 3000, API 8080, MCP 8090) is open to all sources, so nothing depends on the exemption. Don't narrow those rules to "node sources" without allowing the flannel range. The policies are a network layer, not a replacement for auth: Redis still has no password, and adding Redis AUTH is a separate follow-up.
 - **`kubectl port-forward`** (the way to reach the Prometheus and Alloy UIs): it enters the pod's network namespace directly.
 - **Host node-exporters** (`10.1.1.200–203:9100`): they run on the VMs, outside the pod network. Prometheus's scrapes are egress, which isn't restricted.
 - **The rest of `monitoring`** (kube-state-metrics and anything else there) and the **`supabase`** namespace: no policies select them.
@@ -33,24 +33,61 @@ Not affected:
 
 ## Before applying
 
-1. Check the labels the policies rely on:
+Every command here is read-only. Steps marked *(node)* run as root on a k3s node; the rest need only a kubeconfig.
+
+1. **The policy controller is on.** k3s enforces NetworkPolicies only if no server was started with `--disable-network-policy`. Otherwise the policies are a silent no-op. Both commands should print nothing:
 
    ```sh
-   kubectl -n astraphe get pods --show-labels         # app=astraphe-api, app=astraphe-mcp
-   kubectl -n monitoring get pods -l app.kubernetes.io/name=prometheus,app.kubernetes.io/component=server,app.kubernetes.io/instance=prometheus
-   kubectl get ns astraphe observability monitoring --show-labels   # kubernetes.io/metadata.name
+   kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.k3s\.io/node-args}{"\n"}{end}' | grep disable-network-policy
+   grep -rs disable-network-policy /etc/rancher/k3s/config.yaml /etc/rancher/k3s/config.yaml.d/   # (node)
    ```
 
-2. **Find every client of Prometheus.** After this change only `observability/grafana` can query `prometheus-server`, and the LAN NodePort 30090 is gone. If anything else uses it (another Grafana, a script or bookmark on `10.1.1.60:30090`, a workload in `monitoring`), add it under `from` in `monitoring.yaml` before applying, or move it to `kubectl port-forward`.
+   On a node, kube-router's chains should exist: `iptables -S | grep -c KUBE-ROUTER` *(node)* prints a number above 0.
 
-3. Look for listeners the table doesn't cover (Services of type NodePort or LoadBalancer, or other namespaces that call into `astraphe`):
+2. **Pod and namespace labels.** The API and MCP Deployments aren't in the repo, so the `app=astraphe-api` / `app=astraphe-mcp` labels these policies select on must be confirmed live. The first two commands must each list the running pods: two for the API, one for MCP. If either label is wrong, public 8080/8090 traffic and the 9464 scrapes are dropped.
+
+   ```sh
+   kubectl -n astraphe get pods -l app=astraphe-api
+   kubectl -n astraphe get pods -l app=astraphe-mcp
+   kubectl -n astraphe get pods --show-labels
+   kubectl -n monitoring get pods -l app.kubernetes.io/name=prometheus,app.kubernetes.io/component=server,app.kubernetes.io/instance=prometheus
+   kubectl get ns astraphe observability monitoring -L kubernetes.io/metadata.name
+   ```
+
+3. **Redis listens on 6379 in the pod.** `allow-redis-exporter` opens pod port 6379. The exporter dials the Service on 6379, so the Service's `targetPort` must also be 6379. If it is a named port, the container port behind it must be 6379.
+
+   ```sh
+   kubectl -n astraphe get svc astraphe-redis -o jsonpath='{range .spec.ports[*]}{.port}{" -> "}{.targetPort}{"\n"}{end}'
+   kubectl -n astraphe get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[*].ports[*].containerPort}{"\n"}{end}'
+   ```
+
+4. **No other Prometheus scrapes into `astraphe`.** The only scrape rule there is for API and MCP on 9464. Any other Service or pod annotated `prometheus.io/scrape` (cloudflared metrics, a Redis Service) would stop being scraped. Only `astraphe-api` / `astraphe-mcp` pods should show `true`, and no Service should:
+
+   ```sh
+   kubectl -n astraphe get svc -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.prometheus\.io/scrape}{"\t"}{.metadata.annotations.prometheus\.io/port}{"\n"}{end}'
+   kubectl -n astraphe get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.prometheus\.io/scrape}{"\t"}{.metadata.annotations.prometheus\.io/port}{"\n"}{end}'
+   ```
+
+5. **No other consumers of Prometheus.** After this change only `observability/grafana` can query `prometheus-server`, and the LAN NodePort 30090 is gone. Look for Ingresses that point at it, and for live connections to the NodePort or the pod. conntrack shows a snapshot of current connections, so run it on every node, several times over a day.
+
+   ```sh
+   kubectl get ingress -A
+   kubectl get ingressroutes.traefik.io -A 2>/dev/null
+   kubectl get ingress,svc -A -o wide | grep -i prometheus
+   conntrack -L -p tcp --orig-port-dst 30090 2>/dev/null   # (node) LAN clients of the old NodePort
+   conntrack -L -p tcp --orig-port-dst 9090 2>/dev/null    # (node) in-cluster clients of the pod port
+   ```
+
+   Also check Nginx Proxy Manager's proxy hosts for any forward to `:30090`. Add any consumer you find under `from` in `monitoring.yaml` before applying, or move it to `kubectl port-forward`.
+
+6. **No other listeners** the table doesn't cover (Services of type NodePort or LoadBalancer, or other namespaces that call into `astraphe`):
 
    ```sh
    kubectl -n astraphe get svc
    kubectl -n observability get svc
    ```
 
-4. Switch Prometheus to ClusterIP (`prometheus-values.yaml`; see `infrastructure/observability/README.md`, "Metrics retention", for the `helm upgrade` command). Then confirm it took:
+7. Switch Prometheus to ClusterIP (`prometheus-values.yaml`; see `infrastructure/observability/README.md`, "Metrics retention", for the `helm upgrade` command). Then confirm it took:
 
    ```sh
    kubectl -n monitoring get svc prometheus-server -o jsonpath='{.spec.type}{"\n"}'   # ClusterIP

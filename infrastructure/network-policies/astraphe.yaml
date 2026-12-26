@@ -8,7 +8,8 @@
 # namespace and Tempo, and that set can't be listed reliably as IP blocks.
 #
 # Traffic from a pod's own node (kubelet readiness/liveness probes) is always allowed
-# by kube-router, so the probes need no rule.
+# by kube-router, so the probes need no rule. That exemption is per node: traffic from
+# other nodes (e.g. SNATed NodePort traffic) is not exempt.
 
 # 1. Deny all ingress unless a policy below allows it.
 apiVersion: networking.k8s.io/v1
@@ -37,8 +38,10 @@ spec:
         - podSelector: {}
 ---
 # 3. Public API port, from anywhere. The API is reached through the Cloudflare tunnel
-#    and Nginx Proxy Manager on the cluster VIP, whose source addresses (node IPs after
-#    NodePort/LoadBalancer SNAT, svclb pods) aren't stable enough to pin.
+#    and Nginx Proxy Manager on the cluster VIP. Those source addresses aren't stable
+#    enough to pin: svclb pods, or the receiving node's flannel IP (10.42.X.0) after
+#    kube-proxy SNATs NodePort/LB traffic that lands on a different node from the pod.
+#    Only traffic from the pod's own node is exempt, so this rule is still needed.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
