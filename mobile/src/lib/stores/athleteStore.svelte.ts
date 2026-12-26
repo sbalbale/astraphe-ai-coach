@@ -87,14 +87,21 @@ export const STALE_AFTER_MS: Readonly<Record<Endpoint, number>> = {
   workouts: 5 * 60_000
 };
 
+/** A failed endpoint is retried by the next navigation after this long (the old flat window). */
+const RETRY_FAILED_AFTER_MS = 60_000;
+
 /** Writing the cache stringifies the whole store; do it when the main thread is idle. */
 const PERSIST_IDLE_TIMEOUT_MS = 2000;
 const PERSIST_FALLBACK_DELAY_MS = 250;
+/** An unchanged state is still rewritten after this long, so the cache's 24 h TTL keeps moving. */
+const CACHE_REWRITE_AFTER_MS = 60 * 60_000;
 
 type Settled<F extends (...a: any[]) => Promise<unknown>> = PromiseSettledResult<Awaited<ReturnType<F>>>;
 /** Tier 2 requests in flight, and the profile-write count when they started. */
 type Tier2Request = {
   profileWrites: number;
+  /** The tier 2 endpoints actually requested (the rest resolve to null). */
+  requested: ReadonlySet<Endpoint>;
   results: Promise<
     [
       Settled<typeof api.getAthleteMetrics>,
@@ -121,14 +128,25 @@ export class AthleteState {
   plan = $state<any>(null);
   profile = $state<any>(null);
   workouts = $state<any[]>([]);
+  /** Device UTC offset, re-read on every fetchAll() (i.e. navigation); keys the day buckets. */
+  tzOffset = $state(typeof Date === 'function' ? new Date().getTimezoneOffset() : 0);
   /** Workouts grouped by device-local start day (newest first within a day, like `workouts`). */
-  workoutsByLocalDay = $derived(groupByLocalDay<any>(this.workouts));
+  workoutsByLocalDay = $derived.by(() => {
+    void this.tzOffset; // local days move when the device's time zone does
+    return groupByLocalDay<any>(this.workouts);
+  });
   /** Biometrics series rows by `date` (YYYY-MM-DD). */
   biometricsByDate = $derived(indexByDate<any>(this.biometrics?.series));
   syncStatus = $state<any>(null);
   loading = $state(false);
   initialLoadDone = $state(false);
   biometricsLoadingMore = $state(false);
+  /**
+   * When the last full (non-SWR) load finished: app start, or a forced refresh after a
+   * workout/sleep was logged or "Check again". Lets screens with their own cached, derived
+   * data (the dashboard AI summary) tell whether it predates new data. Not reactive.
+   */
+  lastFullLoadAt = 0;
   /** True once every older workout has been loaded (see ensureWorkoutsFrom). */
   workoutsComplete = $state(false);
   private _workoutsLoadingMore: Promise<void> | null = null;
@@ -159,6 +177,11 @@ export class AthleteState {
 
   private markFetched(endpoints: Iterable<Endpoint>, at = Date.now()): void {
     for (const e of endpoints) this._fetchedAt[e] = at;
+  }
+
+  /** A request failed: let the next navigation retry it after RETRY_FAILED_AFTER_MS, not its full window. */
+  private markFailed(endpoint: Endpoint, now = Date.now()): void {
+    this._fetchedAt[endpoint] = Math.min(this._fetchedAt[endpoint], now - STALE_AFTER_MS[endpoint] + RETRY_FAILED_AFTER_MS);
   }
 
   /**
@@ -196,7 +219,9 @@ export class AthleteState {
     this.loading = false;
     this._refreshing = false;
     this._fetchedAt = emptyFetchedAt();
+    this.lastFullLoadAt = 0;
     this.cancelPersist();
+    this._lastWritten = null;
     this._forceQueued = false;
     this.biometricsLoadingMore = false;
     this.ctl = 0;
@@ -290,9 +315,34 @@ export class AthleteState {
     }
   }
 
+  /** What the last cache write contained, by identity (see writeCache). */
+  private _lastWritten: { athleteId: string; at: number; parts: unknown[] } | null = null;
+
+  private cacheParts(): unknown[] {
+    return [
+      this.ctl, this.atl, this.tsb, this.readiness, this.hrv, this.sleep, this.recent_tss, this.days_on_platform,
+      this.profile, this.syncStatus, this.metrics, this.biometrics, this.plan, this.workouts
+    ];
+  }
+
   private writeCache(athleteId: string): void {
     // Never write a cache for anyone but the signed-in user.
     if (!athleteId || authStore.user?.id !== athleteId) return;
+    // Every field is replaced (never mutated in place), and a refresh that brings back the
+    // same data keeps each field's identity (assignIfChanged). So when every part is the
+    // same reference/value as at the last write, the cache already holds this exact state:
+    // skip the stringify, unless the entry is getting old (keep the 24 h TTL moving).
+    const parts = this.cacheParts();
+    const last = this._lastWritten;
+    if (
+      last &&
+      last.athleteId === athleteId &&
+      Date.now() - last.at < CACHE_REWRITE_AFTER_MS &&
+      parts.every((p, i) => Object.is(p, last.parts[i]))
+    ) {
+      return;
+    }
+    this._lastWritten = { athleteId, at: Date.now(), parts };
     saveCache({
       athleteId,
       savedAt: Date.now(),
@@ -336,6 +386,8 @@ export class AthleteState {
 
     const athleteId = authStore.user?.id ?? null;
     const gen = this._gen;
+    const offset = new Date().getTimezoneOffset();
+    if (offset !== this.tzOffset) this.tzOffset = offset;
 
     // 1. Hydrate synchronously from cache so the dashboard can render immediately.
     this.hydrateFromCache(athleteId);
@@ -362,6 +414,7 @@ export class AthleteState {
 
       this.initialLoadDone = true;
       this.loading = false;
+      this.lastFullLoadAt = Date.now();
 
       console.log('[AthleteStore] Tier 1 complete — dashboard ready');
 
@@ -415,7 +468,12 @@ export class AthleteState {
         recent_tss: state.recent_tss || 0,
         days_on_platform: state.days_on_platform || 0
       });
+      // Biometrics isn't being refreshed: keep its readiness/HRV/sleep over state's.
+      if (!due.has('biometrics')) this.applyRecoveryFromSeries(state);
     }
+    if (due.has('state') && !state) this.markFailed('state');
+    if (due.has('profile') && !profileData) this.markFailed('profile');
+    if (due.has('sync') && !syncData) this.markFailed('sync');
     if (profileData && profileWritesAtStart === this._profileWrites) this.assignIfChanged('profile', profileData);
     if (syncData) this.assignIfChanged('syncStatus', syncData);
     return { state, profileData, tier2 };
@@ -442,6 +500,25 @@ export class AthleteState {
     }
   }
 
+  /**
+   * Readiness / HRV / sleep from the current biometrics row (falling back to the state
+   * response). Biometrics wins over state wherever it has a value, so a refresh of state
+   * alone must re-apply it or the numbers flip until biometrics is next refreshed.
+   */
+  private applyRecoveryFromSeries(state: any): void {
+    if (!(this.biometrics?.series?.length > 0)) return;
+    const { row } = currentRecoveryState(this.biometrics.series, this.profile?.timezone_offset_min);
+    this.readiness =
+      firstPositiveFiniteNumber(row?.readiness_score, row?.recovery_score) ??
+      state?.readiness_score ??
+      0;
+    this.hrv = Math.round(Number(row?.hrv_rmssd ?? state?.hrv_rmssd ?? 0));
+    const sleepMin =
+      Number(row?.sleep_duration_min) ||
+      (state?.sleep_hours != null ? Number(state.sleep_hours) * 60 : 0);
+    this.sleep = Number((sleepMin / 60).toFixed(1));
+  }
+
   /** Start the tier 2 requests (and note the profile-write count they started at). */
   private requestTier2(due: ReadonlySet<Endpoint> = new Set(ENDPOINTS)): Tier2Request {
     const requested = new Set<Endpoint>(
@@ -449,6 +526,7 @@ export class AthleteState {
     );
     return {
       profileWrites: this._profileWrites,
+      requested,
       results: Promise.allSettled([
         requested.has('metrics') ? api.getAthleteMetrics() : Promise.resolve(null),
         requested.has('biometrics') ? api.getBiometricsPage({ limit: 60 }) : Promise.resolve(null),
@@ -472,27 +550,19 @@ export class AthleteState {
       const biometricsData = bioResult.status === 'fulfilled' ? bioResult.value : null;
       const planData = planResult.status === 'fulfilled' ? planResult.value : null;
       const workoutsData = workoutsResult.status === 'fulfilled' ? workoutsResult.value : null;
+      const asked = tier2.requested;
+      if (asked.has('metrics') && !metricsData) this.markFailed('metrics');
+      if (asked.has('biometrics') && !biometricsData) this.markFailed('biometrics');
+      // Free accounts never send /v1/plan, so a null there is not a failure.
+      if (asked.has('plan') && authStore.premium && !planData) this.markFailed('plan');
+      if (asked.has('workouts') && !workoutsData) this.markFailed('workouts');
 
       if (metricsData) this.assignIfChanged('metrics', metricsData);
       // A weight save reloads biometrics itself; don't let this older response undo it.
       if (biometricsData && profileWritesAtStart === this._profileWrites) {
         // Merge rather than replace: keep older pages already loaded by paging back.
         this.assignIfChanged('biometrics', mergeBiometricsRefresh(this.biometrics, biometricsData));
-        if (this.biometrics?.series?.length > 0) {
-          const { row } = currentRecoveryState(
-            this.biometrics.series,
-            this.profile?.timezone_offset_min
-          );
-          this.readiness =
-            firstPositiveFiniteNumber(row?.readiness_score, row?.recovery_score) ??
-            state?.readiness_score ??
-            0;
-          this.hrv = Math.round(Number(row?.hrv_rmssd ?? state?.hrv_rmssd ?? 0));
-          const sleepMin =
-            Number(row?.sleep_duration_min) ||
-            (state?.sleep_hours != null ? Number(state.sleep_hours) * 60 : 0);
-          this.sleep = Number((sleepMin / 60).toFixed(1));
-        }
+        this.applyRecoveryFromSeries(state);
       }
       if (planData) this.assignIfChanged('plan', planData);
       if (workoutsData) {
@@ -642,7 +712,10 @@ export class AthleteState {
         }
       }
       const athleteId = authStore.user?.id ?? null;
-      if (athleteId) this.persistCurrent(athleteId);
+      if (athleteId) {
+        this.persistCurrent(athleteId);
+        this.flushPersist();
+      }
       return;
     }
     throw new ApiError("Couldn't save your changes. Try again.", 0);
@@ -660,7 +733,11 @@ export class AthleteState {
     if (res?.status !== 'success') throw new ApiError("Couldn't delete the workout. Try again.", 0);
     this.workouts = this.workouts.filter(w => w.id !== workoutId);
     const athleteId = authStore.user?.id ?? null;
-    if (athleteId) this.persistCurrent(athleteId);
+    // A user's own edit: write now, so an app kill can't bring the workout back from cache.
+    if (athleteId) {
+      this.persistCurrent(athleteId);
+      this.flushPersist();
+    }
   }
 
   /** Logs a workout by hand, then refreshes. Throws ApiError on failure. */

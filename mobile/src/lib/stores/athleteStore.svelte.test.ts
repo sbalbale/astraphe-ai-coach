@@ -681,13 +681,13 @@ describe('idle-scheduled cache writes', () => {
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
     await athleteStore.fetchAll();
     await vi.advanceTimersByTimeAsync(0);
-    apiMock.deleteWorkout.mockResolvedValue({ status: 'success' });
-    await athleteStore.deleteWorkout('nope');
+    await settle();
+    await athleteStore.refreshProfile();
     await athleteStore.refreshProfile();
     const cacheWrites = () => setItem.mock.calls.filter(([k]) => k === CACHE_KEY).length;
     expect(cacheWrites()).toBe(0); // nothing written synchronously
     await vi.advanceTimersByTimeAsync(3000);
-    expect(cacheWrites()).toBe(1); // three requests, one write
+    expect(cacheWrites()).toBe(1); // three requested writes (refresh + 2 profile reloads), one write
     expect(JSON.parse(localStorage.getItem(CACHE_KEY)!).athleteId).toBe('ath-1');
   });
 
@@ -707,5 +707,97 @@ describe('idle-scheduled cache writes', () => {
     expect(localStorage.getItem(CACHE_KEY)).toBeNull();
     athleteStore.flushPersist();
     expect(localStorage.getItem(CACHE_KEY)).toBeNull();
+  });
+});
+
+async function settle() {
+  for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+}
+
+describe('review fixes', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resolveAllTier1();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a state-only refresh keeps readiness/HRV/sleep from the biometrics row', async () => {
+    const today = localDay(new Date().toISOString());
+    resolveAllTier2({
+      getBiometricsPage: {
+        series: [{ date: today, readiness_score: 82, recovery_score: 82, hrv_rmssd: 61, sleep_duration_min: 450 }],
+        page: {}
+      }
+    });
+    await athleteStore.fetchAll();
+    await settle();
+    expect([athleteStore.readiness, athleteStore.hrv, athleteStore.sleep]).toEqual([82, 61, 7.5]);
+    await vi.advanceTimersByTimeAsync(90_000); // only state is due
+    apiMock.getAthleteState.mockResolvedValue({ readiness_score: 70, hrv_rmssd: 40, sleep_hours: 7.433 });
+    await athleteStore.fetchAll();
+    await settle();
+    expect(apiMock.getBiometricsPage).toHaveBeenCalledTimes(1);
+    expect([athleteStore.readiness, athleteStore.hrv, athleteStore.sleep]).toEqual([82, 61, 7.5]);
+  });
+
+  it('a failed endpoint is retried after 60 s, not its full window', async () => {
+    resolveAllTier2();
+    apiMock.getCompletedWorkouts.mockResolvedValue(null); // offline
+    await athleteStore.fetchAll();
+    await settle();
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(athleteStore.dueEndpoints()).toEqual(['state', 'workouts']);
+    apiMock.getCompletedWorkouts.mockResolvedValue([{ id: 'w1', started_at: '2026-06-01T10:00:00Z' }]);
+    await athleteStore.fetchAll();
+    await settle();
+    expect(athleteStore.workouts).toHaveLength(1);
+  });
+
+  it('records when the last full load finished', async () => {
+    resolveAllTier2();
+    expect(athleteStore.lastFullLoadAt).toBe(0);
+    await athleteStore.fetchAll();
+    expect(athleteStore.lastFullLoadAt).toBe(Date.now());
+  });
+
+  it('writes the cache immediately after a user deletes a workout', async () => {
+    athleteStore.workouts = [{ id: 'w1' }];
+    apiMock.deleteWorkout.mockResolvedValue({ status: 'success' });
+    await athleteStore.deleteWorkout('w1');
+    expect(JSON.parse(localStorage.getItem(CACHE_KEY)!).workouts).toEqual([]);
+  });
+});
+
+describe('skipping unchanged cache writes', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resolveAllTier1();
+    resolveAllTier2({ getCompletedWorkouts: [{ id: 'w1', started_at: '2026-06-01T10:00:00Z' }] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a refresh that changed nothing does not rewrite the cache; a change does', async () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+    const writes = () => setItem.mock.calls.filter(([k]) => k === CACHE_KEY).length;
+    await athleteStore.fetchAll();
+    await settle();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(writes()).toBe(1);
+
+    await athleteStore.fetchAll(true); // same data
+    await settle();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(writes()).toBe(1);
+
+    apiMock.getCompletedWorkouts.mockResolvedValue([{ id: 'w2', started_at: '2026-06-02T10:00:00Z' }]);
+    await athleteStore.fetchAll(true);
+    await settle();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(writes()).toBe(2);
+    expect(JSON.parse(localStorage.getItem(CACHE_KEY)!).workouts[0].id).toBe('w2');
   });
 });

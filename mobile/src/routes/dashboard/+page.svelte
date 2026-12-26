@@ -286,8 +286,6 @@
 
   let analysisText = $state<string | null>(null);
   let activeAnalysisKey: string | null = null;
-  // Set while the store is (re)loading, so the summary refetches once it settles.
-  let summaryReloadPending = false;
   $effect(() => {
     void analysisNavEpoch.epoch;
     void athleteStore.initialLoadDone;
@@ -311,16 +309,11 @@
     // Fetch once the store has settled: this effect re-runs as `loading` flips, and
     // fetching on both edges sent the (slowest) summary request twice on every app start.
     // A forced reload (new workout / sleep) still re-runs it when loading ends.
-    if (athleteStore.loading || !athleteStore.initialLoadDone) {
-      if (athleteStore.loading) summaryReloadPending = true;
-      return;
-    }
+    if (athleteStore.loading || !athleteStore.initialLoadDone) return;
     // Every navigation bumps the epoch; a summary this session fetched minutes ago is still
-    // current, so don't resend the (slowest) request. A reload that just finished (new
-    // workout / sleep, "Check again") still refetches.
-    const reload = summaryReloadPending;
-    summaryReloadPending = false;
-    if (!reload && untrack(() => isCachedSummaryFresh(endDay))) return;
+    // current, so don't resend the (slowest) request. A full reload since then (new workout /
+    // sleep, "Check again", on any screen) makes it stale.
+    if (untrack(() => isCachedSummaryFresh(endDay, { notBefore: athleteStore.lastFullLoadAt }))) return;
 
     const requestKey = `dashboard-ai-summary:${endDay}`;
     activeAnalysisKey = requestKey;

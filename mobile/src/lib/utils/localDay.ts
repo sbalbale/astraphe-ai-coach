@@ -51,7 +51,10 @@ export function newestByStart<T extends { started_at?: unknown }>(rows: readonly
   let bestMs = -Infinity;
   for (const row of rows ?? []) {
     const v = row?.started_at;
-    const ms = typeof v === 'string' ? Date.parse(v) : NaN;
+    const ms =
+      typeof v === 'string' ? Date.parse(v)
+      : typeof v === 'number' || v instanceof Date ? new Date(v).getTime()
+      : NaN;
     if (Number.isNaN(ms)) {
       if (best === undefined) best = row;
       continue;

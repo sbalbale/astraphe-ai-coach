@@ -65,13 +65,18 @@ export function getCachedSummary(day: string): string | undefined {
 }
 
 /**
- * True when this session stored `day`'s summary from the server less than `maxAgeMs` ago.
- * Only non-provisional summaries are stored (the dashboard skips fallback/stale ones).
+ * True when this session stored `day`'s summary from the server less than `maxAgeMs` ago,
+ * and not before `notBefore` (e.g. the last forced data reload: a summary fetched before a
+ * workout was logged is out of date however young it is). Only non-provisional summaries
+ * are stored (the dashboard skips fallback/stale ones).
  */
-export function isCachedSummaryFresh(day: string, now = Date.now(), maxAgeMs = SUMMARY_FRESH_MS): boolean {
+export function isCachedSummaryFresh(
+  day: string,
+  { now = Date.now(), maxAgeMs = SUMMARY_FRESH_MS, notBefore = 0 }: { now?: number; maxAgeMs?: number; notBefore?: number } = {}
+): boolean {
   const m = currentMemo();
   const at = storedAt.get(day);
-  return at !== undefined && m.has(day) && now - at < maxAgeMs;
+  return at !== undefined && m.has(day) && at >= notBefore && now - at < maxAgeMs;
 }
 
 export function deleteCachedSummary(day: string): void {

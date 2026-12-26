@@ -56,9 +56,11 @@ describe('isCachedSummaryFresh', () => {
     expect(isCachedSummaryFresh('2026-12-08')).toBe(false);
     setCachedSummary('2026-12-08', 'Fresh one');
     const now = Date.now();
-    expect(isCachedSummaryFresh('2026-12-08', now)).toBe(true);
-    expect(isCachedSummaryFresh('2026-12-08', now + SUMMARY_FRESH_MS + 1)).toBe(false);
-    expect(isCachedSummaryFresh('2026-12-09', now)).toBe(false);
+    expect(isCachedSummaryFresh('2026-12-08', { now })).toBe(true);
+    expect(isCachedSummaryFresh('2026-12-08', { now: now + SUMMARY_FRESH_MS + 1 })).toBe(false);
+    expect(isCachedSummaryFresh('2026-12-09', { now })).toBe(false);
+    // A forced reload finished after the summary was fetched: it's out of date.
+    expect(isCachedSummaryFresh('2026-12-08', { now, notBefore: now + 1 })).toBe(false);
   });
 
   it('a re-stored cached value, a delete, a user switch or a reload of storage is not fresh', () => {
