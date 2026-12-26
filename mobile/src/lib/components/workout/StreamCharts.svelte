@@ -24,6 +24,7 @@
     elevationUnitLabel,
     formatElevationMeters,
   } from '$lib/utils/units';
+  import { downsampleTargetForWidth, minMaxDownsampleIndices } from '$lib/utils/downsample';
 
   const MIN_SELECTION_SAMPLES = 10;
   const AXIS_TICK_EPSILON = 1e-6;
@@ -117,6 +118,13 @@
       subtitle: string;
       hoverLine: (idx: number) => string;
     };
+  };
+
+  /** A chart before it is drawn at a width: `values` is full resolution, index-aligned with `tArr`. */
+  type SeriesModel = Omit<ChartModel, 'areaPath' | 'linePath'> & {
+    values: ArrayLike<number | null | undefined>;
+    /** Pixel y of the area fill's baseline. */
+    areaBase: number;
   };
 
   let chartWidth = $state(300);
@@ -527,10 +535,14 @@
     touchStartY = null;
   }
 
-  const chartModels = $derived.by((): ChartModel[] => {
-    if (tArr.length < 2 || innerW <= 0) return [];
-    const xS = xScale;
-    const list: ChartModel[] = [];
+  /**
+   * Everything about each chart that doesn't depend on its width: full-resolution values
+   * (index-aligned with `tArr`), y scale and stats. Resizing the charts doesn't redo this,
+   * and the per-sample conversions (pace, speed, elevation units) run once here.
+   */
+  const seriesModels = $derived.by((): SeriesModel[] => {
+    if (tArr.length < 2) return [];
+    const list: SeriesModel[] = [];
 
     if (hrArr.length > 1) {
       const hrs = hrArr
@@ -542,26 +554,6 @@
       yMin -= pad;
       yMax += pad;
       const yS = d3.scaleLinear().domain([yMin, yMax]).range([CHART_H, 0]);
-
-      const areaGen = d3
-        .area<number>()
-        .x((_, i) => xS(tArr[i] / 60))
-        .y0(yS(yMin))
-        .y1((v) => yS(v))
-        .defined((v, i) => v != null && Number.isFinite(v))
-        .curve(d3.curveMonotoneX);
-
-      const areaPath = areaGen(hrArr) as string | null;
-
-      /** One continuous stroke — per-zone spline segments distort at boundaries (flattened “rails” near BPM thresholds). */
-      const lineGen = d3
-        .line<number>()
-        .x((_, i) => xS(tArr[i] / 60))
-        .y((v) => yS(v))
-        .defined((v) => v != null && Number.isFinite(v))
-        .curve(d3.curveMonotoneX);
-
-      const linePath = lineGen(hrArr) as string | null;
 
       // The workout's recorded average and max when it has them, so the chart and the header
       // agree; the stream's own figures otherwise.
@@ -578,8 +570,8 @@
         gradientId: 'grad-hr',
         yScale: yS,
         yTickFormat: (v) => String(Math.round(Number(v))),
-        areaPath,
-        linePath,
+        values: hrArr,
+        areaBase: yS(yMin),
         fillHrArea: true,
         stats: {
           subtitle: `Avg ${Math.round(avg)} bpm · Max ${Math.round(max)} bpm`,
@@ -593,6 +585,7 @@
     }
 
     if (velArr.length > 1 && supportsPaceChart(sport)) {
+      // One conversion per sample (this used to run twice, and again on every resize).
       const paceVals = tArr.map((_, i) => paceAt(i));
       const pValid = paceVals.filter((v): v is number => v != null);
       if (pValid.length > 1) {
@@ -600,24 +593,9 @@
         const yS = invertedPaceYScale(pLo, pHi, CHART_H);
         /** Stopped / bad velocity: pin to slow (top) edge on inverted axis */
         const paceFloor = pHi;
-        const paceDisplay = tArr.map((_, i) => {
-          const p = paceAt(i);
-          if (p == null) return paceFloor;
-          return Math.min(pHi, Math.max(pLo, p));
-        });
-
-        const areaGen = d3
-          .area<number>()
-          .x((_, i) => xS(tArr[i] / 60))
-          .y0(CHART_H)
-          .y1((v) => yS(v))
-          .curve(d3.curveMonotoneX);
-
-        const lineGen = d3
-          .line<number>()
-          .x((_, i) => xS(tArr[i] / 60))
-          .y((v) => yS(v))
-          .curve(d3.curveMonotoneX);
+        const paceDisplay = paceVals.map((p) =>
+          p == null ? paceFloor : Math.min(pHi, Math.max(pLo, p))
+        );
 
         const best = d3.min(pValid) ?? 0;
         const avg = pValid.reduce((a, b) => a + b, 0) / pValid.length;
@@ -631,8 +609,8 @@
           gradientId: 'grad-pace',
           yScale: yS,
           yTickFormat: formatPaceAxisTick,
-          areaPath: areaGen(paceDisplay),
-          linePath: lineGen(paceDisplay),
+          values: paceDisplay,
+          areaBase: CHART_H,
           fillHrArea: false,
           stats: {
             subtitle: `Best ${formatPaceWithSuffix(best, sport, measurementUnits)} · Avg ${formatPaceWithSuffix(avg, sport, measurementUnits)}`,
@@ -655,19 +633,6 @@
         yMin = Math.max(0, yMin - pad);
         yMax += pad;
         const yS = d3.scaleLinear().domain([yMin, yMax]).range([CHART_H, 0]);
-        const areaGen = d3
-          .area<number | null>()
-          .x((_, i) => xS(tArr[i] / 60))
-          .y0(yS(yMin))
-          .y1((v) => yS(v as number))
-          .defined((v) => v != null)
-          .curve(d3.curveMonotoneX);
-        const lineGen = d3
-          .line<number | null>()
-          .x((_, i) => xS(tArr[i] / 60))
-          .y((v) => yS(v as number))
-          .defined((v) => v != null)
-          .curve(d3.curveMonotoneX);
         const mx = d3.max(sValid) ?? 0;
         const av = sValid.reduce((a, b) => a + b, 0) / sValid.length;
         const speedUnit = speedUnitLabel(measurementUnits);
@@ -680,13 +645,13 @@
           gradientId: 'grad-speed',
           yScale: yS,
           yTickFormat: (v) => String(Math.round(Number(v))),
-          areaPath: areaGen(spdVals),
-          linePath: lineGen(spdVals),
+          values: spdVals,
+          areaBase: yS(yMin),
           fillHrArea: false,
           stats: {
             subtitle: `Max ${mx.toFixed(1)} ${speedUnit} · Avg ${av.toFixed(1)} ${speedUnit}`,
             hoverLine: (idx: number) => {
-              const s = speedAt(idx);
+              const s = spdVals[idx];
               if (s == null) return '';
               return `${Math.round(tArr[idx] / 60)}m · ${s.toFixed(1)} ${speedUnit}`;
             },
@@ -709,19 +674,6 @@
         yMin -= pad;
         yMax += pad;
         const yS = d3.scaleLinear().domain([yMin, yMax]).range([CHART_H, 0]);
-        const areaGen = d3
-          .area<number | null>()
-          .x((_, i) => xS(tArr[i] / 60))
-          .y0(yS(yMin))
-          .y1((v) => yS(v as number))
-          .defined((v) => v != null)
-          .curve(d3.curveMonotoneX);
-        const lineGen = d3
-          .line<number | null>()
-          .x((_, i) => xS(tArr[i] / 60))
-          .y((v) => yS(v as number))
-          .defined((v) => v != null)
-          .curve(d3.curveMonotoneX);
         const av = cValid.reduce((a, b) => a + b, 0) / cValid.length;
         const unit = cadenceUnitLabel(sport);
         list.push({
@@ -732,8 +684,8 @@
           gradientId: 'grad-cadence',
           yScale: yS,
           yTickFormat: (v) => String(Math.round(Number(v))),
-          areaPath: areaGen(cadVals),
-          linePath: lineGen(cadVals),
+          values: cadVals,
+          areaBase: yS(yMin),
           fillHrArea: false,
           stats: {
             subtitle: `Avg ${av.toFixed(0)} ${unit}`,
@@ -760,19 +712,6 @@
         const pad = Math.max(10, yMax * 0.05);
         yMax += pad;
         const yS = d3.scaleLinear().domain([yMin, yMax]).range([CHART_H, 0]);
-        const areaGen = d3
-          .area<number | null>()
-          .x((_, i) => xS(tArr[i] / 60))
-          .y0(yS(yMin))
-          .y1((v) => yS(v as number))
-          .defined((v) => v != null)
-          .curve(d3.curveMonotoneX);
-        const lineGen = d3
-          .line<number | null>()
-          .x((_, i) => xS(tArr[i] / 60))
-          .y((v) => yS(v as number))
-          .defined((v) => v != null)
-          .curve(d3.curveMonotoneX);
         const mx = d3.max(wValid) ?? 0;
         const av = wValid.reduce((a, b) => a + b, 0) / wValid.length;
 
@@ -784,8 +723,8 @@
           gradientId: 'grad-power',
           yScale: yS,
           yTickFormat: (v) => String(Math.round(Number(v))),
-          areaPath: areaGen(wVals),
-          linePath: lineGen(wVals),
+          values: wVals,
+          areaBase: yS(yMin),
           fillHrArea: false,
           stats: {
             subtitle: `Avg ${av.toFixed(0)} W · Max ${Math.round(mx)} W`,
@@ -821,24 +760,9 @@
           yMin -= pad;
           yMax += pad;
           const yS = d3.scaleLinear().domain([yMin, yMax]).range([CHART_H, 0]);
-          const elevSeries = tArr.map((_, i) => {
-            const a = altArr[i];
-            if (a == null || !Number.isFinite(a)) return null;
-            return elevationFromMeters(a, measurementUnits);
-          });
-          const areaGen = d3
-            .area<number | null>()
-            .x((_, i) => xS(tArr[i] / 60))
-            .y0(yS(yMin))
-            .y1((v) => yS(v as number))
-            .defined((v) => v != null)
-            .curve(d3.curveMonotoneX);
-          const lineGen = d3
-            .line<number | null>()
-            .x((_, i) => xS(tArr[i] / 60))
-            .y((v) => yS(v as number))
-            .defined((v) => v != null)
-            .curve(d3.curveMonotoneX);
+          const elevSeries = aVals.map((a) =>
+            a == null ? null : elevationFromMeters(a, measurementUnits)
+          );
           const elevUnit = elevationUnitLabel(measurementUnits);
 
           list.push({
@@ -849,8 +773,8 @@
             gradientId: 'grad-elev',
             yScale: yS,
             yTickFormat: (v) => String(Math.round(Number(v))),
-            areaPath: areaGen(elevSeries),
-            linePath: lineGen(elevSeries),
+            values: elevSeries,
+            areaBase: yS(yMin),
             fillHrArea: false,
             stats: {
               subtitle: `Min ${formatElevationMeters(elevMinM, measurementUnits)} · Max ${formatElevationMeters(elevMaxM, measurementUnits)}`,
@@ -866,6 +790,49 @@
     }
 
     return list;
+  });
+
+  /** Drawn-sample budget: ~2 per pixel, from the width rounded to a step (resize jitter is free). */
+  const sampleTarget = $derived(downsampleTargetForWidth(innerW));
+
+  /**
+   * Which samples each chart draws (min/max per x bucket, so spikes survive). The full arrays
+   * still drive hover, scrub and selection statistics; only the SVG paths use this subset.
+   */
+  const sampleIndices = $derived(
+    seriesModels.map((s) => minMaxDownsampleIndices(tArr, [s.values], sampleTarget))
+  );
+
+  const chartModels = $derived.by((): ChartModel[] => {
+    if (innerW <= 0) return [];
+    const xS = xScale;
+    const indices = sampleIndices;
+    return seriesModels.map((s, k) => {
+      const { values, areaBase, ...rest } = s;
+      const idx = indices[k] ?? [];
+      const yS = s.yScale;
+      const x = (i: number) => xS(tArr[i] / 60);
+      const y = (i: number) => yS(values[i] as number);
+      const defined = (i: number) => {
+        const v = values[i];
+        return v != null && Number.isFinite(v);
+      };
+      const areaGen = d3
+        .area<number>()
+        .x(x)
+        .y0(areaBase)
+        .y1(y)
+        .defined(defined)
+        .curve(d3.curveMonotoneX);
+      /** One continuous stroke — per-zone spline segments distort at boundaries (flattened “rails” near BPM thresholds). */
+      const lineGen = d3
+        .line<number>()
+        .x(x)
+        .y(y)
+        .defined(defined)
+        .curve(d3.curveMonotoneX);
+      return { ...rest, areaPath: areaGen(idx), linePath: lineGen(idx) };
+    });
   });
 
   $effect(() => {
