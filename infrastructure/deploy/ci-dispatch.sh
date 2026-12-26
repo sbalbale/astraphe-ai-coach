@@ -26,6 +26,10 @@
 set -euo pipefail
 umask 077
 
+# sshd's default PATH for a forced command can leave out /usr/local/bin (Debian), where
+# k3s installs kubectl. Don't depend on the login environment.
+export PATH="/usr/local/bin:/usr/bin:/bin"
+
 REGISTRY="ghcr.io/sbalbale"
 NAMESPACE="astraphe"
 DB_NAMESPACE="supabase"
@@ -53,7 +57,11 @@ log() {
 }
 
 if [ "$#" -eq 0 ]; then
-  # Forced-command mode. Split on whitespace only; the words are validated below.
+  # Forced-command mode. This must never be a uid-0 account (root, toor, ...): the
+  # whole point is that the key can't reach root. The emergency root rollback passes
+  # its request as arguments, so it never gets here.
+  [ "$(id -u)" -ne 0 ] || die "refusing to run as uid 0 in forced-command mode; authorize the key for the non-root deploy user"
+  # Split on whitespace only; the words are validated below.
   read -r -a request <<< "${SSH_ORIGINAL_COMMAND:-}"
   if [ "${#request[@]}" -gt 0 ]; then
     set -- "${request[@]}"

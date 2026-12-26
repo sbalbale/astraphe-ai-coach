@@ -65,12 +65,12 @@ All deploy secrets belong in the `production` **environment**, not in repository
 
 Runtime settings for the API (Supabase URL and keys, `GEMINI_API_KEY`, `REDIS_URL`, `OAUTH_TOKEN_ENCRYPTION_KEY`, provider credentials, push and email keys) are set on the cluster Deployments, not in the workflows. See `backend/app/config.py` for the full list.
 
-Variables (Settings → Secrets and variables → Actions → Variables, or on the `production` environment):
+Variables. Set these on the `production` environment only (Settings → Environments → production → Environment variables, or `gh variable set NAME --env production`), never at repository level: a repository-level copy is used whenever the environment has none, so a stale one there could quietly bring root deploys back.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DEPLOY_SSH_USER` | none (required) | User CI logs in as on the k3s nodes: `deploy`. Deploy and migrate jobs fail if it's unset or `root`. |
-| `ALLOW_ROOT_DEPLOY` | unset | Emergency rollback only. `true` lets `DEPLOY_SSH_USER=root` through (with a root-authorized key in `PROXMOX_SSH_KEY`). Leave it unset. |
+| `DEPLOY_SSH_USER` | none (required) | User CI logs in as on the k3s nodes: `deploy`. Deploy and migrate jobs fail if it's unset, `root` or `toor`. |
+| `ALLOW_ROOT_DEPLOY` | unset | Emergency rollback only. `true` lets `DEPLOY_SSH_USER=root` through (with a root-authorized key in `PROXMOX_SSH_KEY`). Leave it unset; the jobs warn if it's set while deploying as a non-root user. |
 
 ### Frontend hosting
 
@@ -127,7 +127,7 @@ The `migrate` job port-forwards to the cluster's Postgres pod and runs `supabase
 
 ## Production environment (GitHub)
 
-Status (2026-12-08): optional while the maintainer is the repo's only writer, so the secrets stay at repo level for now. Done already: the unused `CF_TUNNEL_TOKEN` and `GHCR_PULL_TOKEN` secrets were deleted, and the default workflow token is read-only. Do the move below before adding collaborators.
+Status (2026-12-08): optional while the maintainer is the repo's only writer, so most secrets stay at repo level for now. The exception is the deploy key: [Deploy key hardening](#deploy-key-hardening) step 7 creates the environment (steps 1–2 below) and puts `PROXMOX_SSH_KEY`, `DEPLOY_SSH_USER` and (only during a rollback) `ALLOW_ROOT_DEPLOY` on it, and removes their repository-level copies. Done already: the unused `CF_TUNNEL_TOKEN` and `GHCR_PULL_TOKEN` secrets were deleted, and the default workflow token is read-only. Do the move below before adding collaborators.
 
 The deploy jobs (`deploy`, `deploy-mcp`, `deploy-photon-bridge`, `migrate` in `deploy.yml`, and `deploy_live` in `firebase-hosting-merge.yml`) declare `environment: production`. Until the steps below are done, GitHub creates that environment on first use with no rules, and the jobs keep reading the repository-level secrets, so nothing breaks in between. The point of the environment is that secrets stored on it are only handed to jobs running from `main`: a workflow pushed on any other branch, or a same-repo PR, can't read them.
 
@@ -203,18 +203,23 @@ Do steps 1–5 on **each** of the three k3s nodes (the tunnel lands on whichever
 Then, from your machine (the key works the same over the LAN, without the tunnel):
 
 6. **Test** on each node: `ssh -i astraphe-ci deploy@<node-ip> ping` should print `ok: deploy@<node>` and `yes`. `ssh -i astraphe-ci deploy@<node-ip> id` should fail with `command not allowed: id`.
-7. **Switch CI**: in the `production` environment (Settings → Environments → production), replace the secret `PROXMOX_SSH_KEY` with the contents of the new private key `astraphe-ci`, and add the variable `DEPLOY_SSH_USER` = `deploy`. With the GitHub CLI:
+7. **Switch CI**: if the `production` environment doesn't exist yet, create it and restrict it to `main` ([Production environment](#production-environment-github), steps 1–2). Then put the new private key `astraphe-ci` in its `PROXMOX_SSH_KEY` secret, set its variable `DEPLOY_SSH_USER` = `deploy`, and remove the repository-level copies so nothing can fall back to them. With the GitHub CLI:
 
    ```bash
    gh secret set PROXMOX_SSH_KEY --env production < astraphe-ci
    gh variable set DEPLOY_SSH_USER --env production --body deploy
-   gh variable delete ALLOW_ROOT_DEPLOY --env production 2>/dev/null || true
+   # Repository-level copies would be used whenever the environment has none.
+   gh secret delete PROXMOX_SSH_KEY || true     # the old root-authorized key
+   gh variable delete DEPLOY_SSH_USER || true
+   gh variable delete ALLOW_ROOT_DEPLOY || true
+   gh variable delete ALLOW_ROOT_DEPLOY --env production || true
+   gh variable list; gh variable list --env production   # ALLOW_ROOT_DEPLOY must not appear
    ```
 
    Merge something to `main` and watch `migrate` and `deploy` pass. Then shred the local `astraphe-ci` private key.
 8. **Remove the old root access** on all three nodes: delete the old CI key's line from `/root/.ssh/authorized_keys`, and `rm -rf /root/ci-migrate`. Keep your own admin key. Consider `PermitRootLogin prohibit-password` (or `no`, if you reach root through your own user and sudo).
 
-**Emergency rollback only:** set `DEPLOY_SSH_USER` to `root`, put a root-authorized key in `PROXMOX_SSH_KEY`, *and* set the variable `ALLOW_ROOT_DEPLOY` = `true`; without that last variable the workflows refuse root. The same dispatcher is then sent over the connection instead of being forced by the node, and each job logs a warning. Undo all three as soon as the `deploy` user works again.
+**Emergency rollback only:** on the `production` environment (never at repository level), set `DEPLOY_SSH_USER` to `root`, put a root-authorized key in `PROXMOX_SSH_KEY`, *and* set the variable `ALLOW_ROOT_DEPLOY` = `true` (`gh variable set ALLOW_ROOT_DEPLOY --env production --body true`); without that last variable the workflows refuse root. Only the name `root` works here; the dispatcher refuses to run as uid 0 when it's forced by the key. The same dispatcher is then sent over the connection instead of being forced by the node, and each job logs a warning. Undo all three as soon as the `deploy` user works again, and delete `ALLOW_ROOT_DEPLOY` (`gh variable delete ALLOW_ROOT_DEPLOY --env production`); until you do, every deploy logs a warning.
 
 ## Dependency pinning
 
