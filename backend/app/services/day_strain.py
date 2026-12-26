@@ -56,15 +56,7 @@ def _workout_seconds(row: dict[str, Any]) -> float:
 
 DUPLICATE_START_TOLERANCE_S = 120
 DUPLICATE_DURATION_TOLERANCE = 0.10
-
-
-def _source_rank(source: Any) -> int:
-    from app.services.processing import SOURCE_PRIORITY
-
-    try:
-        return SOURCE_PRIORITY.index(str(source or "manual"))
-    except ValueError:  # expected: unknown source ranks last
-        return len(SOURCE_PRIORITY)
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def drop_cross_source_duplicates(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -92,30 +84,27 @@ def drop_cross_source_duplicates(rows: list[dict[str, Any]]) -> list[dict[str, A
     order = sorted(range(len(rows)), key=ranks.__getitem__)
     window = timedelta(seconds=DUPLICATE_START_TOLERANCE_S)
     # sport -> (sorted kept start times, parallel (source, duration) entries)
-    index: dict[str, tuple[list[datetime], list[tuple[Any, float]]]] = {}
+    index: dict[str, tuple[list[timedelta], list[tuple[Any, float]]]] = {}
     keep: set[int] = set()
     for i in order:
         w = rows[i]
         source = w.get("source")
-        start = _parse_ts(w.get("started_at"))
-        if not source or start is None:
+        start_dt = _parse_ts(w.get("started_at"))
+        if not source or start_dt is None:
             # Can never match, nor be matched: keep without indexing.
             keep.add(i)
             continue
+        # UTC instant as an offset from a fixed epoch: a timedelta never overflows
+        # +/- the window, even for dates at datetime.min/max with any UTC offset.
+        start = start_dt - _EPOCH
         dur = float(_workout_duration_seconds_from_row(w))
         sport = str(w.get("sport") or "").lower()
         bucket = index.get(sport)
         if bucket is None:
             bucket = index[sport] = ([], [])
         starts, entries = bucket
-        try:
-            lo = bisect_left(starts, start - window)
-        except OverflowError:  # expected: start within the window of datetime.min
-            lo = 0
-        try:
-            hi = bisect_right(starts, start + window)
-        except OverflowError:  # expected: start within the window of datetime.max
-            hi = len(starts)
+        lo = bisect_left(starts, start - window)
+        hi = bisect_right(starts, start + window)
         duplicate = False
         for j in range(lo, hi):
             o_source, o_dur = entries[j]

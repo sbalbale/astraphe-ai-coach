@@ -12,10 +12,18 @@ from app.services.day_strain import (
     DUPLICATE_DURATION_TOLERANCE,
     DUPLICATE_START_TOLERANCE_S,
     _parse_ts,
-    _source_rank,
     _workout_seconds,
     drop_cross_source_duplicates,
 )
+
+
+def _source_rank(source: Any) -> int:
+    from app.services.processing import SOURCE_PRIORITY
+
+    try:
+        return SOURCE_PRIORITY.index(str(source or "manual"))
+    except ValueError:  # expected: unknown source ranks last
+        return len(SOURCE_PRIORITY)
 
 
 def _reference(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -134,3 +142,21 @@ def test_extreme_dates_do_not_overflow() -> None:
         {"source": "strava", "sport": "run", "started_at": "9999-12-31T23:58:30Z", "duration_seconds": 60},
     ]
     assert drop_cross_source_duplicates(rows) == _reference(rows) == [rows[0], rows[2]]
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        # Hours apart in UTC, within 2 minutes on the wall clock, near datetime.min/max.
+        ("0001-01-01T00:05:00Z", "0001-01-01T00:00:30-05:00"),
+        ("0001-01-01T00:00:30+05:00", "0001-01-01T00:00:30Z"),
+        ("9999-12-31T23:55:00Z", "9999-12-31T23:59:30+05:00"),
+        ("9999-12-31T23:59:30-05:00", "9999-12-31T23:59:30Z"),
+    ],
+)
+def test_extreme_dates_with_offsets_are_not_duplicates(a: str, b: str) -> None:
+    rows = [
+        {"source": "garmin", "sport": "run", "started_at": a, "duration_seconds": 60},
+        {"source": "strava", "sport": "run", "started_at": b, "duration_seconds": 60},
+    ]
+    assert drop_cross_source_duplicates(rows) == _reference(rows) == rows
