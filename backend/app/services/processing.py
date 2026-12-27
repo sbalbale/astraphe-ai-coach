@@ -1147,7 +1147,13 @@ def recalculate_tss_history(athlete_id: str, db, since: date | None = None):
         # is always followed by that change's own rebuild, which starts no later than the
         # changed day and rewrites everything after it. Without the shared (Redis) lock, the
         # run is a full rebuild, which reads every workout itself.
-        with _pmc_local_lock(athlete_id), _pmc_shared_lock(athlete_id) as shared:
+        # Callers with ``since`` all run in the background, so they wait longer for the lock:
+        # a run that gives up rebuilds unlocked, and a slow holder's later write can then
+        # overwrite it with older data. Full-rebuild callers may be inside a request.
+        # The wait covers both locks, so a request-path caller never waits behind a
+        # background one for longer than its own bound.
+        deadline = time.monotonic() + (_PMC_LOCK_WAIT_BACKGROUND_S if since is not None else _PMC_LOCK_WAIT_S)
+        with _pmc_local_lock(athlete_id, deadline) as local, _pmc_shared_lock(athlete_id, deadline, enabled=local) as shared:
             if since is not None and not shared:
                 since = None
             _recalculate_tss_history(athlete_id, db, since=since)
@@ -1162,14 +1168,25 @@ _PMC_LOCKS_GUARD = threading.Lock()
 
 
 @contextmanager
-def _pmc_local_lock(athlete_id: str) -> Iterator[None]:
+def _pmc_local_lock(athlete_id: str, deadline: float | None = None) -> Iterator[bool]:
+    """Hold this process's lock for the athlete; yields whether it is held (False when
+    another thread keeps it past ``deadline``, a time.monotonic() value)."""
     with _PMC_LOCKS_GUARD:
         entry = _PMC_LOCKS.setdefault(athlete_id, [threading.Lock(), 0])
         entry[1] += 1
+    lock = entry[0]
+    held = False
     try:
-        with entry[0]:
-            yield
+        if deadline is None:
+            held = lock.acquire()
+        else:
+            held = lock.acquire(timeout=max(0.0, deadline - time.monotonic()))
+        if not held:
+            logger.info("[pmc] local lock busy for athlete %s; full rebuild", athlete_id)
+        yield held
     finally:
+        if held:
+            lock.release()
         with _PMC_LOCKS_GUARD:
             entry[1] -= 1
             if entry[1] == 0:
@@ -1178,7 +1195,8 @@ def _pmc_local_lock(athlete_id: str) -> Iterator[None]:
 
 # Shared lock: SET pmc_lock:<athlete> <token> NX PX, released only by its holder.
 _PMC_LOCK_TTL_MS = 120_000  # a crashed holder blocks others this long at most
-_PMC_LOCK_WAIT_S = 5.0  # then the waiter goes ahead with a full rebuild
+_PMC_LOCK_WAIT_S = 5.0  # then the waiter goes ahead with a full rebuild (request-path callers)
+_PMC_LOCK_WAIT_BACKGROUND_S = 30.0  # callers that pass ``since`` (all in the background)
 _PMC_LOCK_POLL_S = 0.1
 _PMC_UNLOCK_LUA = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -1189,20 +1207,20 @@ return 0
 
 
 @contextmanager
-def _pmc_shared_lock(athlete_id: str) -> Iterator[bool]:
+def _pmc_shared_lock(athlete_id: str, deadline: float, enabled: bool = True) -> Iterator[bool]:
     """
     Hold the athlete's PMC lock in Redis for the block; yields whether it is held. False
-    when Redis isn't configured, errors, or another holder keeps it past the wait; the
-    caller then runs a full rebuild (correct without the lock, as before).
+    when not ``enabled``, Redis isn't configured or errors, or another holder keeps it past
+    ``deadline`` (time.monotonic()); the caller then runs a full rebuild (correct without
+    the lock, as before).
     """
     from app.core.redis import get_sync_redis
 
-    r = get_sync_redis()
+    r = get_sync_redis() if enabled else None
     key = f"pmc_lock:{athlete_id}"
     token = uuid.uuid4().hex
     held = False
     if r is not None:
-        deadline = time.monotonic() + _PMC_LOCK_WAIT_S
         try:
             while True:
                 if r.set(key, token, nx=True, px=_PMC_LOCK_TTL_MS):
@@ -1278,7 +1296,7 @@ def _pmc_row_unchanged(stored: dict[str, Any] | None, record: dict[str, Any]) ->
         if v is None:
             return False
         try:
-            if abs(float(v) - record[f]) > _PMC_TOLERANCE:
+            if not abs(float(v) - record[f]) <= _PMC_TOLERANCE:  # NaN counts as changed
                 return False
         except (TypeError, ValueError):  # expected: malformed stored value -> rewrite it
             return False
@@ -1293,8 +1311,7 @@ def _stored_pmc_date(row: dict[str, Any]) -> date | None:
 
 
 def _local_workout_day(w: dict[str, Any], offset: int) -> date:
-    utc_start = datetime.fromisoformat(w["started_at"].replace("Z", "+00:00"))
-    return (utc_start + timedelta(minutes=offset)).date()
+    return _local_day_of(datetime.fromisoformat(w["started_at"].replace("Z", "+00:00")), offset)
 
 
 def _pmc_daily_tss(workout_rows: list[dict[str, Any]], offset: int) -> dict[date, float]:
@@ -1312,15 +1329,15 @@ def _pmc_daily_tss(workout_rows: list[dict[str, Any]], offset: int) -> dict[date
 
 
 def _incremental_pmc_tss(
-    db, athlete_id: str, since: date, offset: int, stored: dict[date, dict[str, Any]]
-) -> tuple[dict[date, float], int] | None:
+    db, athlete_id: str, since: date, offset: int, stored: dict[date, dict[str, Any]], span: dict[str, Any]
+) -> dict[date, float] | None:
     """
     Daily TSS for an incremental rebuild from ``since``: stored daily_tss before it, workouts
     from it on. None (rebuild in full) unless the stored rows look current: they cover every
     day from the athlete's first workout day to ``since - 1``, the day before ``since``
     matches its workouts (catches a timezone change or a stale row at the boundary), and no
     workout before ``since`` was inserted in the last few minutes (its rebuild may not have
-    written yet). Returns (daily TSS, workout rows read).
+    written yet). Adds the workout rows it reads to ``span["rows_read"]``.
     """
     if not stored:
         return None
@@ -1341,7 +1358,9 @@ def _incremental_pmc_tss(
         db.table("workouts").select("started_at, duplicate_of").eq("athlete_id", athlete_id)
         .order("started_at").limit(20).execute()
     )
-    head_rows = counted_workouts((head.data if head else None) or [])
+    head_data = (head.data if head else None) or []
+    span["rows_read"] += len(head_data)
+    head_rows = counted_workouts(head_data)
     if not head_rows or _local_workout_day(head_rows[0], offset) != first:
         return None
 
@@ -1353,6 +1372,7 @@ def _incremental_pmc_tss(
         .lt("started_at", lower.isoformat()).limit(1).execute()
     )
     if recent and recent.data:
+        span["rows_read"] += len(recent.data)
         return None
 
     workout_rows = _fetch_all_rows(
@@ -1362,6 +1382,7 @@ def _incremental_pmc_tss(
         .gte("started_at", lower.isoformat())
         .order("started_at")
     )
+    span["rows_read"] += len(workout_rows)
     fresh = _pmc_daily_tss(workout_rows, offset)
     # The lookback covers exactly the local day before ``since``: it must match its stored row.
     day_before = since - timedelta(days=1)
@@ -1369,7 +1390,7 @@ def _incremental_pmc_tss(
         return None
     daily = {d: t for d, t in fresh.items() if d >= since}
     daily.update(prefix)
-    return daily, len(workout_rows) + len(head_rows)
+    return daily
 
 
 def _recalculate_tss_history(athlete_id: str, db, since: date | None = None) -> None:
@@ -1400,6 +1421,7 @@ def _recalculate_tss_history(athlete_id: str, db, since: date | None = None) -> 
             .eq("athlete_id", athlete_id)
             .order("date")
         )
+        span.update(incremental=False, rows_read=len(stored_rows), rows_upserted=0)
         stored: dict[date, dict[str, Any]] = {}
         for r in stored_rows:
             d = _stored_pmc_date(r)
@@ -1407,9 +1429,9 @@ def _recalculate_tss_history(athlete_id: str, db, since: date | None = None) -> 
                 stored[d] = r
 
         # 1-2. TSS per local day: incrementally from ``since``, else from every workout
-        incremental = _incremental_pmc_tss(db, athlete_id, since, offset, stored) if since is not None else None
+        incremental = _incremental_pmc_tss(db, athlete_id, since, offset, stored, span) if since is not None else None
         if incremental is not None:
-            daily_tss, n_read = incremental
+            daily_tss = incremental
         else:
             workout_rows = _fetch_all_rows(
                 lambda: db.table("workouts")
@@ -1417,14 +1439,13 @@ def _recalculate_tss_history(athlete_id: str, db, since: date | None = None) -> 
                 .eq("athlete_id", athlete_id)
                 .order("started_at")
             )
-            n_read = len(workout_rows)
+            span["rows_read"] += len(workout_rows)
             if not counted_workouts(workout_rows):
                 # The last workout was deleted: the old CTL/ATL would otherwise stay forever.
                 db.table("tss_history").delete().eq("athlete_id", athlete_id).execute()
                 return
             daily_tss = _pmc_daily_tss(workout_rows, offset)
         span["incremental"] = incremental is not None
-        span["rows_read"] = n_read + len(stored_rows)
 
         if not daily_tss:
             return

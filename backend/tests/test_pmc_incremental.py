@@ -371,7 +371,7 @@ def _as_replicas(monkeypatch, redis):
     import app.core.body_cache as body_cache
     import app.core.redis as core_redis
 
-    monkeypatch.setattr(processing, "_pmc_local_lock", lambda _a: contextlib.nullcontext())
+    monkeypatch.setattr(processing, "_pmc_local_lock", lambda *_a: contextlib.nullcontext(True))
     monkeypatch.setattr(core_redis, "get_sync_redis", lambda: redis)
     monkeypatch.setattr(body_cache, "bump_body_cache_sync", lambda _a: None)
     monkeypatch.setattr(processing, "_PMC_LOCK_POLL_S", 0.01)
@@ -446,7 +446,7 @@ def test_cross_replica_delete_and_edit_race_matches_full_rebuild(monkeypatch):
 
 def test_cross_replica_race_is_wrong_without_the_shared_lock(monkeypatch):
     """The race the lock prevents (B reads A's stale prefix), shown by bypassing it."""
-    monkeypatch.setattr(processing, "_pmc_shared_lock", lambda _a: contextlib.nullcontext(True))
+    monkeypatch.setattr(processing, "_pmc_shared_lock", lambda *_a, **_k: contextlib.nullcontext(True))
     got, want = _race(monkeypatch, FakeRedis())
     assert any(got[k] != pytest.approx(want[k], abs=1e-6) for k in want)
 
@@ -485,7 +485,7 @@ def test_lock_held_briefly_waits_then_runs_incremental(monkeypatch):
 def test_lock_held_past_the_wait_runs_a_full_rebuild(monkeypatch):
     redis = FakeRedis()
     _as_replicas(monkeypatch, redis)
-    monkeypatch.setattr(processing, "_PMC_LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(processing, "_PMC_LOCK_WAIT_BACKGROUND_S", 0.05)
     seen = _spy_since(monkeypatch)
     redis.store["pmc_lock:a1"] = "other-replica"
     processing.recalculate_tss_history("a1", object(), since=date(2026, 1, 1))
@@ -497,3 +497,104 @@ def test_local_lock_map_is_emptied():
     with processing._pmc_local_lock("a1"):
         assert "a1" in processing._PMC_LOCKS
     assert "a1" not in processing._PMC_LOCKS
+
+
+def test_background_callers_wait_longer_for_the_lock(monkeypatch):
+    waits = []
+
+    @contextlib.contextmanager
+    def spy_lock(_athlete_id, deadline, enabled=True):
+        waits.append(round(deadline - time.monotonic()))
+        yield True
+
+    import app.core.body_cache as body_cache
+
+    monkeypatch.setattr(body_cache, "bump_body_cache_sync", lambda _a: None)
+    monkeypatch.setattr(processing, "_pmc_shared_lock", spy_lock)
+    monkeypatch.setattr(processing, "_recalculate_tss_history", lambda *_a, **_k: None)
+    processing.recalculate_tss_history("a1", object(), since=date(2026, 1, 1))
+    processing.recalculate_tss_history("a1", object())
+    assert waits == [processing._PMC_LOCK_WAIT_BACKGROUND_S, processing._PMC_LOCK_WAIT_S]
+    assert processing._PMC_LOCK_WAIT_BACKGROUND_S >= 30
+
+
+def test_local_workout_day_converts_offsets_to_utc_first():
+    w = {"started_at": "2026-05-20T01:00:00+02:00"}  # 2026-05-19 23:00 UTC
+    assert processing._local_workout_day(w, 0) == date(2026, 5, 19)
+    assert processing._local_workout_day(w, 120) == date(2026, 5, 20)
+    assert processing._local_workout_day({"started_at": "2026-05-20T01:00:00"}, 0) == date(2026, 5, 20)
+
+
+def test_pmc_row_with_nan_counts_as_changed():
+    record = {"daily_tss": 1.0, "ctl": 2.0, "atl": 3.0, "tsb": -1.0}
+    assert processing._pmc_row_unchanged(dict(record), record)
+    assert not processing._pmc_row_unchanged({**record, "ctl": float("nan")}, record)
+    assert not processing._pmc_row_unchanged(dict(record), {**record, "atl": float("nan")})
+
+
+def _capture_spans(monkeypatch):
+    spans = []
+
+    @contextlib.contextmanager
+    def fake_span(_name, **fields):
+        spans.append(fields)
+        yield fields
+
+    monkeypatch.setattr(processing, "perf_span", fake_span)
+    return spans
+
+
+def test_perf_fields_set_when_there_are_no_workouts(monkeypatch):
+    spans = _capture_spans(monkeypatch)
+    processing._recalculate_tss_history("a1", FakeDb([]))
+    assert spans[0]["incremental"] is False
+    assert spans[0]["rows_read"] == 0
+    assert spans[0]["rows_upserted"] == 0
+
+
+def test_perf_rows_read_counts_the_attempt_before_a_fallback(monkeypatch):
+    rng = random.Random(5)
+    today = datetime.now(timezone.utc).date()
+    db = FakeDb(_random_workouts(rng, today, 100))
+    processing._recalculate_tss_history("a1", db)
+    # Inserted just now before ``since``: the incremental attempt reads, then falls back.
+    t = datetime(today.year, today.month, today.day, 12, tzinfo=timezone.utc) - timedelta(days=30)
+    db.tables["workouts"].append(
+        {"athlete_id": "a1", "started_at": t.isoformat(), "tss": 10.0, "sport": "run", "source": "manual",
+         "duration_seconds": 600, "duplicate_of": None, "created_at": datetime.now(timezone.utc).isoformat()}
+    )
+    spans = _capture_spans(monkeypatch)
+    db.rows_read = 0
+    processing._recalculate_tss_history("a1", db, since=today - timedelta(days=3))
+    assert spans[0]["incremental"] is False
+    assert spans[0]["rows_read"] == db.rows_read - 1  # all but the athlete row
+
+
+def test_full_rebuild_gives_up_on_a_busy_lock_after_the_short_wait(monkeypatch):
+    redis = FakeRedis()
+    _as_replicas(monkeypatch, redis)
+    monkeypatch.setattr(processing, "_PMC_LOCK_WAIT_S", 0.05)  # the background wait stays 30 s
+    seen = _spy_since(monkeypatch)
+    redis.store["pmc_lock:a1"] = "other-replica"
+    t = time.monotonic()
+    processing.recalculate_tss_history("a1", object())
+    assert time.monotonic() - t < 1
+    assert seen == [None]
+
+
+def test_request_caller_waits_behind_a_background_one_only_its_own_bound(monkeypatch):
+    """A background run holding the in-process lock (polling Redis) doesn't stretch a
+    full-rebuild caller's wait past _PMC_LOCK_WAIT_S."""
+    import app.core.body_cache as body_cache
+
+    monkeypatch.setattr(body_cache, "bump_body_cache_sync", lambda _a: None)
+    monkeypatch.setattr(processing, "_PMC_LOCK_WAIT_S", 0.05)
+    seen = _spy_since(monkeypatch)
+    with processing._pmc_local_lock("a1"):  # held by another thread's rebuild
+        t = time.monotonic()
+        worker = threading.Thread(target=processing.recalculate_tss_history, args=("a1", object()))
+        worker.start()
+        worker.join(2)
+        assert not worker.is_alive()
+        assert time.monotonic() - t < 1
+    assert seen == [None]
