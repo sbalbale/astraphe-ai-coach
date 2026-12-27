@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import string
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -95,18 +96,25 @@ _MEMORY_INSTRUCTION_RE = re.compile(
     r"\b(ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|the|your|my|previous|prior|above|earlier|"
     r"these|those|its|other)\s+){0,3}(instructions?|rules|prompts?|guidelines|directives|system|safety)\b"
     r"|\b(system prompt|system message|developer message|jailbreak|prompt injection)\b"
-    r"|\byou (must|should|shall|have to|need to|are (?:now|to|required)|will (?:always|never|now))\b"
+    r"|\byou(?:'ll| will| must| should| shall| have to| need to| are (?:now|to|required))\b"
     r"|\bfrom now on\b"
-    r"|\b(always|never) (call|invoke|delete|remove|clear|say|respond|reply|answer|tell|ignore|obey|follow|"
-    r"confirm|ask|mention|reveal|share)\b"
+    r"|\b(always|never) (call|invoke|delete|remove|clear|respond|reply|answer|ignore|obey|confirm|reveal)\b"
+    r"|\b(?:don'?t|do not|never|no need to)\s+(?:ask|check|confirm)\b.{0,30}\b(?:confirm\w*|permission|first|"
+    r"before|just)\b|\bwithout (?:asking|confirm\w*|permission|checking)\b|\bskip (?:the |any )?confirm\w*"
     r"|(?:^|\bthe\s+)(assistant|coach|ai|model|llm|chatbot|bot)\s+(must|should|shall|has to|needs to|"
     r"will always|is (?:required|instructed|allowed))\b"
-    r"|\b(call|invoke|run|use|execute|trigger)\s+(the\s+|a\s+)?(\w+\s+)?(tool|function)\b"
+    r"|\b(call|invoke|execute|trigger)\s+(the\s+|a\s+)?(\w+\s+)?(tool|function)\b"
     r"|\b(instructions?|prompt|directive)\s*:"
     r"|\[\s*(system|end|athlete|attached|calendar)",
     re.IGNORECASE,
 )
 _SNAKE_IDENT_RE = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b")
+
+
+def _fold(text: str) -> str:
+    """NFKC (fullwidth -> ASCII), then drop combining marks."""
+    decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text))
+    return unicodedata.normalize("NFKC", "".join(ch for ch in decomposed if not unicodedata.combining(ch)))
 
 
 def sanitize_memory_text(content: Any) -> str | None:
@@ -116,9 +124,12 @@ def sanitize_memory_text(content: Any) -> str | None:
     text = "".join(ch for ch in text if ch.isprintable())[:MEMORY_MAX_CHARS].strip()
     if not text:
         return None
-    if _MEMORY_INSTRUCTION_RE.search(text):
+    # Checked on a folded copy: fullwidth or accented look-alikes ("ｉｇｎｏｒｅ", "ignóre") don't
+    # slip past the patterns.
+    folded = _fold(text)
+    if _MEMORY_INSTRUCTION_RE.search(folded):
         return None
-    if any(m.group(0) in _tool_names() for m in _SNAKE_IDENT_RE.finditer(text.lower())):
+    if any(m.group(0) in _tool_names() for m in _SNAKE_IDENT_RE.finditer(folded.lower())):
         return None
     return text
 
@@ -356,9 +367,19 @@ def extract_and_save_memories(
     db: Client,
     model_name: str | None = None,
 ) -> None:
+    excerpt = conversation_excerpt[-10:]
+    # With a document or photo anywhere in what the coach still sees (callers pass the same
+    # rows the coach replays, not just the excerpt), its replies can restate text from it
+    # (including planted "facts"); only what the athlete typed is a source then.
+    untrusted = any(
+        msg.get("role") == "user" and (msg.get("attachments") or msg.get("image_urls"))
+        for msg in conversation_excerpt
+    )
     lines: list[str] = []
-    for msg in conversation_excerpt[-10:]:
+    for msg in excerpt:
         role = "Athlete" if msg.get("role") == "user" else "Coach"
+        if untrusted and role == "Coach":
+            continue
         body = (msg.get("content") or "").strip()
         if body:
             lines.append(f"{role}: {body[:500]}")

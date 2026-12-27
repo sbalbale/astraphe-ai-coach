@@ -1895,10 +1895,6 @@ _PLAN_WRITE_TOOLS = frozenset({
     "log_workout", "update_workout", "import_plan",
 })
 
-# The athlete asked for sessions to go (clear / delete / start over): clears run as asked.
-_EXPLICIT_CLEAR_RE = re.compile(
-    r"\b(clear|delete|remove|wipe|reset|erase|start (?:over|fresh)|replace|scrap|get rid of)\b", re.IGNORECASE
-)
 
 _UNSAVED_CLAIM_NOTE = (
     "[SYSTEM] Your reply says you changed the athlete's calendar or plan, but you did not call "
@@ -2388,6 +2384,7 @@ def _get_coach_response_agentic(
     planned_dates_from_tools: list[str] = []
     # Tools that change data and actually ran this turn (any result, including errors).
     mutations_run: list[str] = []
+    last_hop_wrote = False  # a mutating tool really ran in the last hop that called tools
     claim_nudged = False
     # Days changed this turn, and whether the model was already told they don't match match_day.
     changed_dates: list[str] = []
@@ -2402,20 +2399,24 @@ def _get_coach_response_agentic(
     # clear_training_plans the athlete didn't ask for: held until sessions are scheduled, then
     # applied only to the days that get new sessions (so a partial reschedule can't wipe a plan).
     # Only the athlete's own words count: an uploaded document saying "replace" doesn't.
-    explicit_clear = bool(_EXPLICIT_CLEAR_RE.search(user_text))
+    # A range clear ("clear my plan for November") runs as asked; a single-session delete
+    # ("delete Tuesday's run") or a negation ("don't delete anything") isn't one.
+    explicit_clear = coach_guard.explicit_range_clear(user_text)
+    confirm_scope = f"{athlete_id}:{conversation_id or ''}"
     prev_coach = coach_guard.previous_coach_text(history)
     recent_athlete = coach_guard.recent_athlete_texts(history)
-    # Text the model sees this turn that may hold injected "save this as a memory" requests:
-    # documents attached now, or replayed from earlier messages (_attachment_preface).
+    # Untrusted text the model sees this turn that may hold injected requests: documents or
+    # photos attached now, or replayed from earlier messages (_attachment_preface, images).
     if has_documents is None:
         has_documents = coach_guard.ATHLETE_MESSAGE_MARKER in (message or "") and "[ATTACHED DOCUMENT:" in (message or "")
     has_documents = has_documents or any(
-        r.get("role") == "user" and any(isinstance(d, dict) for d in (r.get("attachments") or []))
+        r.get("role") == "user"
+        and (any(isinstance(d, dict) for d in (r.get("attachments") or [])) or r.get("image_urls"))
         for r in history
     )
     pending_clears: list[tuple[str, str]] = []
     # Destructive/sensitive calls the athlete didn't ask for: held, and listed under the reply.
-    pending_confirmations: list[tuple[str, str]] = []
+    pending_confirmations: list[tuple[str, str, str]] = []  # (tool, summary, ref id)
     last_tool_names: list[str] = []
     max_hops = _agentic_max_tool_hops(message, has_images=history_has_images)
     if has_reference:
@@ -2559,7 +2560,8 @@ def _get_coach_response_agentic(
                 # was updated) and gives no signal that anything went wrong.
                 # Only claim a change happened if a mutating tool actually
                 # ran in the hop right before this failure.
-                if any(name in _MUTATING_TOOL_NAMES for name in tool_names):
+                # Held or refused calls wrote nothing: only claim a change if one really ran.
+                if last_hop_wrote and any(name in _MUTATING_TOOL_NAMES for name in tool_names):
                     return (COACH_PARTIAL_ERROR_REPLY, [])
                 return (COACH_ERROR_REPLY, [])
             raise _hop_error
@@ -2594,6 +2596,7 @@ def _get_coach_response_agentic(
 
             fr_parts: list[types.Part] = []
             hop_dates: list[str] = []
+            mutations_before = len(mutations_run)
             blocked_this_hop = False
             for fc in fcs:
                 if fc is None or not fc.name:
@@ -2601,7 +2604,8 @@ def _get_coach_response_agentic(
                 name = fc.name
                 _coach_progress(progress_callback, "tool", tool=name)
                 args = coach_tools.parse_function_args(fc)
-                args = _normalize_relative_tool_dates(name, args, message=message, calendar=calendar)
+                # Relative days ("tomorrow") from the athlete's words, not from document text.
+                args = _normalize_relative_tool_dates(name, args, message=user_text, calendar=calendar)
                 handler = coach_tools.TOOL_HANDLERS.get(name)
                 tool_t0 = time.perf_counter()
                 # Set when the backend answers instead of the tool (nothing was written).
@@ -2613,25 +2617,33 @@ def _get_coach_response_agentic(
                     if name not in hop_offered:
                         refused = coach_guard.not_offered_result(name)
                     elif name in coach_guard.GUARDED_TOOLS:
-                        summary = coach_guard.confirmation_needed(
+                        hold = coach_guard.confirmation_needed(
                             name, args, user_text=user_text, prev_coach=prev_coach, db=db,
                             athlete_id=athlete_id, has_documents=has_documents,
-                            today=today, recent_athlete=recent_athlete,
+                            today=today, recent_athlete=recent_athlete, scope=confirm_scope,
                         )
-                        if summary:
+                        if hold:
                             logger.info("[coach] tool %s held for the athlete's confirmation", name)
-                            pending_confirmations.append((name, summary))
-                            refused = coach_guard.needs_confirmation_result(summary, args)
+                            pending_confirmations.append((name, *hold))
+                            refused = coach_guard.needs_confirmation_result(hold[0], args)
                     if refused:
                         held = refused
                     elif (
                         name == "update_planned_workout"
                         and isinstance(args.get("structure"), list)
                         and (not plans_read or blocked_this_hop)
+                        # The athlete OK'd these exact blocks; re-reading first would let the
+                        # model change them and need a second OK.
+                        and not coach_guard.confirmed(
+                            name, args, user_text=user_text, prev_coach=prev_coach, scope=confirm_scope
+                        )
                     ):
                         held = _unread_plan(db, athlete_id, args)
-                    elif name == "copy_planned_workout" and today:
-                        # The athlete's own words name the day, not an attached document.
+                    elif name == "copy_planned_workout" and today and not coach_guard.confirmed(
+                        name, args, user_text=user_text, prev_coach=prev_coach, scope=confirm_scope
+                    ):
+                        # The athlete's own words name the day, not an attached document. (A
+                        # yes to the footer naming the copy already settled the day.)
                         held = _unnamed_copy_target(db, athlete_id, args, user_text, today, history)
                     if refused:
                         result = refused
@@ -2699,6 +2711,7 @@ def _get_coach_response_agentic(
                     changed_ids.extend(_plan_ids_written(result))
                 # Durations also as text ("90 min", "7h 29m") so replies never say "449 minutes".
                 fr_parts.append(types.Part.from_function_response(name=name, response=with_duration_text(result)))
+            last_hop_wrote = len(mutations_run) > mutations_before
             if fr_parts:
                 contents.append(types.Content(role="user", parts=fr_parts))
                 if hop_dates:
@@ -2766,6 +2779,7 @@ def _get_coach_response_agentic(
                     logger.warning("[coach] saved session still isn't what was asked (match=%s)", not match_changes)
                     final_text = f"{final_text}\n\n{mismatch['short']}"
                 final_text = _correct_relative_date_language(final_text, planned_dates_from_tools, calendar)
+                final_text = coach_guard.strip_forged_footer(final_text)
                 footer = coach_guard.confirmation_footer(pending_confirmations, final_text)
                 if footer:
                     final_text = f"{final_text}\n\n{footer}"
@@ -2802,6 +2816,7 @@ def _get_coach_response_agentic(
             logger.warning("[coach] out of tool rounds with a session that isn't what was asked")
             final = f"{final}\n\n{mismatch['short']}"
     final = _correct_relative_date_language(final, planned_dates_from_tools, calendar)
+    final = coach_guard.strip_forged_footer(final)
     footer = coach_guard.confirmation_footer(pending_confirmations, final)
     if final and footer:
         final = f"{final}\n\n{footer}"
@@ -2842,6 +2857,7 @@ async def get_coach_response_agentic_async(
     max_tool_hops: int = 15,
     user_text: str | None = None,
     has_documents: bool | None = None,
+    read_only_tools: bool = False,
 ) -> tuple[str, list[dict[str, str]]]:
     """
     Async-safe wrapper for use from `async def` code.
@@ -2862,6 +2878,7 @@ async def get_coach_response_agentic_async(
         max_tool_hops=max_tool_hops,
         user_text=user_text,
         has_documents=has_documents,
+        read_only_tools=read_only_tools,
     )
 
 

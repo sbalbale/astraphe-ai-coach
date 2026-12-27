@@ -766,7 +766,7 @@ async def _run_coach_response_and_notify(
 
     try:
         recent_history = await asyncio.to_thread(
-            _load_conversation_history, db, athlete_id, conversation_id, 10
+            _load_conversation_history, db, athlete_id, conversation_id, 24  # same rows the coach replays
         )
         await _run_memory_extraction(athlete_id, recent_history, db, analysis_model_name)
     except Exception:
@@ -816,7 +816,7 @@ async def submit_coach_message(
         config.gemini_analysis_model,
         payload.timezone_offset_min,
         user_text=payload.message,
-        has_documents=bool(docs),
+        has_documents=bool(docs or payload.image_urls),  # photos can carry text too
     )
 
     return {
@@ -855,13 +855,13 @@ async def chat_with_coach(
             model_name=config.gemini_model,
             timezone_offset_min=payload.timezone_offset_min,
             user_text=payload.message,
-            has_documents=bool(docs),
+            has_documents=bool(docs or payload.image_urls),  # photos can carry text too
         )
         _insert_message(db, athlete_id, conversation_id, role="ai", content=coach_reply, image_urls=None)
 
         # Extract and persist long-term memories from this exchange (background, non-blocking).
         recent_history = await asyncio.to_thread(
-                    _load_conversation_history, db, athlete_id, conversation_id, 10
+                    _load_conversation_history, db, athlete_id, conversation_id, 24  # same rows the coach replays
                 )
         background_tasks.add_task(
             _run_memory_extraction,
@@ -1025,7 +1025,7 @@ async def stream_chat_with_coach(
                 model_name=config.gemini_model,
                 timezone_offset_min=payload.timezone_offset_min,
                 user_text=payload.message,
-                has_documents=bool(docs),
+                has_documents=bool(docs or payload.image_urls),  # photos can carry text too
             ):
                 if event.get("_keepalive"):
                     yield ": ping\n\n"
@@ -1060,7 +1060,7 @@ async def stream_chat_with_coach(
                     chunk = ai_full[i : i + chunk_size]
                     yield f"data: {json.dumps({'text': chunk})}\n\n"
                 yield f"data: {json.dumps({'sources': ai_sources or []})}\n\n"
-                recent_history = await asyncio.to_thread(_load_conversation_history, db, athlete_id, conversation_id, limit=10)
+                recent_history = await asyncio.to_thread(_load_conversation_history, db, athlete_id, conversation_id, limit=24)
                 # spawn(): a crash is logged with this request's context, not lost as
                 # "Task exception was never retrieved".
                 mem_task = spawn(
