@@ -25,7 +25,8 @@
   import ConversationList from '$lib/components/wide/coach/ConversationList.svelte';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import CoachContextPane from '$lib/components/wide/coach/CoachContextPane.svelte';
-  import { athleteEndpointsWrittenBy, buildCoachSteps, coachStatusText, type CoachStep } from '$lib/coachProgress';
+  import { athleteEndpointsWrittenBy, buildCoachSteps, coachChangedPlan, coachStatusText, type CoachStep } from '$lib/coachProgress';
+  import { planStore } from '$lib/stores/planStore.svelte';
   import { COACH_REPLY_WAIT_MS, remainingReplyWaitMs } from '$lib/utils/coachReply';
   import { replyBaseline, startReplyPoller, type ReplyBaseline } from '$lib/utils/coachReplyPoller';
   import { CHAT_FILE_ACCEPT, documentBadge, documentProblem, fileExtension, isDocumentFile, isImageFile } from '$lib/utils/chatAttachments';
@@ -306,6 +307,8 @@
     };
 
     if (landed) {
+      // Landed before we polled, so there are no progress events: assume the plan changed.
+      planStore.invalidate();
       if (isCurrent()) applyReply(landed, []);
       else loading = false;
       return;
@@ -335,6 +338,9 @@
         // even if the reader has moved on from this conversation.
         const written = athleteEndpointsWrittenBy(events);
         if (written.length) athleteStore.invalidate(written);
+        // The coach scheduled / moved / removed sessions (or we can't tell: no progress
+        // events): every screen's cached plan is stale.
+        if (!events.length || coachChangedPlan(events)) planStore.invalidate();
         if (isCurrent()) applyReply(last, events);
       },
       onProgress: (events) => {
