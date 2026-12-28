@@ -820,7 +820,7 @@ async def _whoop_retry_recovery_vitals(
             continue
         bio_payload = DailyBiometrics(date=bio_date, source="whoop")
         _apply_whoop_recovery_vitals(bio_payload, recovery_data)
-        # A full biometrics pass (plus PMC rebuild): seconds of DB work, kept off the loop.
+        # Off the event loop: it does blocking DB calls and may wait on the PMC lock.
         await run_long_blocking(process_and_save_biometrics, bio_payload, athlete_id, db)
         logger.info(
             "[whoop.recovery.retry] success after %ss athlete_id=%s sleep_id=%s", delay_sec, athlete_id, sleep_id

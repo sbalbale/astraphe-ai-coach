@@ -117,6 +117,13 @@ async def shutdown_redis():
 
 
 @app.on_event("shutdown")
+async def shutdown_http_clients():
+    from app.core.http_clients import aclose_shared_clients
+
+    await aclose_shared_clients()
+
+
+@app.on_event("shutdown")
 async def shutdown_executors_and_metrics():
     from app.core.executors import shutdown_executors
     from app.core.metrics import stop_loop_lag_monitor
