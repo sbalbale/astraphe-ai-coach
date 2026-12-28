@@ -1,15 +1,6 @@
 # One-time bootstrap for the photon-bridge Deployment (CI only does `kubectl set image` afterwards).
 #   kubectl apply -f photon-bridge/k8s.yaml
-# Requires the Secret `photon-bridge-secrets` with keys project-id, project-secret, bridge-token
-# and allowed-number (see docs/PHOTON_MESSAGING.md, "Cluster bootstrap"). The bridge refuses to
-# start without a valid allowed-number: it's the only number /send may text.
-#
-# Image: CI tags every build with the full commit SHA and rolls it out with `kubectl set image`,
-# so the tag below is only what a fresh `apply` starts from. Never use `:latest`. Before
-# re-applying this file to a running cluster, set the tag to the one currently deployed:
-#   kubectl -n astraphe get deploy photon-bridge -o jsonpath='{.spec.template.spec.containers[0].image}'
-# On a fresh bootstrap, follow the apply with `kubectl set image` to the current main SHA (or let
-# the next CI deploy do it): the tag below can predate fixes on main.
+# Requires the Secret `photon-bridge-secrets` (see docs/PHOTON_MESSAGING.md, "Cluster bootstrap").
 #
 # replicas MUST stay 1 with strategy Recreate: the Photon gRPC stream has a single consumer, so
 # a rolling update (old + new pod running together) or a second replica would split/lose messages.
@@ -32,27 +23,17 @@ spec:
     spec:
       imagePullSecrets:
         - name: ghcr-pull-secret
-      automountServiceAccountToken: false
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000   # `node` in the node:*-slim base (Dockerfile `USER node`)
-        runAsGroup: 1000
-        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: photon-bridge
           imagePullPolicy: Always
-          image: ghcr.io/sbalbale/astraphe-photon-bridge:3ed222f4437895c208b831746dcb5d0623b167a7
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: ["ALL"] }
+          image: ghcr.io/sbalbale/astraphe-photon-bridge:latest
           ports:
             - containerPort: 8790
           env:
             - name: BACKEND_URL
               value: http://astraphe-api-lb.astraphe.svc.cluster.local:8000
-            - name: PHOTON_ALLOWED_NUMBER  # required; E.164, e.g. +15551234567
-              valueFrom: { secretKeyRef: { name: photon-bridge-secrets, key: allowed-number } }
+            - name: PHOTON_ALLOWED_NUMBER
+              value: "+15555550100"  # placeholder: set to the allow-listed E.164 number before applying
             - name: PHOTON_PROJECT_ID
               valueFrom: { secretKeyRef: { name: photon-bridge-secrets, key: project-id } }
             - name: PHOTON_PROJECT_SECRET
@@ -65,13 +46,6 @@ spec:
           resources:
             requests: { cpu: 25m, memory: 96Mi }
             limits: { memory: 256Mi }
-          volumeMounts:
-            # The root filesystem is read-only; spectrum-ts writes scratch files to os.tmpdir()
-            # (voice-note conversion), so /tmp is a small writable emptyDir.
-            - { name: tmp, mountPath: /tmp }
-      volumes:
-        - name: tmp
-          emptyDir: { sizeLimit: 64Mi }
 ---
 apiVersion: v1
 kind: Service

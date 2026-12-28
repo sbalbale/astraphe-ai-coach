@@ -7,10 +7,8 @@
 // Both directions are authenticated with PHOTON_BRIDGE_TOKEN. Run exactly ONE
 // replica per Photon project: two consumers would fight over the same stream.
 //
-// Env (required): PHOTON_PROJECT_ID, PHOTON_PROJECT_SECRET, PHOTON_BRIDGE_TOKEN, BACKEND_URL,
-//   PHOTON_ALLOWED_NUMBER (E.164; the only number /send may text and the only sender passed
-//   to the backend. Required so a leaked bridge token can't text arbitrary numbers.)
-// Env (optional): PORT (8790)
+// Env (required): PHOTON_PROJECT_ID, PHOTON_PROJECT_SECRET, PHOTON_BRIDGE_TOKEN, BACKEND_URL
+// Env (optional): PORT (8790), PHOTON_ALLOWED_NUMBER (drop everyone else before the backend)
 
 import http from "node:http";
 import crypto from "node:crypto";
@@ -33,16 +31,6 @@ if (!projectId || !projectSecret || !token || !backendUrl) {
   console.error(
     "photon-bridge: PHOTON_PROJECT_ID, PHOTON_PROJECT_SECRET, PHOTON_BRIDGE_TOKEN " +
       "and BACKEND_URL must all be set."
-  );
-  process.exit(2);
-}
-
-if (!allowed) {
-  // Don't echo the value: it's a phone number, and the logs leave the cluster.
-  const why = process.env.PHOTON_ALLOWED_NUMBER ? "is not a valid E.164 number" : "is not set";
-  console.error(
-    `photon-bridge: PHOTON_ALLOWED_NUMBER ${why}; it must be E.164 with a leading + ` +
-      "(e.g. +15551234567). It's the only number /send may text, so the bridge refuses to start without it."
   );
   process.exit(2);
 }
@@ -108,7 +96,7 @@ async function handleInbound(space, message) {
   // Only 1:1 iMessage chats from the allowed handle; groups and SMS/RCS are dropped
   // (see senderNumber in lib.mjs).
   const sender = senderNumber(space, message);
-  if (!sender || sender !== allowed) return;
+  if (!sender || (allowed && sender !== allowed)) return;
   const text = extractText(message.content).trim();
   if (!text) return; // reactions, read receipts, media-only
   const messageId = message.id || `${sender}:${message.timestamp || Date.now()}`;
@@ -183,7 +171,7 @@ const server = http.createServer(async (req, res) => {
     if (!number || typeof text !== "string" || !text.trim()) {
       return reply(res, 400, { error: "to (E.164) and text are required" });
     }
-    if (number !== allowed) return reply(res, 403, { error: "recipient not allowed" });
+    if (allowed && number !== allowed) return reply(res, 403, { error: "recipient not allowed" });
 
     const space = await dmSpace(number);
     const builder = chooseSendFormat(text) === "markdown" ? spectrumMarkdown(text) : spectrumText(text);
