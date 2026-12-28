@@ -13,6 +13,7 @@ from app.services.processing import (
     _refresh_daily_strain_for_instant_sync,
     normalize_sport,
     process_and_save_workout,
+    pmc_since_for_instants,
     recalculate_tss_history,
 )
 from app.dependencies import action_rate_limit, get_current_athlete, get_user_db
@@ -316,7 +317,12 @@ def update_workout(
 
         changed = update_data.keys()
         if _TSS_INPUT_COLUMNS & changed:
-            background_tasks.add_task(recalculate_tss_history, athlete_id, db)
+            background_tasks.add_task(
+                recalculate_tss_history,
+                athlete_id,
+                db,
+                since=pmc_since_for_instants(existing.get("started_at"), updated.get("started_at")),
+            )
         if (_TSS_INPUT_COLUMNS | _STRAIN_INPUT_COLUMNS) & changed:
             for day in _patch_refresh_days(existing, updated):
                 background_tasks.add_task(_refresh_daily_strain_for_instant_sync, db, athlete_id, day)
@@ -380,7 +386,9 @@ def delete_workout(
                 )
         # Like PATCH: the deleted TSS must leave CTL/ATL/TSB and that day's strain
         # (a deleted duplicate otherwise kept counting until some later sync).
-        background_tasks.add_task(recalculate_tss_history, athlete_id, db)
+        background_tasks.add_task(
+            recalculate_tss_history, athlete_id, db, since=pmc_since_for_instants(existing.data.get("started_at"))
+        )
         for day in _patch_refresh_days(existing.data, existing.data):
             background_tasks.add_task(_refresh_daily_strain_for_instant_sync, db, athlete_id, day)
         bump_body_cache_sync(athlete_id)  # before responding: the app refetches the list right away

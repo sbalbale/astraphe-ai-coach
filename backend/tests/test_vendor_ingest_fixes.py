@@ -214,7 +214,7 @@ def test_patch_records_edited_fields():
     app.dependency_overrides[get_user_db] = lambda: db
     try:
         with patch.object(workouts_router, "recomputed_tss_for_edit", return_value=None), \
-             patch.object(workouts_router, "recalculate_tss_history", lambda *_a: None), \
+             patch.object(workouts_router, "recalculate_tss_history", lambda *_a, **_k: None), \
              patch.object(workouts_router, "_refresh_daily_strain_for_instant_sync", lambda *_a: None), \
              patch.object(workouts_router, "invalidate_athlete_caches", lambda *_a, **_k: None), \
              patch.object(workouts_router, "bump_body_cache_sync", lambda *_a: None):
