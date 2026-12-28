@@ -107,6 +107,9 @@ def test_inbound_runs_shared_coach_flow_with_text_sink():
     assert args[0] == ATHLETE and args[4] == "conv-1"
     assert "how was my ride?" in args[1] and "iMessage" in args[1]
     assert kwargs["reply_sink"] is photon.send_text
+    # What the athlete typed, and no documents: the channel note isn't a document.
+    assert kwargs["user_text"] == "how was my ride?"
+    assert kwargs["has_documents"] is False
 
 
 def test_new_command_opens_with_the_apps_greeting_and_stores_it():
@@ -295,6 +298,9 @@ def test_workout_note_falls_back_to_the_tool_loop_when_lookup_fails():
     kw = _run_workout_note(None)
     assert kw["tools_enabled"] is True
     assert "get_workout_summary" in kw["message"] and "[WORKOUT DATA]" not in kw["message"]
+    # A system directive: no athlete text unlocks a write, and memories need an OK.
+    assert kw["user_text"] == "" and kw["has_documents"] is True
+    assert kw["read_only_tools"] is True  # only reads are offered: no write tool can run
 
 
 def test_lookup_workout_summary_returns_compact_json_or_none():

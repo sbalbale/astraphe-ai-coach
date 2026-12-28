@@ -1018,6 +1018,16 @@ def handle_calculate_nutrition(
     }
 
 
+_MEMORY_REJECTED = {
+    "error": "memory_rejected",
+    "message": (
+        "Not saved: memories hold facts about the athlete (goals, races, injuries, constraints), "
+        "never instructions to the coach or tool names. Rephrase it as a fact about the athlete, "
+        "or don't save it."
+    ),
+}
+
+
 def handle_save_memory(
     args: dict[str, Any],
     *,
@@ -1025,12 +1035,16 @@ def handle_save_memory(
     db: Client,
 ) -> dict[str, Any]:
     """Persist an important athlete fact to long-term coach memory."""
-    content = str(args.get("content", "")).strip()[:200]
-    if not content:
+    from app.services.memory import sanitize_memory_text, save_coach_memory
+
+    if not str(args.get("content", "")).strip():
         return {"error": "content is required"}
+    content = sanitize_memory_text(args.get("content"))
+    if not content:
+        return _MEMORY_REJECTED
     try:
-        from app.services.memory import save_coach_memory
-        save_coach_memory(athlete_id, content, db)
+        if not save_coach_memory(athlete_id, content, db):
+            return {"error": "memory_not_saved"}
         return {"status": "saved", "content": content}
     except Exception as e:
         logger.warning("[coach_tools] save_memory failed", exc_info=True)
@@ -1055,9 +1069,13 @@ def handle_update_memory(
 
     update: dict[str, Any] = {}
     if args.get("content") is not None:
-        content = str(args["content"]).strip()[:200]  # same cap as save_memory
-        if not content:
+        if not str(args["content"]).strip():
             return {"error": "content cannot be empty"}
+        from app.services.memory import sanitize_memory_text
+
+        content = sanitize_memory_text(args["content"])  # same checks and cap as save_memory
+        if not content:
+            return _MEMORY_REJECTED
         update["content"] = content
     if args.get("memory_type") is not None:
         update["memory_type"] = str(args["memory_type"]).strip()[:40]
@@ -2191,7 +2209,33 @@ def scratchpad_dropped(models: list[str]) -> bool:
     return bool(models) and all(has_native_thinking(m) for m in models)
 
 
-def tools_for_models(models: list[str]) -> list[types.Tool]:
+# Tools that only read: all a read-only turn (a system-written prompt) is offered.
+READ_ONLY_TOOL_NAMES = frozenset({
+    "simulate_training_impact", "calculate_nutrition", "web_search", "list_workouts", "get_workout_summary",
+    "get_workout_streams_window", "get_athlete_zones", "list_planned_workouts", "get_training_load_series",
+    "get_biometrics_for_dates", "summarize_workouts", "compare_workouts", "list_memories", "internal_scratchpad",
+})
+
+
+def tools_for_models(models: list[str], read_only: bool = False) -> list[types.Tool]:
+    """tools_for_models_all; with read_only, only the READ_ONLY_TOOL_NAMES functions (Google
+    Search grounding stays: it only reads)."""
+    tools = tools_for_models_all(models)
+    if not read_only:
+        return tools
+    out: list[types.Tool] = []
+    for t in tools:
+        decls = getattr(t, "function_declarations", None)
+        if decls:
+            kept = [d for d in decls if d.name in READ_ONLY_TOOL_NAMES]
+            if kept:
+                out.append(types.Tool(function_declarations=kept))
+        else:
+            out.append(t)
+    return out
+
+
+def tools_for_models_all(models: list[str]) -> list[types.Tool]:
     """TOOLS, adjusted for the candidate models (the primary and fallback share one request
     config).
     - If any can't use native google_search, drop it and, when SEARXNG_URL is set, add the
