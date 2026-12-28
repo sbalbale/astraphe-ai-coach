@@ -33,7 +33,7 @@ def _recent_workout():
 def test_free_account_gets_no_debrief():
     db = MagicMock()
     db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value.data = [_recent_workout()]
-    with patch.object(cn, "load_prefs", return_value=np.effective(None)), patch.object(cn, "_photon_configured", return_value=False), patch.object(
+    with patch.object(cn, "load_prefs", return_value=np.effective(None)), patch.object(
         cn, "admin_db"
     ), patch("app.services.tiers.athlete_has_premium", return_value=False) as premium, patch.object(cn, "claim") as claim, patch.object(
         cn, "_compose_debrief"

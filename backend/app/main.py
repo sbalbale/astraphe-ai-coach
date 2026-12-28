@@ -7,7 +7,7 @@ from starlette.responses import JSONResponse
 from app.core.metrics import start_metrics_server
 from app.core.request_context import RequestContextMiddleware
 from app.services.background import spawn
-from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
+from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account
 from app.config import settings
 from app.core.log_config import configure_logging
 from app.core.tracing import configure_tracing
@@ -311,7 +311,6 @@ app.include_router(analysis.router)
 app.include_router(admin.router)
 app.include_router(account.router)
 app.include_router(notifications.router)
-app.include_router(messaging.router)
 app.include_router(client_log.router)
 
 @app.get("/health")

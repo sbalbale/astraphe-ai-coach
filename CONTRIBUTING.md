@@ -72,7 +72,6 @@ There is no linter or formatter configuration checked in for either the backend 
 - **Backend:** `python -m pytest` from the repo root. The suite ignores `backend/.env` and mocks external services, so no keys are needed.
 - **MCP server:** `python -m pytest` in `mcp-server/` (CI enforces 80% coverage).
 - **Mobile:** `cd mobile && pnpm run test`.
-- **Photon bridge:** `cd photon-bridge && npm test`.
 
 Every pull request runs these suites and builds the Docker images in CI; see [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md#contributor-ci).
 
@@ -81,7 +80,6 @@ Every pull request runs these suites and builds the Docker images in CI; see [do
 - `backend/` — FastAPI service (Python 3.12, Pydantic v2)
 - `mobile/` — Svelte 5 + SvelteKit app, served as a static PWA and wrapped for iOS with Capacitor (TypeScript, Tailwind)
 - `mcp-server/` — MCP server exposing athlete data to MCP clients
-- `photon-bridge/` — Node bridge for the iMessage coach channel
 - `supabase/` — database migrations, RLS policies, auth email templates, seed data
 - `docs/` — architecture, API reference, deployment, and setup docs
 

@@ -10,8 +10,7 @@ Shape (v2, matches the Notification settings screen):
       "weekly":  {"on": true, "opt": "Sun",     "push": true, "email": true},   # Sun | Mon
       "sync":    {"on": true,                   "push": true, "email": true}
     },
-    "quiet": {"on": true, "from": "22:00", "to": "07:00"},
-    "texts": "active" | "off"          # coach texts over Photon (being replaced by push)
+    "quiet": {"on": true, "from": "22:00", "to": "07:00"}
   }
 
 Email is stored but never sent: the app doesn't send notification email (yet). The old
@@ -40,7 +39,6 @@ DEFAULTS: dict[str, Any] = {
         "sync": {"on": True, "push": True, "email": False},
     },
     "quiet": {"on": True, "from": "22:00", "to": "07:00"},
-    "texts": "active",
 }
 
 # Old flat keys → the new types they stood for.
@@ -79,8 +77,6 @@ def effective(raw: Any) -> dict:
             out["quiet"]["on"] = q["on"]
         out["quiet"]["from"] = _hhmm(q.get("from"), out["quiet"]["from"])
         out["quiet"]["to"] = _hhmm(q.get("to"), out["quiet"]["to"])
-    if saved.get("texts") in ("active", "off"):
-        out["texts"] = saved["texts"]
     return out
 
 

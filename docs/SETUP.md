@@ -254,7 +254,7 @@ All settings and their defaults live in `backend/app/config.py`; `backend/.env.e
 - Resend: `RESEND_API_KEY`, `RESEND_AUDIENCE_ID`.
 - Push: `FCM_SERVICE_ACCOUNT_JSON`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`.
 - Coach web search: `SEARXNG_URL`.
-- iMessage channel: `PHOTON_*` (see [PHOTON_MESSAGING.md](./PHOTON_MESSAGING.md)).
+- Post-workout debrief: `DEBRIEF_MIN_WORKOUT_MINUTES`, `DEBRIEF_WORKOUT_MAX_AGE_HOURS`.
 - Background work: `BACKGROUND_LOOPS_ENABLED`, `NOTIFICATION_SCHEDULER_ENABLED`.
 
 Use ngrok or Cloudflare Tunnel when testing OAuth callbacks or webhooks against a local backend.
@@ -307,7 +307,6 @@ mobile/
   package.json
 
 mcp-server/
-photon-bridge/
 
 supabase/
   migrations/

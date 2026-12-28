@@ -27,7 +27,7 @@ The following are in scope for security reports:
 - Database schema and RLS policies
 - Mobile app data handling and storage
 - CI/CD pipeline and secret management
-- MCP server and iMessage (Photon) channel
+- MCP server
 
 ## Known Security Measures
 

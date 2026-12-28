@@ -462,12 +462,6 @@ Sends a test push to the athlete's devices (at most one per 30 s). Returns `{ "s
 
 `{ "count": n, "platforms": [...] }` for the athlete's registered push tokens.
 
-## Messaging
-
-### `POST /v1/messaging/photon/inbound`
-
-Called by `photon-bridge` for each inbound iMessage text (`message_id`, `sender`, `text`). Authenticated with the shared `X-Photon-Bridge-Token` header, not a user JWT. Returns `{ "status": "accepted" }` and runs the coach in the background; the reply goes back through the bridge. See [PHOTON_MESSAGING.md](./PHOTON_MESSAGING.md).
-
 ## Admin
 
 Admin routes require `app_metadata.is_admin`. To make the first admin, set the flag in the database:

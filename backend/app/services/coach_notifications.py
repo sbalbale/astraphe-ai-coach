@@ -6,9 +6,6 @@ context card and the coach's opening message plus quick replies; (3) a push whos
 opens /chat?conversation=<id>. The push is skipped (the thread still appears, unread)
 when that type is off, during quiet hours, or when the athlete picked a digest time; the
 scheduler sends those later (see notification_scheduler).
-
-Post-workout debrief replaces the Photon text: the same note goes to the app, and is only
-also texted while the athlete's "texts" setting is still active.
 """
 from __future__ import annotations
 
@@ -214,13 +211,13 @@ def _parse_ts(value: Any) -> Optional[datetime]:
 
 def debrief_eligible(row: dict, now: Optional[datetime] = None) -> bool:
     """Recent enough and long enough (history backfills and re-syncs never notify)."""
-    if (row.get("duration_seconds") or 0) < settings.PHOTON_MIN_WORKOUT_MINUTES * 60:
+    if (row.get("duration_seconds") or 0) < settings.DEBRIEF_MIN_WORKOUT_MINUTES * 60:
         return False
     ended = _parse_ts(row.get("ended_at")) or _parse_ts(row.get("started_at"))
     if ended is None:
         return False
     now = now or datetime.now(timezone.utc)
-    return timedelta(0) <= now - ended <= timedelta(hours=settings.PHOTON_WORKOUT_MAX_AGE_HOURS)
+    return timedelta(0) <= now - ended <= timedelta(hours=settings.DEBRIEF_WORKOUT_MAX_AGE_HOURS)
 
 
 def workout_context(db: Any, athlete_id: str, w: dict) -> dict:
@@ -258,9 +255,22 @@ def workout_context(db: Any, athlete_id: str, w: dict) -> dict:
     }
 
 
+def _lookup_workout_summary(db: Any, athlete_id: str, workout_id: str) -> Optional[str]:
+    """The coach's own get_workout_summary data as compact JSON, or None if it can't be read."""
+    try:
+        from app.services.coach_tools import TOOL_HANDLERS
+
+        res = TOOL_HANDLERS["get_workout_summary"]({"workout_id": workout_id}, athlete_id, db)
+        if not isinstance(res, dict) or res.get("error"):
+            return None
+        return json.dumps(res, default=str, separators=(",", ":"))[:6000]
+    except Exception:
+        logger.warning("[notify] workout summary lookup failed", exc_info=True, extra={"workout_id": workout_id})
+        return None
+
+
 async def _compose_debrief(db: Any, athlete_id: str, w: dict, context: dict) -> Optional[str]:
     from app.services.ai_coach import COACH_FAILURE_REPLIES, get_coach_response
-    from app.services.messaging import _lookup_workout_summary
 
     summary = await asyncio.to_thread(_lookup_workout_summary, db, athlete_id, w["id"])
     planned = f" It completes the planned session '{context['planned_title']}'." if context.get("planned_title") else ""
@@ -291,16 +301,11 @@ async def _compose_debrief(db: Any, athlete_id: str, w: dict, context: dict) -> 
 
 
 async def post_workout_debrief(db: Any, athlete_id: str, workout_id: str) -> Optional[str]:
-    """Coach debrief thread (+ push, + text while texts are still on) for a just-synced workout.
+    """Coach debrief thread (+ push) for a just-synced workout.
     Never raises; returns the conversation id when a thread was created."""
     try:
         prefs = await asyncio.to_thread(load_prefs, db, athlete_id)
-        texts_on = (
-            prefs.get("texts") == "active"
-            and _photon_configured()
-            and athlete_id == settings.PHOTON_ATHLETE_ID
-        )
-        if not prefs["types"]["debrief"]["on"] and not texts_on:
+        if not prefs["types"]["debrief"]["on"]:
             return None
         res = await asyncio.to_thread(
             lambda: db.table("workouts")
@@ -327,48 +332,35 @@ async def post_workout_debrief(db: Any, athlete_id: str, workout_id: str) -> Opt
             await asyncio.to_thread(release, log_id)  # allow a retry on the next sync
             return None
 
-        cid = None
-        if prefs["types"]["debrief"]["on"]:
-            cid = await asyncio.to_thread(
-                create_coach_thread,
-                athlete_id,
-                title=f"{context['title']} debrief",
-                trigger="debrief",
-                context=context,
-                message=reply,
-                quick_replies=DEBRIEF_QUICK_REPLIES,
-            )
-            pushed = await asyncio.to_thread(
-                push_thread,
-                db,
-                athlete_id,
-                type_id="debrief",
-                conversation_id=cid,
-                title=f"Coach · {context['title']}",
-                body=first_sentence(reply),
-                quick_replies=DEBRIEF_QUICK_REPLIES,
-                prefs=prefs,
-            )
-            await asyncio.to_thread(mark_log, log_id, conversation_id=cid, pushed=pushed)
+        cid = await asyncio.to_thread(
+            create_coach_thread,
+            athlete_id,
+            title=f"{context['title']} debrief",
+            trigger="debrief",
+            context=context,
+            message=reply,
+            quick_replies=DEBRIEF_QUICK_REPLIES,
+        )
+        pushed = await asyncio.to_thread(
+            push_thread,
+            db,
+            athlete_id,
+            type_id="debrief",
+            conversation_id=cid,
+            title=f"Coach · {context['title']}",
+            body=first_sentence(reply),
+            quick_replies=DEBRIEF_QUICK_REPLIES,
+            prefs=prefs,
+        )
+        await asyncio.to_thread(mark_log, log_id, conversation_id=cid, pushed=pushed)
 
-        # Still texting while the athlete hasn't switched texts off (one note, both channels).
         try:
             await asyncio.to_thread(
                 lambda: admin_db().table("workouts").update({"notified_at": datetime.now(timezone.utc).isoformat()}).eq("id", workout_id).execute()
             )
         except Exception:
             logger.warning("[notify] marking workout notified failed", exc_info=True, extra={"workout_id": workout_id})
-        if texts_on:
-            from app.services import photon
-
-            await photon.send_text(reply)
         return cid
     except Exception:
         logger.exception("[notify] post-workout debrief failed", extra={"workout_id": workout_id})
         return None
-
-
-def _photon_configured() -> bool:
-    from app.services import photon
-
-    return photon.is_configured()

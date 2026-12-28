@@ -69,7 +69,6 @@ deploy() {
   case "$deployment" in
     astraphe-api) image="astraphe-api" ;;
     astraphe-mcp) image="astraphe-mcp" ;;
-    photon-bridge) image="astraphe-photon-bridge" ;;
     *) die "unknown deployment: ${deployment}" ;;
   esac
   [[ "$tag" =~ ^[0-9a-f]{40}$ ]] || die "image tag must be a 40-character commit sha"

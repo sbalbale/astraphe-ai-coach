@@ -60,7 +60,7 @@ class AthleteProfileUpdate(BaseModel):
     @field_validator("notification_settings")
     @classmethod
     def _notification_settings(cls, v: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
-        """The nested v2 shape (types / quiet / texts). Stored normalized: unknown keys and
+        """The nested v2 shape (types / quiet). Stored normalized: unknown keys and
         bad values are dropped, so only what the app and the scheduler understand is kept."""
         if v is None:
             return v

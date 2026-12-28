@@ -1622,7 +1622,7 @@ def _tool_names_from_last_function_response(contents: list) -> list[str]:
 
 
 # Canned replies get_coach_response_agentic returns (rather than raising) when it can't finish.
-# Callers that send the reply somewhere a person didn't ask for it (the Photon post-workout text)
+# Callers that send the reply somewhere a person didn't ask for it (the post-workout debrief)
 # check COACH_FAILURE_REPLIES so an error message is never sent as if it were a coaching note.
 COACH_PARTIAL_ERROR_REPLY = (
     "I went ahead and made that change, but hit an error putting together "

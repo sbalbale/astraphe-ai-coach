@@ -1,7 +1,7 @@
 /**
  * Notification settings (athletes.notification_settings). Mirrors the backend
  * (app/services/notification_prefs.py): five types with a timing option, push / email
- * per type, quiet hours, and coach texts (Photon; not shown in the app).
+ * per type, and quiet hours.
  * Email is stored but not sent yet.
  */
 export type NotificationTypeId = 'debrief' | 'reply' | 'ready' | 'weekly' | 'sync';
@@ -12,7 +12,6 @@ export type NotificationPrefs = {
   v: 2;
   types: Record<NotificationTypeId, NotificationTypePrefs>;
   quiet: { on: boolean; from: string; to: string };
-  texts: 'active' | 'off';
 };
 
 export const NOTIFICATION_TYPE_IDS: NotificationTypeId[] = ['debrief', 'reply', 'ready', 'weekly', 'sync'];
@@ -35,8 +34,7 @@ export const NOTIFICATION_DEFAULTS: NotificationPrefs = {
     weekly: { on: true, opt: 'Sun', push: true, email: false },
     sync: { on: true, push: true, email: false }
   },
-  quiet: { on: true, from: '22:00', to: '07:00' },
-  texts: 'active'
+  quiet: { on: true, from: '22:00', to: '07:00' }
 };
 
 const LEGACY: Record<string, NotificationTypeId[]> = {
@@ -68,7 +66,6 @@ export function effectiveNotificationPrefs(raw: unknown): NotificationPrefs {
     if (typeof q.from === 'string' && HHMM.test(q.from)) out.quiet.from = q.from;
     if (typeof q.to === 'string' && HHMM.test(q.to)) out.quiet.to = q.to;
   }
-  if (saved.texts === 'active' || saved.texts === 'off') out.texts = saved.texts;
   return out;
 }
 
