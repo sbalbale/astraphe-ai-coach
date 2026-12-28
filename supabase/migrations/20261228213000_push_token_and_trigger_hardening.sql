@@ -1,5 +1,10 @@
 -- DB hardening from the security audit (S14: L8, L9, L10). Additive and idempotent.
 
+-- supabase db push sends each statement separately (no implicit transaction), so the
+-- file is one explicit transaction: LOCK TABLE and SET LOCAL need one, and the dedupe,
+-- index and function changes then apply all-or-nothing.
+begin;
+
 set local lock_timeout = '5s';
 
 -- ---------------------------------------------------------------------------
@@ -114,3 +119,5 @@ drop trigger if exists protect_athlete_server_columns on public.athletes;
 create trigger protect_athlete_server_columns
   before update on public.athletes
   for each row execute function public.protect_athlete_server_columns();
+
+commit;
