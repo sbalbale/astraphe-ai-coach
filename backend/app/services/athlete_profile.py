@@ -290,6 +290,20 @@ def update_profile_from_coach(db: Any, athlete_id: str, args: dict[str, Any]) ->
         except Exception as e:  # noqa: BLE001
             logger.error("anchor history update failed for athlete_id=%s: %s", athlete_id, e, exc_info=True)
 
+    # Heart-rate anchors aren't dated: a change re-scores heart-rate TSS and daily strain over
+    # the whole history, in the background (anchor_history.schedule_hr_rescore).
+    from app.services.anchor_history import HR_ANCHOR_FIELDS, hr_anchors_changed, schedule_hr_rescore
+
+    hr_rescoring = False
+    if any(k in update for k in HR_ANCHOR_FIELDS) and hr_anchors_changed(current, fresh):
+        try:
+            from app.dependencies import get_admin_db
+
+            schedule_hr_rescore(get_admin_db(), athlete_id)
+            hr_rescoring = True
+        except Exception as e:  # noqa: BLE001
+            logger.error("heart-rate rescore scheduling failed for athlete_id=%s: %s", athlete_id, e, exc_info=True)
+
     _invalidate_profile_caches_sync(athlete_id)
 
     changed = {
@@ -300,6 +314,9 @@ def update_profile_from_coach(db: Any, athlete_id: str, args: dict[str, Any]) ->
     out: dict[str, Any] = {"status": "updated" if changed else "unchanged", "changed": changed}
     if rescoring:
         out["note"] = "Workouts from today on are being re-scored with the new anchors; earlier ones keep their values."
+    if hr_rescoring:
+        hr_note = "Heart-rate-based workouts and daily strain are being re-scored with the new heart-rate anchors."
+        out["note"] = f"{out['note']} {hr_note}" if out.get("note") else hr_note
     if any(k in update for k in _HR_FIELDS):
         out["hr_zones"] = [
             {"zone": z.zone, "name": z.name, "min_bpm": z.min_bpm, "max_bpm": z.max_bpm}
