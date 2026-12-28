@@ -129,11 +129,15 @@ def rescore_tss(db: Any, athlete_id: str, since: date | None = None, apply: bool
 
 
 def rescore_and_rebuild(db: Any, athlete_id: str, since: date | None = None) -> int:
-    """Re-score from ``since`` and rebuild the PMC and daily strain. Returns workouts changed."""
-    from app.services.processing import recalculate_tss_history, refresh_all_daily_strain_sync
+    """Re-score from ``since`` and rebuild the PMC. Returns workouts changed.
+
+    Daily strain is left alone: it comes from heart-rate zone minutes and sport x RPE x
+    minutes (app.services.day_strain), never from FTP, threshold pace or TSS, so an anchor
+    change can't move it. (It used to refresh every day's strain, ~5 queries a day.)
+    """
+    from app.services.processing import recalculate_tss_history
 
     changes = rescore_tss(db, athlete_id, since=since, apply=True)
     if changes:
         recalculate_tss_history(athlete_id, db)
-        refresh_all_daily_strain_sync(db, athlete_id)
     return len(changes)
