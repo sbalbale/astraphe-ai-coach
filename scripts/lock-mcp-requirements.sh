@@ -35,6 +35,14 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# Seed the output with the committed lock: uv treats an existing -o file as preferences,
+# so pins only move when an input requires it (a new or changed requirement, or a
+# backend/requirements.lock bump). Without this, --check would fail every time any
+# unpinned transitive dependency published a release.
+if [[ -f "$LOCK" ]]; then
+  grep -v '^#' "$LOCK" > "$tmp/body" || true
+fi
+
 uv pip compile backend/requirements.txt mcp-server/requirements.txt \
   -c backend/requirements.lock \
   --python-platform x86_64-manylinux_2_28 \
