@@ -25,7 +25,7 @@
   import ConversationList from '$lib/components/wide/coach/ConversationList.svelte';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import CoachContextPane from '$lib/components/wide/coach/CoachContextPane.svelte';
-  import { buildCoachSteps, coachStatusText, type CoachStep } from '$lib/coachProgress';
+  import { athleteEndpointsWrittenBy, buildCoachSteps, coachStatusText, type CoachStep } from '$lib/coachProgress';
   import { COACH_REPLY_WAIT_MS, remainingReplyWaitMs } from '$lib/utils/coachReply';
   import { replyBaseline, startReplyPoller, type ReplyBaseline } from '$lib/utils/coachReplyPoller';
   import { CHAT_FILE_ACCEPT, documentBadge, documentProblem, fileExtension, isDocumentFile, isImageFile } from '$lib/utils/chatAttachments';
@@ -331,6 +331,10 @@
         return fresh.length ? fresh[fresh.length - 1] : null;
       },
       onReply: (last, events) => {
+        // The coach logged/edited data: refresh what it changed (other screens cache it),
+        // even if the reader has moved on from this conversation.
+        const written = athleteEndpointsWrittenBy(events);
+        if (written.length) athleteStore.invalidate(written);
         if (isCurrent()) applyReply(last, events);
       },
       onProgress: (events) => {
