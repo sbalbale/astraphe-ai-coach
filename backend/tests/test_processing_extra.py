@@ -248,6 +248,10 @@ class _StrainQuery:
         self.updated_payload = payload
         return self
 
+    def upsert(self, payload, **_k):
+        self.upserted_payload = payload
+        return self
+
     def limit(self, *_a, **_k):
         return self
 
@@ -309,6 +313,9 @@ def test_refresh_all_daily_strain_sync_iterates_all_workout_days():
     db = _StrainDb(rows)
     result = processing.refresh_all_daily_strain_sync(db, "athlete-1")
     assert result == {"days": 1}
+    # One batched upsert of the strain columns for the day (no biometrics row yet).
+    [payload] = db.bio_query.upserted_payload
+    assert payload["date"] == "2026-05-20" and payload["strain_score"] > 0
 
 
 # ---------------------------------------------------------------------------
@@ -455,7 +462,7 @@ def test_workout_row_to_payload_builds_payload_from_row():
 
 def test_recompute_workout_tss_for_athlete_skips_rows_with_existing_tss():
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.order.return_value.range.return_value.execute.return_value = SimpleNamespace(
+    db.table.return_value.select.return_value.eq.return_value.or_.return_value.order.return_value.range.return_value.execute.return_value = SimpleNamespace(
         data=[
             {"started_at": "2026-05-20T10:00:00Z", "tss": 50.0},
             {"started_at": "2026-05-21T10:00:00Z", "tss": None, "sport": "run"},
