@@ -38,6 +38,13 @@ TOOL_CALL_DURATION = Histogram(
     ["tool"],
     buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
 )
+EDGE_HEADER = Counter(
+    "astraphe_mcp_edge_header_total",
+    "Requests by Cloudflare edge header check (valid, missing, invalid); only counted while CLOUDFLARE_EDGE_SECRET is set.",
+    ["result"],
+)
+for _result in ("valid", "missing", "invalid"):
+    EDGE_HEADER.labels(result=_result)
 
 # Anything else is folded into OTHER so a client can't mint label values.
 _KNOWN_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})

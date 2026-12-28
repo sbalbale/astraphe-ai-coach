@@ -30,6 +30,9 @@ LLM calls (generate_content / generate_content_stream, app/services/llm_provider
   astraphe_llm_requests_total{provider, model, outcome}      Counter  provider: gemini|openai, outcome: success|error
   astraphe_llm_request_duration_seconds{provider, model}     Histogram
   astraphe_llm_tokens_total{provider, model, kind}           Counter  kind: prompt|completion
+
+Cloudflare edge header (only while CLOUDFLARE_EDGE_SECRET is set, app/core/edge.py)
+  astraphe_edge_header_total{result}                         Counter  result: valid|missing|invalid
 """
 
 from __future__ import annotations
@@ -117,6 +120,14 @@ LLM_TOKENS = Counter(
     ["provider", "model", "kind"],
 )
 
+# --- Cloudflare edge header ------------------------------------------------------------------
+
+EDGE_HEADER = Counter(
+    "astraphe_edge_header_total",
+    "Requests by Cloudflare edge header check (valid, missing, invalid); only counted while CLOUDFLARE_EDGE_SECRET is set.",
+    ["result"],
+)
+
 
 # --- Series initialisation ---------------------------------------------------------------
 
@@ -136,6 +147,8 @@ def init_known_series(llm_models: Iterable[tuple[str, str | None]] = ()) -> None
     for loop in KNOWN_LOOPS:
         for outcome in ("success", "error"):
             LOOP_ITERATIONS.labels(loop=loop, outcome=outcome)
+    for result in ("valid", "missing", "invalid"):
+        EDGE_HEADER.labels(result=result)
     for provider, model in llm_models:
         if not model:
             continue

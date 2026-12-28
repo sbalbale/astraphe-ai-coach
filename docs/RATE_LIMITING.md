@@ -6,7 +6,7 @@ All limiters use `RateLimiter` (`backend/app/core/rate_limiter.py`): a sliding w
 
 ### 1. Per-IP (all endpoints)
 - **File:** `backend/app/main.py`, `IPRateLimitMiddleware` (singleton `_ip_rate_limiter`)
-- **Keyed on:** `client_ip()`. When the TCP peer is a trusted proxy (`TRUSTED_PROXY_CIDRS`, default loopback plus the k3s pod CIDR `10.42.0.0/16`): `CF-Connecting-IP` (set by Cloudflare) when valid, else the right-most `X-Forwarded-For` hop, else the peer. From any other peer the headers are ignored and the peer address is the key, so a caller reaching the pod directly can't choose its bucket (one relayed by an in-cluster proxy such as the ingress still can, unless the ingress drops the header)
+- **Keyed on:** `client_ip()`. When the TCP peer is a trusted proxy (`TRUSTED_PROXY_CIDRS`, default loopback plus the k3s pod CIDR `10.42.0.0/16`): `CF-Connecting-IP` (set by Cloudflare) when valid, else the right-most `X-Forwarded-For` hop, else the peer. From any other peer the headers are ignored and the peer address is the key, so a caller reaching the pod directly can't choose its bucket. Callers relayed through an in-cluster proxy (nginx-proxy-manager and the svclb LoadBalancer arrive from 10.42.x too) are ruled out by the Cloudflare edge header: with `CLOUDFLARE_EDGE_ENFORCE`, the headers also need Cloudflare's `X-Astraphe-Edge` secret. See [DEPLOYMENT.md](DEPLOYMENT.md#cloudflare-edge-header-client-ip)
 - **Limit:** `settings.IP_RATE_LIMIT_RPM` (default 100 requests/min per IP)
 - **Exempt:** `/health` and provider webhooks (`/v1/sync/.../webhook`, verified by signature/ownership)
 - **On breach:** HTTP 429 JSON with `Retry-After: 60`

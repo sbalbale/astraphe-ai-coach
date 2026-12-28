@@ -217,6 +217,14 @@ class Settings(BaseSettings):
     # tunnel traffic runs. Anything else in that CIDR (other pods, servicelb) is trusted
     # too; narrow the list if those paths are reachable from outside the tunnel.
     TRUSTED_PROXY_CIDRS: str = "127.0.0.0/8,::1/128,10.42.0.0/16"
+    # Shared secret Cloudflare adds to every proxied request as X-Astraphe-Edge (Transform
+    # Rule), proving it came through Cloudflare and not straight from the LAN, which
+    # reaches the pod from the same 10.42.x peers (app/core/edge.py). Unset: no check.
+    CLOUDFLARE_EDGE_SECRET: Optional[str] = None
+    # With a secret set: False only counts and logs whether requests carry a valid header
+    # (astraphe_edge_header_total), so the Cloudflare rule can be checked first. True
+    # trusts CF-Connecting-IP / X-Forwarded-For only on requests with a valid header.
+    CLOUDFLARE_EDGE_ENFORCE: bool = False
 
     # --- Push Notifications ---
     # Firebase service account JSON (full JSON string, not a file path).

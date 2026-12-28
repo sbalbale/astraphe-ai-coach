@@ -6,6 +6,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from app.core.metrics import start_metrics_server
+from app.core.edge import EdgeHeaderMiddleware, forwarded_headers_allowed, verdict_for as edge_verdict_for
 from app.core.request_context import RequestContextMiddleware
 from app.services.background import spawn
 from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
@@ -123,6 +124,15 @@ async def validate_production_config():
             "TEST_ATHLETE_ID must not be set when APP_ENV=production. "
             "Remove it from your environment before starting the server."
         )
+    if settings.CLOUDFLARE_EDGE_ENFORCE and not (settings.CLOUDFLARE_EDGE_SECRET or "").strip():
+        if settings.APP_ENV == "production":
+            raise RuntimeError(
+                "CLOUDFLARE_EDGE_ENFORCE is on but CLOUDFLARE_EDGE_SECRET is unset; refusing to start "
+                "(the edge check would silently not run)."
+            )
+        logger.warning("[startup] CLOUDFLARE_EDGE_ENFORCE is on but CLOUDFLARE_EDGE_SECRET is unset; no edge check runs")
+    elif (settings.CLOUDFLARE_EDGE_SECRET or "").strip():
+        logger.info("[startup] Cloudflare edge header check on, enforce=%s", settings.CLOUDFLARE_EDGE_ENFORCE)
     if settings.APP_ENV == "production" and settings.WHOOP_WEBHOOK_SKIP_SIG_CHECK:
         raise RuntimeError(
             "WHOOP_WEBHOOK_SKIP_SIG_CHECK must not be set when APP_ENV=production "
@@ -255,6 +265,8 @@ def client_ip(request) -> str:
     the pod CIDR (the ingress, a servicelb pod) still arrives from a trusted address, so
     a LAN client going through those can still set the header; closing that needs the
     ingress to drop CF-Connecting-IP on its non-tunnel entrypoints, or a narrower list.
+    That is what CLOUDFLARE_EDGE_SECRET is for: with CLOUDFLARE_EDGE_ENFORCE on, the
+    headers also need the secret X-Astraphe-Edge header Cloudflare adds (app/core/edge.py).
 
     From a trusted peer without the header (local dev, direct-to-origin), fall back to
     the right-most X-Forwarded-For entry, never the first, which anyone can forge.
@@ -262,6 +274,8 @@ def client_ip(request) -> str:
     peer = request.client.host if request.client else None
     if not _is_trusted_proxy(peer):
         return peer or "unknown"
+    if not forwarded_headers_allowed(edge_verdict_for(request)):
+        return peer or "unknown"  # CLOUDFLARE_EDGE_ENFORCE: not proven to come via Cloudflare
     cf_ip = _valid_ip(request.headers.get("CF-Connecting-IP"))
     if cf_ip:
         return cf_ip
@@ -333,6 +347,9 @@ app.add_middleware(                             # outermost
     expose_headers=["X-Request-ID"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+# Outermost: checks and strips Cloudflare's X-Astraphe-Edge secret before any other
+# layer (access log, error reports) can see it; client_ip reads the verdict.
+app.add_middleware(EdgeHeaderMiddleware)
 
 # OpenTelemetry (on only when OTEL_EXPORTER_OTLP_ENDPOINT is set; see app/core/tracing.py).
 # Must run before the first request builds the middleware stack: it wraps that whole stack

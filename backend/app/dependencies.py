@@ -270,6 +270,7 @@ def _expected_jwt_issuers() -> frozenset[str]:
 
 
 _warned_issuers: set[str] = set()
+_warned_issuers_lock = threading.Lock()  # verify_jwt_locally runs in worker threads
 
 
 def verify_jwt_locally(token: str) -> dict | None:
@@ -299,8 +300,11 @@ def verify_jwt_locally(token: str) -> dict | None:
     if iss not in _expected_jwt_issuers():
         # Most likely a config mismatch (every request then pays the GoTrue round trip),
         # so say so once per issuer rather than at debug level.
-        if iss not in _warned_issuers and len(_warned_issuers) < 10:
-            _warned_issuers.add(iss)
+        with _warned_issuers_lock:
+            first = iss not in _warned_issuers and len(_warned_issuers) < 10
+            if first:
+                _warned_issuers.add(iss)
+        if first:
             logger.warning(
                 "auth: JWT issuer %r is not one of %s; verifying with GoTrue instead "
                 "(set SUPABASE_JWT_ISSUER if this is the right issuer)",

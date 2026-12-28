@@ -49,7 +49,7 @@ class RateLimiter:
     # The in-memory fallback keys on caller IPs and user ids, so without pruning it grows
     # with every distinct caller for as long as Redis is down. Empty windows are swept
     # every _SWEEP_EVERY checks. Past _MAX_KEYS it sweeps first, and only if that isn't
-    # enough drops the least recently touched keys (dicts keep insertion order and each
+    # enough drops the least recently touched keys, down to 90% of the cap (dicts keep insertion order and each
     # check re-inserts its key). A dropped key starts a fresh window: the price of a
     # bounded fallback, and only reachable with 50k live callers at once.
     _MAX_KEYS = 50_000
@@ -104,12 +104,17 @@ class RateLimiter:
             else:
                 self._windows.pop(key, None)
             self._checks += 1
-            if self._checks % self._SWEEP_EVERY == 0 or len(self._memory) > self._MAX_KEYS:
+            if self._checks % self._SWEEP_EVERY == 0:
                 self._sweep(now)
-            while len(self._memory) > self._MAX_KEYS:
-                oldest = next(iter(self._memory))
-                del self._memory[oldest]
-                self._windows.pop(oldest, None)
+            if len(self._memory) > self._MAX_KEYS:
+                # Full: sweep, then evict down to 90% so the next new callers don't each
+                # pay for a full scan.
+                self._sweep(now)
+                target = self._MAX_KEYS * 9 // 10
+                while len(self._memory) > target:
+                    oldest = next(iter(self._memory))
+                    del self._memory[oldest]
+                    self._windows.pop(oldest, None)
             return allowed
 
     def _sweep(self, now: float) -> None:
