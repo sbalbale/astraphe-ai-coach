@@ -2211,10 +2211,17 @@ def _process_and_save_biometrics(
         profile_updates["threshold_hr_source"] = "estimated"
     
     db.table("athletes").update(profile_updates).eq("id", athlete_id).execute()
+    hr_anchor_filled = "threshold_hr" in profile_updates
     if not athlete_data.get("max_hr") or athlete_data.get("max_hr_source") == "estimated":
         from app.services.hr_anchors import ensure_hr_anchors
 
-        ensure_hr_anchors(db, athlete_id)
+        hr_anchor_filled = bool(ensure_hr_anchors(db, athlete_id)) or hr_anchor_filled
+    if hr_anchor_filled:
+        # An estimated max / threshold HR scores the heart-rate-only workouts that were TSS 0
+        # without it (and moves the rest): re-score them and rebuild, off this path.
+        from app.services.anchor_history import schedule_hr_rescore
+
+        schedule_hr_rescore(db, athlete_id)
     
     # 5. Fetch ATL Data for Readiness Modeling
     start_date_30d = (payload.date - timedelta(days=30)).isoformat()
