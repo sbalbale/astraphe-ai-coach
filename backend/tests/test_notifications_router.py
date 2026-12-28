@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from app.config import settings
-from app.dependencies import get_current_athlete, get_user_db
+from app.dependencies import get_admin_db, get_current_athlete, get_user_db
 from app.main import app
 
 
@@ -41,9 +41,10 @@ class _TokenDb:
         return _TokenQuery(self.recorder)
 
 
-def _override(db):
+def _override(db, admin_db=None):
     app.dependency_overrides[get_current_athlete] = lambda: "athlete-1"
     app.dependency_overrides[get_user_db] = lambda: db
+    app.dependency_overrides[get_admin_db] = lambda: admin_db if admin_db is not None else db
 
 
 def test_register_token_rejects_empty_token():
@@ -87,7 +88,33 @@ def test_register_token_upserts_and_returns_platform():
     assert res.json() == {"status": "registered", "platform": "android"}
     assert db.recorder["upsert_payload"]["athlete_id"] == "athlete-1"
     assert db.recorder["upsert_payload"]["token"] == "device-token-1"
-    assert db.recorder["upsert_kwargs"]["on_conflict"] == "athlete_id,token"
+    # One owner per token (unique on token): re-registering moves the row here.
+    assert db.recorder["upsert_kwargs"]["on_conflict"] == "token"
+
+
+def test_register_token_moves_token_with_service_role_for_session_athlete():
+    """Another athlete's row for this token isn't visible under the user's RLS, so the
+    upsert goes through the service role, with athlete_id from the session only."""
+    user_db, admin_db = _TokenDb(), _TokenDb()
+    _override(user_db, admin_db)
+    try:
+        with TestClient(app) as client:
+            res = client.post(
+                "/v1/notifications/token",
+                json={"token": "shared-device-token", "platform": "ios", "athlete_id": "someone-else"},
+            )
+    finally:
+        app.dependency_overrides = {}
+
+    assert res.status_code == 200
+    assert "upsert_payload" not in user_db.recorder
+    assert admin_db.recorder["upsert_payload"] == {
+        "athlete_id": "athlete-1",
+        "token": "shared-device-token",
+        "platform": "ios",
+        "updated_at": "now()",
+    }
+    assert admin_db.recorder["upsert_kwargs"] == {"on_conflict": "token"}
 
 
 def test_unregister_token_deletes_row():
@@ -240,3 +267,17 @@ def test_register_web_token_accepts_browser_push_services():
             app.dependency_overrides = {}
         assert res.status_code == 200, endpoint
         assert db.recorder["upsert_payload"]["platform"] == "web"
+
+
+def test_register_token_logs_when_token_changes_athlete(caplog):
+    admin_db = _TokenDb(rows=[{"athlete_id": "athlete-2"}])
+    _override(_TokenDb(), admin_db)
+    try:
+        with caplog.at_level("INFO", logger="app.routers.notifications"), TestClient(app) as client:
+            res = client.post("/v1/notifications/token", json={"token": "device-token-1", "platform": "ios"})
+    finally:
+        app.dependency_overrides = {}
+
+    assert res.status_code == 200
+    assert admin_db.recorder["upsert_payload"]["athlete_id"] == "athlete-1"
+    assert any("push token moved" in r.getMessage() for r in caplog.records)

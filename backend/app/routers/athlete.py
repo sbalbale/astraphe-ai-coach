@@ -12,7 +12,14 @@ from app.models.athlete import AthleteState, AthleteProfileUpdate
 from app.services.algorithms import compute_z_score
 from app.services.hr_zones import athlete_dict_with_hr_zones, get_athlete_zones, optional_canonical_hr_zone_method
 from app.services.resend_service import sync_marketing_contact
-from app.services.anchor_history import ANCHOR_FIELDS, record_change as record_anchor_change, rescore_and_rebuild
+from app.services.anchor_history import (
+    ANCHOR_FIELDS,
+    HR_ANCHOR_FIELDS,
+    hr_anchors_changed,
+    record_change as record_anchor_change,
+    rescore_and_rebuild,
+    schedule_hr_rescore,
+)
 from app.services.background import spawn as spawn_background
 from app.services.athlete_profile import (
     ProfileValueError,
@@ -32,7 +39,7 @@ from app.dependencies import (
 )
 from app.core.cache_invalidation import invalidate_athlete_caches
 from app.core.redis import get_redis
-from app.services.time_utils import athlete_local_date
+from app.services.time_utils import athlete_local_date, invalidate_timezone_offset
 
 logger = logging.getLogger(__name__)
 
@@ -421,6 +428,34 @@ def _build_athlete_zones_update(payload: dict) -> dict:
     return out
 
 
+# Fields whose change can move a heart-rate anchor (a 'measured' resting HR source re-reads it).
+_HR_TRIGGER_FIELDS = (*HR_ANCHOR_FIELDS, "resting_hr_source")
+
+
+def _fetch_hr_anchors_sync(db, athlete_id: str) -> dict | None:
+    """The profile's heart-rate anchors before an update (None if unreadable: no re-score then)."""
+    try:
+        res = (
+            db.table("athletes").select(",".join(HR_ANCHOR_FIELDS)).eq("id", athlete_id).maybe_single().execute()
+        )
+        data = res.data if res else None
+        return data if isinstance(data, dict) else {}
+    except Exception as e:
+        logger.warning("[athlete] heart-rate anchor read failed: %r", e, exc_info=True)
+        return None
+
+
+def _rescore_if_hr_anchors_changed(athlete_id: str, before: dict | None, after: dict) -> None:
+    """Re-score heart-rate TSS / daily strain in the background when an HR anchor changed."""
+    if before is None or not hr_anchors_changed(before, after):
+        return
+    try:
+        schedule_hr_rescore(get_admin_db(), athlete_id)
+    except Exception as e:
+        # The profile is saved; a reprocess (or the next anchor change) re-scores.
+        logger.warning("[athlete] heart-rate rescore scheduling failed: %r", e, exc_info=True)
+
+
 @router.get("/zones")
 async def get_zones(
     athlete_id: str = Depends(get_current_athlete),
@@ -466,6 +501,7 @@ async def update_zones(
     update = _build_athlete_zones_update(payload)
     if not update:
         raise HTTPException(status_code=400, detail="No valid fields provided")
+    hr_before = await asyncio.to_thread(_fetch_hr_anchors_sync, db, athlete_id)
     try:
         update_res = await asyncio.to_thread(
             db.table("athletes").update(update).eq("id", athlete_id).execute
@@ -475,6 +511,8 @@ async def update_zones(
         raise HTTPException(status_code=500, detail="Failed to update zones")
     if getattr(update_res, "data", None) == []:
         raise HTTPException(status_code=403, detail="Zones update was not permitted")
+    if hr_before is not None:
+        _rescore_if_hr_anchors_changed(athlete_id, hr_before, {**hr_before, **update})
     await _cache_del(f"zones:{athlete_id}")
     await _increment_zones_version(athlete_id)
     # Profile cache, coach context and the Body payloads (body_version).
@@ -516,6 +554,10 @@ async def update_athlete_profile(
             previous_weight = None
         weight_changed = _weight_differs(previous_weight, float(new_weight))
 
+    hr_before = None
+    if any(k in update_data for k in _HR_TRIGGER_FIELDS):
+        hr_before = await asyncio.to_thread(_fetch_hr_anchors_sync, db, athlete_id)
+
     # Note: supabase-py/postgrest does not always support chaining `.select()` after `.update()`
     # across versions. We do a follow-up SELECT to return the updated row consistently.
     try:
@@ -532,6 +574,9 @@ async def update_athlete_profile(
     # If RLS blocks the update, some clients won't raise but data may be empty.
     if getattr(update_res, "data", None) == []:
         raise HTTPException(status_code=403, detail="Profile update was not permitted")
+    if "timezone_offset_min" in update_data:
+        # "Today" below (measured RHR, anchor history) must use the new offset.
+        await invalidate_timezone_offset(athlete_id)
 
     try:
         fresh = await asyncio.to_thread(
@@ -574,6 +619,10 @@ async def update_athlete_profile(
         except Exception as e:
             # The profile is saved; history / re-scoring catch up on the next change.
             logger.warning("[athlete.profile.patch] anchor history update failed: %r", e, exc_info=True)
+
+    # Heart-rate anchors aren't dated: a change re-scores HR-based TSS and daily strain over
+    # the whole history (in the background; FTP / pace above are untouched by this).
+    _rescore_if_hr_anchors_changed(athlete_id, hr_before, fresh.data)
 
     await _cache_del(f"zones:{athlete_id}")
     await _increment_zones_version(athlete_id)
@@ -627,7 +676,7 @@ async def delete_athlete_account(
     if user_id != auth_user.id:
         # get_current_athlete and GoTrue disagree about who this is: refuse.
         raise HTTPException(status_code=403, detail="Couldn't confirm this account. Sign in again.")
-    from app.dependencies import _athlete_ids
+    from app.dependencies import _athlete_ids, invalidate_user_config
 
     _athlete_ids.pop(user_id, None)  # this process's user -> athlete cache
 
@@ -640,6 +689,7 @@ async def delete_athlete_account(
     except Exception as e:
         logger.exception("[athlete.delete] auth delete failed user_id=%s: %r", user_id, e)
         raise HTTPException(status_code=500, detail="Couldn't delete the account. Please try again.")
+    await invalidate_user_config(user_id)  # before the slower cleanup below
 
     # Normally already gone via ON DELETE CASCADE; make sure.
     try:
