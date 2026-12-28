@@ -5,6 +5,7 @@ from app.services import coach_tools
 from app.services import gemini_quota
 from app.services import plan_import
 from app.services import session_reference
+from app.services.tool_errors import tool_error
 from app.services.coach_workout_data import (
     normalize_coach_sport,
     pace_with_unit,
@@ -131,9 +132,9 @@ def _summarize_biometrics(db: Client, athlete_id: str, units: str = "metric") ->
             .execute()
         )
         rows = bio_res.data or []
-    except Exception as e:
+    except Exception:
         logger.warning("[coach] biometrics query failed", exc_info=True)
-        return {"error": f"biometrics_query_failed: {str(e)}"}
+        return {"error": "biometrics_query_failed"}
 
     if not rows:
         return {"available": False}
@@ -203,10 +204,10 @@ def _summarize_training_load(db: Client, athlete_id: str, current_tss: float = 0
             .execute()
         )
         latest = tss_res.data[0] if (tss_res and tss_res.data) else None
-    except Exception as e:
+    except Exception:
         logger.warning("[coach] tss_history query failed", exc_info=True)
         latest = None
-        err = str(e)
+        err = "tss_history_query_failed"
     else:
         err = None
 
@@ -232,9 +233,9 @@ def _summarize_athlete_profile(db: Client, athlete_id: str) -> dict:
             .execute()
         )
         row = (res.data if res else None) or {}
-    except Exception as e:
+    except Exception:
         logger.warning("[coach] athlete profile query failed", exc_info=True)
-        return {"error": f"athlete_profile_query_failed: {str(e)}"}
+        return {"error": "athlete_profile_query_failed"}
 
     return {
         "display_name": row.get("display_name"),
@@ -289,9 +290,9 @@ def _load_conversation_history(db: Client, athlete_id: str, conversation_id: str
                 "created_at": r.get("created_at"),
             })
         return out
-    except Exception as e:
+    except Exception:
         logger.warning("[coach] conversation history load failed", exc_info=True, extra={"conversation_id": conversation_id})
-        return [{"role": "system", "content": f"history_load_failed: {str(e)}", "image_urls": []}]
+        return [{"role": "system", "content": "history_load_failed", "image_urls": []}]
 
 # Per-athlete context cache — avoids 3 repeated DB queries across chat messages.
 # Keys: athlete_id → (bio, profile, tss_base_dict, expires_at, data_version)
@@ -2784,14 +2785,14 @@ def _get_coach_response_agentic(
                                 result = handler(args, athlete_id, db)
                             except Exception as e:
                                 logger.warning("[coach] tool %s failed", name, exc_info=True)
-                                result = {"error": str(e)}
+                                result = tool_error(e)
                             if removed:
                                 _restore_unreplaced(db, removed, _scheduled_day_sports(args, name, result))
                         else:
                             result = handler(args, athlete_id, db) if handler else {"error": f"unknown_tool:{name}"}
                 except Exception as e:
                     logger.warning("[coach] tool %s failed", name, exc_info=True)
-                    result = {"error": str(e)}
+                    result = tool_error(e)
                 if name == "schedule_workout" and isinstance(result, dict):
                     planned_date = result.get("planned_date")
                     workout_strict = result.get("workout_strict")
