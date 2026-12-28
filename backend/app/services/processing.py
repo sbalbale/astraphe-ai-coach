@@ -691,9 +691,13 @@ def _find_or_create_canonical_workout_sync(
     if source != HR_DETECTED_SOURCE and dur_i > 0:
         # A recorded workout replaces any heart-rate detection it overlaps, so the
         # effort isn't counted twice (the detection's start/sport rarely fuzzy-match).
+        # The lower bound on started_at keeps this an index range scan instead of a walk
+        # over every earlier workout (no detection spans MAX_WORKOUT_SPAN).
         db.table("workouts").delete().eq("athlete_id", athlete_id).eq(
             "source", HR_DETECTED_SOURCE
-        ).lt("started_at", ended_at.isoformat()).gt("ended_at", started_at.isoformat()).execute()
+        ).gte("started_at", (started_at - MAX_WORKOUT_SPAN).isoformat()).lt(
+            "started_at", ended_at.isoformat()
+        ).gt("ended_at", started_at.isoformat()).execute()
 
     def _merge_exact_hit(row: dict[str, Any]) -> tuple[dict, bool]:
         existing_source_ids = dict(row.get("source_ids") or {})
@@ -767,6 +771,9 @@ def _find_or_create_canonical_workout_sync(
         )
         hit = ((own.data if own else None) or [None])[0]
         if hit is None:
+            # Served by the partial expression index workouts_source_ids_<source>
+            # (20261226120000_perf_indexes.sql). ->> compares as text, so ids stored as
+            # JSON numbers by older code still match (a jsonb @> containment would not).
             merged = (
                 db.table("workouts")
                 .select("*")
@@ -945,6 +952,13 @@ CONTAINED_SHARE = 0.80
 # Same session regardless of duration: start within this many seconds, distance within 5%.
 SAME_START_SECONDS = 60
 SAME_DISTANCE_TOLERANCE = 0.05
+# No single workout lasts longer than this: overlap queries bound started_at from below
+# with it so they range-scan the (athlete_id, started_at) index instead of reading every
+# earlier workout. Generous on purpose (multi-day ultras / expedition recordings) so it
+# never changes which rows match; a week of workouts is still only a handful of rows.
+MAX_WORKOUT_SPAN = timedelta(days=7)
+# Columns _containment_overlaps reads from each row (and its callers use only "id").
+_CONTAINMENT_COLUMNS = "id,source,duplicate_of,started_at,duration_seconds"
 
 
 def _same_distance(a: Any, b: Any) -> bool:
@@ -978,9 +992,10 @@ def _containment_overlaps(
     ended_at = started_at + timedelta(seconds=dur_s)
     res = (
         db.table("workouts")
-        .select("*")
+        .select(_CONTAINMENT_COLUMNS)
         .eq("athlete_id", athlete_id)
         .neq("source", source)
+        .gte("started_at", (started_at - MAX_WORKOUT_SPAN).isoformat())
         .lt("started_at", ended_at.isoformat())
         .gt("ended_at", started_at.isoformat())
         .execute()
