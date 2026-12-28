@@ -54,7 +54,7 @@ class _FakeAsyncClient:
 
 
 def _patch_client(**kwargs):
-    return patch.object(whoop.httpx, "AsyncClient", lambda *a, **k: _FakeAsyncClient(*a, **kwargs, **k))
+    return patch.object(whoop, "_http_client", lambda *a, **k: _FakeAsyncClient(*a, **kwargs, **k))
 
 
 # ---------------------------------------------------------------------------
