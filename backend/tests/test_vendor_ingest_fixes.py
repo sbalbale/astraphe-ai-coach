@@ -214,7 +214,7 @@ def test_patch_records_edited_fields():
     app.dependency_overrides[get_user_db] = lambda: db
     try:
         with patch.object(workouts_router, "recomputed_tss_for_edit", return_value=None), \
-             patch.object(workouts_router, "recalculate_tss_history", lambda *_a: None), \
+             patch.object(workouts_router, "recalculate_tss_history", lambda *_a, **_k: None), \
              patch.object(workouts_router, "_refresh_daily_strain_for_instant_sync", lambda *_a: None), \
              patch.object(workouts_router, "invalidate_athlete_caches", lambda *_a, **_k: None), \
              patch.object(workouts_router, "bump_body_cache_sync", lambda *_a: None):
@@ -367,7 +367,7 @@ def test_poll_moves_cursor_only_after_a_completed_pass(monkeypatch):
     monkeypatch.setattr(garmin_service, "_read_poll_cursor", lambda *_a: date(2026, 12, 1))
     monkeypatch.setattr(garmin_service, "_write_poll_cursor", lambda db, aid, d: cursor_writes.append(d))
 
-    async def _acts(_aid, _db, start, end):
+    async def _acts(_aid, _db, start, end, **_kw):
         windows.append((start, end))
         return {"connected": 1}
 

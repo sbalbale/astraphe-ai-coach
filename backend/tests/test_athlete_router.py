@@ -5,6 +5,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.dependencies import (
@@ -16,6 +17,14 @@ from app.dependencies import (
 )
 from app.main import app
 from app.routers import athlete as athlete_router
+
+
+@pytest.fixture(autouse=True)
+def _no_hr_anchor_preread(monkeypatch):
+    """PATCH /profile and PUT /zones read the heart-rate anchors before writing, to re-score
+    when they change (tests/test_hr_anchor_rescore.py). Here that read is skipped (None: no
+    re-score), so each test's scripted athletes-table results stay in order."""
+    monkeypatch.setattr(athlete_router, "_fetch_hr_anchors_sync", lambda db, aid: None)
 
 
 def _run_async(coro):
