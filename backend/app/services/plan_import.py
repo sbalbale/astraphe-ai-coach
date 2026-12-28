@@ -120,33 +120,70 @@ def _mark_exhausted(model: str, now: datetime) -> None:
             logger.warning("plan import quota flag not shared: %s", exc)
 
 
-def _athlete_quota_left(athlete_id: str, today: str) -> int:
+def _reserve_athlete_import(athlete_id: str, today: str) -> tuple[bool, bool]:
+    """Take one of today's imports before the model call, atomically.
+
+    Checking the count and adding to it later let parallel requests all pass the check
+    and go over the cap. INCR first, then compare: only requests that land at or under
+    the limit go ahead. Returns (allowed, shared): shared says whether Redis or process
+    memory holds the reservation, so _release_athlete_import undoes it in the same place.
+    """
     limit = int(settings.PLAN_IMPORTS_PER_DAY)
     r = _redis()
     if r is not None:
+        key = f"plan_imports:{athlete_id}:{today}"
         try:
-            return limit - int(r.get(f"plan_imports:{athlete_id}:{today}") or 0)
-        except Exception as exc:
-            logger.warning("plan import count read failed, using process memory: %s", exc)
-    with _state_lock:
-        return limit - _athlete_imports.get((athlete_id, today), 0)
-
-
-def _count_athlete_import(athlete_id: str, today: str) -> None:
-    with _state_lock:
-        for k in [k for k in _athlete_imports if k[1] != today]:
-            del _athlete_imports[k]
-        _athlete_imports[(athlete_id, today)] = _athlete_imports.get((athlete_id, today), 0) + 1
-    r = _redis()
-    if r is not None:
-        try:
-            key = f"plan_imports:{athlete_id}:{today}"
             pipe = r.pipeline()
             pipe.incr(key)
             pipe.expire(key, 2 * 86400)  # past the day in any time zone
-            pipe.execute()
+            count = int(pipe.execute()[0])
         except Exception as exc:
-            logger.warning("plan import count not shared: %s", exc)
+            logger.warning("plan import count not shared, using process memory: %s", exc)
+        else:
+            if count > limit:
+                try:
+                    r.decr(key)
+                except Exception as exc:
+                    logger.warning("plan import over-limit reservation not released: %s", exc)
+                return False, True
+            # Mirror it in process memory too, so a Redis outage later today doesn't hand
+            # the athlete a fresh allowance on this replica.
+            _bump_local(athlete_id, today, 1)
+            return True, True
+    with _state_lock:
+        _drop_old_days(today)
+        used = _athlete_imports.get((athlete_id, today), 0)
+        if used >= limit:
+            return False, False
+        _athlete_imports[(athlete_id, today)] = used + 1
+        return True, False
+
+
+def _release_athlete_import(athlete_id: str, today: str, shared: bool) -> None:
+    """Give back a reservation when the plan reader did no work (it doesn't count)."""
+    if shared:
+        r = _redis()
+        if r is not None:
+            try:
+                r.decr(f"plan_imports:{athlete_id}:{today}")
+            except Exception as exc:
+                logger.warning("plan import reservation not released: %s", exc)
+    _bump_local(athlete_id, today, -1)
+
+
+def _drop_old_days(today: str) -> None:
+    for k in [k for k in _athlete_imports if k[1] != today]:
+        del _athlete_imports[k]
+
+
+def _bump_local(athlete_id: str, today: str, delta: int) -> None:
+    with _state_lock:
+        _drop_old_days(today)
+        n = _athlete_imports.get((athlete_id, today), 0) + delta
+        if n > 0:
+            _athlete_imports[(athlete_id, today)] = n
+        else:
+            _athlete_imports.pop((athlete_id, today), None)
 
 
 # --- response schema ---------------------------------------------------------------------
@@ -578,17 +615,23 @@ def run_import(
     if not plan_text.strip() and not images:
         return {"error": "no_plan_attached", "message": "No plan document or photo in this conversation. Ask the athlete to attach it."}
 
+    prompt = build_prompt(start, end, str(args.get("rules") or ""), _athlete_said(history, current_message), plan_text or "(see the photos)")
+    contents: list[Any] = [types.Content(role="user", parts=[*images, types.Part.from_text(text=prompt)])]
     today = now.date().isoformat()
-    if _athlete_quota_left(athlete_id, today) <= 0:
+    allowed, shared = _reserve_athlete_import(athlete_id, today)
+    if not allowed:
         return {
             "error": "daily_import_limit",
             "message": f"The athlete has used today's {settings.PLAN_IMPORTS_PER_DAY} plan imports. They reset tomorrow; small edits still work now.",
         }
 
-    prompt = build_prompt(start, end, str(args.get("rules") or ""), _athlete_said(history, current_message), plan_text or "(see the photos)")
-    contents: list[Any] = [types.Content(role="user", parts=[*images, types.Part.from_text(text=prompt)])]
-    parsed, model, errors = call_import_model(contents, now=now)
+    try:
+        parsed, model, errors = call_import_model(contents, now=now)
+    except BaseException:
+        _release_athlete_import(athlete_id, today, shared)
+        raise
     if parsed is None:
+        _release_athlete_import(athlete_id, today, shared)
         return {
             "error": "plan_reader_unavailable",
             "message": (
@@ -597,7 +640,6 @@ def run_import(
             ),
             "details": errors[:4],
         }
-    _count_athlete_import(athlete_id, today)
 
     sessions, skipped, zones_filled = check_sessions(parsed.get("sessions") or [], start, end)
     unclear = [str(u)[:200] for u in (parsed.get("unclear") or []) if str(u).strip()][:10]

@@ -190,8 +190,17 @@ export function ownStrainNote(part: { workout: Record<string, any>; value: numbe
   return own > 0 && own !== part.value ? `${own} on its own` : null;
 }
 
-/** Workouts that started on `day` (device-local day). */
-export function workoutsOn(workouts: Record<string, any>[] | undefined, day: string): Record<string, any>[] {
+/**
+ * Workouts that started on `day` (device-local day). Pass `byDay` (e.g. the store's memoized
+ * `workoutsByLocalDay`, built from the same list) to look the day up instead of re-parsing
+ * every workout's start time.
+ */
+export function workoutsOn(
+  workouts: Record<string, any>[] | undefined,
+  day: string,
+  byDay?: ReadonlyMap<string, Record<string, any>[]>
+): Record<string, any>[] {
+  if (byDay) return byDay.get(day) ?? [];
   return (workouts ?? []).filter((w) => localDay(w?.started_at) === day);
 }
 

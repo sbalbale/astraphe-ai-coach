@@ -118,8 +118,11 @@ async def _call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     except Exception as e:
         # Translate into an MCP tool-error result rather than letting a raw
         # FastAPI HTTPException (from run_supabase_call) or Postgres exception
-        # propagate — the MCP client should see a clean error message, not a
-        # framework-specific exception type.
-        detail = getattr(e, "detail", None) or str(e)
+        # propagate. Only messages meant for the caller (HTTPException detail, our
+        # deliberate ValueErrors) reach the client; anything else may carry SQL,
+        # hostnames or internals, so it stays in the server log.
+        from app.services.tool_errors import safe_error_message  # same import boundary
+
         logger.warning("[mcp] tool %s failed athlete_id=%s", tool_name, athlete_id, exc_info=True)
+        detail = safe_error_message(e) or "internal error"
         raise _ToolFailure(f"{tool_name} failed: {detail}", "error") from e

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCoachSteps, coachChangedPlan, coachStatusText, coachToolLabel } from './coachProgress';
+import { athleteEndpointsWrittenBy, buildCoachSteps, coachChangedPlan, coachStatusText, coachToolLabel } from './coachProgress';
 
 describe('coachToolLabel', () => {
   it('maps known tools and humanises unknown ones', () => {
@@ -82,5 +82,23 @@ describe('coachChangedPlan', () => {
 
   it('ignores read-only tools', () => {
     expect(coachChangedPlan([{ status: 'tool', tool: 'list_planned_workouts' }, { status: 'tool', tool: 'list_workouts' }])).toBe(false);
+  });
+});
+
+describe('athleteEndpointsWrittenBy', () => {
+  it('maps coach data-write tools to the athleteStore endpoints they make stale', () => {
+    const events = [
+      { status: 'started' },
+      { status: 'tool', tool: 'list_workouts' },
+      { status: 'tool', tool: 'log_workout' },
+      { status: 'tool', tool: 'update_profile' }
+    ];
+    expect(new Set(athleteEndpointsWrittenBy(events))).toEqual(
+      new Set(['workouts', 'state', 'metrics', 'biometrics', 'profile'])
+    );
+  });
+  it('is empty for read-only turns', () => {
+    expect(athleteEndpointsWrittenBy([{ status: 'tool', tool: 'get_workout_summary' }])).toEqual([]);
+    expect(athleteEndpointsWrittenBy(undefined)).toEqual([]);
   });
 });

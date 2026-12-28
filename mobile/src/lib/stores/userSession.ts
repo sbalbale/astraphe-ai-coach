@@ -20,7 +20,7 @@ export function clearUserScopedState(): void {
   planStore.reset();
   clearWorkoutPlanLinkCache();
   api.clearUserCaches();
-  clearAllWorkoutDetailCache();
+  void clearAllWorkoutDetailCache();
   clearDashboardSummaryCache();
   clearAllRpeDismissals();
   resetBodyDate();

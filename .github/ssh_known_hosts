@@ -1,10 +1,15 @@
 # Host keys for ssh.astrapheai.com. The Cloudflare tunnel lands on the keepalived VIP
-# (10.1.1.60), held by whichever k3s node is master, so all three nodes are listed.
-# Collected with ssh-keyscan on the LAN, 2026-11-04. If a node is rebuilt or added,
-# re-run:  ssh-keyscan -t ed25519 10.1.1.<n>  and replace its line (keep the hostname).
-# k3s-r640 (10.1.1.200)
-ssh.astrapheai.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILFIHuSUjZ/DIvXrcXFA2KHzwPZcnZ4DCF92HCr9Qtq0
-# 10.1.1.201
-ssh.astrapheai.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINstPw+EaRsApaX71PMNdfci/49BCoYKa17PCFN/85lL
-# 10.1.1.202
-ssh.astrapheai.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF8moWyOTIJ1ji7JasV2alhSL8erElIOg+sD+POymyVH
+# (10.1.1.60), held by whichever k3s node is master. keepalived runs on all four nodes,
+# so all four are listed. Collected 2026-12-28 after the node rebuild: each fingerprint
+# was read from /etc/ssh/ssh_host_ed25519_key.pub on the node itself and matched
+# against ssh-keyscan from the LAN. If a node is rebuilt or added, re-run
+#   ssh-keyscan -t ed25519 10.1.1.<n>
+# check it against the node, and replace its line (keep the hostname).
+# k3s-5h03 (10.1.1.200)
+ssh.astrapheai.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBe3HnB686rgXsSfdBzn4xumlNWiGSBL2fgYRn8yUX9f
+# k3s-5082 (10.1.1.201)
+ssh.astrapheai.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOqgK5bmMAKbAAx1tz8y+oQaVLsgytM2gqKJ1VgK6l3H
+# k3s-4ls2 (10.1.1.202)
+ssh.astrapheai.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOC3MySTBkGTyOLR7BJ3THZozX2fYyWRu0HDNl6Cdkye
+# k3s-vcv2 (10.1.1.203)
+ssh.astrapheai.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFM3+3AINno9K9gpnrmU9SW2nAW/gcYylPZUU3aY6mSI
