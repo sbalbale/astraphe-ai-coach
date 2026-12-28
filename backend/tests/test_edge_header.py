@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -101,7 +102,8 @@ def test_middleware_without_secret_strips_and_does_not_count(monkeypatch):
 
 
 def test_periodic_summary_log(secret, monkeypatch, caplog):
-    monkeypatch.setattr(edge, "_last_summary", 0.0)
+    # Relative to now: CI runners are fresh VMs, so time.monotonic() can be under 300 s.
+    monkeypatch.setattr(edge, "_last_summary", time.monotonic() - edge._SUMMARY_INTERVAL_SECONDS - 1)
     with caplog.at_level(logging.INFO, logger="app.core.edge"):
         edge._record("valid")
     line = next(r.getMessage() for r in caplog.records if "[edge]" in r.getMessage())
