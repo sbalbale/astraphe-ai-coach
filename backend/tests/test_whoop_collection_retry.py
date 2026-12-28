@@ -30,7 +30,7 @@ def test_fetch_collection_retries_429_then_continues():
         _res(200, {"records": [{"id": 2}]}),
     ]
     sleep = AsyncMock()
-    with patch.object(whoop.httpx, "AsyncClient", lambda *a, **k: _Client(responses)), patch.object(
+    with patch.object(whoop, "_http_client", lambda *a, **k: _Client(responses)), patch.object(
         whoop.asyncio, "sleep", sleep
     ):
         records = asyncio.run(whoop.fetch_collection("tok", "recovery"))

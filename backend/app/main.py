@@ -103,6 +103,13 @@ async def shutdown_redis():
     await close_redis()
 
 
+@app.on_event("shutdown")
+async def shutdown_http_clients():
+    from app.core.http_clients import aclose_shared_clients
+
+    await aclose_shared_clients()
+
+
 @app.on_event("startup")
 async def validate_production_config():
     logger.info(

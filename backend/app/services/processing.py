@@ -613,31 +613,103 @@ def fetch_rows_newest_first(build_query: Any, column: str, page_size: int = _PAG
     return rows
 
 
+_STRAIN_FIELDS = ("strain_score", "strain_load_cv", "strain_load_nm")
+
+
+def _strain_fields_equal(current: dict[str, Any], fields: dict[str, Any]) -> bool:
+    for k in _STRAIN_FIELDS:
+        old, new = current.get(k), fields.get(k)
+        if old is None or new is None:
+            if old is not new:
+                return False
+        elif float(old) != float(new):
+            return False
+    return True
+
+
 def refresh_all_daily_strain_sync(db: Any, athlete_id: str, *, propagate_forward: bool = True) -> dict[str, int]:
     """
     Fast path: refresh biometrics.strain_score for every day that has a workout or an
     all-day heart rate series (day strain counts the series too, so rest days change).
 
-    The days are refreshed without propagating one by one; afterwards one walk from the
-    first day refreshed re-runs only the nights whose sleep need went stale. (A full
-    reprocess passes propagate_forward=False: its biometrics pass already ran in order.)
+    Same result as ``_refresh_daily_strain_for_day_sync`` on each day, but read and written
+    in bulk (it was ~5 queries a day, thousands for a long history): all workouts are read
+    once (paged), the athlete row once, and then a month at a time the month's biometrics
+    strain columns (one query), its series (a query per week: whole-day sample arrays) and
+    one upsert of the changed days that sets only the strain columns. A month's series are
+    dropped before the next is read, and each month is written right after it's computed.
+    As before, a day without a biometrics row gets one only when its strain is > 0.
+
+    No day propagates on its own; afterwards one walk from the first day refreshed re-runs
+    only the nights whose sleep need went stale. (A full reprocess passes
+    propagate_forward=False: its biometrics pass already ran in order.)
     """
-    rows = _fetch_all_rows(
-        lambda: db.table("workouts").select("started_at").eq("athlete_id", athlete_id).order("started_at")
-    )
+    from app.core.perf_log import perf_span
+    from app.services.day_strain import compute_day_strain_parts
+    from app.services.heart_rate_series import load_series_for_days
     from app.services.time_utils import fetch_athlete_timezone_offset_min
 
-    offset = fetch_athlete_timezone_offset_min(db, athlete_id)
-    series_days = _fetch_all_rows(
-        lambda: db.table("heart_rate_series").select("date").eq("athlete_id", athlete_id).order("date")
-    )
-    days = sorted(
-        set(_workout_dates_for_athlete(rows, offset))
-        | {date.fromisoformat(str(r["date"])[:10]) for r in series_days if r.get("date")}
-    )
-    for d in days:
-        _refresh_daily_strain_for_day_sync(db, athlete_id, d, offset_min=offset, propagate_forward=False)
-    if propagate_forward and days:
+    with perf_span("refresh_all_daily_strain", athlete_id=athlete_id) as span:
+        rows = _fetch_all_rows(
+            lambda: db.table("workouts").select(DAY_STRAIN_WORKOUT_COLUMNS)
+            .eq("athlete_id", athlete_id).order("started_at").order("id")
+        )
+        offset = fetch_athlete_timezone_offset_min(db, athlete_id)
+        series_rows = _fetch_all_rows(
+            lambda: db.table("heart_rate_series").select("date")
+            .eq("athlete_id", athlete_id).order("date").order("source")
+        )
+        series_day_set = {date.fromisoformat(str(r["date"])[:10]) for r in series_rows if r.get("date")}
+
+        workouts_by_day: dict[date, list[dict[str, Any]]] = {}
+        for row in rows:
+            started = _parse_workout_dt(row.get("started_at"))
+            if started is not None:
+                workouts_by_day.setdefault(_local_day_of(started, offset), []).append(row)
+        days = sorted(set(workouts_by_day) | series_day_set)
+        span["days"] = len(days)
+        if not days:
+            return {"days": 0}
+
+        months: dict[tuple[int, int], list[date]] = {}
+        for d in days:
+            months.setdefault((d.year, d.month), []).append(d)
+
+        athlete: dict[str, Any] | None = None
+        written = 0
+        for month_days in months.values():
+            res = (
+                db.table("biometrics").select("date," + ",".join(_STRAIN_FIELDS))
+                .eq("athlete_id", athlete_id)
+                .gte("date", month_days[0].isoformat()).lte("date", month_days[-1].isoformat()).execute()
+            )
+            current_by_day = {
+                str(r["date"])[:10]: r for r in ((res.data if res else None) or []) if isinstance(r, dict) and r.get("date")
+            }
+            series_by_day = load_series_for_days(db, athlete_id, [d for d in month_days if d in series_day_set])
+            payloads: list[dict[str, Any]] = []
+            for d in month_days:
+                series = series_by_day.get(d)
+                if athlete is None and series is not None and series.samples:
+                    res = db.table("athletes").select("*").eq("id", athlete_id).maybe_single().execute()
+                    athlete = (res.data if res else None) or {}
+                day_rows = counted_workouts(workouts_by_day.get(d, []))  # pieces of another workout: no
+                parts = compute_day_strain_parts(db, athlete_id, d, day_rows, series=series, athlete=athlete)
+                fields = {"strain_score": parts["strain"], "strain_load_cv": parts["cv"], "strain_load_nm": parts["nm"]}
+                current = current_by_day.get(d.isoformat())
+                if current is not None:
+                    if _strain_fields_equal(current, fields):
+                        continue  # already stored: the update would write the same values
+                elif not parts["strain"] > 0:
+                    continue  # no row and nothing to record
+                # Upsert sets only these columns on conflict (the row's other columns stay).
+                payloads.append({"athlete_id": athlete_id, "date": d.isoformat(), **fields})
+            if payloads:
+                db.table("biometrics").upsert(payloads, on_conflict="athlete_id,date").execute()
+                written += len(payloads)
+        span["written"] = written
+
+    if propagate_forward:
         _propagate_sleep_forward_sync(db, athlete_id, days[0], offset, through=days[-1])
     return {"days": len(days)}
 
@@ -696,9 +768,13 @@ def _find_or_create_canonical_workout_sync(
     if source != HR_DETECTED_SOURCE and dur_i > 0:
         # A recorded workout replaces any heart-rate detection it overlaps, so the
         # effort isn't counted twice (the detection's start/sport rarely fuzzy-match).
+        # The lower bound on started_at keeps this an index range scan instead of a walk
+        # over every earlier workout (no detection spans MAX_WORKOUT_SPAN).
         db.table("workouts").delete().eq("athlete_id", athlete_id).eq(
             "source", HR_DETECTED_SOURCE
-        ).lt("started_at", ended_at.isoformat()).gt("ended_at", started_at.isoformat()).execute()
+        ).gte("started_at", (started_at - MAX_WORKOUT_SPAN).isoformat()).lt(
+            "started_at", ended_at.isoformat()
+        ).gt("ended_at", started_at.isoformat()).execute()
 
     def _merge_exact_hit(row: dict[str, Any]) -> tuple[dict, bool]:
         existing_source_ids = dict(row.get("source_ids") or {})
@@ -772,6 +848,9 @@ def _find_or_create_canonical_workout_sync(
         )
         hit = ((own.data if own else None) or [None])[0]
         if hit is None:
+            # Served by the partial expression index workouts_source_ids_<source>
+            # (20261226120000_perf_indexes.sql). ->> compares as text, so ids stored as
+            # JSON numbers by older code still match (a jsonb @> containment would not).
             merged = (
                 db.table("workouts")
                 .select("*")
@@ -950,6 +1029,13 @@ CONTAINED_SHARE = 0.80
 # Same session regardless of duration: start within this many seconds, distance within 5%.
 SAME_START_SECONDS = 60
 SAME_DISTANCE_TOLERANCE = 0.05
+# No single workout lasts longer than this: overlap queries bound started_at from below
+# with it so they range-scan the (athlete_id, started_at) index instead of reading every
+# earlier workout. Generous on purpose (multi-day ultras / expedition recordings) so it
+# never changes which rows match; a week of workouts is still only a handful of rows.
+MAX_WORKOUT_SPAN = timedelta(days=7)
+# Columns _containment_overlaps reads from each row (and its callers use only "id").
+_CONTAINMENT_COLUMNS = "id,source,duplicate_of,started_at,duration_seconds"
 
 
 def _same_distance(a: Any, b: Any) -> bool:
@@ -983,9 +1069,10 @@ def _containment_overlaps(
     ended_at = started_at + timedelta(seconds=dur_s)
     res = (
         db.table("workouts")
-        .select("*")
+        .select(_CONTAINMENT_COLUMNS)
         .eq("athlete_id", athlete_id)
         .neq("source", source)
+        .gte("started_at", (started_at - MAX_WORKOUT_SPAN).isoformat())
         .lt("started_at", ended_at.isoformat())
         .gt("ended_at", started_at.isoformat())
         .execute()
@@ -1062,6 +1149,45 @@ def _fetch_athlete_for_workout_sync(db: Any, athlete_id: str) -> dict[str, Any]:
         .execute()
     )
     return athlete_res.data if (athlete_res and athlete_res.data) else {}
+
+
+# Columns whose change alters a workout's PMC / daily-strain contribution.
+_METRIC_NUMERIC_COLUMNS = ("tss", "strain_score")
+_METRIC_TOLERANCE = 0.01  # tss is NUMERIC(6,2): a stored value is rounded to 2 places
+
+
+def _workout_update_changes_metrics(row: dict[str, Any], update_data: dict[str, Any]) -> bool:
+    """Whether writing ``update_data`` over the stored ``row`` changes TSS, strain, start,
+    duration or sport (keys whose value is None are not written, see
+    ``_strip_none_update_values``). Unparseable values count as changed."""
+    for key in _METRIC_NUMERIC_COLUMNS:
+        new = update_data.get(key)
+        if new is None:
+            continue
+        old = row.get(key)
+        try:
+            if old is None or abs(float(new) - float(old)) > _METRIC_TOLERANCE:
+                return True
+        except (TypeError, ValueError):  # expected: a non-numeric stored value
+            return True
+    new_dur = update_data.get("duration_seconds")
+    if new_dur is not None and new_dur != row.get("duration_seconds"):
+        return True
+    new_sport = update_data.get("sport")
+    if new_sport is not None and new_sport != row.get("sport"):
+        return True
+    new_start = update_data.get("started_at")
+    if new_start is not None:
+        a, b = _parse_workout_dt(new_start), _parse_workout_dt(row.get("started_at"))
+        if a is None or b is None:
+            return True
+        if a.tzinfo is None:
+            a = a.replace(tzinfo=timezone.utc)
+        if b.tzinfo is None:
+            b = b.replace(tzinfo=timezone.utc)
+        if a != b:
+            return True
+    return False
 
 
 def _workouts_update_by_id_sync(db: Any, workout_id: str, update_data: dict[str, Any]) -> None:
@@ -1513,12 +1639,24 @@ async def process_and_save_workout(
     skip_tss_recalc: bool = False,
     skip_daily_strain_refresh: bool = False,
     recompute: bool = False,
+    *,
+    athlete: dict[str, Any] | None = None,
+    anchor_history: list[dict[str, Any]] | None = None,
+    outcome: dict[str, Any] | None = None,
 ) -> str:
     """Save a workout and its derived metrics.
 
     ``recompute``: re-scoring a stored workout (reprocess / backfill). Its TSS and strain then
     replace the stored ones even when the payload's source ranks below the row's primary source
     (a re-save as the creating provider otherwise had its recomputed values dropped).
+
+    ``athlete`` / ``anchor_history``: the athlete's scoring row (``_fetch_athlete_for_workout_sync``)
+    and anchor history (``anchor_history.load_history``), for batch callers that score many
+    workouts of one athlete; each is read from the database when not given.
+
+    ``outcome``: when given, filled with ``created`` (a new row) and ``changed`` (created, or
+    the stored TSS / strain / start / duration / sport changed), so a poll can tell new data
+    from a re-seen activity.
     """
     tss = 0.0
     wt_raw = (payload.workout_type or "").strip()
@@ -1569,7 +1707,8 @@ async def process_and_save_workout(
     }
     has_hr_zones = any(v is not None for v in hr_zones.values())
 
-    athlete = await asyncio.to_thread(_fetch_athlete_for_workout_sync, db, athlete_id)
+    if athlete is None:
+        athlete = await asyncio.to_thread(_fetch_athlete_for_workout_sync, db, athlete_id)
 
     anchor_max_hr = athlete.get("max_hr") or payload.max_hr
     anchor_resting_hr = athlete.get("resting_hr")
@@ -1579,8 +1718,10 @@ async def process_and_save_workout(
     # FTP / threshold pace in effect on the workout's date (anchor history, else the profile).
     from app.services.anchor_history import anchors_on, load_history, local_day
 
+    if anchor_history is None:
+        anchor_history = await asyncio.to_thread(load_history, db, athlete_id)
     anchors = anchors_on(
-        await asyncio.to_thread(load_history, db, athlete_id),
+        anchor_history,
         local_day(start_utc, athlete.get("timezone_offset_min")),
         athlete,
     )
@@ -1712,6 +1853,9 @@ async def process_and_save_workout(
         # The loads travel with the score they make up: when the score is kept, so are they.
         update_data.pop("strain_load_cv", None)
         update_data.pop("strain_load_nm", None)
+    if outcome is not None:
+        outcome["created"] = created
+        outcome["changed"] = created or _workout_update_changes_metrics(row, update_data)
     await asyncio.to_thread(_workouts_update_by_id_sync, db, workout_id, update_data)
     # Post-workout debrief. Batch/backfill callers pass skip_tss_recalc, and
     # post_workout_debrief also checks recency and claims each workout once, so history
@@ -2433,22 +2577,60 @@ def _workout_row_to_payload(row: dict) -> WorkoutPayload:
     )
 
 
+# The workouts columns ``_workout_row_to_payload`` reads: a recompute reads only these, not
+# the row's raw provider payload / intervals / splits JSON.
+_RECOMPUTE_WORKOUT_COLUMNS = (
+    "id,source,external_id,strava_activity_id,sport,started_at,ended_at,duration_seconds,"
+    "distance_m,avg_power_w,norm_power_w,avg_hr,max_hr,avg_pace_sec_km,title,tss,"
+    "hr_zone_0_pct,hr_zone_1_pct,hr_zone_2_pct,hr_zone_3_pct,hr_zone_4_pct,hr_zone_5_pct"
+)
+# Rows still to score: TSS never written, or TSS 0 on a row with something TSS can come from
+# (power, pace or heart-rate zones; see process_and_save_workout's branches) or with no strain
+# yet. A TSS-0 row with none of them (a lift, mobility, no heart rate, strain stored) scores the
+# same again whatever the anchors, and re-scoring it on every sync was ~8 round trips per such
+# workout, forever.
+_RECOMPUTE_TSS_FILTER = (
+    "tss.is.null,and(tss.eq.0,or("
+    "strain_score.is.null,norm_power_w.not.is.null,avg_power_w.not.is.null,avg_pace_sec_km.not.is.null,"
+    "hr_zone_0_pct.neq.0,hr_zone_1_pct.not.is.null,hr_zone_2_pct.not.is.null,"
+    "hr_zone_3_pct.not.is.null,hr_zone_4_pct.not.is.null,hr_zone_5_pct.not.is.null))"
+)
+
+
 async def recompute_workout_tss_for_athlete(athlete_id: str, db) -> int:
-    """Recompute TSS/strain for workouts missing tss. Returns count updated."""
+    """Recompute TSS/strain for workouts missing tss. Returns count updated.
+
+    process_and_save_workout() always writes a numeric "tss" (0.0 when nothing scores, never
+    NULL), so 0 counts as missing too: but only on rows that hold power, pace or heart-rate
+    zones, the only inputs that can score above 0, or that have no strain yet
+    (``_RECOMPUTE_TSS_FILTER``)."""
     rows = await asyncio.to_thread(
-        fetch_rows_newest_first, lambda: db.table("workouts").select("*").eq("athlete_id", athlete_id), "started_at"
+        fetch_rows_newest_first,
+        lambda: db.table("workouts")
+        .select(_RECOMPUTE_WORKOUT_COLUMNS)
+        .eq("athlete_id", athlete_id)
+        .or_(_RECOMPUTE_TSS_FILTER),
+        "started_at",
     )
+    rows = [row for row in rows if not row.get("tss")]
+    if not rows:
+        return 0
+    # One athlete: read the scoring profile and anchor history once, not per workout.
+    from app.services.anchor_history import load_history
+
+    athlete = await asyncio.to_thread(_fetch_athlete_for_workout_sync, db, athlete_id)
+    history = await asyncio.to_thread(load_history, db, athlete_id)
     updated = 0
     for row in rows:
-        # process_and_save_workout() always writes a numeric "tss" (defaulting
-        # to 0.0, never NULL — see its `tss = 0.0` default above), so every
-        # workout row has a non-None tss by construction. An `is not None`
-        # check here would therefore skip every row unconditionally and this
-        # function would never recompute anything; treat a falsy (0/0.0)
-        # value as "missing" instead, which is what callers actually mean.
-        if row.get("tss"):
-            continue
-        await process_and_save_workout(_workout_row_to_payload(row), athlete_id, db, skip_tss_recalc=True, recompute=True)
+        await process_and_save_workout(
+            _workout_row_to_payload(row),
+            athlete_id,
+            db,
+            skip_tss_recalc=True,
+            recompute=True,
+            athlete=athlete,
+            anchor_history=history,
+        )
         updated += 1
     return updated
 
