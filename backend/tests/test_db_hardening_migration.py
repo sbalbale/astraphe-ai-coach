@@ -1,5 +1,5 @@
 """
-Static checks for 20261226090000_push_token_and_trigger_hardening.sql (audit S14):
+Static checks for 20261228213000_push_token_and_trigger_hardening.sql (audit S14):
 
 - L8: push_tokens.token is globally unique, older duplicate claims are removed first,
   and no later migration drops that index;
@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "supabase" / "migrations"
-MIGRATION = "20261226090000_push_token_and_trigger_hardening.sql"
+MIGRATION = "20261228213000_push_token_and_trigger_hardening.sql"
 WEIGH_INS = "20261109100000_weigh_ins.sql"
 
 
