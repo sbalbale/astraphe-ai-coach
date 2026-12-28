@@ -16,7 +16,7 @@ export function clearUserScopedState(): void {
   athleteStore.reset();
   trainingStore.reset();
   api.clearUserCaches();
-  clearAllWorkoutDetailCache();
+  void clearAllWorkoutDetailCache();
   clearDashboardSummaryCache();
   clearAllRpeDismissals();
   resetBodyDate();

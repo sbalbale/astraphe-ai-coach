@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from supabase import Client
 
 from app.core.aio import gather_or_cancel
+from app.core.executors import run_llm_blocking
 from app.services.background import spawn as spawn_background
 from app.core.rate_limiter import RateLimiter
 from app.services.tiers import has_premium_access
@@ -1306,7 +1307,7 @@ async def recovery_analysis(
 ):
     d, offset = await _resolve_day_and_offset(db, athlete_id, day)
     ctx = await _load_biometrics_context(db, athlete_id, d, offset)
-    analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "recovery", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
+    analysis = await run_llm_blocking(_get_or_compute, db, athlete_id, tier, "recovery", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
     return {"status": "success", "analysis": analysis}
 
 
@@ -1320,7 +1321,7 @@ async def sleep_analysis(
 ):
     d, offset = await _resolve_day_and_offset(db, athlete_id, day)
     ctx = await _load_biometrics_context(db, athlete_id, d, offset)
-    analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "sleep", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
+    analysis = await run_llm_blocking(_get_or_compute, db, athlete_id, tier, "sleep", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
     return {"status": "success", "analysis": analysis}
 
 
@@ -1334,7 +1335,7 @@ async def strain_analysis(
 ):
     d, offset = await _resolve_day_and_offset(db, athlete_id, day)
     ctx = await _load_strain_context(db, athlete_id, d, offset)
-    analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "strain", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
+    analysis = await run_llm_blocking(_get_or_compute, db, athlete_id, tier, "strain", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
     return {"status": "success", "analysis": analysis}
 
 
@@ -1348,7 +1349,7 @@ async def training_load_analysis(
 ):
     d, _ = await _resolve_day_and_offset(db, athlete_id, end_day)
     ctx = await _load_training_load_context(db, athlete_id, d)
-    analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "training_load", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
+    analysis = await run_llm_blocking(_get_or_compute, db, athlete_id, tier, "training_load", d.isoformat(), ctx, model_name=model_name, budget=_budget(athlete_id))
     return {"status": "success", "analysis": analysis}
 
 
@@ -1424,7 +1425,7 @@ async def dashboard_summary_analysis(
         if stale and has_premium_access(tier) and await _claim_regen(flight_key):
             async def _run_stale():
                 try:
-                    await asyncio.to_thread(_compute_and_store, db, athlete_id, tier, "dashboard_summary", scope_key, ctx, model_name, budget)
+                    await run_llm_blocking(_compute_and_store, db, athlete_id, tier, "dashboard_summary", scope_key, ctx, model_name, budget)
                 finally:
                     await _release_regen(flight_key)
             spawn_background(_run_stale())
@@ -1444,7 +1445,7 @@ async def dashboard_summary_analysis(
     if has_premium_access(tier) and await _claim_regen(flight_key):
         async def _run_cold():
             try:
-                await asyncio.to_thread(_compute_and_store, db, athlete_id, tier, "dashboard_summary", scope_key, ctx, model_name, budget)
+                await run_llm_blocking(_compute_and_store, db, athlete_id, tier, "dashboard_summary", scope_key, ctx, model_name, budget)
             finally:
                 await _release_regen(flight_key)
         spawn_background(_run_cold())
@@ -1519,7 +1520,7 @@ async def workout_analysis(
     _put("elevation_gain_meters", row.get("elevation_gain_meters") or row.get("elevation_gain"))
     _put("notes", row.get("notes"))
 
-    analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "workout", workout_id, ctx, model_name=model_name, budget=_budget(athlete_id))
+    analysis = await run_llm_blocking(_get_or_compute, db, athlete_id, tier, "workout", workout_id, ctx, model_name=model_name, budget=_budget(athlete_id))
     return {"status": "success", "analysis": analysis}
 
 
@@ -1542,6 +1543,6 @@ async def time_in_zones_analysis(
         raise HTTPException(status_code=422, detail="window is out of range")
     scope_key = f"{start_d.isoformat()}:{end_d.isoformat()}:{sport}"
     ctx = await asyncio.to_thread(_load_zones_context, db, athlete_id, start_d.isoformat(), end_d.isoformat(), sport)
-    analysis = await asyncio.to_thread(_get_or_compute, db, athlete_id, tier, "time_in_zones", scope_key, ctx, model_name=model_name, budget=_budget(athlete_id))
+    analysis = await run_llm_blocking(_get_or_compute, db, athlete_id, tier, "time_in_zones", scope_key, ctx, model_name=model_name, budget=_budget(athlete_id))
     return {"status": "success", "analysis": analysis}
 

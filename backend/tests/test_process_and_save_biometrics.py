@@ -197,10 +197,16 @@ def test_process_and_save_biometrics_estimates_threshold_hr_when_missing(monkeyp
             athletes=[SimpleNamespace(data={"max_hr": 190, "threshold_hr": None})],
         )
     )
+    from app.services import anchor_history
+
+    scheduled: list = []
+    monkeypatch.setattr(anchor_history, "schedule_hr_rescore", lambda db_, aid: scheduled.append(aid))
     processing.process_and_save_biometrics(_payload(resting_hr=48), "athlete-1", db, skip_pmc_recalc=True)
 
     profile_update = db.updates["athletes"][0]
     assert profile_update.get("threshold_hr_source") == "estimated"
+    # The new threshold scores heart-rate-only workouts: they're re-scored in the background.
+    assert scheduled == ["athlete-1"]
 
 
 def test_process_and_save_biometrics_normalizes_absolute_skin_temp_to_deviation():
