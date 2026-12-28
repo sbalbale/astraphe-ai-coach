@@ -47,11 +47,14 @@
     type ActivityZones,
   } from '$lib/services/activityService';
   import {
-    loadWorkoutDetailCache,
+    getCachedWorkoutDetail,
+    loadCachedWorkoutDetail,
     saveWorkoutDetailToCache,
     clearWorkoutDetailFromCache,
     preloadWorkoutDetail,
+    type WorkoutDetailEntry,
   } from '$lib/stores/workoutDetailCache';
+  import { getCacheOwner } from '$lib/stores/cacheOwner';
   import { formatElevationMeters, normalizeUnits, weekDistanceParts } from '$lib/utils/units';
   import { supportsPaceChart } from '$lib/utils/paceChart';
   import { intervalsToSplits, lapsToSplits } from '$lib/utils/lapSplits';
@@ -592,7 +595,7 @@
       const result = await refetchWorkoutFromStrava(w.id);
       if (result.workout) {
         selectedWorkout = { ...w, ...result.workout };
-        clearWorkoutDetailFromCache(w.id);
+        void clearWorkoutDetailFromCache(w.id);
       }
       detailReloadEpoch += 1;
     } catch (e: unknown) {
@@ -621,27 +624,41 @@
 
     let cancelled = false;
 
-    // SWR: Try cache first
-    const cache = loadWorkoutDetailCache();
-    const cached = cache[w.id];
-    if (cached) {
+    // SWR: Try cache first. A hit already in memory paints synchronously; otherwise one
+    // stored record is read (a few ms) and painted unless the network beat it.
+    let networkApplied = false;
+    const applyCached = (cached: WorkoutDetailEntry) => {
       detailStreams = cached.streams;
       detailLaps = cached.laps ?? [];
       detailIntervals = cached.intervals;
       detailZones = cached.zones;
+      detailLoading = false;
+      detailLoadFailed = false;
+    };
+    const memoryHit = getCachedWorkoutDetail(w.id);
+    if (memoryHit) {
       // We still "load" in background, but don't show the skeleton if we have cached data
+      applyCached(memoryHit);
     } else {
       detailStreams = null;
       detailLaps = [];
       detailIntervals = null;
       detailZones = null;
       detailLoading = true;
+      // Skeleton stays up until the stored record (or the network) arrives.
+      void loadCachedWorkoutDetail(w.id)
+        .then((cached) => {
+          if (cached && !cancelled && !networkApplied) applyCached(cached);
+        })
+        .catch(() => {});
     }
 
+    const ownerAtStart = getCacheOwner();
     (async () => {
       try {
         let detail = await getActivityDetail(w.id);
         if (cancelled) return;
+        networkApplied = true;
 
         detailStreams = detail.streams;
         detailLaps = detail.laps ?? [];
@@ -665,16 +682,17 @@
               detailLaps = detail.laps ?? [];
               detailIntervals = detail.intervals;
               detailZones = detail.zones;
-              clearWorkoutDetailFromCache(w.id);
+              // (The save below replaces the cached pre-hydration record.)
             }
           } finally {
             if (!cancelled) detailHydrating = false;
           }
         }
 
-        if (cancelled) return;
+        // Account switched without unmounting: don't file user A's detail under user B.
+        if (cancelled || getCacheOwner() !== ownerAtStart) return;
 
-        saveWorkoutDetailToCache(w.id, {
+        void saveWorkoutDetailToCache(w.id, {
           streams: detail.streams,
           laps: detail.laps ?? [],
           intervals: detail.intervals,
