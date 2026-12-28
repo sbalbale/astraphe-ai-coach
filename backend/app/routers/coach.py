@@ -39,6 +39,7 @@ _MAX_DOC_BYTES = 10 * 1024 * 1024  # 10 MB
 _stream_bg_tasks: set[asyncio.Task] = set()
 
 from app.services.background import spawn
+from app.core.executors import run_llm_blocking
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,7 @@ async def _run_memory_extraction(
     db,
     model_name: str | None,
 ) -> None:
-    await asyncio.to_thread(extract_and_save_memories, athlete_id, conversation_excerpt, db, model_name)
+    await run_llm_blocking(extract_and_save_memories, athlete_id, conversation_excerpt, db, model_name)
 
 
 async def _run_conversation_title(
@@ -59,7 +60,7 @@ async def _run_conversation_title(
     model_name: str | None,
 ) -> None:
     try:
-        new_title = await asyncio.to_thread(
+        new_title = await run_llm_blocking(
             generate_coach_conversation_title,
             db,
             athlete_id,
@@ -311,6 +312,38 @@ def _insert_message(
         _maybe_set_conversation_title(db, athlete_id, conversation_id, _generate_conversation_title(title_seed, image_urls=image_urls))
     _touch_conversation(db, athlete_id, conversation_id, read=(role == "user"))
 
+
+def _start_user_turn(
+    db,
+    athlete_id: str,
+    conversation_id: Optional[str],
+    message: str,
+    image_urls: Optional[List[str]],
+    documents: Optional[list[dict]],
+) -> str:
+    """Ownership check, conversation create (when new) and the user's message insert: the
+    blocking DB round trips before a send's reply, run together in one worker thread so
+    the event loop never waits on them. Returns the conversation id."""
+    _require_own_conversation(db, athlete_id, conversation_id)
+    cid = conversation_id or _create_conversation(db, athlete_id, title=None)
+    _insert_message(db, athlete_id, cid, role="user", content=message, image_urls=image_urls, documents=documents)
+    return cid
+
+
+async def _send_reply_push(db, athlete_id: str, conversation_id: str, coach_reply: str) -> None:
+    """The "coach replied" push, off the event loop (token lookup, FCM / web push calls)."""
+    from app.services.push import send_push_to_athlete_async
+    from app.services.text_format import notification_preview
+
+    await send_push_to_athlete_async(
+        athlete_id=athlete_id,
+        title="ASTRAPHE Coach",
+        body=notification_preview(coach_reply or ""),
+        db=db,
+        data={"url": f"/chat?conversation={conversation_id}", "conversation_id": conversation_id, "type": "reply"},
+        notification_type="reply",
+    )
+
 from app.services.tiers import has_premium_access
 
 router = APIRouter(prefix="/v1/coach", tags=["AI Coach"])
@@ -474,7 +507,7 @@ async def create_conversation(
     db = Depends(get_user_db),
 ):
     _require_premium(config)
-    cid = _create_conversation(db, athlete_id, payload.title)
+    cid = await asyncio.to_thread(_create_conversation, db, athlete_id, payload.title)
     return {"status": "success", "conversation": {"id": cid, "title": payload.title}}
 
 @router.get("/conversations/{conversation_id}/messages")
@@ -609,7 +642,7 @@ async def initialize_coach(
         from app.services.ai_coach import build_initialization_message
         
         # Parallelize the slow Gemini-based tasks
-        msg_task = asyncio.to_thread(
+        msg_task = run_llm_blocking(
             build_initialization_message,
             athlete_id,
             db,
@@ -623,7 +656,7 @@ async def initialize_coach(
         message, is_proactive = msg_res
         # Suggestion chips: nothing about an event that has already happened (a race months
         # past kept showing up as the athlete's goal).
-        today = _athlete_local_today(athlete_id, db)
+        today = await asyncio.to_thread(_athlete_local_today, athlete_id, db)
         memory_strings = [
             m["content"]
             for m in memories
@@ -692,7 +725,7 @@ async def _run_coach_response_and_notify(
         logger.warning("[coach.progress] progress reset failed", extra={"conversation_id": conversation_id}, exc_info=True)
 
     try:
-        coach_reply, coach_sources = await asyncio.to_thread(
+        coach_reply, coach_sources = await run_llm_blocking(
             get_coach_response,
             athlete_id=athlete_id,
             message=effective_message,
@@ -724,7 +757,9 @@ async def _run_coach_response_and_notify(
         await asyncio.gather(*(asyncio.wrap_future(fut) for fut in progress_futures), return_exceptions=True)
 
     try:
-        _insert_message(db, athlete_id, conversation_id, role="ai", content=coach_reply, image_urls=None)
+        await asyncio.to_thread(
+            _insert_message, db, athlete_id, conversation_id, role="ai", content=coach_reply, image_urls=None
+        )
     except Exception:
         logger.exception("[coach.async] saving the coach reply failed", extra={"conversation_id": conversation_id})
         return  # Nothing to notify/extract from if the reply itself never landed.
@@ -743,18 +778,7 @@ async def _run_coach_response_and_notify(
             logger.warning("[coach.async] reply delivery failed", extra={"conversation_id": conversation_id}, exc_info=True)
     elif not await coach_progress.is_watching(athlete_id, conversation_id):
         try:
-            from app.services.push import send_push_to_athlete
-            from app.services.text_format import notification_preview
-
-            preview = notification_preview(coach_reply or "")
-            send_push_to_athlete(
-                athlete_id=athlete_id,
-                title="ASTRAPHE Coach",
-                body=preview,
-                db=db,
-                data={"url": f"/chat?conversation={conversation_id}", "conversation_id": conversation_id, "type": "reply"},
-                notification_type="reply",
-            )
+            await _send_reply_push(db, athlete_id, conversation_id, coach_reply)
         except Exception:
             logger.warning("[coach.async] reply push failed", extra={"conversation_id": conversation_id}, exc_info=True)
 
@@ -789,10 +813,10 @@ async def submit_coach_message(
     """
     _require_premium(config)
     _require_own_images(payload.image_urls, config.user_id)
-    _require_own_conversation(db, athlete_id, payload.conversation_id)
-    conversation_id = payload.conversation_id or _create_conversation(db, athlete_id, title=None)
     docs = _message_documents(payload)
-    _insert_message(db, athlete_id, conversation_id, role="user", content=payload.message, image_urls=payload.image_urls, documents=docs)
+    conversation_id = await asyncio.to_thread(
+        _start_user_turn, db, athlete_id, payload.conversation_id, payload.message, payload.image_urls, docs
+    )
     # Clear the previous reply's steps before returning, so the first progress poll
     # never shows them.
     await coach_progress.reset(athlete_id, conversation_id)
@@ -828,16 +852,21 @@ async def chat_with_coach(
 ):
     _require_premium(config)
     _require_own_images(payload.image_urls, config.user_id)
-    _require_own_conversation(db, athlete_id, payload.conversation_id)
     try:
-        conversation_id = payload.conversation_id or _create_conversation(db, athlete_id, title=None)
         docs = _message_documents(payload)
-        _insert_message(db, athlete_id, conversation_id, role="user", content=payload.message, image_urls=payload.image_urls, documents=docs)
-
+        conversation_id = await asyncio.to_thread(
+            _start_user_turn, db, athlete_id, payload.conversation_id, payload.message, payload.image_urls, docs
+        )
+    except HTTPException:
+        raise  # the ownership check's 404
+    except Exception as e:
+        logger.exception("[coach.message] AI coach crash")
+        raise HTTPException(status_code=500, detail="The coach couldn't reply. Please try again.") from e
+    try:
         # Prepend any uploaded document content to the effective message for the AI.
         effective_message = _message_with_documents(payload.message, docs)
 
-        coach_reply, coach_sources = await asyncio.to_thread(
+        coach_reply, coach_sources = await run_llm_blocking(
             get_coach_response,
             athlete_id=athlete_id,
             message=effective_message,
@@ -847,7 +876,9 @@ async def chat_with_coach(
             model_name=config.gemini_model,
             timezone_offset_min=payload.timezone_offset_min,
         )
-        _insert_message(db, athlete_id, conversation_id, role="ai", content=coach_reply, image_urls=None)
+        await asyncio.to_thread(
+            _insert_message, db, athlete_id, conversation_id, role="ai", content=coach_reply, image_urls=None
+        )
 
         # Extract and persist long-term memories from this exchange (background, non-blocking).
         recent_history = await asyncio.to_thread(
@@ -869,18 +900,8 @@ async def chat_with_coach(
             config.gemini_model,
         )
         try:
-            from app.services.push import send_push_to_athlete
-            from app.services.text_format import notification_preview
-
             if not await coach_progress.is_watching(athlete_id, conversation_id):
-                send_push_to_athlete(
-                    athlete_id=athlete_id,
-                    title="ASTRAPHE Coach",
-                    body=notification_preview(coach_reply or ""),
-                    db=db,
-                    data={"url": f"/chat?conversation={conversation_id}", "conversation_id": conversation_id, "type": "reply"},
-                    notification_type="reply",
-                )
+                await _send_reply_push(db, athlete_id, conversation_id, coach_reply)
         except Exception:
             logger.warning("[coach.message] reply push failed", extra={"conversation_id": conversation_id}, exc_info=True)
         return {
@@ -942,7 +963,17 @@ async def _stream_coach_agentic(
         except Exception as exc:
             loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
 
-    worker = asyncio.create_task(asyncio.to_thread(run))
+    worker = asyncio.create_task(run_llm_blocking(run))
+
+    def _worker_done(task: asyncio.Task) -> None:
+        # run() reports its own errors; this covers a worker that never ran (cancelled),
+        # which would otherwise leave the stream sending keepalives forever.
+        if task.cancelled():
+            queue.put_nowait(("error", RuntimeError("coach worker was cancelled")))
+        elif task.exception() is not None:
+            queue.put_nowait(("error", task.exception()))
+
+    worker.add_done_callback(_worker_done)
     try:
         while True:
             try:
