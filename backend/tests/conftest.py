@@ -89,6 +89,20 @@ def fresh_athlete_id_cache():
 
 
 @pytest.fixture(autouse=True)
+def fresh_user_config_and_timezone_caches():
+    """GoTrue config fields and timezone offsets are cached per process; tests mock
+    different users and offsets."""
+    from app import dependencies
+    from app.services import time_utils
+
+    dependencies.clear_user_config_cache()
+    time_utils.clear_timezone_offset_cache()
+    yield
+    dependencies.clear_user_config_cache()
+    time_utils.clear_timezone_offset_cache()
+
+
+@pytest.fixture(autouse=True)
 def fresh_gym_rate_cache():
     """Strength / mobility TSS-per-hour rates are cached per process too."""
     from app.services import planned_tss_rates

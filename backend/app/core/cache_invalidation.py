@@ -15,7 +15,7 @@ async def invalidate_athlete_caches(
     """
     Drop cached views of an athlete's data:
     - always: ``state:`` (CTL/ATL/readiness card) and this process's coach context;
-    - ``profile=True``: ``profile:``;
+    - ``profile=True``: ``profile:`` and this process's timezone offset;
     - ``workouts=True``: bump ``zones_version:``, which retires every cached
       ``detail:`` / ``zones:workout:`` entry for the athlete;
     - always: bump ``body_version:`` (cached Heart rate / Weight payloads, see
@@ -29,6 +29,10 @@ async def invalidate_athlete_caches(
         invalidate_context_cache(athlete_id)
     except Exception:  # noqa: BLE001
         logger.warning("coach context cache invalidation failed for athlete_id=%s", athlete_id, exc_info=True)
+    if profile:
+        from app.services.time_utils import invalidate_timezone_offset
+
+        await invalidate_timezone_offset(athlete_id)
     r = get_redis()
     if r is None:
         return
