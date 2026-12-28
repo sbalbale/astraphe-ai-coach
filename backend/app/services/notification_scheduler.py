@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
+from app.core.executors import run_long_blocking, run_llm_blocking
 from app.core.log_config import log_context
 from app.core.metrics import loop_iteration
 from app.core.perf_log import perf_span
@@ -112,7 +113,8 @@ async def notification_loop() -> None:
     while True:
         try:
             with loop_iteration("notification"):
-                await asyncio.to_thread(run_leased_tick)
+                # A pass over every push athlete: long-work pool, not the default one.
+                await run_long_blocking(run_leased_tick)
         except Exception:
             logger.exception("[notify] tick failed")
         await asyncio.sleep(TICK_SECONDS)
@@ -531,7 +533,7 @@ async def _compose(aid: str, directive: str) -> Optional[str]:
     from app.services.ai_coach import COACH_FAILURE_REPLIES, get_coach_response
 
     try:
-        reply, _ = await asyncio.to_thread(
+        reply, _ = await run_llm_blocking(
             get_coach_response,
             athlete_id=aid,
             message=f"{cn.PUSH_CHANNEL_NOTE}\n\n{directive}",

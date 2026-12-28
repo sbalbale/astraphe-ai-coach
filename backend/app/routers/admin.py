@@ -13,6 +13,7 @@ from app.dependencies import (
     VALID_TIERS,
     _auth_get_user,
     get_admin_db,
+    invalidate_user_config,
     get_user_db,
     reject_third_party_oauth_token,
 )
@@ -218,6 +219,7 @@ async def update_user_config(
     try:
         res = admin_db.auth.admin.update_user_by_id(user_id, {"app_metadata": update})
         u = res.user if hasattr(res, "user") else res
+        await invalidate_user_config(user_id)
         if payload.tier is not None:
             try:  # keep the athletes.tier mirror in step
                 admin_db.table("athletes").update({"tier": payload.tier}).eq("user_id", user_id).execute()
@@ -250,6 +252,7 @@ async def clear_user_config_field(
         )
     try:
         admin_db.auth.admin.update_user_by_id(user_id, {"app_metadata": {field: None}})
+        await invalidate_user_config(user_id)
         return {"status": "success", "cleared": field, "user_id": user_id}
     except Exception as e:
         logger.exception("[admin] Failed to clear field: %r", e)
@@ -407,9 +410,21 @@ async def list_premium_requests(
     return {"status": "success", "requests": rows}
 
 
+def _premium_request_user_id(admin_db: Client, request_id: str) -> str | None:
+    try:
+        from app.services import premium_requests as pr
+
+        rows = admin_db.table(pr.TABLE).select("user_id").eq("id", request_id).limit(1).execute().data or []
+        return rows[0].get("user_id") if rows else None
+    except Exception:  # noqa: BLE001 - the cached config then expires on its TTL
+        logger.warning("[admin] premium request user lookup failed for %s", request_id, exc_info=True)
+        return None
+
+
 async def _decide_premium_request(request_id: str, approve: bool, admin: dict, admin_db: Client) -> dict:
     from app.services import premium_requests as pr
 
+    req = user = None
     try:
         req, user = await asyncio.to_thread(pr.decide, admin_db, request_id, approve, admin.get("user_id"))
     except pr.PremiumRequestError as e:
@@ -417,6 +432,14 @@ async def _decide_premium_request(request_id: str, approve: bool, admin: dict, a
     except Exception as e:
         logger.exception("[admin] Failed to decide premium request %s: %r", request_id, e)
         raise HTTPException(status_code=500, detail="Failed to update the premium request")
+    finally:
+        if approve:
+            # The tier may be saved even when a later step failed; drop the cached config.
+            approved_user_id = getattr(user, "id", None) or (req or {}).get("user_id")
+            if not approved_user_id:
+                approved_user_id = await asyncio.to_thread(_premium_request_user_id, admin_db, request_id)
+            if approved_user_id:
+                await invalidate_user_config(approved_user_id)
     out: dict = {"status": "success", "request": req}
     if user is not None and getattr(user, "id", None):
         out["user"] = _format_user(user)

@@ -1,4 +1,4 @@
-# Alert rules, an email contact point and the notification policy, provisioned.
+# Alert rules, two email contact points and the notification policy, provisioned.
 # $ALERT_EMAIL comes from the grafana-smtp Secret (see grafana.yaml), not the repo.
 apiVersion: 1
 contactPoints:
@@ -12,6 +12,20 @@ contactPoints:
           singleEmail: true
           # Templates below. They replace Grafana's default body, whose "Values A=3 B=3 C=1"
           # line is the rule's internal query refs, not something a reader can act on.
+          subject: '{{ template "astraphe.subject" . }}'
+          message: '{{ template "astraphe.message" . }}'
+  # The same email without the "Resolved" follow-ups, for the Infra folder (routed below).
+  # Infra alerts such as a node reboot or a Longhorn rebuild usually clear on their own,
+  # so a resolved email for each one is noise. The Astraphe app alerts keep theirs.
+  - orgId: 1
+    name: astraphe-infra-email
+    receivers:
+      - uid: astraphe-infra-email
+        type: email
+        disableResolveMessage: true
+        settings:
+          addresses: $ALERT_EMAIL
+          singleEmail: true
           subject: '{{ template "astraphe.subject" . }}'
           message: '{{ template "astraphe.message" . }}'
 templates:
@@ -37,6 +51,10 @@ policies:
     group_wait: 30s
     group_interval: 5m
     repeat_interval: 4h
+    routes:
+      - receiver: astraphe-infra-email
+        object_matchers:
+          - [grafana_folder, "=", Infra]
 groups:
   - orgId: 1
     name: astraphe-backend
@@ -360,11 +378,12 @@ groups:
       - uid: infra-node-exporter-down
         title: Node exporter down
         condition: C
-        for: 5m
+        # 15m: a planned node reboot takes about 10 minutes.
+        for: 15m
         noDataState: Alerting
         execErrState: KeepLast
         annotations:
-          summary: "node-exporter on {{ $labels.node }} ({{ $labels.instance }}) has not been scraped for 5 minutes. The host may be down; node memory and disk alerts are blind for it."
+          summary: "node-exporter on {{ $labels.node }} ({{ $labels.instance }}) has not been scraped for 15 minutes. The host may be down; node memory and disk alerts are blind for it."
         labels:
           team: astraphe
         data:
@@ -564,11 +583,13 @@ groups:
       - uid: infra-longhorn-volume
         title: Longhorn volume not healthy
         condition: C
-        for: 10m
+        # 30m: after a node reboot Longhorn waits 600 s for the lost replica to come back
+        # before it rebuilds it elsewhere, and the rebuild itself takes several minutes.
+        for: 30m
         noDataState: OK
         execErrState: KeepLast
         annotations:
-          summary: "Longhorn volume {{ $labels.volume }} (PVC {{ $labels.pvc_namespace }}/{{ $labels.pvc }}) has not been healthy for 10 minutes: degraded, faulted, or attached with unknown robustness. Check Longhorn → Volume for the missing or failed replica."
+          summary: "Longhorn volume {{ $labels.volume }} (PVC {{ $labels.pvc_namespace }}/{{ $labels.pvc }}) has not been healthy for 30 minutes: degraded, faulted, or attached with unknown robustness. Check Longhorn → Volume for the missing or failed replica."
         labels:
           team: astraphe
         data:
