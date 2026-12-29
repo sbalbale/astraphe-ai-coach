@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     # at a different, internal address. Chat photo URLs must be on this host or
     # SUPABASE_URL's (services/ai_coach.py, routers/coach.py). Unset: host not checked.
     SUPABASE_PUBLIC_URL: Optional[str] = None
+    # The `iss` claim Supabase Auth puts in user JWTs, when it is neither
+    # {SUPABASE_URL}/auth/v1 nor {SUPABASE_PUBLIC_URL}/auth/v1 (GOTRUE_JWT_ISSUER set to
+    # something else). A token with any other issuer isn't trusted locally and goes to
+    # GoTrue instead (dependencies.verify_jwt_locally).
+    SUPABASE_JWT_ISSUER: Optional[str] = None
 
     # --- LLM Provider ---
     # "gemini" (Google AI Studio) or "openai" (any OpenAI-compatible chat
@@ -140,6 +145,7 @@ class Settings(BaseSettings):
     WHOOP_WEBHOOK_LOG_RAW: bool = False
     # Set True to accept webhooks without verifying the signature.
     # Use only in development when the portal-generated signing secret is not accessible.
+    # The server refuses to start with it set when APP_ENV=production (main.py).
     WHOOP_WEBHOOK_SKIP_SIG_CHECK: bool = False
 
     # --- Garmin API ---
@@ -237,6 +243,22 @@ class Settings(BaseSettings):
 
     # --- IP Rate Limiting ---
     IP_RATE_LIMIT_RPM: int = 100  # requests per minute per IP across all endpoints
+    # Comma-separated CIDRs of the proxies allowed to name the client: CF-Connecting-IP
+    # and X-Forwarded-For are only read when the TCP peer is in one of these (see
+    # main.client_ip). Anyone else is keyed on their own socket address, so a host that
+    # reaches the pod directly can't pick its own rate-limit bucket. The default is
+    # loopback plus k3s's default pod CIDR, where the ingress that relays Cloudflare
+    # tunnel traffic runs. Anything else in that CIDR (other pods, servicelb) is trusted
+    # too; narrow the list if those paths are reachable from outside the tunnel.
+    TRUSTED_PROXY_CIDRS: str = "127.0.0.0/8,::1/128,10.42.0.0/16"
+    # Shared secret Cloudflare adds to every proxied request as X-Astraphe-Edge (Transform
+    # Rule), proving it came through Cloudflare and not straight from the LAN, which
+    # reaches the pod from the same 10.42.x peers (app/core/edge.py). Unset: no check.
+    CLOUDFLARE_EDGE_SECRET: Optional[str] = None
+    # With a secret set: False only counts and logs whether requests carry a valid header
+    # (astraphe_edge_header_total), so the Cloudflare rule can be checked first. True
+    # trusts CF-Connecting-IP / X-Forwarded-For only on requests with a valid header.
+    CLOUDFLARE_EDGE_ENFORCE: bool = False
 
     # --- Push Notifications ---
     # Firebase service account JSON (full JSON string, not a file path).

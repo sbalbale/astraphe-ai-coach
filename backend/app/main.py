@@ -1,3 +1,4 @@
+import functools
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -5,6 +6,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from app.core.metrics import start_metrics_server
+from app.core.edge import EdgeHeaderMiddleware, forwarded_headers_allowed, verdict_for as edge_verdict_for
 from app.core.request_context import RequestContextMiddleware
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.security_headers import SECURITY_HEADERS
@@ -153,6 +155,20 @@ async def validate_production_config():
             "TEST_ATHLETE_ID must not be set when APP_ENV=production. "
             "Remove it from your environment before starting the server."
         )
+    if settings.CLOUDFLARE_EDGE_ENFORCE and not (settings.CLOUDFLARE_EDGE_SECRET or "").strip():
+        if settings.APP_ENV == "production":
+            raise RuntimeError(
+                "CLOUDFLARE_EDGE_ENFORCE is on but CLOUDFLARE_EDGE_SECRET is unset; refusing to start "
+                "(the edge check would silently not run)."
+            )
+        logger.warning("[startup] CLOUDFLARE_EDGE_ENFORCE is on but CLOUDFLARE_EDGE_SECRET is unset; no edge check runs")
+    elif (settings.CLOUDFLARE_EDGE_SECRET or "").strip():
+        logger.info("[startup] Cloudflare edge header check on, enforce=%s", settings.CLOUDFLARE_EDGE_ENFORCE)
+    if settings.APP_ENV == "production" and settings.WHOOP_WEBHOOK_SKIP_SIG_CHECK:
+        raise RuntimeError(
+            "WHOOP_WEBHOOK_SKIP_SIG_CHECK must not be set when APP_ENV=production "
+            "(anyone could post forged WHOOP webhooks). Remove it before starting the server."
+        )
     if settings.APP_ENV == "production":
         # Without a valid key, provider refresh tokens would be written in plaintext.
         from app.services.token_crypto import _fernet
@@ -247,6 +263,36 @@ def _valid_ip(value: str | None) -> str | None:
         return None
 
 
+@functools.lru_cache(maxsize=4)
+def _trusted_proxy_networks(spec: str) -> tuple:
+    import ipaddress
+
+    nets = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            logger.warning("[startup] ignoring invalid TRUSTED_PROXY_CIDRS entry %r", part)
+    return tuple(nets)
+
+
+def _is_trusted_proxy(ip: str | None) -> bool:
+    import ipaddress
+
+    if not ip:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:  # expected: e.g. "testclient" under TestClient
+        return False
+    if getattr(addr, "ipv4_mapped", None):
+        addr = addr.ipv4_mapped
+    return any(addr in net for net in _trusted_proxy_networks(settings.TRUSTED_PROXY_CIDRS))
+
+
 def client_ip(request) -> str:
     """
     The caller's IP, for per-IP rate limiting.
@@ -255,12 +301,25 @@ def client_ip(request) -> str:
     CF-Connecting-IP to the real client and overwrites any value the client sends,
     so it's the trustworthy source here. (The right-most X-Forwarded-For hop, used
     before, is whichever proxy sits closest to us, so every user shared one bucket.)
-    Only traffic that can reach the origin without Cloudflare (the LAN) could set it
-    itself.
 
-    Without the header (local dev, direct-to-origin), fall back to the right-most
-    X-Forwarded-For entry, never the first, which anyone can forge.
+    Those headers are only read when the TCP peer is a trusted proxy
+    (TRUSTED_PROXY_CIDRS, default loopback and the pod CIDR). A caller that reaches the
+    pod straight from a node or LAN address is keyed on its own socket address, so it
+    can't choose its bucket by sending the header. Traffic relayed by something inside
+    the pod CIDR (the ingress, a servicelb pod) still arrives from a trusted address, so
+    a LAN client going through those can still set the header; closing that needs the
+    ingress to drop CF-Connecting-IP on its non-tunnel entrypoints, or a narrower list.
+    That is what CLOUDFLARE_EDGE_SECRET is for: with CLOUDFLARE_EDGE_ENFORCE on, the
+    headers also need the secret X-Astraphe-Edge header Cloudflare adds (app/core/edge.py).
+
+    From a trusted peer without the header (local dev, direct-to-origin), fall back to
+    the right-most X-Forwarded-For entry, never the first, which anyone can forge.
     """
+    peer = request.client.host if request.client else None
+    if not _is_trusted_proxy(peer):
+        return peer or "unknown"
+    if not forwarded_headers_allowed(edge_verdict_for(request)):
+        return peer or "unknown"  # CLOUDFLARE_EDGE_ENFORCE: not proven to come via Cloudflare
     cf_ip = _valid_ip(request.headers.get("CF-Connecting-IP"))
     if cf_ip:
         return cf_ip
@@ -268,7 +327,7 @@ def client_ip(request) -> str:
     hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
     if hops:
         return hops[-1]
-    return request.client.host if request.client else "unknown"
+    return peer or "unknown"
 
 
 class IPRateLimitMiddleware(BaseHTTPMiddleware):
@@ -315,8 +374,7 @@ class IPRateLimitMiddleware(BaseHTTPMiddleware):
 # allow_origins=["*"] is incompatible with allow_credentials=True per the CORS spec.
 ALLOWED_ORIGINS = [
     "https://app.astrapheai.com",
-    "capacitor://localhost",   # Capacitor iOS webview
-    "http://localhost",        # Capacitor Android webview
+    "capacitor://localhost",   # Capacitor iOS webview (the only native app; no Android build)
     "https://astrapheai.web.app",
     "https://astrapheai.firebaseapp.com",
     "https://astraphe-ai-coach.web.app",
@@ -325,6 +383,7 @@ ALLOWED_ORIGINS = [
 _DEV_CORS = settings.APP_ENV != "production"
 if _DEV_CORS:
     ALLOWED_ORIGINS += [
+        "http://localhost",        # Capacitor Android webview (dev builds; none ships)
         "http://localhost:5173",   # local dev (vite)
         "http://localhost:4173",   # local preview
         "http://127.0.0.1:5173",
@@ -370,6 +429,9 @@ app.add_middleware(                             # outermost
     expose_headers=["X-Request-ID"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+# Outermost: checks and strips Cloudflare's X-Astraphe-Edge secret before any other
+# layer (access log, error reports) can see it; client_ip reads the verdict.
+app.add_middleware(EdgeHeaderMiddleware)
 
 # OpenTelemetry (on only when OTEL_EXPORTER_OTLP_ENDPOINT is set; see app/core/tracing.py).
 # Must run before the first request builds the middleware stack: it wraps that whole stack

@@ -35,6 +35,7 @@ def _token(sub="user-1", session_id="sess-1"):
     claims = {
         "sub": sub, "aud": "authenticated", "role": "authenticated",
         "exp": int(time.time()) + 600, "session_id": session_id,
+        "iss": f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1",
     }
     claims = {k: v for k, v in claims.items() if v is not None}
     return jwt.encode(claims, KEY, algorithm="ES256", headers={"kid": "k1"})
@@ -230,6 +231,7 @@ def test_third_party_tokens_rejected_on_cache_hit(monkeypatch):
     claims = {
         "sub": "user-1", "aud": "authenticated", "role": "authenticated",
         "exp": int(time.time()) + 600, "client_id": "mcp-client", "session_id": "sess-1",
+        "iss": f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1",
     }
     oauth_token = jwt.encode(claims, KEY, algorithm="ES256", headers={"kid": "k1"})
     with pytest.raises(HTTPException) as e:
