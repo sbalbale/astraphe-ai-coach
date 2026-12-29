@@ -30,10 +30,26 @@ class Settings(BaseSettings):
     # reachable through the API or its Service. 0 disables; unset picks 0 in development
     # and 9464 everywhere else.
     METRICS_PORT: Optional[int] = None
+    # Thread pools (app/core/executors.py). LLM_EXECUTOR_WORKERS bounds the pool for long
+    # model calls (coach turns, analysis generation) so they can't starve the default
+    # executor that short DB calls (run_supabase_call) share. DEFAULT_EXECUTOR_WORKERS sizes
+    # that default pool; 0 means auto: max(32, cpu + 4), so a 1-2 CPU pod still gets 32
+    # threads instead of asyncio's min(32, cpu + 4) = 5-6.
+    LLM_EXECUTOR_WORKERS: int = 16
+    DEFAULT_EXECUTOR_WORKERS: int = 0
     PORT: int = 8000
     APP_BASE_URL: str = "http://localhost:8000"
     API_PREFIX: str = "/v1"
     MOBILE_DEEP_LINK_SCHEME: str = "astraphe"
+    # Body size cap for upload routes (app/core/body_limit.py), enforced before the
+    # multipart body is parsed or auth runs. A little over the 10 MB document cap in
+    # routers/coach.py to leave room for multipart framing. The two caps are independent:
+    # raising one doesn't raise the other.
+    UPLOAD_MAX_BODY_BYTES: int = 11 * 1024 * 1024
+    # Body size cap for the provider webhooks (Garmin, WHOOP, Strava), which read the whole
+    # body before checking the signature. WHOOP and Strava send small id/type envelopes;
+    # Garmin push batches activity summaries, roughly 1 KB each. 1 MB leaves ample room.
+    WEBHOOK_MAX_BODY_BYTES: int = 1024 * 1024
 
     # --- Supabase ---
     # Defaults allow unit tests to import the app without a real .env.
@@ -210,6 +226,14 @@ class Settings(BaseSettings):
     # Upstash:    rediss://default:<token>@<host>.upstash.io:6380
     # Leave unset to use the in-process memory fallback.
     REDIS_URL: Optional[str] = None
+
+    # --- Short-lived per-user caches ---
+    # get_user_config's GoTrue lookup (app_metadata, created_at), per user. Backed by
+    # Redis when set, so an admin change reaches every replica at once. 0 disables.
+    USER_CONFIG_CACHE_TTL_SEC: int = 45
+    # athletes.timezone_offset_min, per athlete and process. Dropped by a profile
+    # change on this replica; others pick it up within the TTL. 0 disables.
+    TIMEZONE_CACHE_TTL_SEC: int = 300
 
     # --- IP Rate Limiting ---
     IP_RATE_LIMIT_RPM: int = 100  # requests per minute per IP across all endpoints

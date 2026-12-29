@@ -6,6 +6,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from app.core.metrics import start_metrics_server
 from app.core.request_context import RequestContextMiddleware
+from app.core.body_limit import BodySizeLimitMiddleware
+from app.core.security_headers import SECURITY_HEADERS
 from app.services.background import spawn
 from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
 from app.config import settings
@@ -42,9 +44,22 @@ def _spawn(coro, *, loop: bool = False) -> None:
 
 
 @app.on_event("startup")
+async def configure_executors():
+    # First hook, before anything calls to_thread: a default pool with a floor of 32
+    # threads (DEFAULT_EXECUTOR_WORKERS overrides). Long/LLM work has its own pool
+    # (app/core/executors.py).
+    from app.core.executors import configure_default_executor
+
+    configure_default_executor()
+
+
+@app.on_event("startup")
 async def start_metrics():
     # Own port (METRICS_PORT), never a route on this app; see app/core/metrics.py.
-    start_metrics_server()
+    if start_metrics_server():
+        from app.core.metrics import start_loop_lag_monitor
+
+        start_loop_lag_monitor()
     # Known label sets at 0, so the first LLM call / loop error isn't invisible to rate().
     from app.core.metrics import init_known_series
     from app.services.llm_provider import known_llm_models
@@ -101,6 +116,22 @@ async def start_notification_loop():
 @app.on_event("shutdown")
 async def shutdown_redis():
     await close_redis()
+
+
+@app.on_event("shutdown")
+async def shutdown_http_clients():
+    from app.core.http_clients import aclose_shared_clients
+
+    await aclose_shared_clients()
+
+
+@app.on_event("shutdown")
+async def shutdown_executors_and_metrics():
+    from app.core.executors import shutdown_executors
+    from app.core.metrics import stop_loop_lag_monitor
+
+    await stop_loop_lag_monitor()
+    shutdown_executors()
 
 
 @app.on_event("startup")
@@ -203,10 +234,7 @@ async def validate_production_config():
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers.update(SECURITY_HEADERS)
         return response
 
 
@@ -304,11 +332,30 @@ if _DEV_CORS:
 
 # Middleware order matters — Starlette wraps in reverse add order, so the last
 # add_middleware call becomes the outermost layer (first to see incoming requests).
-# Desired request flow: CORS → RequestContext → IPRateLimit → SecurityHeaders → app routes
+# Desired request flow: CORS → RequestContext → IPRateLimit → BodySizeLimit → SecurityHeaders → app routes
 # This ensures 429 responses still carry CORS headers, and OPTIONS preflights
 # are resolved by CORS before they ever reach the rate limiter. RequestContext sits
 # inside CORS so its last-resort 500 (with request_id) is still readable by the app.
 app.add_middleware(SecurityHeadersMiddleware)   # innermost
+# Upload body cap: rejects oversized multipart bodies before Starlette spools them (and
+# before auth runs). Inside IPRateLimit so rejected uploads still count against the IP.
+# Upload routes only: chat accepts inline images in JSON.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.UPLOAD_MAX_BODY_BYTES,
+    # Matched against scope["path"], which in Starlette 1.x includes root_path: if the app
+    # is ever run with --root-path or mounted under a sub-path, update this prefix to match
+    # or the cap silently stops applying.
+    path_prefixes=(f"{coach.router.prefix}/upload-document",),
+)
+# Same cap for the provider webhooks: unauthenticated until the signature check, which
+# needs the whole body, and exempt from the per-IP limit below (vendor bursts come from
+# a few shared IPs). Same root_path caveat as above.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.WEBHOOK_MAX_BODY_BYTES,
+    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("garmin", "whoop", "strava")),
+)
 app.add_middleware(IPRateLimitMiddleware)        # middle
 app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s
 app.add_middleware(                             # outermost

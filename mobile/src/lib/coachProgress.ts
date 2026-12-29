@@ -35,6 +35,48 @@ const TOOL_LABELS: Record<string, string> = {
   internal_scratchpad: 'Planned the answer'
 };
 
+/** Coach tools that change planned sessions (or what completes them): the cached plan is stale after one. */
+const PLAN_WRITE_TOOLS = new Set([
+  'copy_planned_workout',
+  'schedule_workout',
+  'schedule_workouts',
+  'import_plan',
+  'update_planned_workout',
+  'delete_planned_workout',
+  'clear_training_plans',
+  'log_workout',
+  'update_workout'
+]);
+
+/** The coach's reply used a tool that changes the plan. */
+export function coachChangedPlan(events: CoachProgressEvent[]): boolean {
+  return events.some((e) => !!e.tool && PLAN_WRITE_TOOLS.has(e.tool));
+}
+
+/**
+ * Coach tools that change the athlete's own data, and which athleteStore endpoints each one
+ * makes stale. The store keeps answers for minutes (per-endpoint staleness), so a coach
+ * write must invalidate them or other screens show pre-write data. (Plan writes are the
+ * plan store's concern.)
+ */
+export const ATHLETE_WRITE_TOOLS: Readonly<Record<string, readonly AthleteDataEndpoint[]>> = {
+  log_workout: ['workouts', 'state', 'metrics', 'biometrics'],
+  update_workout: ['workouts', 'state', 'metrics', 'biometrics'],
+  log_biometrics: ['biometrics', 'state', 'metrics'],
+  update_profile: ['profile', 'state', 'metrics']
+};
+export type AthleteDataEndpoint = 'state' | 'profile' | 'metrics' | 'biometrics' | 'workouts';
+
+/** The athleteStore endpoints made stale by the coach's tool calls in `events` (empty if none). */
+export function athleteEndpointsWrittenBy(events: CoachProgressEvent[] | null | undefined): AthleteDataEndpoint[] {
+  const out = new Set<AthleteDataEndpoint>();
+  for (const e of events ?? []) {
+    if (e?.status !== 'tool' || !e.tool) continue;
+    for (const ep of ATHLETE_WRITE_TOOLS[e.tool] ?? []) out.add(ep);
+  }
+  return [...out];
+}
+
 export function coachToolLabel(tool?: string): string {
   if (!tool) return 'Used a tool';
   return TOOL_LABELS[tool] ?? `Used ${tool.replace(/_/g, ' ')}`;
