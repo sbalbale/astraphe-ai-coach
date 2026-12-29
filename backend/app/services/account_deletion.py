@@ -128,6 +128,11 @@ async def clear_account_caches(athlete_id: str, user_id: str) -> int:
 
     dependencies._athlete_ids.pop(user_id, None)
     dependencies._trial_expiry_written.discard(user_id)
+    await dependencies.invalidate_user_config(user_id)
+    if athlete_id:
+        from app.services.time_utils import invalidate_timezone_offset
+
+        await invalidate_timezone_offset(athlete_id)
     try:
         from app.services.ai_coach import invalidate_context_cache
 

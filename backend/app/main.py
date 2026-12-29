@@ -44,9 +44,22 @@ def _spawn(coro, *, loop: bool = False) -> None:
 
 
 @app.on_event("startup")
+async def configure_executors():
+    # First hook, before anything calls to_thread: a default pool with a floor of 32
+    # threads (DEFAULT_EXECUTOR_WORKERS overrides). Long/LLM work has its own pool
+    # (app/core/executors.py).
+    from app.core.executors import configure_default_executor
+
+    configure_default_executor()
+
+
+@app.on_event("startup")
 async def start_metrics():
     # Own port (METRICS_PORT), never a route on this app; see app/core/metrics.py.
-    start_metrics_server()
+    if start_metrics_server():
+        from app.core.metrics import start_loop_lag_monitor
+
+        start_loop_lag_monitor()
     # Known label sets at 0, so the first LLM call / loop error isn't invisible to rate().
     from app.core.metrics import init_known_series
     from app.services.llm_provider import known_llm_models
@@ -103,6 +116,22 @@ async def start_notification_loop():
 @app.on_event("shutdown")
 async def shutdown_redis():
     await close_redis()
+
+
+@app.on_event("shutdown")
+async def shutdown_http_clients():
+    from app.core.http_clients import aclose_shared_clients
+
+    await aclose_shared_clients()
+
+
+@app.on_event("shutdown")
+async def shutdown_executors_and_metrics():
+    from app.core.executors import shutdown_executors
+    from app.core.metrics import stop_loop_lag_monitor
+
+    await stop_loop_lag_monitor()
+    shutdown_executors()
 
 
 @app.on_event("startup")
