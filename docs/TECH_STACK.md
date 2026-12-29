@@ -133,11 +133,10 @@ If Redis is unavailable, rate limits and shared state fall back to process-local
 | Resend | Marketing privacy opt-in sync. |
 | Firebase/FCM | Native push notification transport. |
 | Web Push/VAPID | PWA push notification transport. |
-| Photon | iMessage coach channel via the `photon-bridge/` Node service. |
 | SearXNG | Optional coach web search. |
 | Cloudflare Tunnel | Deploy-time SSH path to the k3s cluster. |
 | Firebase Hosting | Static frontend hosting. |
-| GHCR | Container registry for the API, MCP server, and photon-bridge. |
+| GHCR | Container registry for the API and MCP server. |
 
 ## Deployment
 
@@ -145,7 +144,6 @@ Current repo automation:
 
 - Backend: `.github/workflows/deploy.yml` tests, builds `ghcr.io/sbalbale/astraphe-api` (tagged with the commit SHA), runs migrations, and rolls it out to the k3s cluster with `kubectl set image` (see [DEPLOYMENT.md](./DEPLOYMENT.md)).
 - MCP server: the same workflow's `mcp-server`/`build-mcp`/`deploy-mcp` jobs test, publish, and roll out `ghcr.io/sbalbale/astraphe-mcp` — see [MCP_SERVER.md](./MCP_SERVER.md).
-- Photon bridge: `photon-bridge`/`build-photon-bridge`/`deploy-photon-bridge` jobs do the same for `ghcr.io/sbalbale/astraphe-photon-bridge`.
 - Frontend: Firebase Hosting workflows build `mobile/` with pnpm and deploy live/preview channels.
 
 ## Local Commands

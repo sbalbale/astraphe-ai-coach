@@ -12,7 +12,7 @@ SvelteKit SPA / PWA / Capacitor iOS
 FastAPI backend (astraphe-api, 2 replicas in production)
   routers: athlete, workouts, activities, biometrics, weight, coach, sync
            (incl. Garmin connect), plan, training-plans, analysis, admin,
-           notifications, messaging, debug (non-production only)
+           notifications, debug (non-production only)
   background loops: WHOOP token refresh, Strava/WHOOP startup backfill,
            Garmin poll, notification scheduler
           |
@@ -21,7 +21,7 @@ FastAPI backend (astraphe-api, 2 replicas in production)
           +--> Google GenAI (or an OpenAI-compatible endpoint): coach,
                analysis, embeddings, grounding
           +--> Strava, WHOOP, Garmin, Intervals.icu, Resend, FCM/VAPID,
-               SearXNG (optional), photon-bridge (iMessage)
+               SearXNG (optional)
 
 Claude / any MCP client
   OAuth 2.1 (Supabase Auth as authorization server) + Streamable HTTP
@@ -67,7 +67,6 @@ Routers:
 - `analysis`: cached screen-level AI insights.
 - `admin`: app-metadata user configuration and maintenance.
 - `notifications`: push token registration, test send, device count.
-- `messaging`: inbound texts from `photon-bridge` (iMessage coach channel).
 - `debug`: development-only connection/RLS diagnostics.
 
 Background loops started at startup (all skipped when `BACKGROUND_LOOPS_ENABLED=false`). Each runs in every replica, so each claims work before doing it:
@@ -95,10 +94,6 @@ JWT the mobile app uses. It imports `backend/app/services/coach_tools.py`'s tool
 functions directly instead of duplicating them, so its data-access behavior is identical to
 the in-app AI coach's. The main API rejects these third-party tokens (`client_id` claim).
 
-### Photon Bridge
-
-`photon-bridge/` is a small Node service that holds the Photon (iMessage) gRPC stream and talks to the backend over HTTP (`POST /v1/messaging/photon/inbound`, shared `PHOTON_BRIDGE_TOKEN`). It's single-user and off unless `PHOTON_ATHLETE_ID` and `PHOTON_ALLOWED_NUMBER` are set. See [PHOTON_MESSAGING.md](./PHOTON_MESSAGING.md).
-
 ### Data Layer
 
 Supabase is the durable source of truth for auth, relational data, storage, and pgvector. The canonical schema history is in `supabase/migrations/`; see [DATA_MODELS.md](./DATA_MODELS.md).
@@ -116,7 +111,6 @@ Key tables include:
 - `coach_conversations`, `coach_messages`, `coach_memories`
 - `athlete_analyses`
 - `push_tokens`, `notification_log`
-- `messaging_events`
 
 Most athlete-owned tables use RLS predicates that map `athlete_id` to `athletes.user_id = auth.uid()`.
 
@@ -150,9 +144,9 @@ When `REDIS_URL` is not set or Redis is unreachable, rate limits and the shared 
 
 Repo automation (`.github/workflows/deploy.yml`) on push to `main`:
 
-1. Run backend, mobile, mcp-server, and photon-bridge tests; build and push the `ghcr.io/sbalbale/astraphe-api`, `astraphe-mcp`, and `astraphe-photon-bridge` images tagged with the commit SHA.
+1. Run backend, mobile, and mcp-server tests; build and push the `ghcr.io/sbalbale/astraphe-api` and `astraphe-mcp` images tagged with the commit SHA.
 2. Sync `supabase/migrations` to a k3s node over Cloudflare Access SSH and run `supabase db push` against the cluster's Postgres (`supabase-db-0`, namespace `supabase`) before the API rolls out. Migrations must therefore stay backward-compatible with the previous release.
-3. `kubectl set image` the `astraphe-api`, `astraphe-mcp`, and `photon-bridge` Deployments (namespace `astraphe`) and wait for rollout. (The `photon-bridge` job needs a one-time cluster bootstrap first; see [PHOTON_MESSAGING.md](./PHOTON_MESSAGING.md).)
+3. `kubectl set image` the `astraphe-api` and `astraphe-mcp` Deployments (namespace `astraphe`) and wait for rollout.
 
 The frontend is deployed to Firebase Hosting by the Firebase hosting workflows. See [DEPLOYMENT.md](./DEPLOYMENT.md).
 

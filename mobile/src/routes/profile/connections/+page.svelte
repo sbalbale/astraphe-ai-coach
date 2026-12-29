@@ -51,8 +51,8 @@
 
 
   async function refreshSyncAfterOAuth() {
-    const syncData = await api.getSyncStatus();
-    if (syncData) athleteStore.syncStatus = syncData;
+    // A provider was just linked and starts backfilling: refresh workouts/biometrics now too.
+    athleteStore.applySyncStatus(await api.getSyncStatus(), { connected: true });
   }
 
   // The OAuth callback only parks the provider tokens; this signed-in account finishes
@@ -79,7 +79,7 @@
   async function loadStatus() {
     statusState = 'loading';
     try {
-      athleteStore.syncStatus = await api.getSyncStatusOrThrow();
+      athleteStore.applySyncStatus(await api.getSyncStatusOrThrow());
       statusState = 'ready';
     } catch {
       statusState = 'error';
@@ -150,8 +150,7 @@
   }
 
   async function refreshAfterConnect() {
-    const syncData = await api.getSyncStatus();
-    if (syncData) athleteStore.syncStatus = syncData;
+    athleteStore.applySyncStatus(await api.getSyncStatus(), { connected: true });
   }
 
   async function submitIntervalsIcu(event: SubmitEvent) {

@@ -32,10 +32,10 @@ def test_defaults_and_legacy_flags():
 
 
 def test_bad_values_are_ignored():
-    p = np.effective({"types": {"debrief": {"opt": "later", "on": "yes"}, "nope": {"on": False}}, "quiet": {"from": "25:99"}, "texts": "loud"})
+    p = np.effective({"types": {"debrief": {"opt": "later", "on": "yes"}, "nope": {"on": False}}, "quiet": {"from": "25:99"}})
     assert p["types"]["debrief"]["opt"] == "now" and p["types"]["debrief"]["on"] is True
     assert "nope" not in p["types"]
-    assert p["quiet"]["from"] == "22:00" and p["texts"] == "active"
+    assert p["quiet"]["from"] == "22:00"
 
 
 def test_quiet_hours_wrap_midnight():
@@ -91,6 +91,31 @@ def test_debrief_eligibility():
     assert not cn.debrief_eligible(_workout(ended_at=old, started_at=old))  # history backfill
 
 
+def test_debrief_window_is_twelve_hours():
+    """Garmin watches often sync late, so a workout that ended hours ago still gets a debrief."""
+    now = datetime.now(timezone.utc)
+    assert cn.debrief_eligible(_workout(ended_at=(now - timedelta(hours=11)).isoformat()))
+    assert not cn.debrief_eligible(_workout(ended_at=(now - timedelta(hours=13)).isoformat()))
+    assert not cn.debrief_eligible(_workout(ended_at=(now + timedelta(hours=1)).isoformat()))  # in the future
+    assert not cn.debrief_eligible(_workout(ended_at=None, started_at=None))
+
+
+def test_lookup_workout_summary_returns_compact_json_or_none():
+    from app.services import coach_tools
+
+    ok = {"duration_min": 50, "avg_hr": 133}
+    with patch.dict(coach_tools.TOOL_HANDLERS, {"get_workout_summary": lambda args, aid, db: ok}):
+        assert cn._lookup_workout_summary(MagicMock(), "ath-1", "w1") == '{"duration_min":50,"avg_hr":133}'
+    with patch.dict(coach_tools.TOOL_HANDLERS, {"get_workout_summary": lambda args, aid, db: {"error": "nope"}}):
+        assert cn._lookup_workout_summary(MagicMock(), "ath-1", "w1") is None
+
+    def boom(args, aid, db):
+        raise RuntimeError("db down")
+
+    with patch.dict(coach_tools.TOOL_HANDLERS, {"get_workout_summary": boom}):
+        assert cn._lookup_workout_summary(MagicMock(), "ath-1", "w1") is None
+
+
 def _db_with(rows):
     db = MagicMock()
     db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value.data = rows
@@ -109,7 +134,7 @@ def test_debrief_creates_a_thread_and_pushes_it():
         cn, "create_coach_thread", return_value="conv-1"
     ) as mk, patch.object(cn, "push_thread", return_value=True) as push, patch.object(cn, "mark_log") as mark, patch.object(
         cn, "admin_db"
-    ), patch.object(cn, "_photon_configured", return_value=False):
+    ):
         cid = _run(cn.post_workout_debrief(_db_with([_workout()]), "ath-1", "w1"))
     assert cid == "conv-1"
     kw = mk.call_args.kwargs
@@ -123,7 +148,7 @@ def test_debrief_creates_a_thread_and_pushes_it():
 def test_debrief_runs_once_per_workout():
     with patch.object(cn, "load_prefs", return_value=np.effective(None)), patch.object(cn, "claim", return_value=None), patch.object(
         cn, "_compose_debrief"
-    ) as compose, patch.object(cn, "_photon_configured", return_value=False):
+    ) as compose:
         assert _run(cn.post_workout_debrief(_db_with([_workout()]), "ath-1", "w1")) is None
     compose.assert_not_called()
 
@@ -133,14 +158,14 @@ def test_failed_note_releases_the_claim_for_a_retry():
         cn, "workout_context", return_value={"title": "Ride"}
     ), patch.object(cn, "_compose_debrief", return_value=None), patch.object(cn, "release") as release, patch.object(
         cn, "create_coach_thread"
-    ) as mk, patch.object(cn, "_photon_configured", return_value=False):
+    ) as mk:
         assert _run(cn.post_workout_debrief(_db_with([_workout()]), "ath-1", "w1")) is None
     release.assert_called_once_with("log-1")
     mk.assert_not_called()
 
 
-def test_debrief_off_and_texts_off_does_nothing():
-    prefs = np.effective({"types": {"debrief": {"on": False}}, "texts": "off"})
+def test_debrief_off_does_nothing():
+    prefs = np.effective({"types": {"debrief": {"on": False}}})
     with patch.object(cn, "load_prefs", return_value=prefs), patch.object(cn, "claim") as claim:
         assert _run(cn.post_workout_debrief(MagicMock(), "ath-1", "w1")) is None
     claim.assert_not_called()
@@ -172,6 +197,7 @@ def test_profile_accepts_and_normalizes_v2_notification_settings():
     # Readiness has no time option any more (it follows the sleep sync); removed types are dropped.
     assert ns["types"]["ready"] == {"on": False, "push": True}
     assert "bogus" not in ns["types"] and "plan" not in ns["types"] and "junk" not in ns
-    assert ns["quiet"] == {"on": True, "from": "23:00", "to": "06:00"} and ns["texts"] == "off"
+    assert ns["quiet"] == {"on": True, "from": "23:00", "to": "06:00"}
+    assert "texts" not in ns  # the old Photon texts setting is dropped
     with pytest.raises(ValidationError):
         AthleteProfileUpdate(notification_settings={"types": {"debrief": {"x": "y" * 5000}}})

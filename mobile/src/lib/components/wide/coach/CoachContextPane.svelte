@@ -4,7 +4,7 @@
    * without data is left out rather than shown with placeholders.
    */
   import { format } from 'date-fns';
-  import { api } from '$lib/api';
+  import { planStore } from '$lib/stores/planStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { currentRecoveryState, readinessScoreFromRow } from '$lib/utils/biometrics';
@@ -15,24 +15,14 @@
   const range = weekRange();
   const todayIso = format(new Date(), 'yyyy-MM-dd');
 
-  let planned = $state<Workout[]>([]);
+  /** This week's plan from the shared cache; a coach reply that changes the plan refreshes it. */
+  const planned = $derived<Workout[]>(authStore.premium ? planStore.slice(range.start, range.end) : []);
   $effect(() => {
     // Plans are premium: no plan request for free accounts (the chat doesn't show this pane
     // to them either).
-    if (!authStore.premium) {
-      planned = [];
-      return;
-    }
-    let cancelled = false;
-    api.getWorkouts(range.start, range.end).then(
-      (rows) => {
-        if (!cancelled) planned = rows ?? [];
-      },
-      () => {}
-    );
-    return () => {
-      cancelled = true;
-    };
+    if (!authStore.premium) return;
+    void planStore.version; // the coach changed the plan: reload
+    planStore.ensureRange(range.start, range.end).catch(() => {});
   });
 
   const recovery = $derived(

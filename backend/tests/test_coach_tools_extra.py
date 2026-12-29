@@ -40,7 +40,7 @@ def test_fetch_tss_history_rows_returns_error_dict_on_exception():
         RuntimeError("db down")
     )
     rows = coach_tools._fetch_tss_history_rows(db, "athlete-1", today=date(2026, 5, 20))
-    assert rows[0]["_error"] == "db down"
+    assert rows[0]["_error"] == "tss_history_query_failed"
 
 
 # ---------------------------------------------------------------------------
@@ -377,7 +377,7 @@ def test_handle_save_memory_returns_error_on_exception():
     db = MagicMock()
     with patch("app.services.memory.save_coach_memory", side_effect=RuntimeError("db down")):
         result = coach_tools.handle_save_memory({"content": "fact"}, athlete_id="athlete-1", db=db)
-    assert result["error"] == "db down"
+    assert result["error"] == "save_memory_failed"
 
 
 def test_handle_update_memory_requires_memory_id():
@@ -426,16 +426,16 @@ def test_handle_update_memory_schema_drift_retry_fails_too():
     result = coach_tools.handle_update_memory(
         {"memory_id": "m1", "content": "updated", "event_date": "2026-06-01"}, athlete_id="athlete-1", db=db
     )
-    assert result["error"] == "still broken"
+    assert result["error"] == "memory_update_failed"
 
 
-def test_handle_update_memory_unrelated_error_returned_directly():
+def test_handle_update_memory_unrelated_error_returns_generic_code():
     db = MagicMock()
     db.table.return_value.update.return_value.eq.return_value.eq.return_value.execute.side_effect = RuntimeError(
         "connection refused"
     )
     result = coach_tools.handle_update_memory({"memory_id": "m1", "content": "x"}, athlete_id="athlete-1", db=db)
-    assert result["error"] == "connection refused"
+    assert result["error"] == "memory_update_failed"
 
 
 def test_handle_list_memories_delegates():
@@ -773,7 +773,7 @@ def test_handle_schedule_workout_normalizes_additional_sport_aliases(sport_input
     assert result["workout"]["sport"] == expected
 
 
-def test_handle_update_memory_returns_original_error_when_no_fields_survive_drop():
+def test_handle_update_memory_returns_generic_code_when_no_fields_survive_drop():
     db = MagicMock()
     db.table.return_value.update.return_value.eq.return_value.eq.return_value.execute.side_effect = RuntimeError(
         "column coach_memories.event_date does not exist"
@@ -783,7 +783,7 @@ def test_handle_update_memory_returns_original_error_when_no_fields_survive_drop
     result = coach_tools.handle_update_memory(
         {"memory_id": "m1", "event_date": "2026-06-01"}, athlete_id="athlete-1", db=db
     )
-    assert "does not exist" in result["error"]
+    assert result["error"] == "memory_update_failed"
 
 
 def test_workout_structure_bodyweight_hr_band_none_when_hrr_non_positive():

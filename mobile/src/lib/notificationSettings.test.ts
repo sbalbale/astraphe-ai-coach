@@ -18,12 +18,10 @@ describe('notification settings', () => {
   it('keeps valid saved values and ignores bad ones', () => {
     const p = effectiveNotificationPrefs({
       types: { debrief: { opt: 'evening', push: false }, weekly: { opt: 'Fri' } },
-      quiet: { on: false, from: '23:00', to: '99:00' },
-      texts: 'off'
+      quiet: { on: false, from: '23:00', to: '99:00' }
     });
     expect(p.types.debrief).toEqual({ on: true, opt: 'evening', push: false });
     expect(p.types.weekly.opt).toBe('Sun');
     expect(p.quiet).toEqual({ on: false, from: '23:00', to: '07:00' });
-    expect(p.texts).toBe('off');
   });
 });
