@@ -303,8 +303,8 @@ jobs:
 
       - name: Setup SSH via Cloudflare Tunnel
         # ssh.astrapheai.com's Cloudflare Tunnel routes to the k3s cluster's keepalived
-        # VIP (10.1.1.60:22), so it lands on whichever of the 3 k3s nodes holds the VIP;
-        # the deploy key must be authorized on all 3. /tmp/ci-remote runs
+        # VIP (10.1.1.60:22), so it lands on whichever of the 4 k3s nodes holds the VIP;
+        # the deploy key must be authorized on all 4. /tmp/ci-remote runs
         # infrastructure/deploy/ci-dispatch.sh there (see that file and
         # docs/DEPLOYMENT.md "Deploy key hardening").
         env:
@@ -426,8 +426,8 @@ jobs:
 
       - name: Setup SSH via Cloudflare Tunnel
         # ssh.astrapheai.com's Cloudflare Tunnel routes to the k3s cluster's keepalived
-        # VIP (10.1.1.60:22), so it lands on whichever of the 3 k3s nodes holds the VIP;
-        # the deploy key must be authorized on all 3. /tmp/ci-remote runs
+        # VIP (10.1.1.60:22), so it lands on whichever of the 4 k3s nodes holds the VIP;
+        # the deploy key must be authorized on all 4. /tmp/ci-remote runs
         # infrastructure/deploy/ci-dispatch.sh there (see that file and
         # docs/DEPLOYMENT.md "Deploy key hardening").
         env:
@@ -545,8 +545,8 @@ jobs:
 
       - name: Setup SSH via Cloudflare Tunnel
         # ssh.astrapheai.com's Cloudflare Tunnel routes to the k3s cluster's keepalived
-        # VIP (10.1.1.60:22), so it lands on whichever of the 3 k3s nodes holds the VIP;
-        # the deploy key must be authorized on all 3. /tmp/ci-remote runs
+        # VIP (10.1.1.60:22), so it lands on whichever of the 4 k3s nodes holds the VIP;
+        # the deploy key must be authorized on all 4. /tmp/ci-remote runs
         # infrastructure/deploy/ci-dispatch.sh there (see that file and
         # docs/DEPLOYMENT.md "Deploy key hardening").
         env:

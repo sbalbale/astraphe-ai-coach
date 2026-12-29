@@ -150,7 +150,7 @@ CI must not log in as root. The `ci-deployer` ServiceAccount is narrow, but a ro
 
 The `deploy` user needs **no sudo**, so there is no sudoers drop-in. Every remote command (`kubectl set image`, `kubectl rollout status`, `kubectl get pods`, `kubectl port-forward`, `tar`, the pinned `supabase` CLI download into `~/.local/share`) runs as `deploy`, using its own copy of the ci-deployer kubeconfig and files under `/home/deploy`. Nothing reads `/etc/rancher/k3s/k3s.yaml` or anything under `/root`. If you ever find a step that seems to need root, change the dispatcher or the RBAC rather than adding sudo.
 
-Do steps 1–5 on **each** of the three k3s nodes (the tunnel lands on whichever node holds the VIP), as root:
+Do steps 1–5 on **each** of the four k3s nodes (k3s-5h03, k3s-5082, k3s-4ls2, k3s-vcv2) (the tunnel lands on whichever node holds the VIP), as root:
 
 1. **Create the user** (no password, no sudo, and no file in `/etc/sudoers.d`):
 
@@ -199,7 +199,7 @@ Do steps 1–5 on **each** of the three k3s nodes (the tunnel lands on whichever
 
 Then, from your machine (the key works the same over the LAN, without the tunnel):
 
-6. **Test** on each node: `ssh -i astraphe-ci deploy@<node-ip> ping` should print `ok: deploy@<node>` and `yes`. `ssh -i astraphe-ci deploy@<node-ip> id` should fail with `command not allowed: id`.
+6. **Test** on each node: `ssh -i astraphe-ci deploy@<node-ip> ping` should print `ok: deploy@<node>` and `yes` twice (astraphe-api, astraphe-mcp). `ssh -i astraphe-ci deploy@<node-ip> id` should fail with `command not allowed: id`.
 7. **Switch CI**: if the `production` environment doesn't exist yet, create it and restrict it to `main` ([Production environment](#production-environment-github), steps 1–2). Then put the new private key `astraphe-ci` in its `PROXMOX_SSH_KEY` secret, set its variable `DEPLOY_SSH_USER` = `deploy`, and remove the repository-level copies so nothing can fall back to them. With the GitHub CLI:
 
    ```bash
@@ -214,7 +214,7 @@ Then, from your machine (the key works the same over the LAN, without the tunnel
    ```
 
    Merge something to `main` and watch `migrate` and `deploy` pass. Then shred the local `astraphe-ci` private key.
-8. **Remove the old root access** on all three nodes: delete the old CI key's line from `/root/.ssh/authorized_keys`, and `rm -rf /root/ci-migrate`. Keep your own admin key. Consider `PermitRootLogin prohibit-password` (or `no`, if you reach root through your own user and sudo).
+8. **Remove the old root access** on all four nodes: delete the old CI key's line from `/root/.ssh/authorized_keys`, and `rm -rf /root/ci-migrate`. Keep your own admin key. Consider `PermitRootLogin prohibit-password` (or `no`, if you reach root through your own user and sudo).
 
 **Emergency rollback only:** on the `production` environment (never at repository level), set `DEPLOY_SSH_USER` to `root`, put a root-authorized key in `PROXMOX_SSH_KEY`, *and* set the variable `ALLOW_ROOT_DEPLOY` = `true` (`gh variable set ALLOW_ROOT_DEPLOY --env production --body true`); without that last variable the workflows refuse root. Only the name `root` works here; the dispatcher refuses to run as uid 0 when it's forced by the key. The same dispatcher is then sent over the connection instead of being forced by the node, and each job logs a warning. Undo all three as soon as the `deploy` user works again, and delete `ALLOW_ROOT_DEPLOY` (`gh variable delete ALLOW_ROOT_DEPLOY --env production`); until you do, every deploy logs a warning.
 

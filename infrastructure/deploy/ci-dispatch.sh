@@ -169,7 +169,10 @@ case "$cmd" in
   ping)
     [ "$#" -eq 0 ] || die "usage: ping"
     echo "ok: $(id -un)@$(hostname)"
-    kubectl auth can-i patch deployments -n "$NAMESPACE"
+    # ci-deployer may patch only the named Deployments (resourceNames), so ask about those:
+    # a bare "patch deployments" is always "no".
+    kubectl auth can-i patch deployment/astraphe-api -n "$NAMESPACE"
+    kubectl auth can-i patch deployment/astraphe-mcp -n "$NAMESPACE"
     ;;
   deploy) deploy "$@" ;;
   sync-migrations) sync_migrations "$@" ;;
