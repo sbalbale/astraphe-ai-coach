@@ -3,6 +3,8 @@
 # too, not just this file. coach_tools.py imports google-genai at module scope even though
 # this server never calls Gemini itself, so that dependency comes along transitively.
 #   pip install -r backend/requirements.txt -r mcp-server/requirements.txt
+# The image and CI install mcp-server/requirements.lock instead; after editing this file (or
+# backend/requirements.txt / backend/requirements.lock), run scripts/lock-mcp-requirements.sh.
 
 # --- MCP ---
 mcp[cli]>=2.0.0

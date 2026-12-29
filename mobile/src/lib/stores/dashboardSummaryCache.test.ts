@@ -4,6 +4,8 @@ import {
   clearDashboardSummaryCache,
   deleteCachedSummary,
   getCachedSummary,
+  isCachedSummaryFresh,
+  SUMMARY_FRESH_MS,
   setCachedSummary
 } from './dashboardSummaryCache';
 
@@ -46,5 +48,44 @@ describe('dashboard AI summary cache', () => {
     setCachedSummary('2026-12-08', 'A summary');
     deleteCachedSummary('2026-12-08');
     expect(getCachedSummary('2026-12-08')).toBeUndefined();
+  });
+});
+
+describe('isCachedSummaryFresh', () => {
+  it('is fresh only for a summary this session stored from the server, within the window', () => {
+    expect(isCachedSummaryFresh('2026-12-08')).toBe(false);
+    setCachedSummary('2026-12-08', 'Fresh one');
+    const now = Date.now();
+    expect(isCachedSummaryFresh('2026-12-08', { now })).toBe(true);
+    expect(isCachedSummaryFresh('2026-12-08', { now: now + SUMMARY_FRESH_MS + 1 })).toBe(false);
+    expect(isCachedSummaryFresh('2026-12-09', { now })).toBe(false);
+    // A forced reload finished after the summary was fetched: it's out of date.
+    expect(isCachedSummaryFresh('2026-12-08', { now, notBefore: now + 1 })).toBe(false);
+  });
+
+  it('a re-stored cached value, a delete, a user switch or a reload of storage is not fresh', () => {
+    setCachedSummary('2026-12-08', 'From storage', false);
+    expect(isCachedSummaryFresh('2026-12-08')).toBe(false);
+    setCachedSummary('2026-12-08', 'Server');
+    deleteCachedSummary('2026-12-08');
+    expect(isCachedSummaryFresh('2026-12-08')).toBe(false);
+    setCachedSummary('2026-12-08', 'Server');
+    setCacheOwner('user-b');
+    expect(isCachedSummaryFresh('2026-12-08')).toBe(false);
+    setCacheOwner('user-a');
+    // Memo rebuilt from storage: the value is there, but its age is unknown.
+    expect(getCachedSummary('2026-12-08')).toBe('Server');
+    expect(isCachedSummaryFresh('2026-12-08')).toBe(false);
+  });
+});
+
+describe('isCachedSummaryFresh vs in-flight requests (PR #126 review)', () => {
+  it('a slow response sent before a data change is not fresh, however late it lands', () => {
+    const sentAt = 1_000;
+    const dataChangedAt = 1_500; // workout logged while the request was in flight
+    setCachedSummary('2026-12-08', 'Pre-workout summary', sentAt); // arrives at ~3 000
+    expect(isCachedSummaryFresh('2026-12-08', { now: 4_000, notBefore: dataChangedAt })).toBe(false);
+    setCachedSummary('2026-12-08', 'Post-workout summary', 2_000);
+    expect(isCachedSummaryFresh('2026-12-08', { now: 4_000, notBefore: dataChangedAt })).toBe(true);
   });
 });

@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from app.config import settings
+from app.core.executors import run_llm_blocking
 from app.services import notification_prefs
 from app.services import tiers
 from app.services.time_utils import fetch_athlete_timezone_offset_min, local_datetime_from_timezone_offset
@@ -271,7 +272,7 @@ async def _compose_debrief(db: Any, athlete_id: str, w: dict, context: dict) -> 
         f"[WORKOUT DATA]\n{summary or json.dumps({k: w.get(k) for k in ('sport', 'title', 'duration_seconds', 'tss')})}"
     )
     try:
-        reply, _ = await asyncio.to_thread(
+        reply, _ = await run_llm_blocking(
             get_coach_response,
             athlete_id=athlete_id,
             message=directive,

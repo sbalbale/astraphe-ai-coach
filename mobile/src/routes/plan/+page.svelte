@@ -19,9 +19,10 @@
   import { plannedRpe, sessionIntervals } from '$lib/utils/sessionIntervals';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
-  import { api, errorMessage } from '$lib/api';
+  import { errorMessage } from '$lib/api';
   import { confirm } from '$lib/confirm';
   import { authStore } from '$lib/stores/authStore.svelte';
+  import { planStore } from '$lib/stores/planStore.svelte';
   import { trainingStore } from '$lib/stores/trainingStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import DatePicker from '$lib/components/DatePicker.svelte';
@@ -56,10 +57,8 @@
     startOfMonth,
     startOfWeek
   } from 'date-fns';
-  import {
-    extractFirstGfmPipeTable,
-    renderCoachMarkdownToSafeHtml
-  } from '$lib/coachMarkdown';
+  import { extractFirstGfmPipeTable } from '$lib/coachMarkdownText';
+  import { coachMarkdown } from '$lib/lazyCoachMarkdown.svelte';
   import type { Workout } from '$lib/types/training';
   import { modalDialog } from '$lib/actions/modalDialog';
   import { historyOverlay } from '$lib/actions/historyOverlay.svelte';
@@ -358,7 +357,7 @@
     }
   }
   async function reloadPlan(): Promise<void> {
-    await trainingStore.fetchWorkouts(viewMonthRange.startIso, viewMonthRange.endIso);
+    await trainingStore.fetchWorkouts(viewMonthRange.startIso, viewMonthRange.endIso, { force: true });
   }
 
   async function removeSelectedTrainingPlan() {
@@ -435,6 +434,11 @@
 
   const coachNotesMarkdownProseClass =
     'prose prose-invert max-w-none text-[14px] leading-relaxed text-text0 prose-p:my-2 prose-ul:my-2';
+
+  // The renderer is lazy (keeps KaTeX out of the Plan chunk): fetch it once a session sheet opens.
+  $effect(() => {
+    if (selectedWorkout) void coachMarkdown.load();
+  });
 
   const sessionDetailContext = $derived.by(() => {
     const w = selectedWorkout;
@@ -584,7 +588,16 @@
 
   // --- No plan at all (design: empty states, page 7) ---
   /** Anything planned from today over the next 8 weeks (null until checked). */
-  let upcomingChecked = $state<boolean | null>(null);
+  let upcomingStatus = $state<'pending' | 'loaded' | 'failed'>('pending');
+  let upcomingRange = $state<[string, string] | null>(null);
+  /** Read from the shared cache, so a background refresh (after the coach builds a plan) counts. */
+  const upcomingChecked = $derived<boolean | null>(
+    upcomingStatus === 'failed'
+      ? true // unknown: never offer "Build my plan" on a failure
+      : upcomingStatus === 'loaded' && upcomingRange
+        ? planStore.slice(upcomingRange[0], upcomingRange[1]).length > 0
+        : null
+  );
   /** Bumped by Retry to run the upcoming check again. */
   let upcomingAttempt = $state(0);
   $effect(() => {
@@ -594,14 +607,18 @@
     const to = format(addDays(new Date(), 56), 'yyyy-MM-dd');
     // Once per load (and per Retry). It used to re-run on every store reload, which sent the
     // same 8-week request 5–6 times per visit; a session added or built here lands in the
-    // store, which `storeHasUpcoming` already covers.
-    api.getWorkoutsOrThrow(todayIso, to).then(
-      (rows) => {
-        if (!cancelled) upcomingChecked = rows.length > 0;
+    // store, which `storeHasUpcoming` already covers. Through the shared plan cache, only the
+    // days the month grid isn't already loading are requested.
+    const from = todayIso;
+    planStore.ensureRange(from, to).then(
+      () => {
+        if (cancelled) return;
+        upcomingRange = [from, to];
+        upcomingStatus = 'loaded';
       },
       (e) => {
         if (cancelled) return;
-        upcomingChecked = true; // unknown: never offer "Build my plan" on a failure
+        upcomingStatus = 'failed';
         if (isPremiumRequired(e)) onPlanReadRefused();
       }
     );
@@ -1399,9 +1416,14 @@
       {#if sessionDetailContext.hasPrescriptionTable}
         <section aria-label="Prescription table" class="flex flex-col gap-2.5">
           <span class="font-mono text-[11px] text-text2">Prescription</span>
-          {#key sessionDetailContext.prescriptionMarkdown}
+          <!-- Re-keyed when the lazy renderer lands, so enhancePrescriptionTable runs on the table. -->
+          {#key sessionDetailContext.prescriptionMarkdown + (coachMarkdown.render ? '\u0001' : '')}
             <div use:enhancePrescriptionTable class="rounded-2xl overflow-hidden bg-bg3 px-2 py-2 sm:px-4 sm:py-3 {prescriptionProseClass}">
-              {@html renderCoachMarkdownToSafeHtml(sessionDetailContext.prescriptionMarkdown)}
+              {#if coachMarkdown.render}
+                {@html coachMarkdown.render(sessionDetailContext.prescriptionMarkdown)}
+              {:else}
+                <pre class="m-0 whitespace-pre-wrap font-mono text-[12px] text-text1">{sessionDetailContext.prescriptionMarkdown}</pre>
+              {/if}
             </div>
           {/key}
         </section>
@@ -1411,7 +1433,11 @@
         <section aria-label="Coach's notes" class="flex flex-col gap-2 px-4 py-3.5 rounded-[18px] bg-bg3">
           <span class="font-mono text-[11px] text-blue">Coach's notes</span>
           <div class="{coachNotesMarkdownProseClass} text-[13px]">
-            {@html renderCoachMarkdownToSafeHtml(sessionDetailContext.coachNotes)}
+            {#if coachMarkdown.render}
+              {@html coachMarkdown.render(sessionDetailContext.coachNotes)}
+            {:else}
+              <p class="whitespace-pre-wrap">{sessionDetailContext.coachNotes}</p>
+            {/if}
           </div>
         </section>
       {/if}
