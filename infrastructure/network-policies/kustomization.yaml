@@ -1,0 +1,16 @@
+# Ingress NetworkPolicies for the Astraphe namespaces (astraphe, observability) and the
+# Prometheus server in monitoring. Enforced by k3s's built-in NetworkPolicy controller
+# (kube-router). Applied by hand, as its own step, never by CI. See README.md.
+#
+#   kubectl apply -k infrastructure/network-policies          # roll out
+#   kubectl delete -k infrastructure/network-policies         # roll back
+#
+# No `namespace:` field here on purpose: every manifest names its own namespace, and a
+# kustomize namespace transformer would move them all into one.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - astraphe.yaml
+  - observability.yaml
+  - monitoring.yaml

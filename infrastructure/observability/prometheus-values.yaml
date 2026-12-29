@@ -25,9 +25,13 @@ server:
   resources:
     requests: { cpu: 100m, memory: 512Mi }
     limits: { memory: 1Gi }
+  # ClusterIP only: Prometheus has no auth, so it is not exposed on the LAN. Grafana
+  # reaches it in-cluster (prometheus-server.monitoring.svc:80). For the Prometheus UI:
+  #   kubectl -n monitoring port-forward svc/prometheus-server 9090:80
+  # then open http://localhost:9090. infrastructure/network-policies/monitoring.yaml
+  # limits who can reach the pod.
   service:
-    type: NodePort
-    nodePort: 30090   # LAN: http://10.1.1.60:30090
+    type: ClusterIP
 
 extraScrapeConfigs: |
   - job_name: host-node-exporter

@@ -1,0 +1,107 @@
+# Ingress policies for namespace observability (infrastructure/observability): Grafana,
+# Loki, Tempo, Alloy and the Redis/Postgres exporters. Labels match the manifests there.
+#
+# Ingress only. Egress stays open: Grafana sends alert mail to smtp.resend.com and queries
+# Prometheus in monitoring; Alloy talks to the API server; the exporters reach Redis
+# (astraphe) and Postgres (supabase).
+#
+# Alloy's UI (12345) gets no rule: open it with
+#   kubectl -n observability port-forward deploy/alloy 12345
+# (port-forward enters the pod's network namespace and isn't subject to NetworkPolicy).
+
+# 1. Deny all ingress unless a policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: observability
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# 2. Grafana UI, from anywhere: LAN NodePort 30300 and https://logs.astrapheai.com
+#    (Cloudflare tunnel -> Nginx Proxy Manager -> NodePort). Grafana has its own login.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-grafana-http
+  namespace: observability
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchLabels: { app: grafana }
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 3000 }
+---
+# 3. Loki: Alloy pushes logs, Grafana queries them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-loki
+  namespace: observability
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchLabels: { app: loki }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: alloy }
+        - podSelector:
+            matchLabels: { app: grafana }
+      ports:
+        - { protocol: TCP, port: 3100 }
+---
+# 4. Tempo: Grafana queries on 3200; the astraphe namespace (astraphe-api) sends OTLP
+#    traces on 4318 (HTTP) or 4317 (gRPC).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-tempo
+  namespace: observability
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchLabels: { app: tempo }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: grafana }
+      ports:
+        - { protocol: TCP, port: 3200 }
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: astraphe }
+      ports:
+        - { protocol: TCP, port: 4317 }
+        - { protocol: TCP, port: 4318 }
+---
+# 5. Exporter metrics, only from monitoring/prometheus-server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+  namespace: observability
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: In, values: [redis-exporter, postgres-exporter] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/component: server
+              app.kubernetes.io/instance: prometheus
+      ports:
+        - { protocol: TCP, port: 9121 }
+        - { protocol: TCP, port: 9187 }
