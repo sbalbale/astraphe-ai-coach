@@ -59,6 +59,31 @@ except ImportError:  # pragma: no cover
 _RESERVED = set(vars(logging.LogRecord("", 0, "", 0, "", (), None))) | {"message", "asctime", "taskName"}
 
 
+# URL path prefixes whose next segment is a secret (the Strava webhook callback secret).
+SECRET_PATH_MARKERS = ("/sync/strava/webhook/",)
+
+
+def redact_secret_path(path: str) -> str:
+    """``path`` (or a URL) with the secret segment after a SECRET_PATH_MARKERS prefix
+    replaced by ``REDACTED``; anything after that segment (a query string) is kept."""
+    if not path or not isinstance(path, str):
+        return path
+    for marker in SECRET_PATH_MARKERS:
+        idx = path.find(marker)
+        if idx == -1:
+            continue
+        start = idx + len(marker)
+        end = len(path)
+        for sep in ("/", "?", "#"):
+            pos = path.find(sep, start)
+            if pos != -1:
+                end = min(end, pos)
+        if start == end or path[start:end] == "REDACTED":
+            return path
+        return path[:start] + "REDACTED" + path[end:]
+    return path
+
+
 def is_sensitive_key(name: str) -> bool:
     """True for a field / parameter name whose value must never be logged or traced."""
     return bool(_SENSITIVE_KEY.search(name)) or name.lower() in _SENSITIVE_PARAMS

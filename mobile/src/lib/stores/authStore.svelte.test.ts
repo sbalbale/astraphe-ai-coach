@@ -19,6 +19,11 @@ vi.mock('../supabase', () => ({
   }
 }));
 
+const clearStoredAuthSessionMock = vi.fn(async () => {});
+vi.mock('../authStorage', () => ({
+  clearStoredAuthSession: () => clearStoredAuthSessionMock()
+}));
+
 function makeJwt(payload: Record<string, unknown>): string {
   const header = btoa(JSON.stringify({ alg: 'none' }));
   const body = btoa(JSON.stringify(payload));
@@ -270,6 +275,41 @@ describe('signOut', () => {
     signOutMock.mockRejectedValue(new Error('network down'));
     await expect(store.signOut()).resolves.toBeUndefined();
     expect(store.session).toBeNull();
+  });
+
+  it('leaves storage to supabase when its signOut succeeds', async () => {
+    clearStoredAuthSessionMock.mockClear();
+    const store = await freshAuthStore();
+    await vi.waitFor(() => expect(store.loading).toBe(false));
+    signOutMock.mockResolvedValue({ error: null });
+    await store.signOut();
+    expect(clearStoredAuthSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('clears the stored session (Keychain/localStorage) when supabase signOut fails', async () => {
+    const store = await freshAuthStore();
+    await vi.waitFor(() => expect(store.loading).toBe(false));
+    clearStoredAuthSessionMock.mockClear();
+    signOutMock.mockResolvedValue({ error: new Error('offline') });
+    await store.signOut();
+    expect(clearStoredAuthSessionMock).toHaveBeenCalledOnce();
+
+    clearStoredAuthSessionMock.mockClear();
+    signOutMock.mockRejectedValue(new Error('network down'));
+    await store.signOut();
+    expect(clearStoredAuthSessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('does not clear storage if the user signed in again before signOut settled', async () => {
+    const store = await freshAuthStore();
+    await vi.waitFor(() => expect(store.loading).toBe(false));
+    clearStoredAuthSessionMock.mockClear();
+    signOutMock.mockImplementation(async () => {
+      store.session = makeSession() as any; // a new sign-in lands meanwhile
+      return { error: new Error('offline') };
+    });
+    await store.signOut();
+    expect(clearStoredAuthSessionMock).not.toHaveBeenCalled();
   });
 
   it('accepts a custom timeout option without throwing', async () => {

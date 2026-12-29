@@ -52,11 +52,15 @@ def test_request_kwargs_api_key_header_mode(monkeypatch):
     assert kwargs["headers"]["Authorization"] == "ApiKey secret-key"
 
 
-def test_intervals_error_includes_body_snippet():
+def test_intervals_error_maps_upstream_5xx_to_generic_502_without_body(caplog):
     resp = SimpleNamespace(status_code=500, text="server exploded")
-    err = intervals_icu._intervals_error(resp, "test op")
-    assert err.status_code == 500
-    assert "server exploded" in err.detail
+    with caplog.at_level("WARNING"):
+        err = intervals_icu._intervals_error(resp, "test op")
+    assert err.status_code == 502
+    assert err.upstream_status == 500
+    assert "server exploded" not in err.detail
+    # Upstream detail is kept server-side only.
+    assert "server exploded" in caplog.text
 
 
 def test_intervals_error_handles_unreadable_body():
@@ -68,7 +72,8 @@ def test_intervals_error_handles_unreadable_body():
             raise RuntimeError("no body")
 
     err = intervals_icu._intervals_error(_BadResponse(), "test op")
-    assert "<unavailable>" in err.detail
+    assert err.status_code == 502
+    assert "<unavailable>" not in err.detail
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +118,10 @@ def test_get_json_raises_intervals_error_on_bad_status(monkeypatch):
     with _patch_client(resp):
         with pytest.raises(HTTPException) as exc_info:
             _run_async(intervals_icu._get_json("path", "key", label="test"))
-    assert exc_info.value.status_code == 404
+    # Upstream 404 (unknown athlete id) reads as a credentials problem, not our 404.
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.upstream_status == 404
+    assert "not found" not in exc_info.value.detail
 
 
 def test_get_json_raises_502_on_non_json_success(monkeypatch):
@@ -466,7 +474,8 @@ def test_fetch_activity_streams_reraises_non_unavailable_http_errors(monkeypatch
     with _patch_client(resp):
         with pytest.raises(HTTPException) as exc_info:
             _run_async(intervals_icu.fetch_activity_streams("act-1", "key"))
-    assert exc_info.value.status_code == 500
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.upstream_status == 500
 
 
 def test_save_activity_summary_and_streams_returns_false_for_unmappable_activity():

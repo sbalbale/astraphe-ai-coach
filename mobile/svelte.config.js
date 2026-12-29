@@ -33,14 +33,29 @@ function buildCsp() {
 	const hosts = (...xs) => xs.flat().filter(Boolean);
 	return {
 		mode: 'hash',
+		// default-src 'self' catches any resource type not listed below. Audited loads:
+		// scripts/styles/fonts/workers are bundled (KaTeX fonts may be inlined as data:);
+		// Google Fonts CSS + font files from +layout.svelte; map tiles/glyphs/sprites are
+		// fetched (connect-src); chat photos are blob:/data: previews or Supabase storage URLs;
+		// the manifest and service worker are same-origin. No iframes, <object>/<embed>,
+		// audio or video, and every <form> submits through JS (OAuth/Stripe open in the
+		// system browser via @capacitor/browser or a top-level navigation, not a frame).
 		directives: {
+			'default-src': ['self'],
 			'script-src': ['self'],
+			// unsafe-inline: Svelte style="" bindings, transitions and MapLibre set inline styles.
+			'style-src': hosts('self', 'unsafe-inline', fonts[0]),
+			'font-src': hosts('self', 'data:', fonts[1]),
 			// data:/blob: for map sprites and canvas exports; Supabase for chat photo uploads.
 			'img-src': hosts('self', 'data:', 'blob:', supabase, tiles),
 			'connect-src': hosts('self', api, supabase, supabaseWs, tiles, fonts),
 			// MapLibre runs its workers from blob: URLs; the service worker is same-origin.
 			'worker-src': ['self', 'blob:'],
+			'manifest-src': ['self'],
+			'media-src': ['self'],
 			'object-src': ['none'],
+			'frame-src': ['none'],
+			'form-action': ['self'],
 			'base-uri': ['self'],
 		},
 	};

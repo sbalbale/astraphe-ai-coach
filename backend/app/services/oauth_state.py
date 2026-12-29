@@ -8,7 +8,9 @@ provider account to the attacker's athlete (login CSRF). The state is now:
     base64url(json{a: athlete_id, p: provider, r: web_return, e: expiry, n: nonce}) "." base64url(hmac)
 
 signed with a server secret. The callback verifies signature, provider and expiry,
-then burns the nonce in Redis (when Redis is available) so a state can't be reused.
+then burns the nonce in Redis so a state can't be reused. In production a missing or
+failing Redis makes the callback fail closed (``OAuthStateUnavailable``); in dev/test
+it degrades to expiry-only replay protection.
 
 The state alone doesn't prove that the person approving at the provider is the athlete
 who started the flow: an attacker could start a connect, send the consent link to a
@@ -40,6 +42,10 @@ STATE_TTL_SEC = 600
 
 class OAuthStateError(Exception):
     """The state is missing, malformed, forged, expired, reused or for another provider."""
+
+
+class OAuthStateUnavailable(Exception):
+    """The single-use check can't run (no Redis in production): refuse rather than allow reuse."""
 
 
 @dataclass(frozen=True)
@@ -107,17 +113,29 @@ def verify_state(state: str | None, provider: str, *, now: float | None = None) 
 
 async def consume_nonce(nonce: str) -> bool:
     """
-    Mark the nonce used. Returns False if it was already used. Without Redis the
-    expiry alone bounds replay (10 minutes), so this degrades to allowing it.
+    Mark the nonce used. Returns False if it was already used (or is empty).
+
+    In production, when Redis is missing or erroring this raises
+    ``OAuthStateUnavailable`` instead of letting a state be replayed. Outside
+    production it degrades to allowing it: the 10-minute expiry still bounds replay.
     """
+    if not nonce:
+        return False
     redis = get_redis()
-    if redis is None or not nonce:
-        return True
+    if redis is None:
+        return _nonce_check_unavailable("redis not configured")
     try:
         return bool(await redis.set(f"oauth_state_used:{nonce}", "1", nx=True, ex=STATE_TTL_SEC + 60))
-    except Exception as exc:  # Redis down: don't block connecting, expiry still applies
-        logger.warning("oauth state nonce check skipped (redis error): %s", exc)
-        return True
+    except Exception as exc:
+        return _nonce_check_unavailable(f"redis error: {exc}")
+
+
+def _nonce_check_unavailable(reason: str) -> bool:
+    if settings.APP_ENV == "production":
+        logger.error("oauth state nonce check unavailable, refusing callback (%s)", reason)
+        raise OAuthStateUnavailable(reason)
+    logger.warning("oauth state nonce check skipped outside production (%s)", reason)
+    return True
 
 
 # ---------------------------------------------------------------------------

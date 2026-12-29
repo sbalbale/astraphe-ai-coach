@@ -22,6 +22,7 @@
   import { newPasswordProblem, passwordChangeErrorMessage } from '$lib/utils/accountAuth';
   import { onMount } from 'svelte';
   import { supabase } from '$lib/supabase';
+  import { clearStoredAuthSession } from '$lib/authStorage';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { goto, replaceState } from '$app/navigation';
   import AuthShell from '$lib/components/ui/AuthShell.svelte';
@@ -83,18 +84,18 @@
   const signedInWithoutLink = $derived(!sessionReady && linkInvalid && !!authStore.user);
 
   /** Clear local session without supabase.auth.signOut() — avoids NavigatorLock contention. */
-  function clearLocalAuthSession() {
+  async function clearLocalAuthSession() {
     authStore.session = null;
     authStore.user = null;
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const key = localStorage.key(i);
-      if (key?.startsWith('sb-') && key.includes('auth-token')) {
-        localStorage.removeItem(key);
-      }
+    // localStorage on web; the Keychain (and any leftover localStorage copy) on native.
+    try {
+      await clearStoredAuthSession();
+    } catch {
+      // best-effort
     }
   }
 
-  function completeReset() {
+  async function completeReset() {
     if (done) return;
     done = true;
     loading = false;
@@ -106,7 +107,8 @@
       finishFallbackTimer = null;
     }
 
-    clearLocalAuthSession();
+    // Finish clearing (async on native) before leaving the page.
+    await clearLocalAuthSession();
     goto('/auth/signin?reset=success', { replaceState: true });
   }
 
@@ -115,7 +117,7 @@
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event) => {
       if (event === 'USER_UPDATED' && awaitingUserUpdated) {
-        completeReset();
+        void completeReset();
       }
     });
 
@@ -206,7 +208,7 @@
         errorMsg = passwordChangeErrorMessage(error);
       } else {
         // The server confirmed the new password.
-        completeReset();
+        void completeReset();
       }
     });
 
