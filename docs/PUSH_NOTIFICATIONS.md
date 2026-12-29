@@ -90,8 +90,7 @@ Shape (v2):
     "weekly":  {"on": true, "opt": "Sun", "push": true, "email": false},
     "sync":    {"on": true, "push": true, "email": false}
   },
-  "quiet": {"on": true, "from": "22:00", "to": "07:00"},
-  "texts": "active"
+  "quiet": {"on": true, "from": "22:00", "to": "07:00"}
 }
 ```
 
@@ -105,7 +104,6 @@ Shape (v2):
 
 - Quiet hours may wrap midnight. Nothing is pushed during quiet hours.
 - `email` is stored but never sent; the app does not send notification email.
-- `texts` controls Photon coach texts (see [PHOTON_MESSAGING.md](./PHOTON_MESSAGING.md)); it is not shown in the app.
 - The old flat booleans (`readiness`, `coach`, `workouts`, `insights`) are still read as a fallback: `readiness` -> `ready`, `coach` -> `debrief` + `reply`, `insights` -> `weekly`.
 - `send_push_to_athlete(..., notification_type=...)` checks the type (v2 id or legacy name) and quiet hours before sending; a push without `notification_type` (test, readiness, sync alerts) skips those checks, so callers check first.
 
@@ -114,7 +112,7 @@ Shape (v2):
 All local times use `athletes.timezone_offset_min`.
 
 - **Coach reply** (`reply`): `backend/app/routers/coach.py` pushes "ASTRAPHE Coach" with a preview of the reply when the athlete is not watching the conversation (`coach_progress.is_watching`). Tapping opens `/chat?conversation=<id>`.
-- **Post-workout debrief** (`debrief`): `coach_notifications.post_workout_debrief()` runs after a workout is processed (`services/processing.py`, and `services/garmin.py` after Garmin enrichment). It only fires for recent workouts (at least `PHOTON_MIN_WORKOUT_MINUTES` long, ended within `PHOTON_WORKOUT_MAX_AGE_HOURS`), claims the workout once, asks the coach for a short debrief, creates a coach-started thread with quick replies ("Felt good", "Legs were heavy", "Cut it short") and pushes it. If the push is held (evening digest or quiet hours), the thread still appears unread and the scheduler pushes it later. While `texts` is `active` and Photon is configured for that athlete, the same note is also texted.
+- **Post-workout debrief** (`debrief`): `coach_notifications.post_workout_debrief()` runs after a workout is processed (`services/processing.py`, and `services/garmin.py` after Garmin enrichment). It only fires for recent workouts (at least `DEBRIEF_MIN_WORKOUT_MINUTES` long, ended within `DEBRIEF_WORKOUT_MAX_AGE_HOURS`), claims the workout once, asks the coach for a short debrief, creates a coach-started thread with quick replies ("Felt good", "Legs were heavy", "Cut it short") and pushes it. If the push is held (evening digest or quiet hours), the thread still appears unread and the scheduler pushes it later.
 - **Scheduler** (`backend/app/services/notification_scheduler.py`): `notification_loop` starts from `app/main.py` and ticks every 5 minutes in every replica, over athletes that have a push token. A tick does nothing for an athlete in quiet hours. Otherwise:
   - held debriefs: pushed in the 19:00-20:00 window for `evening`, or as soon as quiet hours end for `now` (one notification, summarizing several if needed);
   - morning readiness: between 04:00 and 12:00, the first tick that finds today's biometrics with sleep and a readiness score sends "Readiness N · label" plus today's planned session; opens `/readiness`;

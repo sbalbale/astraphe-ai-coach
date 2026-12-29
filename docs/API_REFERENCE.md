@@ -462,12 +462,6 @@ Sends a test push to the athlete's devices (at most one per 30 s). Returns `{ "s
 
 `{ "count": n, "platforms": [...] }` for the athlete's registered push tokens.
 
-## Messaging
-
-### `POST /v1/messaging/photon/inbound`
-
-Called by `photon-bridge` for each inbound iMessage text (`message_id`, `sender`, `text`). Authenticated with the shared `X-Photon-Bridge-Token` header, not a user JWT. Returns `{ "status": "accepted" }` and runs the coach in the background; the reply goes back through the bridge. See [PHOTON_MESSAGING.md](./PHOTON_MESSAGING.md).
-
 ## Admin
 
 Admin routes require `app_metadata.is_admin`. To make the first admin, set the flag in the database:
@@ -496,7 +490,7 @@ Checks authenticated user, resolved athlete row, and RLS-visible table counts.
 
 ## Rate Limits
 
-The API enforces a global per-IP sliding-window limit on all routes except `/health` and the provider `/v1/sync/*/webhook` receivers (`IP_RATE_LIMIT_RPM`, default 100/min). The client IP comes from `CF-Connecting-IP`, else the right-most `X-Forwarded-For` hop.
+The API enforces a global per-IP sliding-window limit on all routes except `/health` and the provider `/v1/sync/*/webhook` receivers (`IP_RATE_LIMIT_RPM`, default 100/min). The client IP comes from `CF-Connecting-IP`, else the right-most `X-Forwarded-For` hop, but only when the connection comes from a trusted proxy (`TRUSTED_PROXY_CIDRS`); otherwise it is the connection's own address.
 
 AI routes also enforce per-athlete minute/hour/day limits. Minute and hour limits come from `app_metadata.rate_limit_rpm` / `rate_limit_rph` overrides or the tier defaults in `backend/app/dependencies.py` (`TIER_DEFAULTS`):
 

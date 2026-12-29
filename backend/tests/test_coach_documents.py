@@ -33,7 +33,7 @@ def test_documents_are_capped_in_size_and_count():
 
 def test_message_with_documents_names_each_document():
     out = coach._message_with_documents("What do you think?", [{"name": "plan.xlsx", "kind": "xlsx", "content": "Mon | Rest"}])
-    assert out == "[ATTACHED DOCUMENT: plan.xlsx]\nMon | Rest\n\n[ATHLETE MESSAGE]\nWhat do you think?"
+    assert out == "[ATTACHED DOCUMENT: plan.xlsx]\nMon | Rest\n[END ATTACHED DOCUMENT]\n\n[ATHLETE MESSAGE]\nWhat do you think?"
     assert coach._message_with_documents("hi", []) == "hi"
 
 

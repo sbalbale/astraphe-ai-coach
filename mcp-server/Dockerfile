@@ -1,8 +1,10 @@
 # Build from the REPO ROOT, not this directory — this image needs both backend/app and
 # mcp-server/astraphe_mcp (see docs/MCP_SERVER.md's reuse strategy):
 #   docker build -f mcp-server/Dockerfile -t astraphe-mcp .
-# Pinned by digest, same base as backend/Dockerfile; bump both together.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+# Pinned by digest, same base as backend/Dockerfile; bump both together (both stages).
+# Two stages: build-essential lives only in the builder; the runtime stage copies the
+# installed packages out of /usr/local and never has gcc/make in it.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
 
 WORKDIR /app
 
@@ -18,6 +20,11 @@ RUN apt-get update && apt-get install -y \
 # differs, and any package missing from the lock.
 COPY mcp-server/requirements.lock requirements.lock
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+
+# --- runtime: same base and digest as the builder, so the copied /usr/local matches. ---
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+COPY --from=builder /usr/local /usr/local
+WORKDIR /app
 
 # Only the pieces this service actually needs from backend/ — not the FastAPI app itself.
 COPY backend/app ./backend/app

@@ -33,6 +33,10 @@ class _SyncRedis:
         self.data[k] = str(int(self.data.get(k) or 0) + 1)
         return int(self.data[k])
 
+    def decr(self, k):
+        self.data[k] = str(int(self.data.get(k) or 0) - 1)
+        return int(self.data[k])
+
     def expire(self, k, s):
         self.expire_s[k] = s
 
@@ -94,12 +98,85 @@ def test_plan_import_limits_are_shared():
         pi._mark_exhausted("gemini-3.8-flash", now)
         assert pi._is_exhausted("gemini-3.8-flash", now) is True
         assert r.exat["plan_import_exhausted:gemini-3.8-flash"] == int(pi._next_pacific_midnight(now).timestamp())
-        left = pi._athlete_quota_left("a1", "2026-11-09")
-        pi._count_athlete_import("a1", "2026-11-09")
-        # another replica (empty process memory) sees the same count
-        pi._athlete_imports.clear()
-        assert pi._athlete_quota_left("a1", "2026-11-09") == left - 1
+        with patch.object(pi.settings, "PLAN_IMPORTS_PER_DAY", 2):
+            assert pi._reserve_athlete_import("a1", "2026-11-09") == (True, True)
+            # another replica (empty process memory) sees the same count
+            pi._athlete_imports.clear()
+            assert pi._reserve_athlete_import("a1", "2026-11-09") == (True, True)
+            assert pi._reserve_athlete_import("a1", "2026-11-09") == (False, True)
+            # the over-limit attempt gave its INCR back
+            assert r.data["plan_imports:a1:2026-11-09"] == "2"
+            pi._release_athlete_import("a1", "2026-11-09", shared=True)
+            assert r.data["plan_imports:a1:2026-11-09"] == "1"
     assert r.expire_s["plan_imports:a1:2026-11-09"] == 2 * 86400
+
+
+def test_plan_import_reservation_is_atomic_under_parallel_requests():
+    """L6: parallel imports can't all pass a check before any of them is counted."""
+    import threading
+
+    from app.services import plan_import as pi
+
+    r = _SyncRedis()
+    lock = threading.Lock()
+    real_incr = r.incr
+
+    def incr(k):
+        with lock:  # Redis INCR is atomic
+            return real_incr(k)
+
+    r.incr = incr
+    results = []
+    barrier = threading.Barrier(8)
+
+    def go():
+        barrier.wait()
+        results.append(pi._reserve_athlete_import("a2", "2026-11-09")[0])
+
+    with patch.object(redis_mod, "get_sync_redis", return_value=r), \
+            patch.object(pi.settings, "PLAN_IMPORTS_PER_DAY", 3):
+        threads = [threading.Thread(target=go) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert results.count(True) == 3
+    assert r.data["plan_imports:a2:2026-11-09"] == "3"
+
+
+def test_plan_import_reservation_falls_back_to_process_memory():
+    from app.services import plan_import as pi
+
+    r = MagicMock()
+    r.pipeline.side_effect = ConnectionError("down")
+    pi._athlete_imports.clear()
+    try:
+        with patch.object(redis_mod, "get_sync_redis", return_value=r), \
+                patch.object(pi.settings, "PLAN_IMPORTS_PER_DAY", 1):
+            assert pi._reserve_athlete_import("a3", "2026-11-09") == (True, False)
+            assert pi._reserve_athlete_import("a3", "2026-11-09") == (False, False)
+            pi._release_athlete_import("a3", "2026-11-09", shared=False)
+            assert pi._reserve_athlete_import("a3", "2026-11-09") == (True, False)
+    finally:
+        pi._athlete_imports.clear()
+
+
+def test_redis_outage_mid_day_does_not_reset_the_athlete_allowance():
+    """Reservations made through Redis are mirrored locally, so the fallback starts from them."""
+    from app.services import plan_import as pi
+
+    pi._athlete_imports.clear()
+    r = _SyncRedis()
+    try:
+        with patch.object(pi.settings, "PLAN_IMPORTS_PER_DAY", 1):
+            with patch.object(redis_mod, "get_sync_redis", return_value=r):
+                assert pi._reserve_athlete_import("a4", "2026-11-09") == (True, True)
+            down = MagicMock()
+            down.pipeline.side_effect = ConnectionError("down")
+            with patch.object(redis_mod, "get_sync_redis", return_value=down):
+                assert pi._reserve_athlete_import("a4", "2026-11-09") == (False, False)
+    finally:
+        pi._athlete_imports.clear()
 
 
 # ---- #3 regeneration lock -------------------------------------------------------------

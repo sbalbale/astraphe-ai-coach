@@ -4,7 +4,7 @@ This doc has three parts: **CI** (what runs on pull requests), **how the maintai
 
 ## Contributor CI
 
-`.github/workflows/deploy.yml` runs on every pull request into `main` (no `paths` filter, because its jobs are required status checks) and on pushes to `main` that touch `backend/`, `mobile/`, `supabase/`, `mcp-server/`, `photon-bridge/`, or the workflow itself. Only the `deploy`, `deploy-mcp`, `deploy-photon-bridge` and `migrate` jobs (push to `main` only, in the `production` environment) touch the maintainer's infrastructure, so PRs need none of the deploy secrets.
+`.github/workflows/deploy.yml` runs on every pull request into `main` (no `paths` filter, because its jobs are required status checks) and on pushes to `main` that touch `backend/`, `mobile/`, `supabase/`, `mcp-server/`, or the workflow itself. Only the `deploy`, `deploy-mcp` and `migrate` jobs (push to `main` only, in the `production` environment) touch the maintainer's infrastructure, so PRs need none of the deploy secrets.
 
 On a pull request these jobs run, and none of them needs deploy secrets:
 
@@ -13,8 +13,7 @@ On a pull request these jobs run, and none of them needs deploy secrets:
 | `backend` | `python -m pytest --cov=app` from the repo root with the 80% coverage gate in `.coveragerc`. `config.py` defaults to test placeholders and external calls are mocked. |
 | `mcp-server` | pytest for `mcp-server/` with an 80% coverage gate. |
 | `mobile` | `pnpm test:coverage` in `mobile/` (Vitest, 80% lines / 75% branches). It does not run `svelte-check`; run `pnpm run check` yourself. |
-| `photon-bridge` | `npm ci && npm test` in `photon-bridge/`. |
-| `build`, `build-mcp`, `build-photon-bridge` | Build the Docker images without pushing them. |
+| `build`, `build-mcp` | Build the Docker images without pushing them. |
 
 `.github/workflows/firebase-hosting-pull-request.yml` also builds the frontend with no credentials and, when a separate preview project is configured, deploys it to a Firebase Hosting preview channel (`pr-<number>`, 3-day expiry; `firebase-hosting-preview-cleanup.yml` deletes a PR's channel when it closes and sweeps weekly) for PRs from branches in this repo (not forks), then comments the preview URL on the PR. See [PR previews](#pr-previews).
 
@@ -24,7 +23,6 @@ This section describes `sbalbale/astraphe-ai-coach`'s own production deployment.
 
 - **API:** `astraphe-api` runs in a k3s cluster (namespace `astraphe`) as **two replicas** sharing a **Redis** instance. Redis carries state the replicas must share: rate limits, caches, Gemini quota counters, plan-import quotas, and in-progress Garmin MFA logins.
 - **MCP server:** a separate `astraphe-mcp` Deployment in the same namespace, from its own image (`ghcr.io/sbalbale/astraphe-mcp`). See [MCP_SERVER.md](./MCP_SERVER.md).
-- **Photon bridge:** a single-replica `photon-bridge` Deployment (bootstrapped once from `photon-bridge/k8s.yaml`). See [PHOTON_MESSAGING.md](./PHOTON_MESSAGING.md).
 - **Database:** self-hosted Supabase in the same cluster (namespace `supabase`, Postgres pod `supabase-db-0`).
 - **Frontend:** the static SvelteKit build on Firebase Hosting (project and site `astrapheai`).
 
@@ -34,11 +32,10 @@ The jobs below run only on a push to `main` (after a merge), never on pull reque
 
 | Job | Needs | What it does |
 |---|---|---|
-| `build` / `build-mcp` / `build-photon-bridge` | — | Push `:latest` and `:<commit sha>` tags to GHCR (`ghcr.io/sbalbale/astraphe-api`, `astraphe-mcp`, `astraphe-photon-bridge`). |
+| `build` / `build-mcp` | — | Push `:latest` and `:<commit sha>` tags to GHCR (`ghcr.io/sbalbale/astraphe-api`, `astraphe-mcp`). |
 | `migrate` | `build`, `backend`, `mobile` | Copies `supabase/migrations`, `supabase/templates` and `supabase/config.toml` to a cluster node, port-forwards to `supabase-db-0`, and runs `supabase db push` (pinned Supabase CLI). |
 | `deploy` | `build`, `backend`, `mobile`, `migrate` | `kubectl set image deployment/astraphe-api` to the commit-SHA image, then waits for the rollout. |
 | `deploy-mcp` | `build-mcp`, `mcp-server` | Same for `deployment/astraphe-mcp`. |
-| `deploy-photon-bridge` | `build-photon-bridge`, `photon-bridge` | Same for `deployment/photon-bridge`. |
 
 Because `migrate` runs before `deploy` and a failed migration skips the deploy, new code never goes live against a schema that lacks its columns. The flip side: migrations must stay backward-compatible with the previous release (additive changes such as `ADD COLUMN IF NOT EXISTS`, not a `DROP`/`RENAME` in the same change as the code that stops using it).
 
@@ -48,7 +45,7 @@ Because `migrate` runs before `deploy` and a failed migration skips the deploy, 
 
 Push runs share one concurrency group (`deploy-production`, `cancel-in-progress: false`), so two quick merges never migrate at the same time or roll out out of order. PR runs get a group per PR and cancel stale runs.
 
-Every remote action goes through one script, [`infrastructure/deploy/ci-dispatch.sh`](../infrastructure/deploy/ci-dispatch.sh). It accepts only `ping`, `deploy <astraphe-api|astraphe-mcp|photon-bridge> <40-hex sha>`, `sync-migrations` and `migrate`. CI logs in as `vars.DEPLOY_SSH_USER` (default `root`); once the nodes are set up as described in [Deploy key hardening](#deploy-key-hardening), that becomes a non-root `deploy` user whose key can run nothing but this script.
+Every remote action goes through one script, [`infrastructure/deploy/ci-dispatch.sh`](../infrastructure/deploy/ci-dispatch.sh). It accepts only `ping`, `deploy <astraphe-api|astraphe-mcp> <40-hex sha>`, `sync-migrations` and `migrate`. CI logs in as `vars.DEPLOY_SSH_USER`, which has no default and must be a non-root user (the `deploy` user from [Deploy key hardening](#deploy-key-hardening)) whose key can run nothing but this script. Every job that SSHes to the nodes starts with a "Check deploy SSH user" step that fails if the variable is unset or is `root`.
 
 ### GitHub Actions secrets
 
@@ -65,11 +62,12 @@ All deploy secrets belong in the `production` **environment**, not in repository
 
 Runtime settings for the API (Supabase URL and keys, `GEMINI_API_KEY`, `REDIS_URL`, `OAUTH_TOKEN_ENCRYPTION_KEY`, provider credentials, push and email keys) are set on the cluster Deployments, not in the workflows. See `backend/app/config.py` for the full list.
 
-Variables (Settings → Secrets and variables → Actions → Variables, or on the `production` environment):
+Variables. Set these on the `production` environment only (Settings → Environments → production → Environment variables, or `gh variable set NAME --env production`), never at repository level: a repository-level copy is used whenever the environment has none, so a stale one there could quietly bring root deploys back.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DEPLOY_SSH_USER` | `root` | User CI logs in as on the k3s nodes. Set to `deploy` after the node-side setup. |
+| `DEPLOY_SSH_USER` | none (required) | User CI logs in as on the k3s nodes: `deploy`. Deploy and migrate jobs fail if it's unset, `root` or `toor`. |
+| `ALLOW_ROOT_DEPLOY` | unset | Emergency rollback only. `true` lets `DEPLOY_SSH_USER=root` through (with a root-authorized key in `PROXMOX_SSH_KEY`). Leave it unset; the jobs warn if it's set while deploying as a non-root user. |
 
 ### Frontend hosting
 
@@ -126,9 +124,9 @@ The `migrate` job port-forwards to the cluster's Postgres pod and runs `supabase
 
 ## Production environment (GitHub)
 
-Status (2026-12-08): optional while the maintainer is the repo's only writer, so the secrets stay at repo level for now. Done already: the unused `CF_TUNNEL_TOKEN` and `GHCR_PULL_TOKEN` secrets were deleted, and the default workflow token is read-only. Do the move below before adding collaborators.
+Status (2026-12-08): optional while the maintainer is the repo's only writer, so most secrets stay at repo level for now. The exception is the deploy key: [Deploy key hardening](#deploy-key-hardening) step 7 creates the environment (steps 1–2 below) and puts `PROXMOX_SSH_KEY`, `DEPLOY_SSH_USER` and (only during a rollback) `ALLOW_ROOT_DEPLOY` on it, and removes their repository-level copies. Done already: the unused `CF_TUNNEL_TOKEN` and `GHCR_PULL_TOKEN` secrets were deleted, and the default workflow token is read-only. Do the move below before adding collaborators.
 
-The deploy jobs (`deploy`, `deploy-mcp`, `deploy-photon-bridge`, `migrate` in `deploy.yml`, and `deploy_live` in `firebase-hosting-merge.yml`) declare `environment: production`. Until the steps below are done, GitHub creates that environment on first use with no rules, and the jobs keep reading the repository-level secrets, so nothing breaks in between. The point of the environment is that secrets stored on it are only handed to jobs running from `main`: a workflow pushed on any other branch, or a same-repo PR, can't read them.
+The deploy jobs (`deploy`, `deploy-mcp`, `migrate` in `deploy.yml`, and `deploy_live` in `firebase-hosting-merge.yml`) declare `environment: production`. Until the steps below are done, GitHub creates that environment on first use with no rules, and the jobs keep reading the repository-level secrets, so nothing breaks in between. The point of the environment is that secrets stored on it are only handed to jobs running from `main`: a workflow pushed on any other branch, or a same-repo PR, can't read them.
 
 GitHub never shows a secret's value again, so moving one means pasting the value in again. If you no longer have a value, rotate it instead (new Cloudflare Access service token, new SSH key, new Firebase service account key; the DB password must match the pod or be changed there first).
 
@@ -140,7 +138,7 @@ GitHub never shows a secret's value again, so moving one means pasting the value
    - `PROXMOX_SSH_KEY`
    - `SUPABASE_DB_PASSWORD`
    - `FIREBASE_SERVICE_ACCOUNT_ASTRAPHEAI`
-4. **Run one deploy** (merge or push to `main`) and confirm `migrate`, `deploy`, `deploy-mcp`, `deploy-photon-bridge` and `deploy_live` all pass. They now read the environment copies, which take precedence over repository secrets of the same name.
+4. **Run one deploy** (merge or push to `main`) and confirm `migrate`, `deploy`, `deploy-mcp` and `deploy_live` all pass. They now read the environment copies, which take precedence over repository secrets of the same name.
 5. **Delete the repository-level copies.** Settings → Secrets and variables → Actions → Repository secrets → delete each of the five secrets above. Keep `VITE_*` there (or, better, re-create them as repository variables and delete the secrets: they're public).
 6. **Related settings** while you're there:
    - Settings → Actions → General → Workflow permissions: "Read repository contents and packages permissions". Every workflow now declares its own `permissions:` block, so nothing needs the write-all default.
@@ -148,16 +146,19 @@ GitHub never shows a secret's value again, so moving one means pasting the value
 
 ## Deploy key hardening
 
-Today `PROXMOX_SSH_KEY` logs in as **root** on all three k3s nodes. The `ci-deployer` ServiceAccount is narrow, but a root shell can read `/etc/rancher/k3s/k3s.yaml` (cluster-admin) and every Secret, so the key and the Cloudflare service token together are effectively cluster-admin. The fix is a non-root `deploy` user whose key can only run `infrastructure/deploy/ci-dispatch.sh`. The workflows already speak that script's protocol; the switch is the repository variable `DEPLOY_SSH_USER`.
+CI must not log in as root. The `ci-deployer` ServiceAccount is narrow, but a root shell can read `/etc/rancher/k3s/k3s.yaml` (cluster-admin) and every Secret, so a root-authorized key plus the Cloudflare service token would together be effectively cluster-admin. CI therefore logs in as a non-root `deploy` user whose key can only run `infrastructure/deploy/ci-dispatch.sh`, chosen by the `DEPLOY_SSH_USER` variable. The workflows have no default for that variable and refuse `root` (unless `ALLOW_ROOT_DEPLOY` is `true`, see the end of this section), so **deploys and migrations fail until steps 1–7 are done**.
 
-Do steps 1–5 on **each** of the three k3s nodes (the tunnel lands on whichever node holds the VIP), as root:
+The `deploy` user needs **no sudo**, so there is no sudoers drop-in. Every remote command (`kubectl set image`, `kubectl rollout status`, `kubectl get pods`, `kubectl port-forward`, `tar`, the pinned `supabase` CLI download into `~/.local/share`) runs as `deploy`, using its own copy of the ci-deployer kubeconfig and files under `/home/deploy`. Nothing reads `/etc/rancher/k3s/k3s.yaml` or anything under `/root`. If you ever find a step that seems to need root, change the dispatcher or the RBAC rather than adding sudo.
 
-1. **Create the user** (no password, no sudo):
+Do steps 1–5 on **each** of the four k3s nodes (k3s-5h03, k3s-5082, k3s-4ls2, k3s-vcv2) (the tunnel lands on whichever node holds the VIP), as root:
+
+1. **Create the user** (no password, no sudo, and no file in `/etc/sudoers.d`):
 
    ```bash
    useradd --create-home --home-dir /home/deploy --shell /bin/bash deploy
    passwd -l deploy
-   id deploy   # must not list sudo, wheel, docker or any k3s-related group
+   id deploy           # must not list sudo, wheel, docker or any k3s-related group
+   sudo -l -U deploy   # must say deploy is not allowed to run sudo
    ```
 
 2. **Install the dispatcher** (copy `infrastructure/deploy/ci-dispatch.sh` from a checkout of `main`):
@@ -191,18 +192,56 @@ Do steps 1–5 on **each** of the three k3s nodes (the tunnel lands on whichever
    `restrict` already implies the other `no-*` options on OpenSSH 7.2+; they're listed so an older sshd still applies them. If `sshd_config` has an `AllowUsers` or `AllowGroups` line, add `deploy` and reload sshd.
 
 5. **Check the ci-deployer RBAC covers what the dispatcher does.** It needs, and should need nothing more than:
-   - namespace `astraphe`: `get`, `patch` on `deployments` named `astraphe-api`, `astraphe-mcp`, `photon-bridge`; `get`, `list`, `watch` on `deployments`, `replicasets` and `pods` (for `rollout status` and `get pods`);
+   - namespace `astraphe`: `get`, `patch` on `deployments` named `astraphe-api`, `astraphe-mcp`; `get`, `list`, `watch` on `deployments`, `replicasets` and `pods` (for `rollout status` and `get pods`);
    - namespace `supabase`: `get` on `pods` named `supabase-db-0` and `create` on `pods/portforward` named `supabase-db-0` (for `migrate`).
 
    `kubectl auth can-i --list -n astraphe` and `-n supabase`, run as `deploy`, should show no `secrets` and no `*` verbs.
 
 Then, from your machine (the key works the same over the LAN, without the tunnel):
 
-6. **Test** on each node: `ssh -i astraphe-ci deploy@<node-ip> ping` should print `ok: deploy@<node>` and `yes`. `ssh -i astraphe-ci deploy@<node-ip> id` should fail with `command not allowed: id`.
-7. **Switch CI**: in the `production` environment, replace `PROXMOX_SSH_KEY` with the contents of the new private key `astraphe-ci`, and add the variable `DEPLOY_SSH_USER` = `deploy`. Merge something to `main` and watch `migrate` and `deploy` pass.
-8. **Remove the old root access** on all three nodes: delete the old CI key's line from `/root/.ssh/authorized_keys`, and `rm -rf /root/ci-migrate`. Keep your own admin key. Consider `PermitRootLogin prohibit-password` (or `no`, if you reach root through your own user and sudo).
+6. **Test** on each node: `ssh -i astraphe-ci deploy@<node-ip> ping` should print `ok: deploy@<node>` and `yes` twice (astraphe-api, astraphe-mcp). `ssh -i astraphe-ci deploy@<node-ip> id` should fail with `command not allowed: id`.
+7. **Switch CI**: if the `production` environment doesn't exist yet, create it and restrict it to `main` ([Production environment](#production-environment-github), steps 1–2). Then put the new private key `astraphe-ci` in its `PROXMOX_SSH_KEY` secret, set its variable `DEPLOY_SSH_USER` = `deploy`, and remove the repository-level copies so nothing can fall back to them. With the GitHub CLI:
 
-Roll back by setting `DEPLOY_SSH_USER` back to `root` (with a root-authorized key in `PROXMOX_SSH_KEY`); the same dispatcher is then sent over the connection instead of being forced by the node.
+   ```bash
+   gh secret set PROXMOX_SSH_KEY --env production < astraphe-ci
+   gh variable set DEPLOY_SSH_USER --env production --body deploy
+   # Repository-level copies would be used whenever the environment has none.
+   gh secret delete PROXMOX_SSH_KEY || true     # the old root-authorized key
+   gh variable delete DEPLOY_SSH_USER || true
+   gh variable delete ALLOW_ROOT_DEPLOY || true
+   gh variable delete ALLOW_ROOT_DEPLOY --env production || true
+   gh variable list; gh variable list --env production   # ALLOW_ROOT_DEPLOY must not appear
+   ```
+
+   Merge something to `main` and watch `migrate` and `deploy` pass. Then shred the local `astraphe-ci` private key.
+8. **Remove the old root access** on all four nodes: delete the old CI key's line from `/root/.ssh/authorized_keys`, and `rm -rf /root/ci-migrate`. Keep your own admin key. Consider `PermitRootLogin prohibit-password` (or `no`, if you reach root through your own user and sudo).
+
+**Emergency rollback only:** on the `production` environment (never at repository level), set `DEPLOY_SSH_USER` to `root`, put a root-authorized key in `PROXMOX_SSH_KEY`, *and* set the variable `ALLOW_ROOT_DEPLOY` = `true` (`gh variable set ALLOW_ROOT_DEPLOY --env production --body true`); without that last variable the workflows refuse root. Only the name `root` works here; the dispatcher refuses to run as uid 0 when it's forced by the key. The same dispatcher is then sent over the connection instead of being forced by the node, and each job logs a warning. Undo all three as soon as the `deploy` user works again, and delete `ALLOW_ROOT_DEPLOY` (`gh variable delete ALLOW_ROOT_DEPLOY --env production`); until you do, every deploy logs a warning.
+
+## Cloudflare edge header (client IP)
+
+Both the API and the MCP server rate-limit per client IP. The production path is Cloudflare → cloudflared → nginx-proxy-manager (10.1.1.60:443) → the `astraphe-api-lb` / `astraphe-mcp` svclb LoadBalancer (10.1.1.60:8000 / :8090) → pod. Every request therefore reaches the pod from a 10.42.x address, and LAN requests that skip Cloudflare arrive from the same addresses, with any `CF-Connecting-IP` they choose. `TRUSTED_PROXY_CIDRS` (default loopback plus `10.42.0.0/16`) only rules out peers outside the cluster. Proof that a request really came through Cloudflare is a secret header that Cloudflare adds:
+
+| Setting | Meaning |
+|---|---|
+| `CLOUDFLARE_EDGE_SECRET` | The value Cloudflare sends as `X-Astraphe-Edge`. Unset: no check. Lives in the `astraphe-env` Secret, which both Deployments load. |
+| `CLOUDFLARE_EDGE_ENFORCE` | `false` (default): only count and log the check. `true`: trust `CF-Connecting-IP` / `X-Forwarded-For` only on requests with a valid header; others are keyed on their socket peer. |
+
+The header is checked with a constant-time compare and stripped by the outermost middleware (`backend/app/core/edge.py`, `mcp-server/astraphe_mcp/edge.py`), so the secret never reaches handlers, logs, traces or error reports.
+
+Roll out in two steps. Enforcing before Cloudflare sends the header would put every user in one rate-limit bucket (the svclb address) and cause mass 429s.
+
+1. **Add the Cloudflare rule** (secret set, enforce off). Cloudflare dashboard → the `astrapheai.com` zone → Rules → Transform Rules → Modify Request Header → Create rule. Custom filter expression: `http.host in {"api.astrapheai.com" "mcp.astrapheai.com"}`. Then: Set static, header name `X-Astraphe-Edge`, value = the secret:
+
+   ```sh
+   kubectl -n astraphe get secret astraphe-env -o jsonpath='{.data.CLOUDFLARE_EDGE_SECRET}' | base64 -d
+   ```
+
+   cloudflared forwards request headers to the origin unchanged, and nginx-proxy-manager passes them through to the LoadBalancer.
+2. **Check it works.** In Prometheus, `sum by (result) (rate(astraphe_edge_header_total[10m]))` (API) and `astraphe_mcp_edge_header_total` (MCP) should show nearly all traffic as `valid`. Each pod also logs an `[edge] Cloudflare edge header in the last 300s: valid=… missing=… invalid=…` line every 5 minutes. `missing` should only come from LAN or in-cluster callers (for example photon-bridge calling `astraphe-api-lb` directly), and `invalid` should be 0.
+3. **Enforce.** Set `CLOUDFLARE_EDGE_ENFORCE=true` on both Deployments (or in `astraphe-env`) and restart them. Roll back by setting it to `false`.
+
+To rotate the secret, set the new value in Cloudflare and in `astraphe-env` together, with enforce off for the changeover.
 
 ## Dependency pinning
 
@@ -313,7 +352,20 @@ When `APP_ENV=production` (also the default when `APP_ENV` is unset):
 - The debug router is not registered. (The check is `APP_ENV != "production"`, an exact match: any other value, including a typo, enables it.)
 - The admin router is always registered; every route on it requires an admin account.
 - Startup fails if `TEST_ATHLETE_ID` is set.
-- Startup fails without a valid `OAUTH_TOKEN_ENCRYPTION_KEY`.
+- Startup fails without a valid `OAUTH_TOKEN_ENCRYPTION_KEY`, or if any `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` entry is invalid.
 - CORS allows only the fixed origins in `backend/app/main.py` (no localhost or LAN origins).
+- OAuth connect callbacks need Redis (`REDIS_URL`) for the single-use state check: without it, or while Redis is down, WHOOP/Strava callbacks return 503 instead of skipping the check.
+- A post-OAuth `web_return` may only point at a host in `OAUTH_RETURN_HOSTS` (default `astrapheai.com,app.astrapheai.com`; exact hosts, https only, no wildcard subdomains). Add a staging or preview web host there if it starts provider connects.
+
+### Rotating the token key
+
+`OAUTH_TOKEN_ENCRYPTION_KEY` encrypts every provider token in `oauth_tokens`. `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` (comma-separated, optional) lists retired keys that are still tried on decrypt, so a rotation doesn't disconnect anyone:
+
+1. Generate a new key: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+2. Set `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` to the current key (append to any existing list), then set `OAUTH_TOKEN_ENCRYPTION_KEY` to the new key. Change both in the same rollout.
+3. Restart the API and workers. New writes (connects, WHOOP/Strava token refreshes) use the new key; old rows still decrypt.
+4. Keep the old key listed until every row has been rewritten. Intervals.icu API keys and Garmin sessions are only rewritten on reconnect, so in practice keep it until those users reconnect, or re-encrypt the rows (decrypt with `decrypt_token`, write back with `encrypt_token`) before removing it. A row whose key was removed reads as "not connected".
+
+If `OAUTH_STATE_SECRET` is unset, OAuth state signing falls back to `OAUTH_TOKEN_ENCRYPTION_KEY`, so a rotation also voids connect links started in the last 10 minutes. Set `OAUTH_STATE_SECRET` to avoid that.
 
 Security headers are added to every response in all environments: `X-Content-Type-Options`, `X-Frame-Options`, `Strict-Transport-Security`, `Referrer-Policy`. The API sets no Content-Security-Policy (it serves JSON); the web app's CSP comes from `mobile/firebase.json`.

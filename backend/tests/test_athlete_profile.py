@@ -63,7 +63,7 @@ class _Db:
 @pytest.fixture
 def side_effects(monkeypatch):
     """Record anchor history / re-scoring / weight / cache calls instead of running them."""
-    calls: dict[str, list] = {"anchor": [], "rescore": [], "weight": [], "caches": []}
+    calls: dict[str, list] = {"anchor": [], "rescore": [], "hr_rescore": [], "weight": [], "caches": []}
     import app.dependencies as deps
     import app.services.time_utils as tu
     from app.services import anchor_history
@@ -74,6 +74,7 @@ def side_effects(monkeypatch):
     monkeypatch.setattr(deps, "get_admin_db", lambda: object())
     monkeypatch.setattr(tu, "athlete_local_date", lambda db, aid: date(2026, 11, 9))
     monkeypatch.setattr(athlete_profile, "_rescore_from", lambda aid, since: calls["rescore"].append(since))
+    monkeypatch.setattr(anchor_history, "schedule_hr_rescore", lambda db, aid: calls["hr_rescore"].append(aid))
     monkeypatch.setattr(
         athlete_profile.threading,
         "Thread",
@@ -102,7 +103,30 @@ def test_hr_change_marks_it_manual_and_returns_new_zones(side_effects):
     assert db.updates[0]["max_hr_source"] == "manual"
     assert set(out["changed"]) == {"threshold_hr", "max_hr"}
     assert out["hr_zones"] and all("min_bpm" in z for z in out["hr_zones"])
-    assert side_effects["anchor"] == [] and side_effects["rescore"] == []  # HR isn't a dated anchor
+    # HR isn't a dated anchor: no history row and no from-today re-score, but heart-rate TSS and
+    # daily strain are re-scored over the whole history, once.
+    assert side_effects["anchor"] == [] and side_effects["rescore"] == []
+    assert side_effects["hr_rescore"] == ["a1"]
+    assert "heart-rate" in out["note"]
+
+
+@pytest.mark.parametrize("args", [{"resting_hr": 45}, {"hr_zone_method": "hrr"}])
+def test_resting_hr_or_zone_method_change_schedules_the_hr_rescore(side_effects, args):
+    athlete_profile.update_profile_from_coach(_Db(), "a1", args)
+    assert side_effects["hr_rescore"] == ["a1"]
+
+
+def test_same_hr_values_do_not_rescore(side_effects):
+    out = athlete_profile.update_profile_from_coach(_Db(), "a1", {"max_hr": 190, "resting_hr": 48})
+    assert out["status"] == "unchanged"
+    assert side_effects["hr_rescore"] == []
+    assert "note" not in out
+
+
+def test_ftp_change_does_not_schedule_the_hr_rescore(side_effects):
+    athlete_profile.update_profile_from_coach(_Db(), "a1", {"ftp_watts": 265})
+    assert side_effects["rescore"] == [date(2026, 11, 9)]
+    assert side_effects["hr_rescore"] == []
 
 
 def test_weight_is_also_recorded_as_todays_reading(side_effects):

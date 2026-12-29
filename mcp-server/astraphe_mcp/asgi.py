@@ -2,7 +2,6 @@
 
 Streamable HTTP only (see docs/MCP_SERVER.md for why) — no stdio/SSE transport here.
 """
-import ipaddress
 import json
 import logging
 from urllib.parse import urlsplit
@@ -15,6 +14,7 @@ configure_logging(settings.LOG_LEVEL, settings.LOG_FORMAT)
 
 from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
 
+from astraphe_mcp.edge import EdgeHeaderMiddleware, check_config as check_edge_config, client_ip  # noqa: E402
 from astraphe_mcp.metrics import HTTPMetricsMiddleware, start_metrics_server  # noqa: E402
 from astraphe_mcp.server import build_mcp_server  # noqa: E402
 
@@ -36,28 +36,6 @@ def transport_security_for(resource_url: str) -> TransportSecuritySettings:
         allowed_hosts=[netloc, f"{host}:*"],
         allowed_origins=[resource_url.rstrip("/"), "https://claude.ai", "https://claude.com"],
     )
-
-
-def _valid_ip(value: str | None) -> str | None:
-    try:
-        return str(ipaddress.ip_address((value or "").strip()))
-    except ValueError:  # expected: missing/forged header is ignored
-        return None
-
-
-def client_ip(scope) -> str:
-    """Same rule as backend/app/main.py's client_ip(): Cloudflare's CF-Connecting-IP
-    (Cloudflare overwrites any client-sent value), else the right-most X-Forwarded-For hop
-    (never the first, which anyone can forge), else the socket peer."""
-    headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or []}
-    cf_ip = _valid_ip(headers.get("cf-connecting-ip"))
-    if cf_ip:
-        return cf_ip
-    hops = [h.strip() for h in (headers.get("x-forwarded-for") or "").split(",") if h.strip()]
-    if hops:
-        return hops[-1]
-    client = scope.get("client")
-    return client[0] if client else "unknown"
 
 
 def _has_bearer(scope) -> bool:
@@ -114,12 +92,15 @@ class BearerIPRateLimit:
         await send({"type": "http.response.body", "body": body})
 
 
+check_edge_config()
 mcp = build_mcp_server()
 _mcp_app = mcp.streamable_http_app(transport_security=transport_security_for(str(settings.MCP_RESOURCE_URL)))
 # Starlette's lifespan (it runs the MCP session manager) passes straight through the
 # wrapper: only "http" scopes are inspected.
-# HTTPMetricsMiddleware is outermost so the per-IP 429s above are counted too.
-app = HTTPMetricsMiddleware(BearerIPRateLimit(_mcp_app))
+# HTTPMetricsMiddleware wraps the limiter so the per-IP 429s above are counted too.
+# EdgeHeaderMiddleware is outermost: it checks and strips Cloudflare's X-Astraphe-Edge
+# secret before anything else sees the request (astraphe_mcp/edge.py).
+app = EdgeHeaderMiddleware(HTTPMetricsMiddleware(BearerIPRateLimit(_mcp_app)))
 # /metrics lives on its own port (METRICS_PORT), never on this app. One uvicorn worker,
 # so starting it at import time means once per process.
 start_metrics_server()

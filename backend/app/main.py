@@ -1,3 +1,4 @@
+import functools
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -5,9 +6,12 @@ from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from app.core.metrics import start_metrics_server
+from app.core.edge import EdgeHeaderMiddleware, forwarded_headers_allowed, verdict_for as edge_verdict_for
 from app.core.request_context import RequestContextMiddleware
+from app.core.body_limit import BodySizeLimitMiddleware
+from app.core.security_headers import SECURITY_HEADERS
 from app.services.background import spawn
-from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, messaging, weight, account
+from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account
 from app.config import settings
 from app.core.log_config import configure_logging
 from app.core.tracing import configure_tracing
@@ -42,9 +46,22 @@ def _spawn(coro, *, loop: bool = False) -> None:
 
 
 @app.on_event("startup")
+async def configure_executors():
+    # First hook, before anything calls to_thread: a default pool with a floor of 32
+    # threads (DEFAULT_EXECUTOR_WORKERS overrides). Long/LLM work has its own pool
+    # (app/core/executors.py).
+    from app.core.executors import configure_default_executor
+
+    configure_default_executor()
+
+
+@app.on_event("startup")
 async def start_metrics():
     # Own port (METRICS_PORT), never a route on this app; see app/core/metrics.py.
-    start_metrics_server()
+    if start_metrics_server():
+        from app.core.metrics import start_loop_lag_monitor
+
+        start_loop_lag_monitor()
     # Known label sets at 0, so the first LLM call / loop error isn't invisible to rate().
     from app.core.metrics import init_known_series
     from app.services.llm_provider import known_llm_models
@@ -103,6 +120,22 @@ async def shutdown_redis():
     await close_redis()
 
 
+@app.on_event("shutdown")
+async def shutdown_http_clients():
+    from app.core.http_clients import aclose_shared_clients
+
+    await aclose_shared_clients()
+
+
+@app.on_event("shutdown")
+async def shutdown_executors_and_metrics():
+    from app.core.executors import shutdown_executors
+    from app.core.metrics import stop_loop_lag_monitor
+
+    await stop_loop_lag_monitor()
+    shutdown_executors()
+
+
 @app.on_event("startup")
 async def validate_production_config():
     logger.info(
@@ -122,15 +155,52 @@ async def validate_production_config():
             "TEST_ATHLETE_ID must not be set when APP_ENV=production. "
             "Remove it from your environment before starting the server."
         )
+    if settings.CLOUDFLARE_EDGE_ENFORCE and not (settings.CLOUDFLARE_EDGE_SECRET or "").strip():
+        if settings.APP_ENV == "production":
+            raise RuntimeError(
+                "CLOUDFLARE_EDGE_ENFORCE is on but CLOUDFLARE_EDGE_SECRET is unset; refusing to start "
+                "(the edge check would silently not run)."
+            )
+        logger.warning("[startup] CLOUDFLARE_EDGE_ENFORCE is on but CLOUDFLARE_EDGE_SECRET is unset; no edge check runs")
+    elif (settings.CLOUDFLARE_EDGE_SECRET or "").strip():
+        logger.info("[startup] Cloudflare edge header check on, enforce=%s", settings.CLOUDFLARE_EDGE_ENFORCE)
+    if settings.APP_ENV == "production" and settings.WHOOP_WEBHOOK_SKIP_SIG_CHECK:
+        raise RuntimeError(
+            "WHOOP_WEBHOOK_SKIP_SIG_CHECK must not be set when APP_ENV=production "
+            "(anyone could post forged WHOOP webhooks). Remove it before starting the server."
+        )
     if settings.APP_ENV == "production":
         # Without a valid key, provider refresh tokens would be written in plaintext.
-        from app.services.token_crypto import _fernet
+        from app.services.token_crypto import _fernet, invalid_old_key_count
 
-        if _fernet() is None:
+        if _fernet() is None or invalid_old_key_count():
             raise RuntimeError(
-                "OAUTH_TOKEN_ENCRYPTION_KEY is missing or invalid; refusing to start in production "
+                "OAUTH_TOKEN_ENCRYPTION_KEY (or an OAUTH_TOKEN_ENCRYPTION_KEYS_OLD entry) is missing "
+                "or invalid; refusing to start in production "
                 "(provider tokens would be stored unencrypted)."
             )
+        if not settings.REDIS_URL:
+            # Not fatal (the API still serves), but OAuth connect callbacks fail closed
+            # without Redis for the single-use state check (services/oauth_state.py).
+            logger.error(
+                "[startup] REDIS_URL is unset in production: WHOOP/Strava connect callbacks will return 503."
+            )
+    if not settings.STRAVA_WEBHOOK_PATH_SECRET:
+        logger.warning(
+            "[startup] WARNING: STRAVA_WEBHOOK_PATH_SECRET is unset; serving the legacy secret-less "
+            "Strava webhook route. Set it and re-register the subscription "
+            "(backend/scripts/register_strava_webhook.py)."
+        )
+    elif len(settings.STRAVA_WEBHOOK_PATH_SECRET) < 32:
+        logger.warning(
+            "[startup] WARNING: STRAVA_WEBHOOK_PATH_SECRET is short (%s chars); use at least 32 "
+            "(python -c \"import secrets; print(secrets.token_urlsafe(32))\").",
+            len(settings.STRAVA_WEBHOOK_PATH_SECRET),
+        )
+    if not (settings.STRAVA_WEBHOOK_VERIFY_TOKEN or ""):
+        logger.warning(
+            "[startup] WARNING: STRAVA_WEBHOOK_VERIFY_TOKEN is unset; Strava subscription verification will fail."
+        )
     if not int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0):
         logger.warning(
             "[startup] WARNING: STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset; every Strava webhook event will be rejected."
@@ -187,10 +257,7 @@ async def validate_production_config():
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers.update(SECURITY_HEADERS)
         return response
 
 
@@ -203,6 +270,36 @@ def _valid_ip(value: str | None) -> str | None:
         return None
 
 
+@functools.lru_cache(maxsize=4)
+def _trusted_proxy_networks(spec: str) -> tuple:
+    import ipaddress
+
+    nets = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            logger.warning("[startup] ignoring invalid TRUSTED_PROXY_CIDRS entry %r", part)
+    return tuple(nets)
+
+
+def _is_trusted_proxy(ip: str | None) -> bool:
+    import ipaddress
+
+    if not ip:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:  # expected: e.g. "testclient" under TestClient
+        return False
+    if getattr(addr, "ipv4_mapped", None):
+        addr = addr.ipv4_mapped
+    return any(addr in net for net in _trusted_proxy_networks(settings.TRUSTED_PROXY_CIDRS))
+
+
 def client_ip(request) -> str:
     """
     The caller's IP, for per-IP rate limiting.
@@ -211,12 +308,25 @@ def client_ip(request) -> str:
     CF-Connecting-IP to the real client and overwrites any value the client sends,
     so it's the trustworthy source here. (The right-most X-Forwarded-For hop, used
     before, is whichever proxy sits closest to us, so every user shared one bucket.)
-    Only traffic that can reach the origin without Cloudflare (the LAN) could set it
-    itself.
 
-    Without the header (local dev, direct-to-origin), fall back to the right-most
-    X-Forwarded-For entry, never the first, which anyone can forge.
+    Those headers are only read when the TCP peer is a trusted proxy
+    (TRUSTED_PROXY_CIDRS, default loopback and the pod CIDR). A caller that reaches the
+    pod straight from a node or LAN address is keyed on its own socket address, so it
+    can't choose its bucket by sending the header. Traffic relayed by something inside
+    the pod CIDR (the ingress, a servicelb pod) still arrives from a trusted address, so
+    a LAN client going through those can still set the header; closing that needs the
+    ingress to drop CF-Connecting-IP on its non-tunnel entrypoints, or a narrower list.
+    That is what CLOUDFLARE_EDGE_SECRET is for: with CLOUDFLARE_EDGE_ENFORCE on, the
+    headers also need the secret X-Astraphe-Edge header Cloudflare adds (app/core/edge.py).
+
+    From a trusted peer without the header (local dev, direct-to-origin), fall back to
+    the right-most X-Forwarded-For entry, never the first, which anyone can forge.
     """
+    peer = request.client.host if request.client else None
+    if not _is_trusted_proxy(peer):
+        return peer or "unknown"
+    if not forwarded_headers_allowed(edge_verdict_for(request)):
+        return peer or "unknown"  # CLOUDFLARE_EDGE_ENFORCE: not proven to come via Cloudflare
     cf_ip = _valid_ip(request.headers.get("CF-Connecting-IP"))
     if cf_ip:
         return cf_ip
@@ -224,7 +334,7 @@ def client_ip(request) -> str:
     hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
     if hops:
         return hops[-1]
-    return request.client.host if request.client else "unknown"
+    return peer or "unknown"
 
 
 class IPRateLimitMiddleware(BaseHTTPMiddleware):
@@ -233,10 +343,29 @@ class IPRateLimitMiddleware(BaseHTTPMiddleware):
         # are exempt too: they come from a handful of provider IPs (so they'd hit the
         # per-IP limit at scale and get dropped) and are verified by signature/ownership.
         path = request.url.path
-        if path == "/health" or (path.startswith(f"{settings.API_PREFIX}/sync/") and path.endswith("/webhook")):
+        if path == "/health":
             return await call_next(request)
 
         ip = client_ip(request)
+
+        # Strava's webhook (legacy /sync/strava/webhook and /sync/strava/webhook/{secret})
+        # gets its own, generous per-IP bucket instead of the general one: forged events
+        # would otherwise be free to flood it.
+        strava_hook = f"{settings.API_PREFIX}/sync/strava/webhook"
+        if path == strava_hook or path.startswith(strava_hook + "/"):
+            if not await _ip_rate_limiter.check(
+                f"strava_webhook:{ip}", settings.STRAVA_WEBHOOK_RATE_LIMIT_RPM, 60
+            ):
+                logger.info("[ratelimit] strava webhook limit hit ip=%s", ip)
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many requests."},
+                    headers={"Retry-After": "60"},
+                )
+            return await call_next(request)
+
+        if path.startswith(f"{settings.API_PREFIX}/sync/") and path.endswith("/webhook"):
+            return await call_next(request)
 
         allowed = await _ip_rate_limiter.check(ip, settings.IP_RATE_LIMIT_RPM, 60)
         if not allowed:
@@ -252,8 +381,7 @@ class IPRateLimitMiddleware(BaseHTTPMiddleware):
 # allow_origins=["*"] is incompatible with allow_credentials=True per the CORS spec.
 ALLOWED_ORIGINS = [
     "https://app.astrapheai.com",
-    "capacitor://localhost",   # Capacitor iOS webview
-    "http://localhost",        # Capacitor Android webview
+    "capacitor://localhost",   # Capacitor iOS webview (the only native app; no Android build)
     "https://astrapheai.web.app",
     "https://astrapheai.firebaseapp.com",
     "https://astraphe-ai-coach.web.app",
@@ -262,6 +390,7 @@ ALLOWED_ORIGINS = [
 _DEV_CORS = settings.APP_ENV != "production"
 if _DEV_CORS:
     ALLOWED_ORIGINS += [
+        "http://localhost",        # Capacitor Android webview (dev builds; none ships)
         "http://localhost:5173",   # local dev (vite)
         "http://localhost:4173",   # local preview
         "http://127.0.0.1:5173",
@@ -269,11 +398,30 @@ if _DEV_CORS:
 
 # Middleware order matters — Starlette wraps in reverse add order, so the last
 # add_middleware call becomes the outermost layer (first to see incoming requests).
-# Desired request flow: CORS → RequestContext → IPRateLimit → SecurityHeaders → app routes
+# Desired request flow: CORS → RequestContext → IPRateLimit → BodySizeLimit → SecurityHeaders → app routes
 # This ensures 429 responses still carry CORS headers, and OPTIONS preflights
 # are resolved by CORS before they ever reach the rate limiter. RequestContext sits
 # inside CORS so its last-resort 500 (with request_id) is still readable by the app.
 app.add_middleware(SecurityHeadersMiddleware)   # innermost
+# Upload body cap: rejects oversized multipart bodies before Starlette spools them (and
+# before auth runs). Inside IPRateLimit so rejected uploads still count against the IP.
+# Upload routes only: chat accepts inline images in JSON.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.UPLOAD_MAX_BODY_BYTES,
+    # Matched against scope["path"], which in Starlette 1.x includes root_path: if the app
+    # is ever run with --root-path or mounted under a sub-path, update this prefix to match
+    # or the cap silently stops applying.
+    path_prefixes=(f"{coach.router.prefix}/upload-document",),
+)
+# Same cap for the provider webhooks: unauthenticated until the signature check, which
+# needs the whole body, and exempt from the per-IP limit below (vendor bursts come from
+# a few shared IPs). Same root_path caveat as above.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.WEBHOOK_MAX_BODY_BYTES,
+    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("garmin", "whoop", "strava")),
+)
 app.add_middleware(IPRateLimitMiddleware)        # middle
 app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s
 app.add_middleware(                             # outermost
@@ -288,6 +436,9 @@ app.add_middleware(                             # outermost
     expose_headers=["X-Request-ID"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+# Outermost: checks and strips Cloudflare's X-Astraphe-Edge secret before any other
+# layer (access log, error reports) can see it; client_ip reads the verdict.
+app.add_middleware(EdgeHeaderMiddleware)
 
 # OpenTelemetry (on only when OTEL_EXPORTER_OTLP_ENDPOINT is set; see app/core/tracing.py).
 # Must run before the first request builds the middleware stack: it wraps that whole stack
@@ -311,7 +462,6 @@ app.include_router(analysis.router)
 app.include_router(admin.router)
 app.include_router(account.router)
 app.include_router(notifications.router)
-app.include_router(messaging.router)
 app.include_router(client_log.router)
 
 @app.get("/health")

@@ -406,6 +406,49 @@ def test_backfill_sets_anchors_once_from_the_newest_activity(monkeypatch):
     assert anchor_calls == ["i2"]
 
 
+def _backfill_with_anchor_update(monkeypatch, anchor_update):
+    """Run a backfill whose anchor import returns ``anchor_update``; returns the athletes the
+    heart-rate re-score was scheduled for."""
+    from app.services import anchor_history
+
+    async def _summaries(*_a, **_k):
+        return [{"id": "i2", "type": "Run", "start_date": "2026-06-20T10:00:00Z", "lthr": 175}]
+
+    async def _save(*_a, **_k):
+        return True, False
+
+    async def _nothing(*_a, **_k):
+        return []
+
+    order: list = []
+    scheduled: list = []
+    monkeypatch.setattr(intervals_icu, "fetch_activity_summaries", _summaries)
+    monkeypatch.setattr(intervals_icu, "_save_activity_summary_and_streams", _save)
+    monkeypatch.setattr(intervals_icu, "_update_athlete_hr_anchors_from_activity", lambda db, aid, act: dict(anchor_update))
+    monkeypatch.setattr(intervals_icu, "recompute_workout_tss_for_athlete", _nothing)
+    monkeypatch.setattr(intervals_icu, "recalculate_tss_history", lambda *_a: order.append("pmc"))
+    monkeypatch.setattr(intervals_icu, "fetch_biometrics", _nothing)
+    monkeypatch.setattr(intervals_icu, "invalidate_context_cache", lambda *_a: None)
+    monkeypatch.setattr(
+        anchor_history, "schedule_hr_rescore", lambda db, aid: (scheduled.append(aid), order.append("hr"))
+    )
+    _run_async(intervals_icu.backfill_historical_data("athlete-1", "iid", "key", object(), days=30))
+    return scheduled, order
+
+
+def test_backfill_that_changes_hr_anchors_schedules_the_hr_rescore_once(monkeypatch):
+    scheduled, order = _backfill_with_anchor_update(
+        monkeypatch, {"threshold_hr": 175, "threshold_hr_source": "estimated"}
+    )
+    assert scheduled == ["athlete-1"]
+    assert order == ["pmc", "hr"]  # after the backfill's own workouts are scored
+
+
+def test_backfill_that_leaves_hr_anchors_alone_does_not_rescore(monkeypatch):
+    scheduled, _order = _backfill_with_anchor_update(monkeypatch, {})
+    assert scheduled == []
+
+
 def test_strava_stub_activities_are_skipped_and_local_time_is_never_utc():
     stub = {"id": "17501234567", "start_date_local": "2026-06-18T08:00:00", "_note": "STRAVA activities are not available via the API"}
     assert intervals_icu._map_activity_to_workout_payload(stub) is None

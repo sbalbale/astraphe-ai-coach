@@ -454,8 +454,8 @@ def test_save_one_activity_full_flow():
     mock_laps.assert_called_once()
 
 
-def test_save_one_activity_texts_after_enrichment():
-    """The Photon post-workout text fires only after zones/laps are saved, not at first save."""
+def test_save_one_activity_debriefs_after_enrichment():
+    """The post-workout debrief fires only after zones/laps are saved, not at first save."""
     activity = _activity()
     db = MagicMock()
     order: list[str] = []

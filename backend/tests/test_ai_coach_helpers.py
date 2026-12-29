@@ -153,7 +153,7 @@ def test_summarize_training_load_exception():
     )
     result = ai_coach._summarize_training_load(db, "ath-1")
     assert result["latest_pmc"] is None
-    assert "boom" in result["error"]
+    assert result["error"] == "tss_history_query_failed"  # raw text stays in the log
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +238,7 @@ def test_load_conversation_history_exception_returns_system_message():
     )
     result = ai_coach._load_conversation_history(db, "ath-1", "conv-1")
     assert result[0]["role"] == "system"
-    assert "boom" in result[0]["content"]
+    assert result[0]["content"] == "history_load_failed"  # raw text stays in the log
 
 
 def test_load_conversation_history_clamps_limit():

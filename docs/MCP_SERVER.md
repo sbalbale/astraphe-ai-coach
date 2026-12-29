@@ -184,7 +184,7 @@ malicious client hammering the database through someone's own account.
 
 Before either step, requests that carry a bearer are limited per client IP
 (`MCP_IP_RATE_LIMIT_RPM`, default 600 a minute, in `astraphe_mcp/asgi.py`'s
-`BearerIPRateLimit`; same Cloudflare-aware IP rule as the backend). Over the limit the
+`BearerIPRateLimit`; same Cloudflare-aware IP rule as the backend, in `astraphe_mcp/edge.py`: `TRUSTED_PROXY_CIDRS`, `CLOUDFLARE_EDGE_SECRET` and `CLOUDFLARE_EDGE_ENFORCE`, see [DEPLOYMENT.md](DEPLOYMENT.md#cloudflare-edge-header-client-ip)). Over the limit the
 answer is `429` with `Retry-After`, not `401`, because a `401` would push Claude into
 re-authorizing. The limit is generous on purpose: claude.ai connectors call from
 Anthropic's egress range (`160.79.104.0/21`), so every Astraphe user connected through
