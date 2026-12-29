@@ -204,6 +204,31 @@ Then, from your machine (the key works the same over the LAN, without the tunnel
 
 Roll back by setting `DEPLOY_SSH_USER` back to `root` (with a root-authorized key in `PROXMOX_SSH_KEY`); the same dispatcher is then sent over the connection instead of being forced by the node.
 
+## Cloudflare edge header (client IP)
+
+Both the API and the MCP server rate-limit per client IP. The production path is Cloudflare → cloudflared → nginx-proxy-manager (10.1.1.60:443) → the `astraphe-api-lb` / `astraphe-mcp` svclb LoadBalancer (10.1.1.60:8000 / :8090) → pod. Every request therefore reaches the pod from a 10.42.x address, and LAN requests that skip Cloudflare arrive from the same addresses, with any `CF-Connecting-IP` they choose. `TRUSTED_PROXY_CIDRS` (default loopback plus `10.42.0.0/16`) only rules out peers outside the cluster. Proof that a request really came through Cloudflare is a secret header that Cloudflare adds:
+
+| Setting | Meaning |
+|---|---|
+| `CLOUDFLARE_EDGE_SECRET` | The value Cloudflare sends as `X-Astraphe-Edge`. Unset: no check. Lives in the `astraphe-env` Secret, which both Deployments load. |
+| `CLOUDFLARE_EDGE_ENFORCE` | `false` (default): only count and log the check. `true`: trust `CF-Connecting-IP` / `X-Forwarded-For` only on requests with a valid header; others are keyed on their socket peer. |
+
+The header is checked with a constant-time compare and stripped by the outermost middleware (`backend/app/core/edge.py`, `mcp-server/astraphe_mcp/edge.py`), so the secret never reaches handlers, logs, traces or error reports.
+
+Roll out in two steps. Enforcing before Cloudflare sends the header would put every user in one rate-limit bucket (the svclb address) and cause mass 429s.
+
+1. **Add the Cloudflare rule** (secret set, enforce off). Cloudflare dashboard → the `astrapheai.com` zone → Rules → Transform Rules → Modify Request Header → Create rule. Custom filter expression: `http.host in {"api.astrapheai.com" "mcp.astrapheai.com"}`. Then: Set static, header name `X-Astraphe-Edge`, value = the secret:
+
+   ```sh
+   kubectl -n astraphe get secret astraphe-env -o jsonpath='{.data.CLOUDFLARE_EDGE_SECRET}' | base64 -d
+   ```
+
+   cloudflared forwards request headers to the origin unchanged, and nginx-proxy-manager passes them through to the LoadBalancer.
+2. **Check it works.** In Prometheus, `sum by (result) (rate(astraphe_edge_header_total[10m]))` (API) and `astraphe_mcp_edge_header_total` (MCP) should show nearly all traffic as `valid`. Each pod also logs an `[edge] Cloudflare edge header in the last 300s: valid=… missing=… invalid=…` line every 5 minutes. `missing` should only come from LAN or in-cluster callers (for example photon-bridge calling `astraphe-api-lb` directly), and `invalid` should be 0.
+3. **Enforce.** Set `CLOUDFLARE_EDGE_ENFORCE=true` on both Deployments (or in `astraphe-env`) and restart them. Roll back by setting it to `false`.
+
+To rotate the secret, set the new value in Cloudflare and in `astraphe-env` together, with enforce off for the changeover.
+
 ## Dependency pinning
 
 - **Backend Python packages:** `backend/requirements.txt` lists the top-level dependencies; `backend/requirements.lock` holds the exact `==` pins of the whole dependency closure for Linux / CPython 3.12. The image and CI's `backend` job install the lock. To update: change `requirements.txt`, install and run the tests, then regenerate the lock. Preferred, with hashes (`pip` then refuses anything whose hash differs):
@@ -215,12 +240,18 @@ Roll back by setting `DEPLOY_SSH_USER` back to `root` (with a root-authorized ke
   mv backend/requirements.lock.new backend/requirements.lock
   ```
 
+- **MCP server Python packages:** `mcp-server/requirements.lock` is the full, hashed closure of `backend/requirements.txt` + `mcp-server/requirements.txt`, held to `backend/requirements.lock`'s versions where they overlap. `mcp-server/Dockerfile` and CI's `mcp-server` job install it with `pip install --require-hashes`. Regenerate it whenever `backend/requirements.lock` or either `requirements.txt` changes:
+
+  ```bash
+  scripts/lock-mcp-requirements.sh          # needs uv 0.14.0 (pinned in the script)
+  scripts/lock-mcp-requirements.sh --check  # what CI runs: fails if the committed lock is stale
+  ```
+
 - **Base images:** `backend/Dockerfile` and `mcp-server/Dockerfile` pin `python:3.12-slim` by digest, `docker-compose.yml` pins `redis:7-alpine` by digest. Refresh with `docker pull <image>:<tag>` and `docker image inspect <image>:<tag> --format '{{json .RepoDigests}}'`, then update both Python Dockerfiles together.
 
 Still to do:
 
 - [ ] Generate hashes for `backend/requirements.lock` (command above; `uv` wasn't available when the lock was made).
-- [ ] Give the MCP server a lock too. `mcp-server/Dockerfile` and CI's `mcp-server` job still install `backend/requirements.txt` and `mcp-server/requirements.txt` with `>=` ranges. One combined lock (`uv pip compile backend/requirements.txt mcp-server/requirements.txt ...`) installed by both is simplest.
 - [ ] Drop `build-essential`, `pytest` and `pytest-cov` from the runtime images with a multi-stage build (they're only needed to build wheels and run tests).
 
 ## Removing the WHOOP export from git history

@@ -30,10 +30,26 @@ class Settings(BaseSettings):
     # reachable through the API or its Service. 0 disables; unset picks 0 in development
     # and 9464 everywhere else.
     METRICS_PORT: Optional[int] = None
+    # Thread pools (app/core/executors.py). LLM_EXECUTOR_WORKERS bounds the pool for long
+    # model calls (coach turns, analysis generation) so they can't starve the default
+    # executor that short DB calls (run_supabase_call) share. DEFAULT_EXECUTOR_WORKERS sizes
+    # that default pool; 0 means auto: max(32, cpu + 4), so a 1-2 CPU pod still gets 32
+    # threads instead of asyncio's min(32, cpu + 4) = 5-6.
+    LLM_EXECUTOR_WORKERS: int = 16
+    DEFAULT_EXECUTOR_WORKERS: int = 0
     PORT: int = 8000
     APP_BASE_URL: str = "http://localhost:8000"
     API_PREFIX: str = "/v1"
     MOBILE_DEEP_LINK_SCHEME: str = "astraphe"
+    # Body size cap for upload routes (app/core/body_limit.py), enforced before the
+    # multipart body is parsed or auth runs. A little over the 10 MB document cap in
+    # routers/coach.py to leave room for multipart framing. The two caps are independent:
+    # raising one doesn't raise the other.
+    UPLOAD_MAX_BODY_BYTES: int = 11 * 1024 * 1024
+    # Body size cap for the provider webhooks (Garmin, WHOOP, Strava), which read the whole
+    # body before checking the signature. WHOOP and Strava send small id/type envelopes;
+    # Garmin push batches activity summaries, roughly 1 KB each. 1 MB leaves ample room.
+    WEBHOOK_MAX_BODY_BYTES: int = 1024 * 1024
 
     # --- Supabase ---
     # Defaults allow unit tests to import the app without a real .env.
@@ -45,6 +61,11 @@ class Settings(BaseSettings):
     # at a different, internal address. Chat photo URLs must be on this host or
     # SUPABASE_URL's (services/ai_coach.py, routers/coach.py). Unset: host not checked.
     SUPABASE_PUBLIC_URL: Optional[str] = None
+    # The `iss` claim Supabase Auth puts in user JWTs, when it is neither
+    # {SUPABASE_URL}/auth/v1 nor {SUPABASE_PUBLIC_URL}/auth/v1 (GOTRUE_JWT_ISSUER set to
+    # something else). A token with any other issuer isn't trusted locally and goes to
+    # GoTrue instead (dependencies.verify_jwt_locally).
+    SUPABASE_JWT_ISSUER: Optional[str] = None
 
     # --- LLM Provider ---
     # "gemini" (Google AI Studio) or "openai" (any OpenAI-compatible chat
@@ -124,6 +145,7 @@ class Settings(BaseSettings):
     WHOOP_WEBHOOK_LOG_RAW: bool = False
     # Set True to accept webhooks without verifying the signature.
     # Use only in development when the portal-generated signing secret is not accessible.
+    # The server refuses to start with it set when APP_ENV=production (main.py).
     WHOOP_WEBHOOK_SKIP_SIG_CHECK: bool = False
 
     # --- Garmin API ---
@@ -177,6 +199,16 @@ class Settings(BaseSettings):
     STRAVA_CLIENT_SECRET: str = ""
     STRAVA_WEBHOOK_VERIFY_TOKEN: str = ""  # a static secret string you choose, used to verify Strava's hub challenge
     STRAVA_WEBHOOK_SUBSCRIPTION_ID: int = 0  # filled in after you register the webhook
+    # Random secret path segment for the webhook callback: Strava posts to
+    # {APP_BASE_URL}{API_PREFIX}/sync/strava/webhook/{secret}. Generate with
+    # `python -c "import secrets; print(secrets.token_urlsafe(32))"`. While unset, the
+    # legacy secret-less /sync/strava/webhook route keeps working (with a startup warning);
+    # once set, the legacy route returns 404, so re-register the subscription right after.
+    STRAVA_WEBHOOK_PATH_SECRET: str = ""
+    # Per-IP cap on Strava webhook requests (they bypass the general per-IP limiter).
+    STRAVA_WEBHOOK_RATE_LIMIT_RPM: int = 600
+    # Drop repeats of the same (owner_id, object_id, aspect_type) event within this window.
+    STRAVA_WEBHOOK_DEDUPE_SECONDS: int = 30
     STRAVA_STARTUP_BACKFILL_ENABLED: bool = True
     STRAVA_STARTUP_BACKFILL_HOURS: int = 24
 
@@ -209,8 +241,32 @@ class Settings(BaseSettings):
     # Leave unset to use the in-process memory fallback.
     REDIS_URL: Optional[str] = None
 
+    # --- Short-lived per-user caches ---
+    # get_user_config's GoTrue lookup (app_metadata, created_at), per user. Backed by
+    # Redis when set, so an admin change reaches every replica at once. 0 disables.
+    USER_CONFIG_CACHE_TTL_SEC: int = 45
+    # athletes.timezone_offset_min, per athlete and process. Dropped by a profile
+    # change on this replica; others pick it up within the TTL. 0 disables.
+    TIMEZONE_CACHE_TTL_SEC: int = 300
+
     # --- IP Rate Limiting ---
     IP_RATE_LIMIT_RPM: int = 100  # requests per minute per IP across all endpoints
+    # Comma-separated CIDRs of the proxies allowed to name the client: CF-Connecting-IP
+    # and X-Forwarded-For are only read when the TCP peer is in one of these (see
+    # main.client_ip). Anyone else is keyed on their own socket address, so a host that
+    # reaches the pod directly can't pick its own rate-limit bucket. The default is
+    # loopback plus k3s's default pod CIDR, where the ingress that relays Cloudflare
+    # tunnel traffic runs. Anything else in that CIDR (other pods, servicelb) is trusted
+    # too; narrow the list if those paths are reachable from outside the tunnel.
+    TRUSTED_PROXY_CIDRS: str = "127.0.0.0/8,::1/128,10.42.0.0/16"
+    # Shared secret Cloudflare adds to every proxied request as X-Astraphe-Edge (Transform
+    # Rule), proving it came through Cloudflare and not straight from the LAN, which
+    # reaches the pod from the same 10.42.x peers (app/core/edge.py). Unset: no check.
+    CLOUDFLARE_EDGE_SECRET: Optional[str] = None
+    # With a secret set: False only counts and logs whether requests carry a valid header
+    # (astraphe_edge_header_total), so the Cloudflare rule can be checked first. True
+    # trusts CF-Connecting-IP / X-Forwarded-For only on requests with a valid header.
+    CLOUDFLARE_EDGE_ENFORCE: bool = False
 
     # --- Push Notifications ---
     # Firebase service account JSON (full JSON string, not a file path).

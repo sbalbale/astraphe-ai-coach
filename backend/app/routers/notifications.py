@@ -1,9 +1,14 @@
+import asyncio
+import logging
+
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Literal
 
-from app.dependencies import get_current_athlete, get_user_db
+from app.dependencies import get_admin_db, get_current_athlete, get_user_db
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/notifications", tags=["Notifications"])
 
@@ -19,9 +24,15 @@ class TokenPayload(BaseModel):
 def register_token(
     payload: TokenPayload,
     athlete_id: str = Depends(get_current_athlete),
-    db=Depends(get_user_db),
+    admin_db=Depends(get_admin_db),
 ):
-    """Register or refresh a push token for the current athlete's device."""
+    """Register or refresh a push token for the current athlete's device.
+
+    A token has one owner (unique on token): the latest account to register it on the
+    device gets its pushes, and any other athlete's row for it moves here. The user's
+    RLS can't touch another athlete's row, so this writes with the service role;
+    athlete_id comes from the verified session, never the request body.
+    """
     if not payload.token or len(payload.token) > 8192:
         raise HTTPException(status_code=422, detail="Invalid token")
     if payload.platform == "web":
@@ -32,14 +43,22 @@ def register_token(
         if parse_web_subscription(payload.token) is None:
             raise HTTPException(status_code=422, detail="Invalid web push subscription")
 
-    db.table("push_tokens").upsert(
+    previous = (
+        admin_db.table("push_tokens").select("athlete_id").eq("token", payload.token).execute().data or []
+    )
+    if any(r.get("athlete_id") != athlete_id for r in previous):
+        # Normal when someone signs in to another account on the same device; a stream of
+        # these for one athlete would be someone replaying a token they don't own.
+        logger.info("push token moved to athlete_id=%s from another athlete", athlete_id)
+
+    admin_db.table("push_tokens").upsert(
         {
             "athlete_id": athlete_id,
             "token": payload.token,
             "platform": payload.platform,
             "updated_at": "now()",
         },
-        on_conflict="athlete_id,token",
+        on_conflict="token",
     ).execute()
 
     return {"status": "registered", "platform": payload.platform}
@@ -67,14 +86,16 @@ async def send_test_notification(
     import time
 
     from app.services.coach_notifications import claim
-    from app.services.push import send_push_to_athlete
+    from app.services.push import send_push_to_athlete_async
 
-    if not claim(athlete_id, "test", str(int(time.time() // 30))):
+    if not await asyncio.to_thread(claim, athlete_id, "test", str(int(time.time() // 30))):
         raise HTTPException(status_code=429, detail="A test was just sent. Try again in a few seconds.")
-    devices = db.table("push_tokens").select("platform").eq("athlete_id", athlete_id).execute().data or []
+    devices = (
+        await asyncio.to_thread(db.table("push_tokens").select("platform").eq("athlete_id", athlete_id).execute)
+    ).data or []
     if not devices:
         return {"status": "no_devices"}
-    send_push_to_athlete(
+    await send_push_to_athlete_async(
         athlete_id=athlete_id,
         title="Test notification",
         body="Notifications are working. Tap to open settings.",
