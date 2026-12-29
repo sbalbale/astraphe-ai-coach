@@ -192,6 +192,21 @@ def test_per_athlete_daily_cap():
         assert _run(parsed)[0]["error"] == "daily_import_limit"
 
 
+def test_failed_reader_does_not_use_an_import():
+    """L6: the reservation taken before the model call is given back when it fails."""
+    hist = [{"role": "user", "attachments": [{"name": "p", "content": "plan"}]}]
+    args = {"start_date": "2026-11-01", "end_date": "2026-11-30", "rules": ""}
+    with patch.object(pi.settings, "PLAN_IMPORTS_PER_DAY", 1):
+        with patch.object(pi, "call_import_model", return_value=(None, None, ["m: 429"])):
+            assert pi.run_import(args, athlete_id="ath", db=_DB(), history=hist, current_message="")["error"] == "plan_reader_unavailable"
+        with patch.object(pi, "call_import_model", side_effect=RuntimeError("boom")):
+            with pytest.raises(RuntimeError):
+                pi.run_import(args, athlete_id="ath", db=_DB(), history=hist, current_message="")
+        parsed = {"sessions": [_session("2026-11-02", "Monday", "Cat 1", "bike", 90)]}
+        assert _run(parsed)[0]["status"] == "imported"
+        assert _run(parsed)[0]["error"] == "daily_import_limit"
+
+
 def test_team_st_is_strength_even_when_the_reader_says_row():
     ok, _, _ = pi.check_sessions([_session("2026-11-02", "Monday", "Team ST (Ferris)", "row", 60)], NOV1, NOV30)
     assert ok[0]["sport"] == "strength" and ok[0]["structure"] == []

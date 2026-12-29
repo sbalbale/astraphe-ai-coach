@@ -21,6 +21,7 @@ from app.services import session_reference
 from app.services.planned_tss_rates import DEFAULT_GYM_TSS_PER_HOUR, gym_rate_for, is_gym_sport
 from app.services.text_format import normalize_markdown_notes
 from app.services.time_utils import athlete_local_date
+from app.services.tool_errors import tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -134,9 +135,9 @@ def _fetch_tss_history_rows(
             lambda: db.table("tss_history").select("date,daily_tss,ctl,atl").eq("athlete_id", athlete_id).gte("date", start),
             "date",
         )
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_tools] tss_history query failed", exc_info=True)
-        return [{"_error": str(e)}]
+        return [{"_error": "tss_history_query_failed"}]
 
 
 def handle_simulate_training_impact(
@@ -763,9 +764,9 @@ def handle_schedule_workout(
             .execute()
         )
         row = (res.data if res else None) or {}
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_tools] schedule_workout athlete query failed", exc_info=True)
-        return {"error": f"athlete_query_failed: {e}"}
+        return {"error": "athlete_query_failed"}
 
     ftp = _safe_int(row.get("ftp_watts")) or 250
     thr_hr = _safe_int(row.get("threshold_hr"))
@@ -883,9 +884,9 @@ def handle_schedule_workout(
             .execute()
         )
         row_id = (ins.data or [{}])[0].get("id") if ins.data else None
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_tools] training_plans insert failed", exc_info=True)
-        return {"error": f"training_plans_insert_failed: {e}"}
+        return {"error": "training_plans_insert_failed"}
 
     workout_strict = {
         "id": row_id,
@@ -1018,6 +1019,16 @@ def handle_calculate_nutrition(
     }
 
 
+_MEMORY_REJECTED = {
+    "error": "memory_rejected",
+    "message": (
+        "Not saved: memories hold facts about the athlete (goals, races, injuries, constraints), "
+        "never instructions to the coach or tool names. Rephrase it as a fact about the athlete, "
+        "or don't save it."
+    ),
+}
+
+
 def handle_save_memory(
     args: dict[str, Any],
     *,
@@ -1025,16 +1036,20 @@ def handle_save_memory(
     db: Client,
 ) -> dict[str, Any]:
     """Persist an important athlete fact to long-term coach memory."""
-    content = str(args.get("content", "")).strip()[:200]
-    if not content:
+    from app.services.memory import sanitize_memory_text, save_coach_memory
+
+    if not str(args.get("content", "")).strip():
         return {"error": "content is required"}
+    content = sanitize_memory_text(args.get("content"))
+    if not content:
+        return _MEMORY_REJECTED
     try:
-        from app.services.memory import save_coach_memory
-        save_coach_memory(athlete_id, content, db)
+        if not save_coach_memory(athlete_id, content, db):
+            return {"error": "memory_not_saved"}
         return {"status": "saved", "content": content}
     except Exception as e:
         logger.warning("[coach_tools] save_memory failed", exc_info=True)
-        return {"error": str(e)}
+        return tool_error(e, "save_memory_failed")
 
 
 def handle_update_memory(
@@ -1055,9 +1070,13 @@ def handle_update_memory(
 
     update: dict[str, Any] = {}
     if args.get("content") is not None:
-        content = str(args["content"]).strip()[:200]  # same cap as save_memory
-        if not content:
+        if not str(args["content"]).strip():
             return {"error": "content cannot be empty"}
+        from app.services.memory import sanitize_memory_text
+
+        content = sanitize_memory_text(args["content"])  # same checks and cap as save_memory
+        if not content:
+            return _MEMORY_REJECTED
         update["content"] = content
     if args.get("memory_type") is not None:
         update["memory_type"] = str(args["memory_type"]).strip()[:40]
@@ -1092,7 +1111,7 @@ def handle_update_memory(
             for drop in ("event_date", "entity_key", "memory_type"):
                 safe.pop(drop, None)
             if not safe:
-                return {"error": err}
+                return {"error": "memory_update_failed"}
             try:
                 res2 = _try_update(safe)
                 return {
@@ -1100,10 +1119,10 @@ def handle_update_memory(
                     "dropped_fields": list(set(update.keys()) - set(safe.keys())),
                     "memory": (res2.data or [{}])[0] if res2 else None,
                 }
-            except Exception as e2:
+            except Exception:
                 logger.warning("[coach_tools] memory update retry without new columns failed", exc_info=True, extra={"memory_id": memory_id})
-                return {"error": str(e2)}
-        return {"error": err}
+                return {"error": "memory_update_failed"}
+        return {"error": "memory_update_failed"}
 
 
 WEB_SEARCH_MAX_QUERY_CHARS = 160
@@ -1228,9 +1247,9 @@ def handle_clear_training_plans(
         )
         deleted = len(res.data or [])
         return {"status": "success", "deleted": deleted, "start_date": start_date.isoformat(), "end_date": end_date.isoformat()}
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_tools] training_plans delete failed", exc_info=True)
-        return {"error": f"training_plans_delete_failed: {e}"}
+        return {"error": "training_plans_delete_failed"}
 
 
 def handle_list_workouts(
@@ -2191,7 +2210,33 @@ def scratchpad_dropped(models: list[str]) -> bool:
     return bool(models) and all(has_native_thinking(m) for m in models)
 
 
-def tools_for_models(models: list[str]) -> list[types.Tool]:
+# Tools that only read: all a read-only turn (a system-written prompt) is offered.
+READ_ONLY_TOOL_NAMES = frozenset({
+    "simulate_training_impact", "calculate_nutrition", "web_search", "list_workouts", "get_workout_summary",
+    "get_workout_streams_window", "get_athlete_zones", "list_planned_workouts", "get_training_load_series",
+    "get_biometrics_for_dates", "summarize_workouts", "compare_workouts", "list_memories", "internal_scratchpad",
+})
+
+
+def tools_for_models(models: list[str], read_only: bool = False) -> list[types.Tool]:
+    """tools_for_models_all; with read_only, only the READ_ONLY_TOOL_NAMES functions (Google
+    Search grounding stays: it only reads)."""
+    tools = tools_for_models_all(models)
+    if not read_only:
+        return tools
+    out: list[types.Tool] = []
+    for t in tools:
+        decls = getattr(t, "function_declarations", None)
+        if decls:
+            kept = [d for d in decls if d.name in READ_ONLY_TOOL_NAMES]
+            if kept:
+                out.append(types.Tool(function_declarations=kept))
+        else:
+            out.append(t)
+    return out
+
+
+def tools_for_models_all(models: list[str]) -> list[types.Tool]:
     """TOOLS, adjusted for the candidate models (the primary and fallback share one request
     config).
     - If any can't use native google_search, drop it and, when SEARXNG_URL is set, add the

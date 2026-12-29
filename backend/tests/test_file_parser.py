@@ -82,6 +82,103 @@ def test_parse_pdf_extracts_text_per_page():
     assert result == ""
 
 
+def _pdf_with_text(pages: list[str]) -> bytes:
+    """A minimal valid PDF (Helvetica, one text line per page) built by hand, so the
+    real pypdf reader and text extractor run end to end without a PDF-writing library."""
+    n = len(pages)
+    font_id = 3 + 2 * n
+    objs: dict[int, bytes] = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: (
+            "<< /Type /Pages /Kids ["
+            + " ".join(f"{3 + 2 * i} 0 R" for i in range(n))
+            + f"] /Count {n} >>"
+        ).encode(),
+        font_id: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    }
+    for i, text in enumerate(pages):
+        page_id, content_id = 3 + 2 * i, 4 + 2 * i
+        escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        stream = f"BT /F1 12 Tf 10 50 Td ({escaped}) Tj ET".encode()
+        objs[page_id] = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] "
+            f"/Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {content_id} 0 R >>"
+        ).encode()
+        objs[content_id] = (
+            f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"
+        )
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = {}
+    for oid in sorted(objs):
+        offsets[oid] = len(out)
+        out += f"{oid} 0 obj\n".encode() + objs[oid] + b"\nendobj\n"
+    xref = len(out)
+    size = max(objs) + 1
+    out += f"xref\n0 {size}\n0000000000 65535 f \n".encode()
+    for oid in range(1, size):
+        out += f"{offsets[oid]:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def test_parse_pdf_extracts_real_text_through_pypdf():
+    pdf = _pdf_with_text(["Week 1 easy run 5k (Z2)", "Week 2 tempo 8k \\ 4x2k"])
+
+    result = file_parser.parse_pdf(pdf)
+
+    assert "[Page 1]\nWeek 1 easy run 5k (Z2)" in result
+    assert "[Page 2]\nWeek 2 tempo 8k \\ 4x2k" in result
+
+
+def test_parse_pdf_stops_at_page_cap(monkeypatch):
+    monkeypatch.setattr(file_parser, "_MAX_PDF_PAGES", 1)
+    pdf = _pdf_with_text(["first page", "second page"])
+
+    result = file_parser.parse_pdf(pdf)
+
+    assert "first page" in result
+    assert "second page" not in result
+
+
+def test_openpyxl_uses_defusedxml():
+    # openpyxl switches its iterparse (worksheets and shared strings, which is what the
+    # read-only parse_xlsx path streams) to defusedxml when it's importable. With lxml also
+    # installed (python-docx pulls it in), openpyxl's fromstring (workbook.xml, rels,
+    # content types) stays on lxml's own hardened parser instead, which blocks external
+    # entities and entity-amplification bombs but isn't defusedxml.
+    from openpyxl import DEFUSEDXML
+
+    assert DEFUSEDXML is True
+
+
+def test_parse_xlsx_rejects_entity_declarations_in_worksheet_xml():
+    import zipfile
+
+    import openpyxl
+    import pytest
+
+    wb = openpyxl.Workbook()
+    wb.active.append(["a", "b"])
+    src = io.BytesIO()
+    wb.save(src)
+
+    # Rewrite the sheet with an internal entity declaration: plain ElementTree expands
+    # it, defusedxml refuses it (EntitiesForbidden is a ValueError).
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(src.getvalue())) as zin, zipfile.ZipFile(out, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "xl/worksheets/sheet1.xml":
+                text = data.decode()
+                body_start = text.index("<worksheet")
+                text = text[:body_start] + '<!DOCTYPE x [<!ENTITY a "lol">]>' + text[body_start:]
+                data = text.encode()
+            zout.writestr(info, data)
+
+    with pytest.raises(ValueError):
+        file_parser.parse_xlsx(out.getvalue())
+
+
 def test_parse_document_dispatches_by_extension():
     assert file_parser.parse_document(b"a,b\n1,2\n", "data.csv") != ""
     assert file_parser.parse_document(b"a,b\n1,2\n", "DATA.CSV") != ""

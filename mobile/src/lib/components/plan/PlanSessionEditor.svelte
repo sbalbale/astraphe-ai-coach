@@ -8,7 +8,7 @@
   import Modal from '$lib/components/Modal.svelte';
   import { confirm } from '$lib/confirm';
   import { openOverlay } from '$lib/actions/historyOverlay.svelte';
-  import { renderCoachMarkdownToSafeHtml } from '$lib/coachMarkdown';
+  import { coachMarkdown } from '$lib/lazyCoachMarkdown.svelte';
   import { errorMessage } from '$lib/apiError';
   import DatePicker from '$lib/components/DatePicker.svelte';
   import DropdownSelect from '$lib/components/DropdownSelect.svelte';
@@ -65,6 +65,8 @@
     error = null;
     showSet = false;
     editNotes = !hasMarkdown(fresh?.notes ?? '');
+    // Rendered notes need the (lazy) markdown renderer: plain text shows until it lands.
+    if (!editNotes) void coachMarkdown.load();
   });
 
   function hasMarkdown(text: string): boolean {
@@ -295,7 +297,11 @@
             <button type="button" class="h-8 px-2 -mr-2 border-0 bg-transparent text-[12px] text-blue cursor-pointer" onclick={() => (editNotes = true)}>Edit notes</button>
           </div>
           <div class="max-h-[240px] overflow-y-auto p-3 rounded-lg border border-border bg-glass2 prose prose-invert max-w-none text-[13px] leading-relaxed text-text0 prose-p:my-1.5 prose-ul:my-1.5 prose-table:my-1 [&_table]:w-full [&_table]:text-[12px] [&_th]:text-left [&_th]:text-text2 [&_th]:font-medium [&_td]:align-top [&_th]:pr-2 [&_td]:pr-2">
-            {@html renderCoachMarkdownToSafeHtml(draft.notes)}
+            {#if coachMarkdown.render}
+              {@html coachMarkdown.render(draft.notes)}
+            {:else}
+              <p class="whitespace-pre-wrap">{draft.notes}</p>
+            {/if}
           </div>
         {/if}
       </div>

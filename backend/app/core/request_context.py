@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core import metrics, tracing
-from app.core.log_config import log_context
+from app.core.log_config import log_context, redact_secret_path as _redact_path
 
 logger = logging.getLogger("app.access")
 error_logger = logging.getLogger("app.errors")
@@ -41,7 +41,7 @@ def _request_id(scope: Scope) -> str:
 def _route_template(scope: Scope) -> str:
     route = scope.get("route")
     path = getattr(route, "path", None)
-    return path or scope.get("path", "")
+    return path or _redact_path(scope.get("path", ""))
 
 
 def _metrics_route(scope: Scope) -> str:
@@ -109,7 +109,7 @@ class RequestContextMiddleware:
 
     def _access_log(self, scope: Scope, ctx: dict, code: int, start: float) -> None:
         ctx["route"] = _route_template(scope)
-        path = scope.get("path", "")
+        path = _redact_path(scope.get("path", ""))
         if code >= 500:
             level = logging.ERROR
         elif code >= 400 and code not in (401, 404):

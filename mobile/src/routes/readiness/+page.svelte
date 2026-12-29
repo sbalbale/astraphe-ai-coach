@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { format, subDays } from 'date-fns';
   import { today as currentDay } from '$lib/stores/today';
-  import { api } from '$lib/api';
+  import { planStore } from '$lib/stores/planStore.svelte';
   import { backTo, navTo } from '$lib/nav';
   import { daySessions } from '$lib/components/wide/today/todayWide';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
@@ -29,9 +29,11 @@
   } from '$lib/readiness';
   import type { Workout } from '$lib/types/training';
 
-  let todaySessions = $state<Workout[]>([]);
   /** Plans are premium: free accounts never fetch or name a plan session. */
   const hasPlan = $derived(authStore.premium);
+  const planDay = format(new Date(), 'yyyy-MM-dd');
+  /** Today's sessions from the shared plan cache (usually already held from Today). */
+  const todaySessions = $derived<Workout[]>(hasPlan ? planStore.slice(planDay, planDay) : []);
   onMount(() => {
     athleteStore.fetchAll();
   });
@@ -39,8 +41,7 @@
   $effect(() => {
     if (!hasPlan || sessionsFetched) return;
     sessionsFetched = true;
-    const iso = format(new Date(), 'yyyy-MM-dd');
-    void api.getWorkouts(iso, iso).then((w) => (todaySessions = w ?? []));
+    void planStore.ensureRange(planDay, planDay).catch(() => []);
   });
 
   // "‹ Today" steps back when the history entry before this one is a known in-app page (such as
