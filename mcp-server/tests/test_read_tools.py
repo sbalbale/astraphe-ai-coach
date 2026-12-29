@@ -146,7 +146,48 @@ async def test_call_handler_translates_handler_exceptions(fake_authenticated_cal
         broken_handler,
     )
 
-    with pytest.raises(ToolError, match="list_workouts failed: boom"):
+    with pytest.raises(ToolError, match="list_workouts failed: internal error"):
+        await call_handler("list_workouts", {})
+
+
+@pytest.mark.asyncio
+async def test_call_handler_hides_unexpected_exception_text(fake_authenticated_call, monkeypatch):
+    """L7: raw exception text (SQL, hostnames) stays in the server log, not the MCP client."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    def broken_handler(args, athlete_id, db):
+        raise RuntimeError('relation "secret_table" does not exist at db.internal:5432')
+
+    monkeypatch.setitem(
+        __import__("app.services.coach_tools", fromlist=["TOOL_HANDLERS"]).TOOL_HANDLERS,
+        "list_workouts",
+        broken_handler,
+    )
+
+    with pytest.raises(ToolError) as info:
+        await call_handler("list_workouts", {})
+    assert "secret_table" not in str(info.value) and "db.internal" not in str(info.value)
+
+
+@pytest.mark.asyncio
+async def test_call_handler_keeps_deliberate_validation_and_http_messages(fake_authenticated_call, monkeypatch):
+    from fastapi import HTTPException
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    tools = __import__("app.services.coach_tools", fromlist=["TOOL_HANDLERS"]).TOOL_HANDLERS
+
+    def bad_args(args, athlete_id, db):
+        raise ValueError("date must be YYYY-MM-DD")
+
+    monkeypatch.setitem(tools, "list_workouts", bad_args)
+    with pytest.raises(ToolError, match="list_workouts failed: date must be YYYY-MM-DD"):
+        await call_handler("list_workouts", {})
+
+    def db_down(args, athlete_id, db):
+        raise HTTPException(status_code=503, detail="Database temporarily unavailable, please retry.")
+
+    monkeypatch.setitem(tools, "list_workouts", db_down)
+    with pytest.raises(ToolError, match="Database temporarily unavailable"):
         await call_handler("list_workouts", {})
 
 

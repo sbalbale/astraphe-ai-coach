@@ -5,6 +5,7 @@
   import { addDays, differenceInCalendarDays, format, startOfWeek, subDays } from 'date-fns';
   import { today as currentDay } from '$lib/stores/today';
   import { api } from '$lib/api';
+  import { planStore } from '$lib/stores/planStore.svelte';
   import { isPremiumRequired } from '$lib/apiError';
   import type { Workout } from '$lib/types/training';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
@@ -17,31 +18,42 @@
   import WideTrends from '$lib/components/wide/trends/WideTrends.svelte';
   import { averageCompletedTss, rangeStart, sportsLabel } from '$lib/components/wide/trends/trendsWide';
 
-  let planned = $state<Workout[]>([]);
   /** 12 weeks of daily load rows; null until loaded (falls back to the store's shorter window). */
   let loadRows = $state<LoadRow[] | null>(null);
   const weeksStart = () => startOfWeek(subDays(new Date(), 11 * 7), { weekStartsOn: WEEK_STARTS_ON });
 
   /** Plans are premium: free accounts don't fetch them, so no "Planned" bars or legend. */
   const hasPlan = $derived(authStore.premium);
-  onMount(async () => {
+  onMount(() => {
     athleteStore.fetchAll();
+  });
+  // Wide draws WideTrends, which loads its own 26 weeks (covering these 12): the phone
+  // requests run only once the phone layout is actually shown (width 0 = not measured yet).
+  let metricsFetched = false;
+  $effect(() => {
+    if (!viewport.width || viewport.wide || metricsFetched) return;
+    metricsFetched = true;
+    void loadMetrics();
+  });
+  async function loadMetrics() {
     const start = format(weeksStart(), 'yyyy-MM-dd');
     // The store's metrics only cover the last 42 days; these charts span 12 weeks.
     const metrics = await api.get<{ trainingLoadData?: LoadRow[] }>(
       `/v1/athlete/metrics?start_date=${start}&end_date=${format(new Date(), 'yyyy-MM-dd')}`
     );
     if (metrics?.trainingLoadData) loadRows = metrics.trainingLoadData;
-  });
+  }
   let planFetched = false;
   /** The plan request failed: the readout says so with Retry instead of "Plan —" (no plan). */
   let planFailed = $state(false);
   let planRetrying = $state(false);
+  const planStart = format(weeksStart(), 'yyyy-MM-dd');
+  const planEnd = format(addDays(startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
+  /** 12 weeks of plan from the shared cache (already held after the wide 26-week load). */
+  const planned = $derived<Workout[]>(planStore.slice(planStart, planEnd));
   async function loadPlan() {
-    const start = format(weeksStart(), 'yyyy-MM-dd');
-    const end = format(addDays(startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON }), 6), 'yyyy-MM-dd');
     try {
-      planned = (await api.getWorkoutsOrThrow(start, end)) ?? [];
+      await planStore.ensureRange(planStart, planEnd);
       planFailed = false;
     } catch (e) {
       planFailed = !isPremiumRequired(e);
@@ -56,7 +68,7 @@
     }
   }
   $effect(() => {
-    if (!hasPlan || planFetched) return;
+    if (!hasPlan || planFetched || !viewport.width || viewport.wide) return;
     planFetched = true;
     void loadPlan();
   });
