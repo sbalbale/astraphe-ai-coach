@@ -52,7 +52,8 @@
               "mode": "normal"
             },
             "fillOpacity": 60
-          }
+          },
+          "noValue": "No errors in this range"
         },
         "overrides": []
       },
@@ -288,7 +289,13 @@
             ]
           }
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No exceptions in this range"
+        },
+        "overrides": []
+      }
     },
     {
       "id": 6,
@@ -313,7 +320,8 @@
               "mode": "normal"
             },
             "fillOpacity": 60
-          }
+          },
+          "noValue": "No client errors reported in this range"
         },
         "overrides": []
       },
