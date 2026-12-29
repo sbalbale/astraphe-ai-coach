@@ -24,7 +24,6 @@ Determine which areas changed and keep feedback separated by area:
 - `mobile/`: SvelteKit + Svelte 5 + TypeScript + Tailwind 3 app, shipped as a PWA (Firebase
   Hosting) and iOS app (Capacitor). Conventions: `.cursor/rules/frontend-design.mdc`.
 - `mcp-server/`: read-only MCP server (Python) that reuses `backend/app` code.
-- `photon-bridge/`: Node bridge for the iMessage (Photon) coach channel.
 - `.github/workflows/`: CI and deploy (`deploy.yml` tests, builds GHCR images, deploys to k3s).
 
 ## Backend checklist (`backend/`)

@@ -2,7 +2,11 @@
 -- seeded athlete (52c00ba6-...). Run AFTER seed_athlete.sql:
 --   docker exec -i supabase_db_astraphe-ai-coach psql -U postgres < supabase/seed_garmin_demo.sql
 -- Idempotent: clears and regenerates this athlete's workouts/biometrics/tss_history.
--- Dev login: test@example.com / password123
+-- Dev login: test@example.com / Password123 (meets config.toml's lower_upper_letters_digits rule)
+--
+-- !!! LOCAL DEVELOPMENT ONLY. NEVER RUN THIS AGAINST A HOSTED / PRODUCTION DATABASE. !!!
+-- It sets a well-known password on the seeded user. It is not in [db.seed] sql_paths, so
+-- `supabase db reset` doesn't apply it; it only runs when you pipe it into psql yourself.
 
 DO $$
 DECLARE
@@ -22,7 +26,7 @@ DECLARE
 BEGIN
   -- Dev login so the app can sign in locally.
   UPDATE auth.users
-  SET encrypted_password = crypt('password123', gen_salt('bf')),
+  SET encrypted_password = crypt('Password123', gen_salt('bf')),
       email_confirmed_at = COALESCE(email_confirmed_at, now()),
       -- GoTrue fails with "Database error querying schema" if these are NULL.
       confirmation_token = COALESCE(confirmation_token, ''), recovery_token = COALESCE(recovery_token, ''),

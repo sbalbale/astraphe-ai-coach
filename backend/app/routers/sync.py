@@ -12,8 +12,10 @@ from fastapi import APIRouter, Request, Response, HTTPException, Depends, Backgr
 from fastapi.responses import RedirectResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
+from app.core.executors import run_long_blocking
 from app.core.cache_invalidation import invalidate_athlete_caches
 from app.core.log_config import bind
+from app.core.redis import get_redis
 from app.services.background import spawn as spawn_background
 from app.dependencies import get_current_athlete, get_user_db, get_admin_db, action_rate_limit, get_user_config, UserConfig
 from app.services import whoop
@@ -37,6 +39,7 @@ from app.services.ai_coach import invalidate_context_cache
 from app.services.token_crypto import decrypt_oauth_row, encrypt_oauth_fields
 from app.services.oauth_state import (
     OAuthStateError,
+    OAuthStateUnavailable,
     consume_nonce,
     sign_state,
     stash_pending_link,
@@ -50,13 +53,16 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix=f"{settings.API_PREFIX}/sync", tags=["Sync & Webhooks"])
 
-# Allowlist of hosts that may be used as a post-OAuth web_return redirect target.
-# Add your production and staging domains here.
-_ALLOWED_RETURN_HOSTS: frozenset[str] = frozenset({
-    "astrapheai.com",
-    "app.astrapheai.com",
-})
+# Hosts that may be used as a post-OAuth web_return redirect target: an explicit
+# list from settings.OAUTH_RETURN_HOSTS (no wildcard subdomains), plus localhost
+# outside production.
 _DEV_RETURN_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1"})
+
+
+def _allowed_return_hosts() -> frozenset[str]:
+    return frozenset(
+        h.strip().lower() for h in (settings.OAUTH_RETURN_HOSTS or "").split(",") if h.strip()
+    )
 
 
 def _safe_web_return(url: str | None) -> str | None:
@@ -83,7 +89,8 @@ def _safe_web_return(url: str | None) -> str | None:
     if is_dev_host:
         if p.scheme not in ("http", "https"):
             return None
-    elif p.scheme != "https" or not (host in _ALLOWED_RETURN_HOSTS or host.endswith(".astrapheai.com")):
+    elif p.scheme != "https" or host not in _allowed_return_hosts():
+        logger.info("[oauth] web_return rejected (host=%r scheme=%r); add it to OAUTH_RETURN_HOSTS if legitimate", host, p.scheme)
         return None
     rebuilt = f"{p.scheme}://{p.netloc}{p.path or '/'}"
     if p.query:
@@ -115,7 +122,13 @@ async def _athlete_from_oauth_state(state: str | None, provider: str) -> tuple[s
     except OAuthStateError as exc:
         logger.warning("[%s.oauth.callback] rejected state: %s", provider, exc)
         raise HTTPException(status_code=400, detail="This connect link is invalid or has expired. Please try again.")
-    if not await consume_nonce(parsed.nonce):
+    try:
+        fresh = await consume_nonce(parsed.nonce)
+    except OAuthStateUnavailable:
+        raise HTTPException(
+            status_code=503, detail="Connecting is temporarily unavailable. Please try again shortly."
+        )
+    if not fresh:
         raise HTTPException(status_code=400, detail="This connect link was already used. Please try again.")
     return parsed.athlete_id, parsed.web_return
 
@@ -130,7 +143,7 @@ def _clean_intervals_athlete_id(raw: str) -> str:
     athlete_id = (raw or "").strip()
     if not athlete_id:
         raise HTTPException(status_code=400, detail="Intervals.icu athlete ID is required")
-    return athlete_id
+    return intervals_icu_service.validate_athlete_id(athlete_id)
 
 
 def _clean_intervals_api_key(raw: str) -> str:
@@ -413,6 +426,41 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
         status_code=200,
     )
 
+# Garmin push bodies carry no delivery timestamp (startTimeInSeconds /
+# measurementTimeInSeconds are event times, and backfills legitimately push old
+# events), and the HMAC covers only the body. So replay protection is dedupe only:
+# an exact body already accepted within this window is acknowledged and skipped.
+GARMIN_WEBHOOK_DEDUPE_TTL_SEC = 7 * 24 * 3600
+
+
+def _garmin_dedupe_key(body: bytes) -> str:
+    return f"garmin_webhook_seen:{hashlib.sha256(body).hexdigest()}"
+
+
+async def _garmin_webhook_forget(body: bytes) -> None:
+    """Drop the seen-mark so Garmin's redelivery of a body we failed on is processed."""
+    redis = get_redis()
+    if redis is None:
+        return
+    try:
+        await redis.delete(_garmin_dedupe_key(body))
+    except Exception as exc:
+        logger.warning("[garmin.webhook] could not clear dedupe key (redis error): %s", exc)
+
+
+async def _garmin_webhook_is_replay(body: bytes) -> bool:
+    """True if this exact signed body was already accepted. Fails open without Redis
+    (activity saves are idempotent upserts; the endpoint is HMAC-gated and dormant)."""
+    redis = get_redis()
+    if redis is None:
+        return False
+    try:
+        return not await redis.set(_garmin_dedupe_key(body), "1", nx=True, ex=GARMIN_WEBHOOK_DEDUPE_TTL_SEC)
+    except Exception as exc:
+        logger.warning("[garmin.webhook] replay check skipped (redis error): %s", exc)
+        return False
+
+
 @router.post("/garmin/webhook")
 async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db=Depends(get_admin_db)):
     """Webhook receiver for Garmin Connect push notifications."""
@@ -435,6 +483,19 @@ async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db
     except Exception:
         logger.warning("[garmin.webhook] invalid JSON body — 400")
         return Response(status_code=400)
+
+    if await _garmin_webhook_is_replay(body):
+        logger.warning("[garmin.webhook] duplicate body ignored (replay or redelivery)")
+        return Response(status_code=200)
+    try:
+        await _process_garmin_push(payload, background_tasks, db)
+    except BaseException:
+        await _garmin_webhook_forget(body)
+        raise
+    return Response(status_code=200)
+
+
+async def _process_garmin_push(payload, background_tasks: BackgroundTasks, db) -> None:
     
     if "activities" in payload:
         for activity in payload["activities"]:
@@ -485,8 +546,6 @@ async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db
                     await invalidate_athlete_caches(athlete_id, profile=True)
             except Exception:
                 logger.warning("[garmin.webhook] failed to process body comp", exc_info=True)
-
-    return Response(status_code=200)
 
 
 WHOOP_RECOVERY_RETRY_DELAYS_SEC = (120, 600)
@@ -673,7 +732,8 @@ async def _whoop_sync_whoop_body_measurements(
         height_cm = None if have_height else _parse_whoop_height_cm(profile, body)
         weight_kg = _parse_whoop_weight_kg(profile, body) if sync_weight_kg else None
 
-        fields = write_body_metrics(
+        fields = await asyncio.to_thread(
+            write_body_metrics,
             db,
             athlete_id,
             bio_date,
@@ -818,7 +878,8 @@ async def _whoop_retry_recovery_vitals(
             continue
         bio_payload = DailyBiometrics(date=bio_date, source="whoop")
         _apply_whoop_recovery_vitals(bio_payload, recovery_data)
-        process_and_save_biometrics(bio_payload, athlete_id, db)
+        # Off the event loop: it does blocking DB calls and may wait on the PMC lock.
+        await run_long_blocking(process_and_save_biometrics, bio_payload, athlete_id, db)
         logger.info(
             "[whoop.recovery.retry] success after %ss athlete_id=%s sleep_id=%s", delay_sec, athlete_id, sleep_id
         )
@@ -1149,7 +1210,9 @@ async def whoop_webhook(request: Request, background_tasks: BackgroundTasks, db=
                 bio_date = _whoop_local_date_from_iso(end, offset) or _whoop_local_date_from_iso(
                     start, offset
                 )
-                if bio_date and _whoop_biometrics_weight_kg_missing(db, athlete_id, bio_date):
+                if bio_date and await asyncio.to_thread(
+                    _whoop_biometrics_weight_kg_missing, db, athlete_id, bio_date
+                ):
                     background_tasks.add_task(
                         _whoop_sync_whoop_body_measurements,
                         athlete_id,
@@ -1179,17 +1242,68 @@ def _webhook_int(value) -> int | None:
         return None
 
 
-@router.get("/strava/webhook")
+def _secret_eq(given: str | None, expected: str) -> bool:
+    """Constant-time string comparison; ``None`` never matches."""
+    if given is None:
+        return False
+    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _check_strava_path_secret(secret: str | None) -> None:
+    """404 unless the request came in on the configured callback path.
+
+    With ``STRAVA_WEBHOOK_PATH_SECRET`` set, only ``/strava/webhook/{secret}`` is served
+    (``secret is None`` means the legacy route was hit). While it is unset, only the legacy
+    secret-less route works, so deployments keep receiving events until re-registered.
+    """
+    configured = settings.STRAVA_WEBHOOK_PATH_SECRET or ""
+    if not configured:
+        if secret is None:
+            return
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not _secret_eq(secret, configured):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+def _require_strava_path_secret(secret: str) -> None:
+    """Route dependency for /strava/webhook/{secret}; runs before the handler's own deps."""
+    _check_strava_path_secret(secret)
+
+
+def _require_legacy_strava_route() -> None:
+    """Route dependency for the legacy secret-less /strava/webhook."""
+    _check_strava_path_secret(None)
+
+
+def _strava_verify(hub_mode: str | None, hub_verify_token: str | None, hub_challenge: str | None):
+    expected = settings.STRAVA_WEBHOOK_VERIFY_TOKEN or ""
+    # An unset token must not accept an empty one.
+    if expected and hub_mode == "subscribe" and _secret_eq(hub_verify_token, expected):
+        return {"hub.challenge": hub_challenge}
+    raise HTTPException(status_code=403, detail="Verification failed")
+
+
+@router.get("/strava/webhook", dependencies=[Depends(_require_legacy_strava_route)])
 async def strava_webhook_verify(
     request: Request,
     hub_mode: str | None = Query(None, alias="hub.mode"),
     hub_verify_token: str | None = Query(None, alias="hub.verify_token"),
     hub_challenge: str | None = Query(None, alias="hub.challenge"),
 ):
+    """Legacy (secret-less) verify route; only served while STRAVA_WEBHOOK_PATH_SECRET is unset."""
+    return _strava_verify(hub_mode, hub_verify_token, hub_challenge)
+
+
+@router.get("/strava/webhook/{secret}", dependencies=[Depends(_require_strava_path_secret)])
+async def strava_webhook_verify_secret(
+    secret: str,
+    request: Request,
+    hub_mode: str | None = Query(None, alias="hub.mode"),
+    hub_verify_token: str | None = Query(None, alias="hub.verify_token"),
+    hub_challenge: str | None = Query(None, alias="hub.challenge"),
+):
     """Strava calls this once when you register the webhook subscription."""
-    if hub_mode == "subscribe" and hub_verify_token == settings.STRAVA_WEBHOOK_VERIFY_TOKEN:
-        return {"hub.challenge": hub_challenge}
-    raise HTTPException(status_code=403, detail="Verification failed")
+    return _strava_verify(hub_mode, hub_verify_token, hub_challenge)
 
 
 async def _lookup_strava_owner_token(db, owner_strava_id: int):
@@ -1215,17 +1329,99 @@ async def _lookup_strava_owner_token(db, owner_strava_id: int):
     raise last_err  # type: ignore[misc]
 
 
-@router.post("/strava/webhook")
+def _strava_dedupe_key(owner_strava_id: int, activity_id: int | None, aspect, updates) -> str:
+    """Key for (owner_id, object_id, aspect_type), plus a digest of ``updates``: two real
+    edits of one activity seconds apart (rename, then make private) differ there and must
+    both be processed, while a replayed or retried event is identical."""
+    # aspect is attacker-controlled JSON; bound its size in the key.
+    key = f"strava_wh:{owner_strava_id}:{activity_id}:{str(aspect)[:16]}"
+    if updates:
+        try:
+            blob = json.dumps(updates, sort_keys=True, default=str)
+        except (TypeError, ValueError):  # expected: odd JSON; fall back to repr
+            blob = repr(updates)
+        key += ":" + hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+    return key
+
+
+async def _strava_event_is_duplicate(key: str) -> bool:
+    """True when the same event was seen within the dedupe window (Redis SET NX).
+
+    Fails open: no Redis, a disabled window or a Redis error all count as "not a duplicate".
+    """
+    window = int(settings.STRAVA_WEBHOOK_DEDUPE_SECONDS or 0)
+    if window <= 0:
+        return False
+    from app.core.redis import get_redis
+
+    redis = get_redis()
+    if redis is None:
+        return False
+    try:
+        first = await redis.set(key, "1", nx=True, ex=window)
+    except Exception as exc:
+        logger.warning("[strava.webhook] dedupe check failed, processing anyway: %s", type(exc).__name__)
+        return False
+    return not first
+
+
+async def _strava_forget_event(key: str) -> None:
+    """Drop the dedupe marker so Strava's retry of a failed event is not dropped."""
+    from app.core.redis import get_redis
+
+    redis = get_redis()
+    if redis is None:
+        return
+    try:
+        await redis.delete(key)
+    except Exception:  # expected: best effort; the marker expires on its own
+        logger.debug("[strava.webhook] dedupe marker delete failed", exc_info=True)
+
+
+@router.post("/strava/webhook", dependencies=[Depends(_require_legacy_strava_route)])
 async def strava_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
     db=Depends(get_admin_db),
 ):
+    """Legacy (secret-less) event route; only served while STRAVA_WEBHOOK_PATH_SECRET is unset."""
+    return await _handle_strava_webhook(request, background_tasks, db)
+
+
+@router.post("/strava/webhook/{secret}", dependencies=[Depends(_require_strava_path_secret)])
+async def strava_webhook_secret(
+    secret: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db=Depends(get_admin_db),
+):
     """Receives activity create/update/delete events from Strava."""
+    return await _handle_strava_webhook(request, background_tasks, db)
+
+
+async def _handle_strava_webhook(request: Request, background_tasks: BackgroundTasks, db):
     try:
         payload = await request.json()
     except Exception:
         logger.warning("[strava.webhook] invalid JSON — dropping")
+        return Response(status_code=200)
+    if not isinstance(payload, dict):
+        logger.warning("[strava.webhook] non-object JSON — dropping")
+        return Response(status_code=200)
+
+    # Strava doesn't sign payloads, and owner/activity ids are public, so the
+    # subscription id (only Strava and we know it) plus the secret callback path are
+    # the check that the event is really from our subscription. Without them anyone
+    # could forge a `delete`. Fail closed: with no subscription id configured, no event
+    # can be verified. Compared in constant time and before any DB access, so a correct
+    # guess is not distinguishable by timing.
+    expected_sub = int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0)
+    if not expected_sub:
+        logger.error("[strava.webhook] STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset — dropping event")
+        return Response(status_code=200)
+    given_sub = _webhook_int(payload.get("subscription_id"))
+    if not _secret_eq("" if given_sub is None else str(given_sub), str(expected_sub)):
+        logger.warning("[strava.webhook] subscription_id mismatch — dropping")
         return Response(status_code=200)
 
     logger.info(
@@ -1238,18 +1434,6 @@ async def strava_webhook(
     activity_id = _webhook_int(payload.get("object_id"))
     owner_strava_id = _webhook_int(payload.get("owner_id"))
 
-    # Strava doesn't sign payloads, and owner/activity ids are public, so the
-    # subscription id (only Strava and we know it) is the check that the event is
-    # really from our subscription. Without it anyone could forge a `delete`.
-    # Fail closed: with no subscription id configured, no event can be verified.
-    expected_sub = int(settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID or 0)
-    if not expected_sub:
-        logger.error("[strava.webhook] STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset — dropping event")
-        return Response(status_code=200)
-    if _webhook_int(payload.get("subscription_id")) != expected_sub:
-        logger.warning("[strava.webhook] subscription_id mismatch — dropping")
-        return Response(status_code=200)
-
     # Strava does not sign webhook payloads, so we verify ownership against our
     # own database before acting on any event. This prevents unauthenticated
     # callers from triggering ingestion or corrupting workout data.
@@ -1257,6 +1441,26 @@ async def strava_webhook(
         logger.warning("[strava.webhook] missing owner_id — dropping payload keys=%s", list(payload.keys()))
         return Response(status_code=200)
 
+    # Blunt replay floods: the same (owner, object, aspect) within a short window is
+    # processed once (see _strava_dedupe_key). Ingestion re-fetches the activity anyway.
+    dedupe_key = _strava_dedupe_key(owner_strava_id, activity_id, aspect, payload.get("updates"))
+    if await _strava_event_is_duplicate(dedupe_key):
+        logger.info(
+            "[strava.webhook] duplicate event owner=%s object=%s aspect=%s — dropping",
+            owner_strava_id, activity_id, aspect,
+        )
+        return Response(status_code=200)
+
+    try:
+        return await _process_strava_event(db, background_tasks, owner_strava_id, activity_id, aspect, obj_type)
+    except Exception:
+        # Strava retries on non-2xx; don't let the dedupe marker swallow that retry.
+        await _strava_forget_event(dedupe_key)
+        raise
+
+
+async def _process_strava_event(db, background_tasks, owner_strava_id, activity_id, aspect, obj_type):
+    """Owner lookup + dispatch for an event that passed the subscription and dedupe checks."""
     try:
         owner_token = await _lookup_strava_owner_token(db, owner_strava_id)
     except Exception:
@@ -1839,6 +2043,15 @@ async def intervals_icu_backfill_now(
     intervals_athlete_id = (row or {}).get("external_user_id")
     if not api_key or not intervals_athlete_id:
         raise HTTPException(status_code=400, detail="Intervals.icu not connected")
+    # Check the stored id now: the backfill runs after we've answered, so a 400 there
+    # would be silent. A row saved before ids were validated gets a reconnect prompt.
+    try:
+        intervals_athlete_id = intervals_icu_service.validate_athlete_id(intervals_athlete_id)
+    except HTTPException:
+        raise HTTPException(
+            status_code=400,
+            detail="Your saved Intervals.icu athlete ID isn't valid. Please reconnect Intervals.icu.",
+        )
 
     spawn_background(
         intervals_icu_service.backfill_historical_data(

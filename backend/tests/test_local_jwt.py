@@ -23,7 +23,14 @@ def fake_jwks(monkeypatch):
 
 
 def _token(key=KEY, alg="ES256", **over):
-    claims = {"sub": "user-1", "aud": "authenticated", "role": "authenticated", "exp": int(time.time()) + 600, **over}
+    claims = {
+        "sub": "user-1",
+        "aud": "authenticated",
+        "role": "authenticated",
+        "iss": f"{deps.settings.SUPABASE_URL.rstrip('/')}/auth/v1",
+        "exp": int(time.time()) + 600,
+        **over,
+    }
     claims = {k: v for k, v in claims.items() if v is not None}
     return jwt.encode(claims, key, algorithm=alg, headers={"kid": "k1"})
 
@@ -41,6 +48,9 @@ def test_valid_user_token_verifies():
         pytest.param(lambda: _token(role="anon"), id="anon"),
         pytest.param(lambda: _token(sub=None), id="no-sub"),
         pytest.param(lambda: _token(exp=None), id="no-exp"),
+        pytest.param(lambda: _token(iss=None), id="no-iss"),
+        pytest.param(lambda: _token(iss="https://evil.example.com/auth/v1"), id="foreign-issuer"),
+        pytest.param(lambda: _token(iss=deps.settings.SUPABASE_URL), id="issuer-without-auth-path"),
         pytest.param(lambda: _token(key=OTHER), id="signed-by-another-key"),
         pytest.param(lambda: _token()[:-4] + "AAAA", id="tampered-signature"),
         pytest.param(lambda: jwt.encode({"sub": "u", "aud": "authenticated", "role": "authenticated", "exp": int(time.time()) + 600}, "s" * 32, algorithm="HS256"), id="hs256"),
@@ -50,6 +60,14 @@ def test_valid_user_token_verifies():
 )
 def test_untrusted_tokens_are_not_verified_locally(token):
     assert deps.verify_jwt_locally(token()) is None
+
+
+def test_public_url_and_explicit_issuer_are_accepted(monkeypatch):
+    monkeypatch.setattr(deps.settings, "SUPABASE_PUBLIC_URL", "https://db.example.com/")
+    assert deps.verify_jwt_locally(_token(iss="https://db.example.com/auth/v1"))["sub"] == "user-1"
+    assert deps.verify_jwt_locally(_token(iss="https://other.example.com/auth/v1")) is None
+    monkeypatch.setattr(deps.settings, "SUPABASE_JWT_ISSUER", "https://other.example.com/auth/v1")
+    assert deps.verify_jwt_locally(_token(iss="https://other.example.com/auth/v1"))["sub"] == "user-1"
 
 
 def test_jwks_failure_falls_back(monkeypatch):

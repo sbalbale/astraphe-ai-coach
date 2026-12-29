@@ -25,7 +25,8 @@ def test_safe_web_return_allows_allowlisted_hosts(monkeypatch):
     assert sync._safe_web_return("https://astrapheai.com/x") is not None
     assert sync._safe_web_return("https://localhost:3000/x") is not None
     assert sync._safe_web_return("http://localhost:5173/x") is not None
-    assert sync._safe_web_return("https://sub.astrapheai.com/x") is not None  # wildcard suffix
+    # No wildcard subdomains: only the explicit OAUTH_RETURN_HOSTS list.
+    assert sync._safe_web_return("https://sub.astrapheai.com/x") is None
 
 
 def test_safe_web_return_blocks_backslash_and_scheme_tricks(monkeypatch):

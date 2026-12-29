@@ -14,7 +14,6 @@ on:
       - 'mobile/**'
       - 'supabase/**'
       - 'mcp-server/**'
-      - 'photon-bridge/**'
       - '.github/workflows/deploy.yml'
   # No `paths` filter here, deliberately: backend/mobile/build are required
   # status checks (branch protection on main), and a required check whose
@@ -78,7 +77,8 @@ jobs:
 
   mcp-server:
     # Imports app.dependencies / app.services.coach_tools directly from backend/app
-    # (see docs/MCP_SERVER.md's reuse strategy) — install both requirements files.
+    # (see docs/MCP_SERVER.md's reuse strategy) — mcp-server/requirements.lock covers both
+    # requirements files (same lock the image installs).
     # Fully hermetic, same as `backend`: no Supabase instance or secrets needed, see
     # mcp-server/tests/conftest.py.
     runs-on: ubuntu-latest
@@ -92,11 +92,23 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: |
-            backend/requirements.txt
+            mcp-server/requirements.lock
             mcp-server/requirements.txt
+            backend/requirements.txt
+            backend/requirements.lock
+
+      - name: Check mcp-server/requirements.lock is up to date
+        # Re-runs the lock's exact `uv pip compile` (scripts/lock-mcp-requirements.sh) and
+        # fails if the committed lock differs, so a requirements.txt or backend lock change
+        # can't merge without regenerating the MCP lock. uv is pinned (version + hash) to the
+        # release the script requires.
+        run: |
+          echo "uv==0.14.0 --hash=sha256:db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66" > "$RUNNER_TEMP/uv-req.txt"
+          pip install --require-hashes -r "$RUNNER_TEMP/uv-req.txt"
+          scripts/lock-mcp-requirements.sh --check
 
       - name: Install dependencies
-        run: pip install -r backend/requirements.txt -r mcp-server/requirements.txt
+        run: pip install --require-hashes -r mcp-server/requirements.lock
 
       - name: Run mcp-server tests with coverage gate (80%)
         run: python -m pytest --cov=astraphe_mcp --cov-report=term-missing --cov-fail-under=80
@@ -474,188 +486,6 @@ jobs:
         env:
           IMAGE_TAG: ${{ needs['build-mcp'].outputs.image_tag }}
         run: /tmp/ci-remote deploy astraphe-mcp "$IMAGE_TAG"
-
-  photon-bridge:
-    # Node service that holds the Photon (iMessage) gRPC stream — see docs/PHOTON_MESSAGING.md.
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          # Matches photon-bridge/Dockerfile's base image (Node 20 is end of life).
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: photon-bridge/package-lock.json
-
-      - name: Install and test
-        run: |
-          npm ci
-          npm test
-        working-directory: photon-bridge
-
-  build-photon-bridge:
-    permissions:
-      contents: read
-      packages: write
-    runs-on: ubuntu-latest
-    outputs:
-      image_tag: ${{ github.sha }}
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Base images (python, node) come from Docker Hub. Log in with our own
-      # token instead of relying on the shared Docker Hub login GitHub puts on
-      # hosted runners, which can be rate-limited or locked out. Fork PRs get
-      # no secrets, so they skip this and pull with the runner's default.
-      - name: Log in to Docker Hub
-        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Log in to GitHub Container Registry
-        if: github.event_name == 'push'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build (and push on merge to main)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: photon-bridge
-          push: ${{ github.event_name == 'push' }}
-          tags: |
-            ghcr.io/sbalbale/astraphe-photon-bridge:latest
-            ghcr.io/sbalbale/astraphe-photon-bridge:${{ github.sha }}
-
-  deploy-photon-bridge:
-    # PREREQUISITE (one-time, outside this repo): the `photon-bridge` Deployment must exist in
-    # namespace `astraphe` and the ci-deployer role must be allowed to patch it. See
-    # docs/PHOTON_MESSAGING.md ("Cluster bootstrap"). Until then this job fails at `kubectl set image`.
-    needs: [build-photon-bridge, photon-bridge]
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    # Production secrets live in the `production` environment, which only main can use.
-    environment: production
-    env:
-      # No default: CI must log in as a dedicated non-root user (docs/DEPLOYMENT.md,
-      # "Deploy key hardening"). Root is refused unless ALLOW_ROOT_DEPLOY is 'true'.
-      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER }}
-      ALLOW_ROOT_DEPLOY: ${{ vars.ALLOW_ROOT_DEPLOY }}
-
-    steps:
-      - name: Check deploy SSH user
-        run: |
-          if [ -z "$DEPLOY_SSH_USER" ]; then
-            echo "::error::The DEPLOY_SSH_USER variable is not set. Set it on the production environment to the non-root deploy user (docs/DEPLOYMENT.md, \"Deploy key hardening\")."
-            exit 1
-          fi
-          if ! LC_ALL=C bash -c '[[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]' _ "$DEPLOY_SSH_USER"; then
-            echo "::error::DEPLOY_SSH_USER is not a valid user name"
-            exit 1
-          fi
-          # toor is the common uid-0 alias. Other uid-0 accounts can't be spotted from
-          # here; the node-side dispatcher refuses to run as uid 0 in forced-command mode.
-          case "$DEPLOY_SSH_USER" in
-            root | toor)
-              if [ "$ALLOW_ROOT_DEPLOY" != true ] || [ "$DEPLOY_SSH_USER" != root ]; then
-                echo "::error::Refusing to deploy as ${DEPLOY_SSH_USER}. Set DEPLOY_SSH_USER to the non-root deploy user (docs/DEPLOYMENT.md, \"Deploy key hardening\"). Emergency rollback only: DEPLOY_SSH_USER=root plus ALLOW_ROOT_DEPLOY=true."
-                exit 1
-              fi
-              echo "::warning::Deploying as root because ALLOW_ROOT_DEPLOY=true. This is a rollback mode; unset it once the deploy user works again."
-              ;;
-            *)
-              if [ -n "$ALLOW_ROOT_DEPLOY" ]; then
-                echo "::warning::ALLOW_ROOT_DEPLOY is still set (to '${ALLOW_ROOT_DEPLOY}') while deploying as ${DEPLOY_SSH_USER}. Delete it, at environment and repository level, so root deploys fail closed again."
-              fi
-              ;;
-          esac
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install cloudflared
-        run: |
-          # Fixed version + checksum (not 'latest'): this binary carries the deploy credentials.
-          CLOUDFLARED_VERSION=2026.10.7
-          CLOUDFLARED_SHA256=1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872
-          curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64" \
-            -o cloudflared
-          echo "${CLOUDFLARED_SHA256}  cloudflared" | sha256sum -c -
-          chmod +x cloudflared
-          sudo mv cloudflared /usr/local/bin/
-          cloudflared --version
-
-      - name: Setup SSH via Cloudflare Tunnel
-        # ssh.astrapheai.com's Cloudflare Tunnel routes to the k3s cluster's keepalived
-        # VIP (10.1.1.60:22), so it lands on whichever of the 3 k3s nodes holds the VIP;
-        # the deploy key must be authorized on all 3. /tmp/ci-remote runs
-        # infrastructure/deploy/ci-dispatch.sh there (see that file and
-        # docs/DEPLOYMENT.md "Deploy key hardening").
-        env:
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-          DEPLOY_SSH_KEY: ${{ secrets.PROXMOX_SSH_KEY }}
-        run: |
-          if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
-            echo "::error::CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET and PROXMOX_SSH_KEY must be set in the production environment"
-            exit 1
-          fi
-          echo "Deploying as ${DEPLOY_SSH_USER} (CF token ID length: ${#CF_ACCESS_CLIENT_ID})"
-
-          mkdir -p ~/.ssh
-          # Pinned host keys (see .github/ssh_known_hosts); never trust-on-first-use.
-          install -m 644 .github/ssh_known_hosts ~/.ssh/known_hosts_astraphe
-          (umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519_deploy)
-
-          # shellcheck disable=SC2016 # $1 belongs to the generated proxy script
-          (umask 077 && printf '#!/bin/bash\nexec cloudflared access ssh --hostname "$1" --service-token-id "%s" --service-token-secret "%s"\n' \
-            "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" > /tmp/cf-proxy.sh)
-          chmod 700 /tmp/cf-proxy.sh
-
-          cat >> ~/.ssh/config << EOF
-          Host ssh.astrapheai.com
-            HostName ssh.astrapheai.com
-            User ${DEPLOY_SSH_USER}
-            IdentityFile ~/.ssh/id_ed25519_deploy
-            IdentitiesOnly yes
-            ProxyCommand /tmp/cf-proxy.sh %h
-            StrictHostKeyChecking yes
-            HostKeyAlgorithms ssh-ed25519
-            UserKnownHostsFile ~/.ssh/known_hosts_astraphe
-            BatchMode yes
-            ServerAliveInterval 15
-          EOF
-
-          # /tmp/ci-remote <command> [args]: run one ci-dispatch command on the node.
-          # As `deploy`, the key's forced command runs the installed dispatcher, so we
-          # only send the request. As root (emergency rollback, ALLOW_ROOT_DEPLOY=true),
-          # there's no forced command, so we send this commit's dispatcher along with it.
-          cat > /tmp/ci-remote << 'EOF'
-          #!/bin/bash
-          set -euo pipefail
-          if [ "$DEPLOY_SSH_USER" = root ]; then
-            script_b64="$(base64 -w0 < "$GITHUB_WORKSPACE/infrastructure/deploy/ci-dispatch.sh")"
-            exec ssh ssh.astrapheai.com "bash -c \"\$(echo '${script_b64}' | base64 -d)\" ci-dispatch $*"
-          fi
-          exec ssh ssh.astrapheai.com "$*"
-          EOF
-          chmod 755 /tmp/ci-remote
-
-      - name: Deploy to k3s
-        # ci-dispatch runs `kubectl set image` + `rollout status` with the ci-deployer
-        # kubeconfig, and accepts only known Deployments and a 40-hex commit sha.
-        env:
-          IMAGE_TAG: ${{ needs['build-photon-bridge'].outputs.image_tag }}
-        run: /tmp/ci-remote deploy photon-bridge "$IMAGE_TAG"
 
   migrate:
     # Same upstream gates as `deploy`, but runs before it (see the note there).

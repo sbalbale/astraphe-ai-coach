@@ -56,9 +56,17 @@ def test_safe_web_return_allows_allowlisted_host():
     assert sync_router._safe_web_return(url) == url
 
 
-def test_safe_web_return_allows_subdomain():
+def test_safe_web_return_rejects_unlisted_subdomain():
+    assert sync_router._safe_web_return("https://staging.astrapheai.com/x") is None
+
+
+def test_safe_web_return_allows_configured_extra_host(monkeypatch):
+    monkeypatch.setattr(
+        sync_router.settings, "OAUTH_RETURN_HOSTS", "app.astrapheai.com, Staging.AstrapheAI.com"
+    )
     url = "https://staging.astrapheai.com/x"
     assert sync_router._safe_web_return(url) == url
+    assert sync_router._safe_web_return("https://astrapheai.com/x") is None
 
 
 def test_safe_web_return_rejects_unknown_host():

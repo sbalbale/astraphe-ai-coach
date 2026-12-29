@@ -31,7 +31,7 @@ TSS, CTL, ATL, and TSB are computed server-side with NumPy. Recovery, readiness,
 - Training plans with automatic matching of recorded workouts to planned sessions; the coach can import a plan from a file or text.
 - An AI coach (Gemini by default, or any OpenAI-compatible endpoint) that gets the athlete's current numbers on every turn, uses tools to query their data, and keeps long-term memories with vector search.
 - Push notifications (FCM and web push) for readiness, digests, and weekly summaries.
-- Optional extras: an MCP server so Claude and other MCP clients can read your data, and an iMessage coach channel via Photon.
+- Optional extra: an MCP server so Claude and other MCP clients can read your data.
 
 ---
 
@@ -56,7 +56,7 @@ TSS, CTL, ATL, and TSB are computed server-side with NumPy. Recovery, readiness,
 └────────────┘ └───────────────┘ └──────────────────┘
 ```
 
-Also in the repo: `mcp-server/` (MCP server, its own image and deployment) and `photon-bridge/` (Node bridge for the iMessage channel).
+Also in the repo: `mcp-server/` (MCP server, its own image and deployment).
 
 ---
 
@@ -97,7 +97,6 @@ astraphe-ai-coach/
 │   └── ios/                   ← native iOS project (no Android project yet)
 │
 ├── mcp-server/                ← MCP server (Python)
-├── photon-bridge/             ← iMessage bridge (Node)
 │
 └── supabase/                  ← Postgres schema (source of truth)
     ├── config.toml
@@ -147,7 +146,6 @@ astraphe-ai-coach/
 | [STREAM_STORAGE.md](./docs/STREAM_STORAGE.md) | How activity streams are stored |
 | [PRIVACY_SETTINGS.md](./docs/PRIVACY_SETTINGS.md) | Privacy settings |
 | [MCP_SERVER.md](./docs/MCP_SERVER.md) | Connect your data to Claude and other MCP clients |
-| [PHOTON_MESSAGING.md](./docs/PHOTON_MESSAGING.md) | iMessage coach channel |
 | [releases/](./docs/releases/) | Release notes |
 
 ---

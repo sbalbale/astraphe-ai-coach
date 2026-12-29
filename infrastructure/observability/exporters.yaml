@@ -28,7 +28,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: redis-exporter
-          image: oliver006/redis_exporter:v1.100.0
+          image: oliver006/redis_exporter:v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9
           ports:
             - { name: metrics, containerPort: 9121 }
           env:
@@ -70,7 +70,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: postgres-exporter
-          image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+          image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1@sha256:a88794758ad461c75f3825b51cde4bde730bdff04b3b24d00efe14217e41f615
           args:
             # v0.21 deprecates the DATA_SOURCE_URI env var in favour of this flag.
             - --datasource.uri=supabase-db.supabase.svc.cluster.local:5432/postgres?sslmode=disable

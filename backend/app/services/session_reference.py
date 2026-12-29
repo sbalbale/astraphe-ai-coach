@@ -157,6 +157,12 @@ def _nearest(today: date, month: int, day: int) -> list[date]:
     return out
 
 
+def names_any_day(message: str) -> bool:
+    """Whether the message names some day at all (today, tomorrow, a weekday or a date)."""
+    m = message or ""
+    return bool(_TODAY_RE.search(m) or _TOMORROW_RE.search(m) or _WEEKDAY_RE.search(m) or _DATE_RE.search(m))
+
+
 def names_day(message: str, day: date, today: date) -> bool:
     """Whether the message names `day`: "today"/"tonight", "tomorrow", a weekday in the coming
     week, or a date ("Dec 18", "12/18", "the 18th", 2026-12-18), past or future."""
@@ -167,7 +173,8 @@ def names_day(message: str, day: date, today: date) -> bool:
         return True
     for w in _WEEKDAY_RE.finditer(m):
         ahead = (_WEEKDAYS.index(w.group("wd").lower()) - today.weekday()) % 7
-        if 0 < (day - today).days <= 14 and (day - today).days % 7 == ahead % 7:
+        # Today counts too: "delete Wednesday's run" on a Wednesday means today's.
+        if 0 <= (day - today).days <= 14 and (day - today).days % 7 == ahead % 7:
             return True
     for x in _DATE_RE.finditer(m):
         g = x.groupdict()
@@ -180,6 +187,10 @@ def names_day(message: str, day: date, today: date) -> bool:
             return True
         if g["day4"] and int(g["day4"]) == day.day and abs((day - today).days) <= 31:
             return True
+        if g.get("yesterday") and day == today - timedelta(days=1):
+            return True
+        if g.get("weekday") and 0 < (today - day).days <= 7 and day.weekday() == _WEEKDAYS.index(g["weekday"].lower()):
+            return True  # "last Tuesday"
     return False
 
 

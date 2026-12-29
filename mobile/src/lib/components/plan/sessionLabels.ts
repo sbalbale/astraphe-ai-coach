@@ -56,10 +56,42 @@ export function sessionKicker(lead: string, sport?: string): string {
 
 /** The title already says how long it is ("Cat 1 erg – 90 min"): don't add the duration again. */
 export function titleHasDuration(title: string | undefined | null, duration: string | undefined | null): boolean {
-  return !!duration && String(title ?? '').includes(String(duration));
+  const d = cleanDuration(duration);
+  return !!d && String(title ?? '').includes(d);
 }
 
 /** "Cat 1 erg · 90 min", or just the title when it already carries the duration. */
 export function titleWithDuration(title: string, duration: string | undefined | null): string {
-  return duration && !titleHasDuration(title, duration) ? `${title} · ${duration}` : title;
+  const d = cleanDuration(duration);
+  return d && !titleHasDuration(title, d) ? `${title} · ${d}` : title;
+}
+
+/** A planned session's minutes as a positive number, or undefined when missing (null, NaN, "None", 0). */
+export function planDurationMinutes(minutes: unknown): number | undefined {
+  if (minutes == null || minutes === '' || typeof minutes === 'boolean') return undefined;
+  const n = Number(minutes);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+/** A planned session's projected TSS, or undefined when missing (null, NaN, "None", negative). 0 is kept. */
+export function planTss(tss: unknown): number | undefined {
+  if (tss == null || tss === '' || typeof tss === 'boolean') return undefined;
+  const n = Number(tss);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+/** "90 min" for a planned session's minutes, or undefined when there's no usable duration. */
+export function formatPlanDuration(minutes: unknown): string | undefined {
+  const n = planDurationMinutes(minutes);
+  return n === undefined ? undefined : `${n} min`;
+}
+
+/**
+ * A duration label, or undefined when it's empty or a stringified missing value
+ * ("None", "Nonem", "null min", "NaNm"…) that a server or formatter let through.
+ */
+export function cleanDuration(duration: string | undefined | null): string | undefined {
+  const d = String(duration ?? '').trim();
+  if (!d || /^(none|null|undefined|nan)\s*(m|min|mins|minutes|′)?$/i.test(d)) return undefined;
+  return d;
 }

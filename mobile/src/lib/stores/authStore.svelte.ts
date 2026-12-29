@@ -1,4 +1,5 @@
 import { supabase } from '../supabase';
+import { clearStoredAuthSession } from '../authStorage';
 import { decodeJwtPayload } from '$lib/utils/jwt';
 import { accountGoneReason, type SignedOutNotice } from '$lib/utils/accountAuth';
 import type { User, Session } from '@supabase/supabase-js';
@@ -322,10 +323,25 @@ class AuthState {
       }, timeoutMs);
     });
 
+    // supabase.auth.signOut() removes its stored session itself, except when it times out
+    // or returns an error (e.g. network failure), when it keeps it. Then clear it here so
+    // nothing is left in the Keychain/localStorage.
+    let storedSessionMayRemain = false;
     try {
-      await Promise.race([supabase.auth.signOut(), timeout]);
+      const result = await Promise.race([supabase.auth.signOut(), timeout]);
+      storedSessionMayRemain = !!result?.error;
     } catch (e) {
+      storedSessionMayRemain = true;
       console.warn('[auth] signOut failed (local state already cleared)', e);
+    }
+
+    // Skip if the user has signed in again meanwhile: that would wipe the new session.
+    if (storedSessionMayRemain && !this.session) {
+      try {
+        await clearStoredAuthSession();
+      } catch {
+        // best-effort
+      }
     }
   }
 }

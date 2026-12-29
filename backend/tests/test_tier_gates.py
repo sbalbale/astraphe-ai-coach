@@ -33,7 +33,7 @@ def _recent_workout():
 def test_free_account_gets_no_debrief():
     db = MagicMock()
     db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value.data = [_recent_workout()]
-    with patch.object(cn, "load_prefs", return_value=np.effective(None)), patch.object(cn, "_photon_configured", return_value=False), patch.object(
+    with patch.object(cn, "load_prefs", return_value=np.effective(None)), patch.object(
         cn, "admin_db"
     ), patch("app.services.tiers.athlete_has_premium", return_value=False) as premium, patch.object(cn, "claim") as claim, patch.object(
         cn, "_compose_debrief"
@@ -126,7 +126,7 @@ def _dashboard(tier, cached):
     app.dependency_overrides[get_current_gemini_analysis_model] = lambda: "m"
     app.dependency_overrides[get_user_db] = lambda: MagicMock()
     try:
-        with patch.object(analysis, "_parse_day", return_value=date(2026, 11, 2)), patch.object(
+        with patch.object(analysis, "_resolve_day_and_offset", return_value=(date(2026, 11, 2), 0)), patch.object(
             analysis, "_load_dashboard_context", return_value={}
         ), patch.object(analysis, "get_cached_analysis", return_value=cached), patch.object(
             analysis, "_fallback_content", return_value="rule-based text"
