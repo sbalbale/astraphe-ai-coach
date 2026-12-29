@@ -1,7 +1,7 @@
 # Ingress policy for the Prometheus server pod in namespace monitoring (Helm release
 # "prometheus", chart prometheus-community/prometheus 29.37.0; see
 # infrastructure/observability/prometheus-values.yaml). Prometheus has no auth, so only
-# Grafana may query it.
+# Grafana and pvc-autoresizer may query it.
 #
 # This selects only the prometheus-server pod, not the whole namespace: other workloads in
 # monitoring (kube-state-metrics, anything else the homelab runs there) are unaffected.
@@ -30,5 +30,12 @@ spec:
             matchLabels: { kubernetes.io/metadata.name: observability }
           podSelector:
             matchLabels: { app: grafana }
+        # pvc-autoresizer grows Longhorn PVCs from kubelet_volume_stats_* (its
+        # --prometheus-url is prometheus-server.monitoring.svc). Without this rule
+        # volumes silently stop auto-resizing.
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: pvc-autoresizer }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: pvc-autoresizer }
       ports:
         - { protocol: TCP, port: 9090 }

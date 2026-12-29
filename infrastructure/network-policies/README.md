@@ -21,6 +21,7 @@ Everything not listed here is denied at ingress in `astraphe` and `observability
 | `tempo` | 4317, 4318 | any pod in `astraphe` | OTLP traces from the API |
 | `redis-exporter`, `postgres-exporter` | 9121, 9187 | `monitoring/prometheus-server` | Exporter scrapes |
 | `monitoring/prometheus-server` | 9090 | `observability/grafana` | Grafana's Prometheus datasource |
+| `monitoring/prometheus-server` | 9090 | `pvc-autoresizer/pvc-autoresizer` | PVC usage queries for Longhorn auto-resize (`--prometheus-url`) |
 
 Not affected:
 
