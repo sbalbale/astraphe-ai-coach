@@ -103,3 +103,66 @@ def test_require_passes_when_allowed(monkeypatch):
     monkeypatch.setattr(limiter, "check", _immediate_true)
 
     _run_async(limiter.require("k", limit=1, window_seconds=60, detail="too many"))  # no raise
+
+
+def test_memory_fallback_sweeps_expired_keys(monkeypatch):
+    """Audit L1: the Redis-down fallback must not keep one key per caller forever."""
+    limiter = RateLimiter()
+    monkeypatch.setattr(RateLimiter, "_SWEEP_EVERY", 10)
+    now = [1000.0]
+    monkeypatch.setattr("app.core.rate_limiter.time", lambda: now[0])
+
+    async def _run():
+        for i in range(9):
+            await limiter._memory_check(f"ip-{i}", limit=5, window_seconds=60)
+        assert len(limiter._memory) == 9
+        now[0] = 1100.0  # every window above has emptied
+        await limiter._memory_check("late", limit=5, window_seconds=60)  # 10th check sweeps
+
+    _run_async(_run())
+    assert list(limiter._memory) == ["late"]
+    assert list(limiter._windows) == ["late"]
+
+
+def test_memory_fallback_caps_total_keys(monkeypatch):
+    limiter = RateLimiter()
+    monkeypatch.setattr(RateLimiter, "_MAX_KEYS", 10)
+
+    async def _run():
+        for i in range(10):
+            await limiter._memory_check(f"k{i}", limit=5, window_seconds=60)
+        await limiter._memory_check("k0", limit=5, window_seconds=60)  # k0 is now most recent
+        await limiter._memory_check("new", limit=5, window_seconds=60)  # over: evict to 9
+
+    _run_async(_run())
+    assert list(limiter._memory) == ["k3", "k4", "k5", "k6", "k7", "k8", "k9", "k0", "new"]
+    assert len(limiter._memory["k0"]) == 2
+
+
+def test_memory_fallback_still_limits_after_reinsertion():
+    limiter = RateLimiter()
+
+    async def _run():
+        return [await limiter._memory_check("k", limit=2, window_seconds=60) for _ in range(4)]
+
+    assert _run_async(_run()) == [True, True, False, False]
+
+
+def test_memory_fallback_sweeps_expired_before_evicting_live_keys(monkeypatch):
+    limiter = RateLimiter()
+    monkeypatch.setattr(RateLimiter, "_MAX_KEYS", 10)
+    now = [1000.0]
+    monkeypatch.setattr("app.core.rate_limiter.time", lambda: now[0])
+    live = [f"live{i}" for i in range(7)]
+
+    async def _run():
+        for k in ("old0", "old1", "old2"):
+            await limiter._memory_check(k, limit=5, window_seconds=10)
+        for k in live:
+            await limiter._memory_check(k, limit=1, window_seconds=600)
+        now[0] = 1100.0  # the "old" keys have expired, the live ones haven't
+        await limiter._memory_check("new", limit=5, window_seconds=10)  # 11 keys: over the cap
+        return await limiter._memory_check("live0", limit=1, window_seconds=600)
+
+    assert _run_async(_run()) is False  # live0's window survived: the expired keys went
+    assert set(limiter._memory) == {*live, "new"}

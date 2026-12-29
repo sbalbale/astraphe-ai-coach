@@ -112,14 +112,14 @@ async def test_middleware_passes_non_http_scopes_through_untouched():
 
 
 async def test_deployed_app_counts_per_ip_429s(monkeypatch):
-    """The real asgi.app: the metrics middleware wraps BearerIPRateLimit, so its 429s
+    """The real asgi.app (edge -> metrics -> limiter): the metrics middleware wraps BearerIPRateLimit, so its 429s
     (which never reach the MCP app) are still counted."""
     from astraphe_mcp import asgi
 
     async def deny(*_args, **_kwargs):
         return False
 
-    monkeypatch.setattr(asgi.app.app._rate_limiter(), "check", deny)
+    monkeypatch.setattr(asgi.app.app.app._rate_limiter(), "check", deny)
     before = _http_requests("POST", "429")
 
     async with _client(asgi.app) as client:
@@ -134,8 +134,10 @@ async def test_deployed_app_counts_per_ip_429s(monkeypatch):
 
 def test_asgi_app_is_wrapped_by_metrics_middleware_and_has_no_metrics_route():
     from astraphe_mcp.asgi import _mcp_app, app
+    from astraphe_mcp.edge import EdgeHeaderMiddleware
 
-    assert isinstance(app, HTTPMetricsMiddleware)
+    assert isinstance(app, EdgeHeaderMiddleware)  # outermost: strips the edge secret first
+    assert isinstance(app.app, HTTPMetricsMiddleware)
     paths = {getattr(route, "path", None) for route in _mcp_app.routes}
     assert "/metrics" not in paths
     assert not any(str(p).startswith("/metrics") for p in paths if p)
@@ -218,7 +220,7 @@ async def test_tool_call_error_when_handler_raises(fake_authenticated_call, monk
     )
     before = _tool_calls("list_workouts", "error")
 
-    with pytest.raises(ToolError, match="list_workouts failed: boom"):
+    with pytest.raises(ToolError, match="list_workouts failed: internal error"):
         await call_handler("list_workouts", {})
 
     assert _tool_calls("list_workouts", "error") - before == 1

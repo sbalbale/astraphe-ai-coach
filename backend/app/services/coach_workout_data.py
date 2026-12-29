@@ -604,9 +604,9 @@ def log_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> dict[
 
     try:
         workout_id, is_new = asyncio.run(save_logged_workout(db, athlete_id, payload))
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_workout_data] log_workout failed", exc_info=True)
-        return {"error": f"log_workout_failed: {e}"}
+        return {"error": "log_workout_failed"}
 
     saved = fetch_workout_by_id(db, athlete_id, workout_id)
     if not saved:
@@ -770,9 +770,9 @@ def update_workout_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> di
         started = _parse_dt(update_data.get("started_at") or row.get("started_at"))
         if started:
             _refresh_daily_strain_for_instant_sync(db, athlete_id, started)
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_workout_data] update_workout failed workout=%s", workout_id, exc_info=True)
-        return {"error": f"update_workout_failed: {e}"}
+        return {"error": "update_workout_failed"}
 
     saved = fetch_workout_by_id(db, athlete_id, workout_id)
     return {
@@ -808,9 +808,9 @@ def log_biometrics_sync(db: Client, athlete_id: str, args: dict[str, Any]) -> di
     try:
         payload = DailyBiometrics(**fields)
         process_and_save_biometrics(payload, athlete_id, db)
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_workout_data] log_biometrics failed", exc_info=True)
-        return {"error": f"log_biometrics_failed: {e}"}
+        return {"error": "log_biometrics_failed"}
 
     return {"status": "saved", "date": on_date.isoformat(), "fields": list(fields.keys())}
 
@@ -827,9 +827,9 @@ def get_athlete_zones_payload(db: Client, athlete_id: str) -> dict[str, Any]:
             .execute()
         )
         athlete = (res.data if res else None) or {}
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_workout_data] athlete zones query failed", exc_info=True)
-        return {"error": f"athlete_query_failed: {e}"}
+        return {"error": "athlete_query_failed"}
 
     zones = get_athlete_zones(athlete)
     return {
@@ -1032,9 +1032,9 @@ def update_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any
             .execute()
         )
         saved = (upd.data or [row])[0]
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_workout_data] update_plan failed plan=%s", plan_id, exc_info=True)
-        return {"error": f"update_plan_failed: {e}"}
+        return {"error": "update_plan_failed"}
 
     return {"status": "updated", "plan_id": plan_id, "plan": saved}
 
@@ -1047,9 +1047,9 @@ def delete_planned_workout_sync(db: Client, athlete_id: str, args: dict[str, Any
     plan_id = str(row["id"])
     try:
         db.table("training_plans").delete().eq("id", plan_id).eq("athlete_id", athlete_id).execute()
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_workout_data] delete_plan failed plan=%s", plan_id, exc_info=True)
-        return {"error": f"delete_plan_failed: {e}"}
+        return {"error": "delete_plan_failed"}
 
     return {"status": "deleted", "plan_id": plan_id, "planned_date": row.get("planned_date")}
 
@@ -1163,9 +1163,9 @@ def get_training_load_series(db: Client, athlete_id: str, args: dict[str, Any]) 
             .lte("date", end.isoformat()),
             "date",
         )
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_workout_data] tss_history query failed", exc_info=True)
-        return {"error": f"tss_history_query_failed: {e}"}
+        return {"error": "tss_history_query_failed"}
 
     series = [
         {
@@ -1211,9 +1211,9 @@ def get_biometrics_for_dates(db: Client, athlete_id: str, args: dict[str, Any]) 
             .execute()
         )
         rows = list(res.data or [])
-    except Exception as e:
+    except Exception:
         logger.warning("[coach_workout_data] biometrics query failed", exc_info=True)
-        return {"error": f"biometrics_query_failed: {e}"}
+        return {"error": "biometrics_query_failed"}
 
     by_date = {str(r.get("date"))[:10]: r for r in rows}
     out_rows: list[dict[str, Any]] = []

@@ -97,7 +97,7 @@
   });
 
   const strain = $derived.by(() => {
-    const ws = workoutsOn(athleteStore.workouts as Record<string, any>[] | undefined, day);
+    const ws = workoutsOn(athleteStore.workouts as Record<string, any>[] | undefined, day, athleteStore.workoutsByLocalDay);
     const r = dayStrain(dayRow, ws);
     const tss = ws.reduce((a, w) => a + (pos(w?.tss) ?? 0), 0);
     const blurb = ws.length

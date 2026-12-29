@@ -490,7 +490,7 @@ Checks authenticated user, resolved athlete row, and RLS-visible table counts.
 
 ## Rate Limits
 
-The API enforces a global per-IP sliding-window limit on all routes except `/health` and the provider `/v1/sync/*/webhook` receivers (`IP_RATE_LIMIT_RPM`, default 100/min). The client IP comes from `CF-Connecting-IP`, else the right-most `X-Forwarded-For` hop.
+The API enforces a global per-IP sliding-window limit on all routes except `/health` and the provider `/v1/sync/*/webhook` receivers (`IP_RATE_LIMIT_RPM`, default 100/min). The client IP comes from `CF-Connecting-IP`, else the right-most `X-Forwarded-For` hop, but only when the connection comes from a trusted proxy (`TRUSTED_PROXY_CIDRS`); otherwise it is the connection's own address.
 
 AI routes also enforce per-athlete minute/hour/day limits. Minute and hour limits come from `app_metadata.rate_limit_rpm` / `rate_limit_rph` overrides or the tier defaults in `backend/app/dependencies.py` (`TIER_DEFAULTS`):
 

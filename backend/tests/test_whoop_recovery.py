@@ -183,6 +183,35 @@ def test_retry_recovery_vitals_succeeds_after_delay(monkeypatch):
     assert payload.spo2_pct == 95.7
 
 
+def test_retry_recovery_vitals_saves_off_the_event_loop(monkeypatch):
+    """The save does blocking DB calls and can wait on the PMC lock: not on the loop thread."""
+    import threading
+
+    threads: list = []
+
+    async def fake_fetch(_token, _sleep_id):
+        return SCORED_RECOVERY
+
+    async def instant_sleep(_sec):
+        return None
+
+    monkeypatch.setattr(whoop, "fetch_recovery_for_sleep", fake_fetch)
+    monkeypatch.setattr(sync_router.asyncio, "sleep", instant_sleep)
+    monkeypatch.setattr(
+        sync_router, "process_and_save_biometrics", lambda *_a, **_k: threads.append(threading.current_thread())
+    )
+
+    async def _run():
+        loop_thread = threading.current_thread()
+        await sync_router._whoop_retry_recovery_vitals(
+            "athlete-1", SAMPLE_SLEEP["id"], date(2026, 5, 21), "access", None, "whoop-user-1", object()
+        )
+        return loop_thread
+
+    loop_thread = asyncio.run(_run())
+    assert len(threads) == 1 and threads[0] is not loop_thread
+
+
 def test_nap_sleep_should_not_fetch_recovery():
     """Document nap guard: main-sleep-only recovery fetch."""
     nap_sleep = {**SAMPLE_SLEEP, "nap": True}
