@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -71,17 +71,20 @@ def test_too_little_history_is_none():
 
 def test_rates_per_sport_with_fallback():
     db = _WorkoutsDB([_w("strength", 20, 60), _w("strength", 24, 60), _w("strength", 11, 30), _w("mobility", 8, 60)])
+    before = datetime.now(timezone.utc)
     out = rates.gym_rates(db, "a1")
+    after = datetime.now(timezone.utc)
     assert out == {"strength": 22.0, "mobility": rates.DEFAULT_GYM_TSS_PER_HOUR}
     assert rates.gym_tss_per_hour(db, "a1", "strength") == 22.0
     assert rates.gym_tss_per_hour(db, "a1", "Mobility") == 14.0
     # Scoped to the athlete, both gym sports, the last 180 days, sessions that count
     assert ("eq", "athlete_id", "a1") in db.filters
     assert ("in", "sport", ["strength", "mobility"]) in db.filters
-    since = next(f[2] for f in db.filters if f[:2] == ("gte", "started_at"))
-    assert since[:10] == (date.today() - timedelta(days=180)).isoformat() or since[:10] == (
-        date.today() - timedelta(days=181)
-    ).isoformat()
+    # The cutoff is taken in UTC, so compare instants rather than the local date.today(),
+    # which is a day ahead of UTC's in US evenings.
+    since = datetime.fromisoformat(next(f[2] for f in db.filters if f[:2] == ("gte", "started_at")))
+    window = timedelta(days=rates.HISTORY_DAYS)
+    assert before - window <= since <= after - window
 
 
 def test_cached_one_query_for_many_reads():
