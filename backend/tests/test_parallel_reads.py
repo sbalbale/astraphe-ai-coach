@@ -100,6 +100,7 @@ class FakeDb:
         delay_s: float = 0.0,
         parallel: tuple[int, int] | None = None,
         fail: dict[str, Any] | None = None,
+        fail_after: dict[str, tuple[str, int]] | None = None,
     ):
         """parallel=(skip, n): calls skip..skip+n-1 each wait until all n are in flight, so a
         test can assert they were issued concurrently without depending on thread timing."""
@@ -111,7 +112,11 @@ class FakeDb:
         self.barrier_broken = False
         # table -> exception raised on every read, or a list raised one per read (then rows).
         self.fail = dict(fail or {})
+        # table -> (other table, n): hold this table's failure until `other` has been read
+        # n times, so a test can order a failure after its siblings' reads deterministically.
+        self.fail_after = dict(fail_after or {})
         self._lock = threading.Lock()
+        self._read_cond = threading.Condition(self._lock)
         self._in_flight = 0
         self.max_in_flight = 0
 
@@ -122,6 +127,7 @@ class FakeDb:
         with self._lock:
             idx = len(self.calls)
             self.calls.append((q.table, q.cols))
+            self._read_cond.notify_all()
             self._in_flight += 1
             self.max_in_flight = max(self.max_in_flight, self._in_flight)
         try:
@@ -136,6 +142,12 @@ class FakeDb:
             if isinstance(err, list):
                 err = err.pop(0) if err else None
             if err is not None:
+                gate = self.fail_after.get(q.table)
+                if gate is not None:
+                    other, n = gate
+                    with self._read_cond:
+                        if not self._read_cond.wait_for(lambda: self.reads(other) >= n, timeout=5):
+                            raise AssertionError(f"{q.table} failure gate: {other} not read {n} times")
                 raise err
             if q.write:
                 return SimpleNamespace(data=[])
@@ -419,15 +431,27 @@ def test_gather_or_cancel_cancels_siblings_and_reraises_first_error():
     asyncio.run(main())
 
 
-def test_failed_read_stops_sibling_retries(client_for):
+def test_failed_read_stops_sibling_retries(client_for, monkeypatch):
     """A non-transient failure ends the request; the siblings' transient retries must not
-    keep hitting the database afterwards (plain gather left them running)."""
-    db = FakeDb(make_tables(), fail={"biometrics": ValueError("boom"), "tss_history": RuntimeError(_TRANSIENT)})
+    keep hitting the database afterwards (plain gather left them running).
+
+    The order is pinned so the test doesn't depend on thread timing: the biometrics reads
+    fail only after both tss reads have made their first attempt, and the retry backoff is
+    long enough that the cancellation always lands while the tss reads are still waiting
+    to retry."""
+    from app import dependencies
+
+    monkeypatch.setattr(dependencies, "_TRANSIENT_DB_BACKOFF_S", (1.0, 1.0, 1.0))
+    db = FakeDb(
+        make_tables(),
+        fail={"biometrics": ValueError("boom"), "tss_history": RuntimeError(_TRANSIENT)},
+        fail_after={"biometrics": ("tss_history", 2)},
+    )
     client_for(db)  # installs the overrides
     with TestClient(app, raise_server_exceptions=False) as c:
         r = c.get(f"/v1/analysis/dashboard-summary?day={DAY.isoformat()}")
         assert r.status_code == 500
-        time.sleep(1.3)  # past run_supabase_call's 0.25 s + 0.75 s retry backoff
+        time.sleep(1.3)  # past the 1 s backoff, when an uncancelled retry would have run
         # One attempt each for the prior-day and 7-day tss reads, no retries.
         assert db.reads("tss_history") == 2
 
