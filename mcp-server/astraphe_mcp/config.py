@@ -61,6 +61,15 @@ class Settings(BaseSettings):
     # Anthropic IPs, so every Astraphe user connected through Claude shares one bucket.
     MCP_IP_RATE_LIMIT_RPM: int = 600
 
+    # --- Client IP (astraphe_mcp/edge.py), same rules and names as the backend's
+    # (backend/app/config.py). CF-Connecting-IP / X-Forwarded-For are read only from a
+    # peer in TRUSTED_PROXY_CIDRS (loopback + k3s pod CIDR: the astraphe-mcp svclb path)
+    # and, once CLOUDFLARE_EDGE_ENFORCE is on, only with Cloudflare's X-Astraphe-Edge
+    # secret. Secret set, enforce off: count and log the header check only. ---
+    TRUSTED_PROXY_CIDRS: str = "127.0.0.0/8,::1/128,10.42.0.0/16"
+    CLOUDFLARE_EDGE_SECRET: str | None = None
+    CLOUDFLARE_EDGE_ENFORCE: bool = False
+
     @model_validator(mode="after")
     def _default_metrics_port(self) -> "Settings":
         if self.METRICS_PORT is None:

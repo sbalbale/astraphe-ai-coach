@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { nativeAuthStorage } from './authStorage';
 
 const supabaseUrl     = import.meta.env.VITE_SUPABASE_URL     || 'https://placeholder.supabase.co';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
@@ -15,5 +16,7 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     // exclusive on iOS) gets nothing. The implicit flow put access + refresh tokens
     // in the link itself. Note: the link must be opened on the same device/app.
     flowType: 'pkce',
+    // Native: the Keychain (see authStorage.ts). Web: supabase-js's default, localStorage.
+    ...(nativeAuthStorage ? { storage: nativeAuthStorage } : {}),
   },
 });
