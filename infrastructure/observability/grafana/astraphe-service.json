@@ -587,7 +587,8 @@
               "mode": "normal"
             },
             "fillOpacity": 60
-          }
+          },
+          "noValue": "No 5xx responses in this range"
         },
         "overrides": []
       },
@@ -1044,7 +1045,9 @@
         "h": 10
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "noValue": "No error traces in this range"
+        },
         "overrides": []
       },
       "options": {
@@ -1640,7 +1643,8 @@
             },
             "fillOpacity": 60,
             "axisLabel": "calls / hour"
-          }
+          },
+          "noValue": "No MCP tool calls in this range"
         },
         "overrides": []
       },
@@ -1693,7 +1697,8 @@
               "mode": "none"
             },
             "fillOpacity": 10
-          }
+          },
+          "noValue": "No MCP tool calls in this range"
         },
         "overrides": []
       },
@@ -1948,7 +1953,8 @@
               "mode": "normal"
             },
             "fillOpacity": 60
-          }
+          },
+          "noValue": "No restarts in this range"
         },
         "overrides": []
       },
@@ -2067,7 +2073,8 @@
               "mode": "normal"
             },
             "fillOpacity": 60
-          }
+          },
+          "noValue": "No errors in this range"
         },
         "overrides": []
       },
