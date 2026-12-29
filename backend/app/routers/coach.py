@@ -731,14 +731,10 @@ async def _run_coach_response_and_notify(
     model_name: str | None,
     analysis_model_name: str | None,
     timezone_offset_min: Optional[int],
-    reply_sink=None,
     user_text: Optional[str] = None,
     has_documents: Optional[bool] = None,
 ) -> None:
     """
-    reply_sink: optional async callable(reply_text). When set (the Photon text
-    channel), the reply is delivered through it instead of an app push notification.
-
     The async counterpart of chat_with_coach()'s body, minus the parts that
     have to happen before the HTTP response goes out (creating the
     conversation, inserting the user's message). Runs as a BackgroundTask —
@@ -817,12 +813,7 @@ async def _run_coach_response_and_notify(
 
     # Deliver the reply first. Memory extraction and title generation are each a model call
     # (~10-30s together) that the athlete shouldn't have to wait on before being notified.
-    if reply_sink is not None:
-        try:
-            await reply_sink(coach_reply)
-        except Exception:
-            logger.warning("[coach.async] reply delivery failed", extra={"conversation_id": conversation_id}, exc_info=True)
-    elif not await coach_progress.is_watching(athlete_id, conversation_id):
+    if not await coach_progress.is_watching(athlete_id, conversation_id):
         try:
             await _send_reply_push(db, athlete_id, conversation_id, coach_reply)
         except Exception:

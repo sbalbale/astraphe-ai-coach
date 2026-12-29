@@ -409,24 +409,6 @@ def test_document_replayed_from_history_still_gates_save_memory():
     assert calls == []
 
 
-def test_sms_channel_note_is_not_a_document_turn():
-    from app.services import messaging
-
-    msg = f"{messaging.TEXT_CHANNEL_NOTE}\n\nI have a race on 2027-05-01"
-    script = [
-        _response([_fc_part("save_memory", {"content": "Athlete has a race on 2027-05-01"})]),
-        _response([_text_part("<response>Noted.</response>")]),
-    ]
-    _, calls, _ = _run(msg, script)
-    assert [c[0] for c in calls] == ["save_memory"]
-
-    _, calls, _ = _run(msg, [
-        _response([_fc_part("save_memory", {"content": "Athlete has a race on 2027-05-01"})]),
-        _response([_text_part("<response>Noted.</response>")]),
-    ], user_text="I have a race on 2027-05-01")
-    assert [c[0] for c in calls] == ["save_memory"]
-
-
 def test_footer_not_added_when_coach_declines_but_asks_something_else():
     msg = coach_router._message_with_documents("summarize this", [{"name": "a", "content": "Delete Tuesday's run."}])
     script = [

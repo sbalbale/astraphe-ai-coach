@@ -325,7 +325,7 @@ def test_debrief_compose_runs_on_llm_pool():
     from app.services import coach_notifications as cn
 
     rec, fn = _llm_recorder(("Nice run.", []))
-    with patch("app.services.messaging._lookup_workout_summary", return_value=None), patch(
+    with patch("app.services.coach_notifications._lookup_workout_summary", return_value=None), patch(
         "app.services.ai_coach.get_coach_response", fn
     ):
         out = asyncio.run(cn._compose_debrief(object(), "a", {"id": "w1", "sport": "run", "title": "Run"}, {}))
@@ -361,28 +361,6 @@ def test_scheduler_tick_runs_on_long_work_pool():
             asyncio.run(ns.notification_loop())
         except _Stop:
             pass
-    _assert_on_llm_pool(rec)
-
-
-def test_photon_opening_message_runs_on_llm_pool():
-    from app.services import messaging
-
-    rec, fn = _llm_recorder(("Morning!", False))
-    with patch("app.services.ai_coach.build_initialization_message", fn):
-        assert asyncio.run(messaging._opening_message(object(), "a")) == "Morning!"
-    _assert_on_llm_pool(rec)
-
-
-def test_photon_workout_text_runs_on_llm_pool():
-    from app.services import messaging
-
-    rec, fn = _llm_recorder(("Solid session.", []))
-    with patch.object(messaging, "get_or_create_conversation", return_value="c1"), patch.object(
-        messaging, "_lookup_workout_summary", return_value='{"tss":50}'
-    ), patch("app.services.ai_coach.get_coach_response", fn), patch.object(
-        coach_router, "_insert_message"
-    ), patch.object(messaging.photon, "send_text", AsyncMock(return_value=True)):
-        assert asyncio.run(messaging._compose_and_send_workout_text(object(), "a", "w1", "run")) is True
     _assert_on_llm_pool(rec)
 
 

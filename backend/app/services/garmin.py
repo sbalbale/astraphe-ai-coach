@@ -1169,7 +1169,7 @@ async def _save_one_activity(
     if laps:
         await asyncio.to_thread(_persist_activity_laps, db, workout_id, athlete_id, laps)
 
-    # Post-workout debrief (coach thread + push, and a text while texts are still on). It
+    # Post-workout debrief (coach thread + push). It
     # fires here rather than inside process_and_save_workout (which Garmin calls with
     # skip_tss_recalc=True, before HR zones/TSS/laps exist) so the coach sees the fully
     # enriched workout. It checks recency and claims each workout once, so history

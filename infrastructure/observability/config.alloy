@@ -55,7 +55,7 @@ loki.process "astraphe" {
     drop_counter_reason = "kubelet_log_error"
   }
   // Backend / MCP lines are one JSON object each (app/core/log_config.py). Lines that
-  // aren't JSON (photon-bridge, crash output) pass through without these labels.
+  // aren't JSON (crash output, other tools) pass through without these labels.
   stage.json {
     expressions = {
       level  = "level",

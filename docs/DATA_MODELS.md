@@ -130,7 +130,7 @@ Important fields:
 - `primary_source`, `source_ids` — source merge metadata
 - `strava_streams_fetched`, `raw_strava_payload`
 - `intervals`, `intervals_source`, `splits_metric`, `splits_standard`
-- `notified_at` — set by the first replica that texts the athlete about the workout (Photon channel), so it's sent once
+- `notified_at` — set once the post-workout debrief has been handled, so a re-sync never sends another
 - `fit_file_url` — optional URL/path to a **raw Garmin `.fit` artifact**. Not read by the backend and not the canonical stream store; canonical streams live in Supabase Storage bucket `activity-streams` as gzip JSON (`activity_streams.storage_path`).
 
 Unique on `(athlete_id, source, external_id)`.
@@ -349,7 +349,7 @@ One row per notification sent (`athlete_id`, `kind`, `dedupe_key`, optional `con
 
 ### `messaging_events`
 
-Inbound dedupe for the Photon (iMessage) channel: primary key `(provider, message_id)`. Service role only.
+Inbound dedupe for the removed Photon (iMessage) channel: primary key `(provider, message_id)`. Service role only. Nothing reads or writes it any more; it is kept until a later migration drops it.
 
 ## Coach And AI
 
