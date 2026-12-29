@@ -8,7 +8,7 @@ connections keep working after the key is introduced or rotated.
 Two decrypt entry points, deliberately different failure behavior:
 
 - ``decrypt_token`` is the raw primitive — a value that fails to decrypt
-  under the *current* key raises ``InvalidToken``. Callers using it directly
+  under every configured key raises ``InvalidToken``. Callers using it directly
   must handle that themselves.
 - ``decrypt_oauth_row`` (what every provider's read path actually calls)
   fails closed instead: an undecryptable field is set to ``None`` rather
@@ -16,13 +16,18 @@ Two decrypt entry points, deliberately different failure behavior:
   propagate ciphertext into a caller that would use it as a bearer token —
   it's treated the same as "no token", which every caller already handles
   as "needs reconnect".
+
+Key rotation: ``OAUTH_TOKEN_ENCRYPTION_KEY`` is the primary key (all new writes).
+``OAUTH_TOKEN_ENCRYPTION_KEYS_OLD`` is an optional comma-separated list of retired
+keys that are still tried on decrypt (``MultiFernet``), so rotating the primary
+doesn't disconnect everyone. See docs/DEPLOYMENT.md "Rotating the token key".
 """
 from __future__ import annotations
 
 import logging
 from functools import lru_cache
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from app.config import settings
 
@@ -35,16 +40,49 @@ _FERNET_PREFIX = "gAAAAA"
 _OAUTH_SECRET_FIELDS = ("access_token", "refresh_token")
 
 
+def _parse_key(raw: str, name: str) -> Fernet | None:
+    try:
+        return Fernet(raw.encode("utf-8"))
+    except Exception as exc:
+        logger.error("Invalid %s: %s", name, exc)
+        return None
+
+
+def _old_key_strings() -> list[str]:
+    primary = (settings.OAUTH_TOKEN_ENCRYPTION_KEY or "").strip()
+    return [
+        k.strip()
+        for k in (settings.OAUTH_TOKEN_ENCRYPTION_KEYS_OLD or "").split(",")
+        if k.strip() and k.strip() != primary
+    ]
+
+
+def invalid_old_key_count() -> int:
+    """How many OAUTH_TOKEN_ENCRYPTION_KEYS_OLD entries aren't valid Fernet keys
+    (production refuses to start when this is non-zero, see app/main.py)."""
+    return sum(1 for k in _old_key_strings() if _parse_key(k, "OAUTH_TOKEN_ENCRYPTION_KEYS_OLD entry") is None)
+
+
 @lru_cache(maxsize=1)
-def _fernet() -> Fernet | None:
+def _fernet() -> Fernet | MultiFernet | None:
+    """
+    The token cipher: the primary key alone, or a ``MultiFernet`` (encrypt with the
+    primary, decrypt with any) when old keys are configured. None when no valid
+    primary key is set. An invalid old key is logged and skipped, so a typo there
+    never turns encryption off; production startup rejects it (app/main.py).
+    """
     raw = (settings.OAUTH_TOKEN_ENCRYPTION_KEY or "").strip()
     if not raw:
         return None
-    try:
-        return Fernet(raw.encode("utf-8") if isinstance(raw, str) else raw)
-    except Exception as exc:
-        logger.error("Invalid OAUTH_TOKEN_ENCRYPTION_KEY: %s", exc)
+    primary = _parse_key(raw, "OAUTH_TOKEN_ENCRYPTION_KEY")
+    if primary is None:
         return None
+    old_keys = [
+        k for k in (_parse_key(r, "OAUTH_TOKEN_ENCRYPTION_KEYS_OLD entry") for r in _old_key_strings()) if k
+    ]
+    if not old_keys:
+        return primary
+    return MultiFernet([primary, *old_keys])
 
 
 def encrypt_token(plaintext: str) -> str:
