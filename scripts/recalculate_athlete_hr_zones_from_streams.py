@@ -132,7 +132,7 @@ def main() -> int:
                     resting_hr=resting_hr,
                     threshold_hr=threshold_hr,
                     sport=sport,
-                    gender=str(athlete.get("gender") or "male"),
+                    gender=athlete.get("gender"),
                     threshold_hr_source=athlete.get("threshold_hr_source"),
                     hr_zone_method=athlete.get("hr_zone_method"),
                 )

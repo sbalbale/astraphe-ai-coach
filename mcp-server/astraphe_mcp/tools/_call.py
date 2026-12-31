@@ -87,6 +87,7 @@ async def _call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     from app.dependencies import run_supabase_call  # backend/app on PYTHONPATH, see docs/MCP_SERVER.md
     from app.services.coach_tools import TOOL_HANDLERS  # same import boundary
+    from app.services.data_sources import scrub_strava_tool_result  # same import boundary
 
     db = get_scoped_db(access_token_info.token)
     try:
@@ -114,7 +115,10 @@ async def _call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     cleaned = _clean(args)
     try:
-        return await run_supabase_call(lambda: handler(cleaned, athlete_id, db))
+        result = await run_supabase_call(lambda: handler(cleaned, athlete_id, db))
+        # Second line of defence behind coach_workout_data's filter: Strava data is never
+        # exposed over MCP (Strava API Agreement §5.16(b)).
+        return scrub_strava_tool_result(result)
     except Exception as e:
         # Translate into an MCP tool-error result rather than letting a raw
         # FastAPI HTTPException (from run_supabase_call) or Postgres exception

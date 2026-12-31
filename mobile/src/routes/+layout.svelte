@@ -1,6 +1,6 @@
 <script lang="ts">
   import '../app.css';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { installGlobalHandlers } from '$lib/clientLog';
   import { page } from '$app/stores';
   import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
@@ -30,6 +30,8 @@
   import { authLinkForwardPath, authLinkTarget, sessionFromAuthLink } from '$lib/authDeepLink';
   import { NOTIFICATION_OPEN_MESSAGE } from '$lib/utils/coachThreads';
   import { safeNotificationPath } from '$lib/services/pushNotifications';
+  import { consentStore } from '$lib/stores/consentStore.svelte';
+  import { clearPendingConsent, markIneligible, onConsentSignal } from '$lib/consent';
 
   /** The element that scrolls the page (the window never does): see lib/scrollRestore. */
   let scroller = $state<HTMLElement | null>(null);
@@ -78,13 +80,16 @@
     ['/auth/callback', '/auth/reset-password', '/auth/account-deleted'].includes($page.url.pathname)
   );
   let isOnboardingRoute = $derived($page.url.pathname === '/onboarding');
+  /** The blocking consent screen, and the pages it links to (left alone by the consent gate). */
+  let isConsentRoute = $derived($page.url.pathname === '/consent');
+  let consentGateExempt = $derived(isConsentRoute || $page.url.pathname === '/profile/delete-account');
   // The MCP OAuth consent screen: needs to render standalone (no Sidebar/BottomNav) and,
   // for a logged-out visitor, must NOT be redirected to /auth/signin the way every other
   // route is below — that redirect drops the ?authorization_id= query param, permanently
   // losing the pending OAuth request. See mobile/src/routes/oauth/consent/+page.svelte
   // and docs/MCP_SERVER.md.
   let isOAuthRoute = $derived($page.url.pathname.startsWith('/oauth/'));
-  let isNoShellRoute = $derived(isAuthRoute || isOnboardingRoute || isOAuthRoute);
+  let isNoShellRoute = $derived(isAuthRoute || isOnboardingRoute || isOAuthRoute || isConsentRoute);
   /**
    * Workout detail (map hero), Me pages and Upgrade draw their own header, so the page header
    * steps aside. Matched on the route, not the path, so a 404 under /profile keeps its title.
@@ -137,9 +142,31 @@
   const mobileTightContentTopRoutes = ['/profile', '/plan'];
   let hasMobileTightContentTop = $derived(mobileTightContentTopRoutes.includes($page.url.pathname));
 
+  /** Under the minimum age (the server has deleted the account): sign out, generic screen. */
+  async function handleNotEligible() {
+    markIneligible();
+    clearPendingConsent();
+    consentStore.reset();
+    await authStore.signOut().catch(() => {});
+    await goto('/auth/signup', { replaceState: true });
+  }
+
   onMount(() => {
     // Send uncaught errors and API 5xx responses to the backend log (POST /v1/client-log).
     installGlobalHandlers();
+    // A gated request answered 403 consent_required / not_eligible (lib/consent.ts).
+    const offConsent = onConsentSignal((signal) => {
+      if (signal === 'not_eligible') {
+        void handleNotEligible();
+        return;
+      }
+      // Re-read: a withdrawal (Privacy settings) only gates the feature, it doesn't block.
+      void consentStore.refresh().then(() => {
+        if (consentStore.status?.blocking?.length && !consentGateExempt) {
+          void goto(`/consent?next=${encodeURIComponent($page.url.pathname + $page.url.search)}`, { replaceState: true });
+        }
+      });
+    });
     // Remove the HTML-only pre-load indicator once Svelte has mounted
     document.getElementById('pre-load')?.remove();
     // A reload with a modal or sheet open left its Back entry behind: drop it.
@@ -199,6 +226,7 @@
       document.removeEventListener('visibilitychange', onVisible);
       removeLinkInterceptor();
       navigator.serviceWorker?.removeEventListener('message', onWorkerMessage);
+      offConsent();
       cleanup?.();
     };
   });
@@ -218,6 +246,7 @@
       // syncUserScope also catches a previous user whose session ended outside the app
       // (revoked, expired, signed out in another tab): their cached data is still stored.
       if (!syncUserScope(uid) && lastUserId !== null) clearUserScopedState();
+      consentStore.reset();
       lastUserId = uid;
       pushInitialized = false;
     }
@@ -240,6 +269,16 @@
       import('$lib/services/pushNotifications')
         .then(({ initPushNotifications }) => initPushNotifications())
         .catch(() => {});
+    }
+
+    // Consent gate: until the current Terms and permissions are agreed to (and the age is
+    // known), the consent screen comes first. Answered once per app open; the server
+    // enforces the same on every gated request.
+    untrack(() => void consentStore.ensure(uid));
+    if (consentStore.status?.blocking?.length && !consentGateExempt && !isAuthFlowRoute && !isOAuthRoute) {
+      const here = isAuthRoute || isOnboardingRoute ? '' : $page.url.pathname + $page.url.search;
+      goto(here ? `/consent?next=${encodeURIComponent(here)}` : '/consent', { replaceState: true });
+      return;
     }
 
     const complete = profileComplete;
@@ -270,13 +309,25 @@
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 </svelte:head>
 
+<!-- Keyboard / screen-reader users jump past the navigation to the page content. -->
+<a
+  href="#main-content"
+  class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-bg3 focus:text-text0 focus:border focus:border-blue"
+  onclick={(e) => {
+    const target = document.getElementById('main-content');
+    if (!target) return;
+    e.preventDefault();
+    target.focus();
+  }}
+>Skip to content</a>
+
 <!-- Show loading state briefly while checking auth -->
 {#if authStore.loading}
   <div class="h-full flex items-center justify-center bg-bg0 text-text2 font-mono text-xs">
     Astraphe
   </div>
 {:else if isNoShellRoute}
-  <div bind:this={scroller} class="h-full bg-bg0 text-text0 font-sans overflow-y-auto">
+  <div bind:this={scroller} id="main-content" tabindex="-1" class="h-full bg-bg0 text-text0 font-sans overflow-y-auto outline-none">
     {@render props.children()}
   </div>
 {:else}
@@ -358,7 +409,9 @@
 
     <div
       bind:this={scroller}
-      class="flex-1 flex flex-col relative min-h-0 {$page.url.pathname === '/chat'
+      id="main-content"
+      tabindex="-1"
+      class="flex-1 flex flex-col relative min-h-0 outline-none {$page.url.pathname === '/chat'
         ? 'overflow-hidden p-0'
         : wide
           ? showWideHeader

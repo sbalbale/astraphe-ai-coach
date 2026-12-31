@@ -8,9 +8,14 @@ from app.services import gemini_quota
 
 @pytest.fixture(autouse=True)
 def _reset_quota_state(monkeypatch):
-    """Every test gets a clean call-history and starts as LLM_PROVIDER=gemini
-    (the only mode wait_for_slot actually enforces anything in)."""
+    """Every test gets a clean call-history and runs the RPM mechanism as if Gemini were the
+    provider (the only mode wait_for_slot enforces anything in). Real config can't reach it on
+    a free-tier key any more (Gemini needs ALLOW_GEMINI and a paid key); see
+    test_noop_under_default_local_config."""
+    from app.services import llm_provider
+
     monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+    monkeypatch.setattr(llm_provider, "llm_provider_name", lambda: "gemini")
     gemini_quota._call_times.clear()
     yield
     gemini_quota._call_times.clear()
@@ -106,8 +111,19 @@ def test_empty_model_name_is_a_noop(monkeypatch):
     assert "" not in gemini_quota._call_times
 
 
+def test_noop_under_default_local_config(monkeypatch):
+    """Default settings (local provider, Gemini not opted into): never throttles anything."""
+    monkeypatch.undo()
+    _fake_clock(monkeypatch)
+    for _ in range(50):
+        gemini_quota.wait_for_slot("gemma-4-26b-a4b-it", max_wait_sec=0.0)
+    assert not gemini_quota._call_times
+
+
 def test_noop_when_llm_provider_is_not_gemini(monkeypatch):
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
+    from app.services import llm_provider
+
+    monkeypatch.setattr(llm_provider, "llm_provider_name", lambda: "openai")
     # A local model name that isn't in _MODEL_RPM would otherwise fall back
     # to _DEFAULT_RPM and start blocking — must not happen for LLM_PROVIDER=openai.
     for _ in range(50):

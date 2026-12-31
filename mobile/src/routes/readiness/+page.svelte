@@ -28,6 +28,7 @@
     type ReadinessBand
   } from '$lib/readiness';
   import type { Workout } from '$lib/types/training';
+  import HealthEstimateNote from '$lib/components/HealthEstimateNote.svelte';
 
   /** Plans are premium: free accounts never fetch or name a plan session. */
   const hasPlan = $derived(authStore.premium);
@@ -401,4 +402,5 @@
       </span>
     </div>
   {/if}
+  <HealthEstimateNote />
 </div>

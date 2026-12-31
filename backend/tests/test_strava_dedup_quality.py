@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -201,3 +203,11 @@ def test_ingest_strava_duplicate_promotes_richer_candidate(monkeypatch):
         process.assert_awaited_once()
 
     asyncio.run(_run())
+
+
+@pytest.fixture(autouse=True)
+def _strava_enabled(monkeypatch):
+    """These tests cover the integration itself; it is off by default (STRAVA_ENABLED)."""
+    from app.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "STRAVA_ENABLED", True)

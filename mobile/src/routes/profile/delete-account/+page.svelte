@@ -7,8 +7,11 @@
    * carries a fresh session: DELETE /v1/athlete refuses sessions that signed in more than
    * a few minutes ago or were signed out (401, see ./reauth.ts).
    * (The client can't tell whether an email account has a password: see hasPassword.)
-   * DELETE /v1/athlete removes the auth user, every table row (cascade), uploaded files and
-   * caches. On success the app goes to /auth/account-deleted, which signs this device out.
+   * DELETE /v1/athlete removes the auth user, every table row (cascade), uploaded files,
+   * caches and the marketing-list contact, and tells the providers to drop our access where
+   * they support it (WHOOP, Strava, and any provider the backend's deregistration hooks cover). Whatever a third party
+   * can't do right then is retried later, so the wording below says "disconnect", not
+   * "revoked". On success the app goes to /auth/account-deleted, which signs this device out.
    * On failure the account stays signed in and the error shows here.
    */
   import { onMount } from 'svelte';
@@ -25,6 +28,7 @@
   import { authRedirectUrl } from '$lib/utils/redirectUrl';
   import { authErrorMessage, hasPassword, isWrongPassword, resendWaitSeconds, retryAfterSeconds, RESEND_COOLDOWN_S } from '$lib/utils/accountAuth';
   import { initialProof, isReauthRequired } from './reauth';
+  import { WHAT_GOES } from './whatGoes';
 
   const CONFIRM_WORD = 'DELETE';
 
@@ -56,14 +60,6 @@
   const proved = $derived(proof === 'none' || (proof === 'password' ? password.length > 0 : code.length === 6));
   const ready = $derived(typed.trim() === CONFIRM_WORD && proved && !deleting);
 
-  const WHAT_GOES = [
-    'Workouts, laps, routes and heart-rate streams',
-    'Your training plan and goals',
-    'Sleep, recovery, strain, weight and heart-rate history',
-    'Coach chats and notes, and files you uploaded to the coach',
-    'Connected apps: Garmin, Strava and WHOOP access is revoked',
-    'Your profile, settings and notification devices'
-  ];
 
   async function sendCode() {
     if (sendingCode || wait > 0) return;
@@ -142,7 +138,7 @@
       {#each WHAT_GOES as item (item)}<li>{item}</li>{/each}
     </ul>
     <p class="m-0 text-[13px] leading-[1.45] text-text2">
-      It can't be undone, and we can't restore it for you. Data already on Garmin, Strava or WHOOP stays there.
+      It can't be undone, and we can't restore it for you. Data already on Garmin, WHOOP, Strava or Intervals.icu stays there.
     </p>
   </section>
 

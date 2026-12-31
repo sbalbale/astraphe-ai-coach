@@ -262,10 +262,7 @@ def test_openai_shim_is_metered_with_its_usage_dict():
     assert _llm("astraphe_llm_tokens_total", kind="completion", **labels) - before_c == 7
 
 
-def test_gemini_client_stays_a_genai_client_and_is_metered(monkeypatch):
-    from app.config import settings
-
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+def test_gemini_client_stays_a_genai_client_and_is_metered(gemini_opt_in):
     llm_provider.get_llm_client.cache_clear()
     try:
         client = llm_provider.get_llm_client()
@@ -350,10 +347,9 @@ def test_init_known_series_creates_label_sets_at_zero():
         assert REGISTRY.get_sample_value("astraphe_loop_iterations_total", {"loop": loop, "outcome": "error"}) is not None
 
 
-def test_known_llm_models_covers_chat_and_gemini_models(monkeypatch):
+def test_known_llm_models_covers_chat_and_gemini_models(monkeypatch, gemini_opt_in):
     from app.config import settings
 
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
     monkeypatch.setattr(settings, "GEMINI_MODEL", "g-main")
     monkeypatch.setattr(settings, "GEMINI_FALLBACK_MODEL", "g-fallback")
     monkeypatch.setattr(settings, "GEMINI_ANALYSIS_MODEL", "g-fallback")
@@ -366,3 +362,11 @@ def test_known_llm_models_covers_chat_and_gemini_models(monkeypatch):
     ]
     monkeypatch.setattr(settings, "CHAT_LLM_PROVIDER", None)
     assert ("openai", "local-chat") not in llm_provider.known_llm_models()
+
+
+def test_known_llm_models_local_by_default(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "LLM_MODEL", "qwen-local")
+    monkeypatch.setattr(settings, "CHAT_MODEL", "qwen-chat")
+    assert llm_provider.known_llm_models() == [("openai", "qwen-chat"), ("openai", "qwen-local")]
