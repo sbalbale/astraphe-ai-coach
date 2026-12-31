@@ -42,7 +42,8 @@ logger = logging.getLogger(__name__)
 
 WHOOP = "whoop"
 INTERVALS_ICU = "intervals_icu"
-PURGEABLE_PROVIDERS = frozenset({WHOOP, INTERVALS_ICU})
+HEALTHKIT = "healthkit"
+PURGEABLE_PROVIDERS = frozenset({WHOOP, INTERVALS_ICU, HEALTHKIT})
 
 # Providers whose ingest writes activity_streams.
 _STREAM_WRITERS = frozenset({"garmin", "intervals_icu", "strava"})

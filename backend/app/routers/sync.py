@@ -1865,9 +1865,9 @@ async def get_sync_status(athlete_id: str = Depends(get_current_athlete), db=Dep
                 "last_sync": None,
             },
             "intervals_icu": {"connected": "intervals_icu" in providers, "last_sync": None},
-            # HealthKit does not use OAuth tokens. Until the mobile client sends a verifiable
-            # handshake/sync marker, report it as disconnected.
-            "healthkit": {"connected": False, "last_sync": None}
+            # HealthKit has no tokens: POST /v1/healthkit/connect stores a marker row (no
+            # credential) once the user accepts the Apple Health explainer in the iOS app.
+            "healthkit": {"connected": "healthkit" in providers, "last_sync": None}
         }
     }
 
@@ -1966,7 +1966,7 @@ async def unlink_integration(
             logger.exception("[strava.unlink] purge failed")
             raise HTTPException(status_code=500, detail="Couldn't delete your Strava data. Please try again.")
         logger.info("[strava.unlink] purged %s", report.as_dict())
-    elif prov in ("whoop", "intervals_icu"):
+    elif prov in ("whoop", "intervals_icu", "healthkit"):
         from app.services import provider_purge
 
         if prov == "whoop":
@@ -1977,7 +1977,7 @@ async def unlink_integration(
             report = await asyncio.to_thread(provider_purge.purge_provider_for_athlete, db, athlete_id, prov)
         except Exception:
             logger.exception("[%s.unlink] purge failed", prov)
-            name = "WHOOP" if prov == "whoop" else "Intervals.icu"
+            name = {"whoop": "WHOOP", "intervals_icu": "Intervals.icu"}.get(prov, "Apple Health")
             raise HTTPException(status_code=500, detail=f"Couldn't delete your {name} data. Please try again.")
         logger.info("[%s.unlink] purged %s", prov, report.as_dict())
 
@@ -1994,7 +1994,7 @@ async def unlink_integration(
         invalidate_context_cache(athlete_id)
         await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
         background_tasks.add_task(_after_strava_purge, db, athlete_id)
-    elif prov in ("whoop", "intervals_icu"):
+    elif prov in ("whoop", "intervals_icu", "healthkit"):
         invalidate_context_cache(athlete_id)
         await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
         background_tasks.add_task(_after_provider_purge, db, athlete_id)

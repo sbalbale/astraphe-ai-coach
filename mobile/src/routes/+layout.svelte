@@ -231,6 +231,24 @@
     };
   });
 
+  // Apple Health (iOS only, read only): HealthKit has no server API, so the app reads new
+  // samples when Apple Health is linked and the app comes to the front (at most hourly).
+  const healthKitLinked = $derived(
+    !!authStore.user && athleteStore.syncStatus?.integrations?.healthkit?.connected === true
+  );
+  $effect(() => {
+    if (!healthKitLinked) return;
+    const run = () => {
+      if (document.visibilityState !== 'visible') return;
+      import('$lib/integrations/health')
+        .then(({ HealthIntegration }) => HealthIntegration.syncIfDue(true))
+        .catch(() => {});
+    };
+    run();
+    document.addEventListener('visibilitychange', run);
+    return () => document.removeEventListener('visibilitychange', run);
+  });
+
   const profileComplete = $derived(isProfileComplete(athleteStore.profile));
 
   $effect(() => {

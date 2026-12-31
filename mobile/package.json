@@ -37,6 +37,9 @@
 			"postcss-selector-parser@>=6.0.0 <6.1.5": "^6.1.5",
 			"vite@>=7.0.0 <7.3.8": "^7.3.8",
 			"postcss@<8.5.23": "^8.5.23"
+		},
+		"patchedDependencies": {
+			"@interval-health/capacitor-health@2.0.0": "patches/@interval-health__capacitor-health@2.0.0.patch"
 		}
 	},
 	"devDependencies": {

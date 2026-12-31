@@ -11,7 +11,7 @@ from app.core.request_context import RequestContextMiddleware
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.security_headers import SECURITY_HEADERS
 from app.services.background import spawn
-from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account, account_export, consents, coach_reports, imports
+from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, healthkit, plan, debug, analysis, training_plans, admin, notifications, weight, account, account_export, consents, coach_reports, imports
 from app.config import settings
 from app.core.log_config import configure_logging
 from app.core.tracing import configure_tracing
@@ -509,6 +509,7 @@ app.include_router(coach_reports.router)
 # garmin_sync first: its /oauth/garmin/complete and DELETE /garmin must win over sync.py's
 # generic /oauth/{provider}/complete and DELETE /{provider}.
 app.include_router(garmin_sync.router)
+app.include_router(healthkit.router)
 app.include_router(sync.router)
 app.include_router(plan.router)
 app.include_router(training_plans.router)

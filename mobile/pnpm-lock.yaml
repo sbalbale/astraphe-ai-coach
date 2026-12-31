@@ -13,6 +13,11 @@ overrides:
   vite@>=7.0.0 <7.3.8: ^7.3.8
   postcss@<8.5.23: ^8.5.23
 
+patchedDependencies:
+  '@interval-health/capacitor-health@2.0.0':
+    hash: a53e9e653d2cf65c70fa8087ee8ed6d6ea384cde877182fe1a3af1b01535995a
+    path: patches/@interval-health__capacitor-health@2.0.0.patch
+
 importers:
 
   .:
@@ -43,7 +48,7 @@ importers:
         version: 8.1.0(@capacitor/core@8.3.1)
       '@interval-health/capacitor-health':
         specifier: 2.0.0
-        version: 2.0.0(@capacitor/core@8.3.1)
+        version: 2.0.0(patch_hash=a53e9e653d2cf65c70fa8087ee8ed6d6ea384cde877182fe1a3af1b01535995a)(@capacitor/core@8.3.1)
       '@supabase/supabase-js':
         specifier: 2.105.0
         version: 2.105.0
@@ -7137,7 +7142,7 @@ snapshots:
     optionalDependencies:
       '@types/node': 22.19.19
 
-  '@interval-health/capacitor-health@2.0.0(@capacitor/core@8.3.1)':
+  '@interval-health/capacitor-health@2.0.0(patch_hash=a53e9e653d2cf65c70fa8087ee8ed6d6ea384cde877182fe1a3af1b01535995a)(@capacitor/core@8.3.1)':
     dependencies:
       '@capacitor/core': 8.3.1
 
