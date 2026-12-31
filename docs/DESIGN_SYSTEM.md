@@ -102,7 +102,7 @@ For canvas/D3/MapLibre/SVG presentation attributes, use hex constants rather tha
 
 ## Typography
 
-Fonts are loaded from Google Fonts in `mobile/src/routes/+layout.svelte`:
+Fonts are self-hosted from `@fontsource` packages (Latin + Latin Extended subsets), imported in `mobile/src/lib/fonts.ts`. Do not load fonts from a CDN: it leaks user IPs to a third party and the CSP (`mobile/svelte.config.js`) only allows same-origin fonts.
 
 - `font-sans`: Inter
 - `font-mono`: JetBrains Mono
