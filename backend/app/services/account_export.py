@@ -165,6 +165,13 @@ def recipients_for(providers: set[str], has_push: bool, marketing_opt_in: bool) 
             "applies": _p("stripe"),
         },
         {
+            "name": "Apple Inc. (App Store)",
+            "role": "Sells and bills in-app subscriptions on iPhone (merchant of record)",
+            "data": "Apple handles your payment and Apple ID itself. We receive only Apple's signed record of the "
+                    "subscription (product, dates, price, status) tagged with your account id.",
+            "applies": _p("apple_iap"),
+        },
+        {
             "name": "Resend (Resend, Inc.)",
             "role": "Email delivery service provider",
             "data": "Your email address and the content of service emails (sign-in codes, account notices)"
@@ -432,7 +439,7 @@ def write_export(
 
         providers, has_push, marketing = _recipient_facts(admin_db, athlete_id, counts)
         if counts.get("subscriptions"):
-            providers = set(providers) | {"stripe"}
+            providers = set(providers) | _subscription_recipients(admin_db, user_id)
         zf.writestr(
             "recipients.json",
             json.dumps({"recipients": recipients_for(providers, has_push, marketing)}, indent=2),
@@ -460,6 +467,17 @@ def write_export(
         raise
     zf.close()
     return manifest
+
+
+def _subscription_recipients(admin_db: Any, user_id: str) -> set[str]:
+    """'stripe' and/or 'apple_iap' for the billing providers this account subscribed through."""
+    try:
+        res = admin_db.table("subscriptions").select("provider").eq("user_id", user_id).execute()
+        names = {str(r.get("provider")) for r in (res.data or [])}
+    except Exception:  # noqa: BLE001
+        logger.warning("export: subscription providers read failed", exc_info=True)
+        return {"stripe", "apple_iap"}
+    return {{"stripe": "stripe", "apple": "apple_iap"}[n] for n in names if n in ("stripe", "apple")}
 
 
 def _recipient_facts(admin_db: Any, athlete_id: str, counts: dict[str, int]) -> tuple[set[str], bool, bool]:

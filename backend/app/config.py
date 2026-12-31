@@ -352,6 +352,30 @@ class Settings(BaseSettings):
     # Reminder sweep (trial ending, annual renewal, yearly notice) interval.
     BILLING_REMINDER_INTERVAL_SECONDS: int = 3600
 
+    # --- Apple in-app purchase (StoreKit 2; routers/billing_apple.py, docs/BILLING.md) ---
+    # Off unless APPLE_IAP_BUNDLE_ID and at least one product id are set: the iOS app then
+    # shows no purchase button and /v1/billing/apple/* (except /status) answers 404.
+    APPLE_IAP_BUNDLE_ID: Optional[str] = None
+    # Auto-renewable subscription product ids (App Store Connect), one subscription group.
+    APPLE_IAP_PRODUCT_MONTHLY: Optional[str] = None
+    APPLE_IAP_PRODUCT_ANNUAL: Optional[str] = None
+    # The app's Apple ID (App Store Connect → App Information). When set, production
+    # payloads for any other app are refused.
+    APPLE_IAP_APP_APPLE_ID: Optional[int] = None
+    # Accept Sandbox transactions too. App Review and TestFlight buy in the sandbox even
+    # against the production server, so keep this on unless you never submit builds.
+    APPLE_IAP_ALLOW_SANDBOX: bool = True
+    # Show "Subscribe on the web" in the iOS app, only on the US storefront (App Review
+    # Guidelines 3.1.1(a)/3.1.3 allow US link-outs) and only if web billing is on.
+    APPLE_IAP_WEB_LINK_ENABLED: bool = True
+    APPLE_IAP_WEB_SUBSCRIBE_URL: str = "https://app.astrapheai.com/upgrade"
+    # Per-IP bucket for /v1/billing/apple/notifications (Apple retries a non-200).
+    APPLE_IAP_NOTIFICATION_RATE_LIMIT_RPM: int = 600
+    # A paid Apple row whose period ended this long ago without a renewal notification
+    # is marked expired by the sweep (a lost notification must not grant Premium forever;
+    # the app re-sends current entitlements when /upgrade opens).
+    APPLE_IAP_EXPIRY_GRACE_HOURS: int = 48
+
     # --- Admin access ---
     # Admin routes (/v1/admin/*) need a session that passed multi-factor authentication
     # (JWT claim aal=aal2, i.e. a verified TOTP code). Enroll a TOTP factor on the admin

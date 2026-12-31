@@ -132,10 +132,12 @@ rating than the minimum signup age is allowed. Don't under-answer to get 13+.
 - **Tax:** Apple collects and remits sales tax on App Store sales. Web (Stripe) sales handle
   Massachusetts 6.25% SaaS tax through Stripe Tax **[PENDING U15]**.
 
-## 5. Subscriptions (guidelines 3.1.1, 3.1.2) [PENDING U15]
+## 5. Subscriptions (guidelines 3.1.1, 3.1.2)
 
-Today there's no payment at all: `/upgrade` starts a 14-day trial or asks an admin for Premium
-(`mobile/src/routes/upgrade/+page.svelte`, `backend/app/services/tiers.py`). Before charging:
+StoreKit 2 in-app purchase is built (`mobile/src/routes/upgrade/AppleSubscribe.svelte`,
+`backend/app/routers/billing_apple.py`) and off until `APPLE_IAP_*` is set. App Store Connect
+setup, the server notification URL and how purchases are verified are in
+[BILLING.md](BILLING.md#apple-in-app-purchase-ios). The rules it follows:
 
 - **3.1.1:** digital features unlocked in the app (coach chat, memories, plans) must be sold
   through **StoreKit 2 in-app purchase** in the iOS app. A link out to web checkout is allowed
@@ -161,8 +163,8 @@ Today there's no payment at all: `/upgrade` starts a 14-day trial or asks an adm
   (`mobile/src/routes/profile/privacy/+page.svelte` → `profile/delete-account/+page.svelte`,
   calling `DELETE /v1/athlete` in `backend/app/routers/athlete.py`). It deletes the account,
   not just deactivates it. Tell review where it is (see review notes).
-  - When IAP ships, the deletion screen must tell subscribers that deleting the account doesn't
-    cancel the Apple subscription, and link to Apple's subscription management.
+  - The deletion screen tells subscribers that deleting the account doesn't cancel an App
+    Store subscription, and links to Apple's subscription management (done).
 - **Sign in with Apple (4.8): not required today.** Sign-in is email and password only
   (Supabase Auth). `supabase/config.toml` has every external provider disabled, and the app
   never calls `signInWithOAuth`. Garmin, WHOOP and intervals.icu "connect" flows link data

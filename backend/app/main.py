@@ -11,7 +11,7 @@ from app.core.request_context import RequestContextMiddleware
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.security_headers import SECURITY_HEADERS
 from app.services.background import spawn
-from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, healthkit, plan, debug, analysis, training_plans, admin, notifications, weight, account, account_export, consents, coach_reports, imports, billing
+from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, healthkit, plan, debug, analysis, training_plans, admin, notifications, weight, account, account_export, consents, coach_reports, imports, billing, billing_apple
 from app.config import settings
 from app.core.log_config import configure_logging
 from app.core.tracing import configure_tracing
@@ -151,6 +151,17 @@ async def start_billing_reminder_loop():
     from app.services.stripe_billing import reminder_loop
 
     _spawn(reminder_loop(), loop=True)
+
+
+@app.on_event("startup")
+async def start_apple_iap_expiry_loop():
+    # Marks paid Apple subscriptions expired when no renewal arrived (a lost notification
+    # must not grant Premium forever). Only with Apple in-app purchase configured.
+    from app.services import apple_iap
+
+    if not (settings.BACKGROUND_LOOPS_ENABLED and apple_iap.enabled()):
+        return
+    _spawn(apple_iap.expiry_loop(), loop=True)
 
 
 @app.on_event("shutdown")
@@ -448,6 +459,18 @@ class IPRateLimitMiddleware(BaseHTTPMiddleware):
                     headers={"Retry-After": "60"},
                 )
             return await call_next(request)
+        # App Store Server Notifications: signed, from Apple's IPs; same treatment.
+        if path == f"{billing_apple.router.prefix}{billing_apple.NOTIFICATION_PATH}":
+            if not await _ip_rate_limiter.check(
+                f"apple_notifications:{ip}", settings.APPLE_IAP_NOTIFICATION_RATE_LIMIT_RPM, 60
+            ):
+                logger.info("[ratelimit] apple notification limit hit ip=%s", ip)
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many requests."},
+                    headers={"Retry-After": "60"},
+                )
+            return await call_next(request)
 
         allowed = await _ip_rate_limiter.check(ip, settings.IP_RATE_LIMIT_RPM, 60)
         if not allowed:
@@ -510,7 +533,7 @@ app.add_middleware(
     BodySizeLimitMiddleware,
     max_bytes=settings.WEBHOOK_MAX_BODY_BYTES,
     path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("whoop", "strava"))
-    + (f"{billing.router.prefix}{billing.WEBHOOK_PATH}",),
+    + (f"{billing.router.prefix}{billing.WEBHOOK_PATH}", f"{billing_apple.router.prefix}{billing_apple.NOTIFICATION_PATH}"),
 )
 # Garmin pushes activity details (per-second samples) inline, so its cap is larger.
 app.add_middleware(
@@ -564,6 +587,7 @@ app.include_router(account.router)
 app.include_router(account_export.router)
 app.include_router(consents.router)
 app.include_router(billing.router)
+app.include_router(billing_apple.router)
 app.include_router(notifications.router)
 app.include_router(client_log.router)
 app.include_router(imports.router)

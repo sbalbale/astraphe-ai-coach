@@ -82,6 +82,7 @@
 		"@capacitor/ios": "8.3.1",
 		"@capacitor/preferences": "8.0.1",
 		"@capacitor/push-notifications": "8.1.0",
+		"@capgo/native-purchases": "8.11.2",
 		"@fontsource/instrument-serif": "6.0.1",
 		"@fontsource/inter": "6.0.2",
 		"@fontsource/jetbrains-mono": "6.0.2",
