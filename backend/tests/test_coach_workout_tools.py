@@ -164,8 +164,9 @@ def _sample_workout(
     return {
         "id": wid,
         "athlete_id": "ath-1",
-        "source": "strava",
-        "primary_source": "strava",
+        # Garmin: Strava-only rows never reach the coach (data_sources.exclude_strava_sourced).
+        "source": "garmin",
+        "primary_source": "garmin",
         "sport": sport,
         "title": "Morning ride",
         "started_at": start,
@@ -183,7 +184,7 @@ def _sample_workout(
         "hr_zone_3_pct": 25,
         "hr_zone_4_pct": 5,
         "hr_zone_5_pct": 0,
-        "strava_streams_fetched": True,
+        "strava_streams_fetched": False,
     }
 
 

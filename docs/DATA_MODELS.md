@@ -40,7 +40,7 @@ Details that matter if you're writing a new policy:
 
 - `auth.uid()` is wrapped in `(SELECT ...)` deliberately — this caches it once per statement (Postgres "initplan") instead of re-evaluating per row. `20260526233437_rls_policy_performance_fixes.sql` and `20260527014001_fix_rls_initplan_and_duplicate_indexes.sql` rewrote every policy to this form after the unwrapped version caused per-row re-evaluation at scale. Don't reintroduce the bare form.
 - The policies rewritten by those migrations are scoped `TO authenticated` and pair `USING` with a matching `WITH CHECK`. Tables added since (`sleep_stage_segments`, `heart_rate_series`, `hr_detection_dismissals`, `weigh_ins`) use a single `FOR ALL USING (...)` policy, where Postgres applies `USING` as the check.
-- Some tables are written only by the API's service role and give users `SELECT` alone (`oauth_tokens` — and only its non-secret columns — `notification_log`, `athlete_anchor_history`) or no policy at all (`messaging_events`).
+- Some tables are written only by the API's service role and give users `SELECT` alone (`oauth_tokens` — and only its non-secret columns — `notification_log`, `athlete_anchor_history`).
 - `20261103090000_security_hardening.sql` added restrictive `no_oauth_client_insert/update/delete` policies that block writes made with third-party OAuth (MCP) tokens (JWTs with a `client_id` claim). It applied them to the tables that existed then; tables created later don't have them.
 - `anon` has no table privileges.
 
@@ -58,7 +58,7 @@ Important fields:
 - `user_id`
 - `display_name`
 - `date_of_birth`
-- `gender`
+- `gender` — nullable, no default; `male`, `female` or `unspecified` ("Prefer not to say"). Picks Banister's TRIMP constant; null or `unspecified` uses the midpoint of the two (`20261231221855_retention_minimization.sql`)
 - `city`
 - `country_code`
 - `weight_kg`
@@ -340,16 +340,13 @@ Important fields:
 - `platform` — must be `ios`, `android`, or `web`
 - `token`
 - timestamps (`created_at`, `updated_at`)
+- `invalid_at` — set when FCM or the web push service answers 404/410; sends skip the token, a new registration clears it, and the daily retention job deletes it
 
-Unique on `(athlete_id, token)`. Protected by RLS so athletes manage their own token rows (policy `push_tokens_athlete_access`).
+Rows not re-registered for 270 days (the app registers on every launch) are deleted by the retention job (`backend/app/services/retention.py`). Unique on `(athlete_id, token)`. Protected by RLS so athletes manage their own token rows (policy `push_tokens_athlete_access`).
 
 ### `notification_log`
 
 One row per notification sent (`athlete_id`, `kind`, `dedupe_key`, optional `conversation_id`, `pushed`), unique on `(athlete_id, kind, dedupe_key)`. Claiming the row before sending is what keeps several API replicas from sending the same notification twice. Service-role writes; athletes can read their own rows.
-
-### `messaging_events`
-
-Inbound dedupe for the removed Photon (iMessage) channel: primary key `(provider, message_id)`. Service role only. Nothing reads or writes it any more; it is kept until a later migration drops it.
 
 ## Coach And AI
 
@@ -434,3 +431,13 @@ Important files:
 ## Schema Maintenance
 
 When migrations change tables, update this document manually and optionally regenerate `docs/schema/astraphe_public_schema.sql` with `docs/tools/generate_schema.py`.
+
+## Retention
+
+`backend/app/services/retention.py` runs once a day (one replica, Redis claim) and calls service-role-only functions from `20261231221855_retention_minimization.sql`:
+
+- deletes `push_tokens` rows marked `invalid_at`, and rows not re-registered for `RETENTION_PUSH_TOKEN_STALE_DAYS` (270);
+- deletes GoTrue `auth.audit_log_entries` older than `RETENTION_AUTH_AUDIT_DAYS` (90) (`retention_prune_auth_audit_log`);
+- strips location keys (`map`/polylines, start/end coordinates, city/state/country) from `workouts.raw_strava_payload` and `activity_laps.raw_lap` (`retention_strip_raw_payload_locations`). Workout routes in `activity_streams` are not touched.
+
+Turn it off with `RETENTION_JOB_ENABLED=false`.

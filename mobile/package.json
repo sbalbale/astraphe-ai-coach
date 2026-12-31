@@ -6,8 +6,9 @@
 	"type": "module",
 	"scripts": {
 		"preinstall": "node scripts/check-package-manager.mjs",
-		"dev": "vite dev",
-		"build": "vite build && node scripts/prune-spa-html.mjs",
+		"dev": "node scripts/generate-notices.mjs && vite dev",
+		"build": "node scripts/generate-notices.mjs && vite build && node scripts/prune-spa-html.mjs",
+		"notices": "node scripts/generate-notices.mjs",
 		"icons": "node scripts/generate-pwa-icons.mjs",
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync || echo ''",
@@ -38,6 +39,9 @@
 			"postcss-selector-parser@>=6.0.0 <6.1.5": "^6.1.5",
 			"vite@>=7.0.0 <7.3.8": "^7.3.8",
 			"postcss@<8.5.23": "^8.5.23"
+		},
+		"patchedDependencies": {
+			"@interval-health/capacitor-health@2.0.0": "patches/@interval-health__capacitor-health@2.0.0.patch"
 		}
 	},
 	"devDependencies": {
@@ -73,12 +77,14 @@
 	"dependencies": {
 		"@aparajita/capacitor-secure-storage": "8.0.1",
 		"@capacitor/app": "8.1.0",
-		"@capacitor/background-runner": "3.0.0",
 		"@capacitor/browser": "8.0.3",
 		"@capacitor/core": "8.3.1",
 		"@capacitor/ios": "8.3.1",
 		"@capacitor/preferences": "8.0.1",
 		"@capacitor/push-notifications": "8.1.0",
+		"@fontsource/instrument-serif": "6.0.1",
+		"@fontsource/inter": "6.0.2",
+		"@fontsource/jetbrains-mono": "6.0.2",
 		"@interval-health/capacitor-health": "2.0.0",
 		"@supabase/supabase-js": "2.105.0",
 		"d3": "7.9.0",

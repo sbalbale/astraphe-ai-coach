@@ -22,7 +22,21 @@ def _run_async(coro):
 # ---------------------------------------------------------------------------
 
 
-def _creds(token="tok"):
+def _jwt(claims: dict) -> str:
+    """An unsigned JWT-shaped token (GoTrue verification is mocked in these tests)."""
+    import base64
+    import json
+
+    def enc(obj) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+
+    return f"{enc({'alg': 'ES256'})}.{enc(claims)}.sig"
+
+
+AAL2_TOKEN = _jwt({"sub": "user-1", "aal": "aal2"})
+
+
+def _creds(token=AAL2_TOKEN):
     return SimpleNamespace(credentials=token)
 
 
@@ -32,7 +46,7 @@ def test_get_admin_user_returns_user_id_when_admin():
         user=SimpleNamespace(id="user-1", app_metadata={"is_admin": True})
     )
 
-    result = _run_async(admin_router.get_admin_user(credentials=_creds(), db=fake_db))
+    result = _run_async(admin_router.get_admin_user(credentials=_creds(), db=fake_db, admin_db=MagicMock()))
     assert result == {"user_id": "user-1"}
 
 
@@ -43,7 +57,7 @@ def test_get_admin_user_rejects_non_admin():
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        _run_async(admin_router.get_admin_user(credentials=_creds(), db=fake_db))
+        _run_async(admin_router.get_admin_user(credentials=_creds(), db=fake_db, admin_db=MagicMock()))
     assert exc_info.value.status_code == 403
 
 
@@ -52,7 +66,7 @@ def test_get_admin_user_wraps_auth_failure_as_401():
     fake_db.auth.get_user.side_effect = RuntimeError("bad token")
 
     with pytest.raises(HTTPException) as exc_info:
-        _run_async(admin_router.get_admin_user(credentials=_creds(), db=fake_db))
+        _run_async(admin_router.get_admin_user(credentials=_creds(), db=fake_db, admin_db=MagicMock()))
     assert exc_info.value.status_code == 401
 
 
@@ -82,7 +96,7 @@ def test_get_admin_user_does_not_block_the_event_loop():
                 ticks += 1
 
         t = asyncio.create_task(ticker())
-        result = await admin_router.get_admin_user(credentials=_creds(), db=fake_db)
+        result = await admin_router.get_admin_user(credentials=_creds(), db=fake_db, admin_db=MagicMock())
         await t
         return result, ticks
 
@@ -100,7 +114,7 @@ def test_get_admin_user_times_out_instead_of_hanging(monkeypatch):
 
     monkeypatch.setattr(admin_router, "_auth_get_user", timed_out)
     with pytest.raises(HTTPException) as exc_info:
-        _run_async(admin_router.get_admin_user(credentials=_creds(), db=MagicMock()))
+        _run_async(admin_router.get_admin_user(credentials=_creds(), db=MagicMock(), admin_db=MagicMock()))
     assert exc_info.value.status_code == 503
     assert dependencies.SUPABASE_CALL_TIMEOUT_SECONDS <= 10
 

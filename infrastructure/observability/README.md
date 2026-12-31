@@ -2,7 +2,7 @@
 
 Self-hosted logs, traces, metrics, dashboards and alerts for the k3s cluster.
 
-- **Logs:** every pod in the `astraphe` and `supabase` namespaces, plus Kubernetes events from those and `observability`, kept for **30 days** and searchable in Grafana.
+- **Logs:** every pod in the `astraphe` and `supabase` namespaces, plus Kubernetes events from those and `observability`, kept for **30 days** and searchable in Grafana. Security streams (the backend's `app.security` audit logger and the Supabase auth container) are kept for **1 year** (`retention_stream` in `loki-config.yaml`; see `docs/INCIDENT_RESPONSE.md`).
 - **Scope:** this stack covers Astraphe only, not the rest of the homelab. Logs, events and the workload and volume alerts are limited to the `astraphe`, `supabase` and `observability` namespaces. Node, disk and Longhorn-capacity alerts stay cluster-wide, because Astraphe runs on that hardware.
 - **Traces:** the backend's OpenTelemetry traces, kept for **7 days** in Tempo and linked both ways with the logs (see [Traces](#traces)).
 - **Metrics:** the existing `monitoring/prometheus-server` (Helm, 30-day retention, capped at 18 GB on a 20 Gi volume) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server, plus the backend and MCP pods once they are annotated (see [Service metrics](#service-metrics)), the Redis and Postgres exporters and Longhorn (see [Databases and storage](#databases-and-storage)).
@@ -96,13 +96,19 @@ Don't expose Grafana publicly without Access in front of it.
 
 ### Alerts
 
-`grafana/alerts.yaml` provisions these rules, in two groups.
+`grafana/alerts.yaml` provisions these rules, in three groups.
 
 **Astraphe** (Loki):
 
 - **Backend error spike:** more than 20 ERROR lines in 5 minutes.
 - **API 5xx responses:** more than 10 in 5 minutes.
 - **Background job errors:** 3 or more ERROR lines carrying a `job` in 15 minutes.
+
+**Astraphe security** (`astraphe-security` group, label `kind=security`; runbook in `docs/INCIDENT_RESPONSE.md`):
+
+- **API 401/403 spike:** more than 50 refused requests in 10 minutes (Prometheus `astraphe_http_requests_total`).
+- **Admin route used:** any `admin.*` event on the `app.security` logger in 5 minutes, including refusals of the admin account (no MFA, third-party token). Non-admins refused on admin routes don't count here; the 401/403 spike alert covers floods. Fires when you do admin work yourself.
+- **MCP client registered:** any `POST .../oauth/clients/register` in the `supabase` namespace's logs in 15 minutes.
 
 **Infra** (Prometheus, one alert per node, pod or volume):
 

@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const addListenerMock = vi.fn();
-const requestPermissionsMock = vi.fn();
-const dispatchEventMock = vi.fn();
 const preferencesSetMock = vi.fn();
 const preferencesGetMock = vi.fn();
 
@@ -15,45 +13,27 @@ vi.mock('@capacitor/preferences', () => ({
     get: (...args: unknown[]) => preferencesGetMock(...args)
   }
 }));
-vi.mock('@capacitor/background-runner', () => ({
-  BackgroundRunner: {
-    requestPermissions: (...args: unknown[]) => requestPermissionsMock(...args),
-    dispatchEvent: (...args: unknown[]) => dispatchEventMock(...args)
-  }
-}));
 
 import { cacheData, getCachedData, setupNativeIntegrations } from './native';
 
 afterEach(() => {
   addListenerMock.mockReset();
-  requestPermissionsMock.mockReset();
-  dispatchEventMock.mockReset();
   preferencesSetMock.mockReset();
   preferencesGetMock.mockReset();
 });
 
 describe('setupNativeIntegrations', () => {
-  it('registers the deep-link listener and dispatches the background sync event', async () => {
-    requestPermissionsMock.mockResolvedValue(undefined);
-    dispatchEventMock.mockResolvedValue(undefined);
+  it('registers the deep-link listener and nothing else (no background runner)', async () => {
     await setupNativeIntegrations();
+    expect(addListenerMock).toHaveBeenCalledTimes(1);
     expect(addListenerMock).toHaveBeenCalledWith('appUrlOpen', expect.any(Function));
-    expect(requestPermissionsMock).toHaveBeenCalled();
-    expect(dispatchEventMock).toHaveBeenCalled();
   });
 
   it('the appUrlOpen listener handles an astraphe://connected URL without throwing', async () => {
-    requestPermissionsMock.mockResolvedValue(undefined);
-    dispatchEventMock.mockResolvedValue(undefined);
     await setupNativeIntegrations();
     const handler = addListenerMock.mock.calls[0][1] as (data: { url: string }) => void;
     expect(() => handler({ url: 'astraphe://connected?provider=whoop' })).not.toThrow();
     expect(() => handler({ url: 'https://example.com/other' })).not.toThrow();
-  });
-
-  it('swallows background runner permission/dispatch failures', async () => {
-    requestPermissionsMock.mockRejectedValue(new Error('denied'));
-    await expect(setupNativeIntegrations()).resolves.toBeUndefined();
   });
 });
 

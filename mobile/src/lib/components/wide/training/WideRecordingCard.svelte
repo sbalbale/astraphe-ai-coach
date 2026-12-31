@@ -20,7 +20,7 @@
   } = $props();
 
   const LABELS: Record<string, string> = {
-    hr_detected: 'Detected from heart rate', garmin: 'Garmin', whoop: 'WHOOP', strava: 'Strava', healthkit: 'Apple Health', intervals_icu: 'Intervals.icu', manual: 'Manual'
+    hr_detected: 'Detected from heart rate', garmin: 'Garmin', whoop: 'WHOOP', strava: 'Strava', healthkit: 'Apple Health', intervals_icu: 'Intervals.icu', manual: 'Manual', file_import: 'Imported file'
   };
   const label = (s: string) => LABELS[s] ?? s;
 
