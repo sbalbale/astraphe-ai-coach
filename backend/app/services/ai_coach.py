@@ -4,6 +4,7 @@ from app.services import coach_guard
 from app.services import coach_tools
 from app.services import gemini_quota
 from app.services import plan_import
+from app.services import safety_guard
 from app.services import session_reference
 from app.services.tool_errors import tool_error
 from app.services.coach_workout_data import (
@@ -14,7 +15,15 @@ from app.services.coach_workout_data import (
     recent_workouts_teaser,
 )
 from app.services.algorithms import compute_z_score
-from app.services.llm_provider import chat_uses_openai, client_for_chat_model, get_llm_client, is_chat_openai_model
+from app.services.llm_provider import (
+    chat_model,
+    chat_uses_openai,
+    client_for_chat_model,
+    gemini_fallback_model,
+    get_llm_client,
+    is_chat_openai_model,
+    resolve_model,
+)
 from app.services.memory import (
     MEMORY_CONTEXT_RULE,
     memory_data_block,
@@ -45,6 +54,24 @@ from datetime import date, timedelta
 
 
 _client = get_llm_client()
+
+
+def _primary_chat_model(model_name: str | None) -> str:
+    """The coach chat's model: the OpenAI-compatible CHAT_MODEL (always the case with the default
+    local provider), else the per-user/GEMINI_MODEL id (opt-in Gemini only)."""
+    if chat_uses_openai():
+        return chat_model()
+    return resolve_model(model_name, settings.GEMINI_MODEL)
+
+
+def _chat_candidates(model_name: str | None) -> list[str]:
+    """Primary chat model, plus the Gemini fallback only when Gemini is opted into. With the
+    local provider a failure is reported as "coach is busy", never sent on to Google."""
+    candidates = [_primary_chat_model(model_name)]
+    fb = gemini_fallback_model()
+    if fb and fb not in candidates:
+        candidates.append(fb)
+    return candidates
 
 def _should_fallback_chat_model(err_str: str) -> bool:
     """
@@ -95,7 +122,11 @@ def load_coach_instructions() -> str:
     except FileNotFoundError:
         _coach_instructions_cache = None
         logger.warning("[coach] prompt file %s not found; using built-in default", prompt_file)
-        return "You are ASTRAPHE, an elite, data-driven performance coach."
+        return (
+            "You are ASTRAPHE, an AI training assistant. You are not a human, doctor or therapist; "
+            "never diagnose or treat, and send anyone with red-flag symptoms to medical care (911 in "
+            "an emergency) and anyone thinking of self-harm to the 988 Suicide & Crisis Lifeline."
+        )
 
 def _safe_float(v: object) -> float | None:
     try:
@@ -223,11 +254,24 @@ def _summarize_training_load(db: Client, athlete_id: str, current_tss: float = 0
         "error": err,
     }
 
+def age_band(dob: Any, today: date | None = None) -> str | None:
+    """"13-17" or "18+" ("under 13" should never occur: those accounts are blocked) from a date
+    of birth; None when unknown. Only the band is ever put in a prompt, never the date itself."""
+    from app.services.hr_anchors import age_on
+
+    age = age_on(dob, today or date.today())
+    if age is None:
+        return None
+    if age < 13:
+        return "under 13"
+    return "13-17" if age < 18 else "18+"
+
+
 def _summarize_athlete_profile(db: Client, athlete_id: str) -> dict:
     try:
         res = (
             db.table("athletes")
-            .select("display_name,gender,timezone_offset_min,resting_hr,hrv_baseline,rhr_baseline,max_hr,threshold_hr,threshold_pace,ftp_watts,weight_kg,measurement_units")
+            .select("date_of_birth,gender,timezone_offset_min,resting_hr,hrv_baseline,rhr_baseline,max_hr,threshold_hr,threshold_pace,ftp_watts,weight_kg,measurement_units")
             .eq("id", athlete_id)
             .maybe_single()
             .execute()
@@ -237,8 +281,13 @@ def _summarize_athlete_profile(db: Client, athlete_id: str) -> dict:
         logger.warning("[coach] athlete profile query failed", exc_info=True)
         return {"error": "athlete_profile_query_failed"}
 
+    # Data minimization: no name, email or exact date of birth goes to the model. The age band
+    # is all the coaching needs (stricter rules for minors).
     return {
-        "display_name": row.get("display_name"),
+        "age_band": age_band(
+            row.get("date_of_birth"),
+            local_datetime_from_timezone_offset(coerce_timezone_offset_min(row.get("timezone_offset_min"))).date(),
+        ),
         "gender": row.get("gender"),
         "measurement_units": row.get("measurement_units", "metric"),
         "timezone_offset_min": row.get("timezone_offset_min"),
@@ -792,7 +841,6 @@ def build_initialization_message(
     )
     local_now = local_datetime_from_timezone_offset(offset)
     greeting = _time_of_day_greeting(local_now)
-    effective_model = model_name or settings.GEMINI_MODEL
 
     if anomalies:
         directive = (
@@ -812,10 +860,7 @@ def build_initialization_message(
 
     prompt = f"{instructions}\n\n{context_block}\n\n{directive}"
     try:
-        fallback_model = (getattr(settings, "GEMINI_FALLBACK_MODEL", "") or "").strip()
-        candidates: list[str] = [effective_model]
-        if fallback_model and fallback_model not in candidates:
-            candidates.append(fallback_model)
+        candidates: list[str] = _chat_candidates(model_name)
 
         last_err: Exception | None = None
         text = ""
@@ -823,7 +868,7 @@ def build_initialization_message(
             for attempt in range(3):
                 try:
                     gemini_quota.wait_for_slot(model, max_wait_sec=15.0)
-                    response = _client.models.generate_content(
+                    response = client_for_chat_model(model, _client).models.generate_content(
                         model=model,
                         contents=prompt,
                         config=types.GenerateContentConfig(
@@ -1728,13 +1773,16 @@ COACH_ERROR_REPLY = (
     "Could you try asking again?"
 )
 COACH_INCOMPLETE_REPLY = "Unable to complete coach response."
+# The self-hosted model failed or isn't reachable. Said instead of passing the turn to another
+# provider (no Gemini fallback with the local provider).
+COACH_BUSY_REPLY = "The coach is busy right now. Please try again in a minute."
 
 SCRATCHPAD_UNAVAILABLE_NOTE = (
     "\n\n[SESSION NOTE: The internal_scratchpad tool is not available in this session. Do your "
     "reasoning silently (never print it), call only the tools you actually need, and then give "
     "your final answer in the <response> block.]"
 )
-COACH_FAILURE_REPLIES = frozenset({COACH_PARTIAL_ERROR_REPLY, COACH_ERROR_REPLY, COACH_INCOMPLETE_REPLY})
+COACH_FAILURE_REPLIES = frozenset({COACH_PARTIAL_ERROR_REPLY, COACH_ERROR_REPLY, COACH_INCOMPLETE_REPLY, COACH_BUSY_REPLY})
 
 _WRAP_UP_NOTE = (
     "[SYSTEM] You have used all tool calls for this message. Do not call tools. Reply to the "
@@ -1843,7 +1891,8 @@ def _chat_model_timeout(turn_deadline: float | None) -> float | None:
     cap = float(settings.CHAT_REQUEST_TIMEOUT_SEC)
     if turn_deadline is None:
         return cap
-    left = turn_deadline - time.perf_counter() - _FALLBACK_RESERVE_SEC
+    reserve = _FALLBACK_RESERVE_SEC if gemini_fallback_model() else 0.0
+    left = turn_deadline - time.perf_counter() - reserve
     if left < _MIN_CHAT_MODEL_TIMEOUT_SEC:
         return None
     return min(cap, left)
@@ -1864,6 +1913,8 @@ def _wrap_up_after_tool_budget(
             if timeout is None:
                 if model != candidates[-1]:
                     continue
+                if not gemini_fallback_model():
+                    return ""  # local-only: the turn's time budget is spent
                 timeout = float(settings.CHAT_REQUEST_TIMEOUT_SEC)
         started = time.perf_counter()
         try:
@@ -2298,14 +2349,32 @@ def get_coach_response_agentic(
     stats: dict[str, Any] = {"hops": 0, "models": [], "fallback": None}
     t0 = time.perf_counter()
     outcome = "error"
+    # Safety guard (services/safety_guard.py): scans only what the athlete typed, and adds its
+    # fixed blocks to the reply whatever the model wrote.
+    signals = safety_guard.detect(user_text if user_text is not None else coach_guard.athlete_typed_text(message))
+    safety_guard.record_detection(signals)
+    age_band = safety_guard.athlete_age_band(db, athlete_id)
     try:
-        reply, sources = _get_coach_response_agentic(
-            athlete_id, message, current_tss=current_tss, db=db, conversation_id=conversation_id,
-            model_name=model_name, timezone_offset_min=timezone_offset_min, max_tool_hops=max_tool_hops,
-            progress_callback=progress_callback, tools_enabled=tools_enabled, user_text=user_text,
-            has_documents=has_documents, read_only_tools=read_only_tools, _stats=stats,
+        try:
+            reply, sources = _get_coach_response_agentic(
+                athlete_id, message, current_tss=current_tss, db=db, conversation_id=conversation_id,
+                model_name=model_name, timezone_offset_min=timezone_offset_min, max_tool_hops=max_tool_hops,
+                progress_callback=progress_callback, tools_enabled=tools_enabled, user_text=user_text,
+                has_documents=has_documents, read_only_tools=read_only_tools, _stats=stats,
+                _safety_addendum=safety_guard.system_addendum(signals, age_band),
+            )
+        except Exception:
+            if not signals.any:
+                raise
+            # A crisis message still gets its resources when the model call fails. No log
+            # line here: it would tie a crisis turn to the request's athlete_id.
+            reply, sources = safety_guard.CRISIS_FALLBACK_LEAD, []
+            outcome = "safety_fallback"
+        else:
+            outcome = "failure_reply" if reply in COACH_FAILURE_REPLIES else "ok"
+        reply = safety_guard.finalize_reply(
+            reply, signals, age_band=age_band, db=db, athlete_id=athlete_id, conversation_id=conversation_id,
         )
-        outcome = "failure_reply" if reply in COACH_FAILURE_REPLIES else "ok"
         return reply, sources
     finally:
         logger.info(
@@ -2330,6 +2399,7 @@ def _get_coach_response_agentic(
     has_documents: bool | None = None,
     read_only_tools: bool = False,
     _stats: dict[str, Any] | None = None,
+    _safety_addendum: str = "",
 ) -> tuple[str, list[dict[str, str]]]:
     """
     Non-streaming coach reply with manual Gemini function calling (tool loop).
@@ -2386,13 +2456,13 @@ def _get_coach_response_agentic(
         "use the athlete-local current_local_date, current_local_weekday, tomorrow_date, tomorrow_weekday, and upcoming_weekdays from SYSTEM CONTEXT. "
         "For follow-up clarifications, preserve the previously discussed workout date unless the athlete clearly changes it. "
         "Do not infer dates from UTC, server time, or model pretraining."
-    )
+    ) + _safety_addendum
 
     if not db:
         final_prompt = f"{system_with_ctx}\n\nAthlete Message: {message}"
-        effective_model = model_name or settings.GEMINI_MODEL
+        effective_model = _primary_chat_model(model_name)
         gemini_quota.wait_for_slot(effective_model, max_wait_sec=15.0)
-        response = _client.models.generate_content(
+        response = client_for_chat_model(effective_model, _client).models.generate_content(
             model=effective_model,
             contents=final_prompt,
             config=types.GenerateContentConfig(
@@ -2437,13 +2507,11 @@ def _get_coach_response_agentic(
     # the model saw it, so "don't remove anything from my plan next week" wiped it.
     # Clearing is now only ever the model's explicit, bounded clear_training_plans call.)
 
-    # CHAT_LLM_PROVIDER=openai: the chat runs on the self-hosted CHAT_MODEL, and the Gemini
-    # fallback model below takes over if it fails.
-    primary_model = settings.CHAT_MODEL.strip() if chat_uses_openai() else (model_name or settings.GEMINI_MODEL)
-    fallback_model = (getattr(settings, "GEMINI_FALLBACK_MODEL", "") or "").strip()
-    candidates: list[str] = [primary_model]
-    if fallback_model and fallback_model not in candidates:
-        candidates.append(fallback_model)
+    # The chat runs on the self-hosted chat model. A Gemini fallback model is only added when a
+    # self-hoster opted into Gemini (llm_provider.gemini_fallback_model); otherwise a failed
+    # turn gets COACH_BUSY_REPLY and nothing is sent to Google.
+    candidates: list[str] = _chat_candidates(model_name)
+    primary_model = candidates[0]
 
     # Only use ThinkingConfig for models that specifically support it
     is_thinking_model = "thinking" in primary_model.lower()
@@ -2572,11 +2640,21 @@ def _get_coach_response_agentic(
                         self_hosted_failed = True
                         stats["fallback"] = stats["fallback"] or "turn_time_limit"
                         continue
+                    if not gemini_fallback_model():
+                        # Local-only: the turn's time budget is spent; end it (busy reply)
+                        # instead of giving the model another full request timeout.
+                        _hop_error = TimeoutError("coach turn time limit reached")
+                        break
                     chat_timeout = float(settings.CHAT_REQUEST_TIMEOUT_SEC)
             # Only the last candidate is retried: a failing call can itself take 10+ s, so when
             # a fallback model exists it is tried after one failure instead of after 3 retries.
             max_attempts = 3 if _model_idx == len(hop_candidates) - 1 else 1
             for _attempt in range(max_attempts):
+                if _attempt and chat_timeout is not None and not gemini_fallback_model():
+                    # Retries stay inside the turn's time budget too.
+                    chat_timeout = _chat_model_timeout(turn_deadline)
+                    if chat_timeout is None:
+                        break
                 call_t0 = time.perf_counter()
                 try:
                     # Blocks (bounded) rather than firing and getting a 429 —
@@ -2679,6 +2757,9 @@ def _get_coach_response_agentic(
                 if last_hop_wrote and any(name in _MUTATING_TOOL_NAMES for name in tool_names):
                     return (COACH_PARTIAL_ERROR_REPLY, [])
                 return (COACH_ERROR_REPLY, [])
+            if not gemini_fallback_model():
+                # Local provider: the model is down or overloaded. Say so plainly.
+                return (COACH_BUSY_REPLY, [])
             raise _hop_error
 
         if not last_response.candidates:
@@ -3276,7 +3357,7 @@ async def get_coach_response_stream(
         "Do not infer dates from UTC, server time, or model pretraining.\n\n"
         f"Athlete Message: {message}"
     )
-    effective_model = (model_name or settings.GEMINI_MODEL)
+    effective_model = _primary_chat_model(model_name)
     is_thinking_model = "thinking" in effective_model.lower()
     
     config = types.GenerateContentConfig(
@@ -3286,7 +3367,7 @@ async def get_coach_response_stream(
         config.thinking_config = types.ThinkingConfig(include_thoughts=False)
 
     collected: list[str] = []
-    for chunk in _client.models.generate_content_stream(
+    for chunk in client_for_chat_model(effective_model, _client).models.generate_content_stream(
         model=effective_model,
         contents=final_prompt,
         config=config,
@@ -3361,7 +3442,7 @@ def generate_coach_conversation_title(
     if not transcript.strip():
         return "New chat"
 
-    effective_model = model_name or settings.GEMINI_MODEL
+    effective_model = resolve_model(model_name, settings.GEMINI_MODEL)
     prompt = f"{_TITLE_SYSTEM}\n\n---\n{transcript}\n---\nTitle:"
     try:
         # Best-effort background work competing with the chat model's own
