@@ -307,7 +307,8 @@ def test_ios_apns_token_goes_to_apns_not_fcm():
         assert push_module.send_push_to_athlete("athlete-1", "T", "B", db, data={"url": "/x"}) == 4
 
     assert [c.args[0] for c in mock_apns.call_args_list] == [APNS_TOKEN, "ef" * 32]
-    assert mock_apns.call_args_list[0].args[1:] == ("T", "B", {"url": "/x"})
+    # No lock-screen opt-in: APNs gets the generic text (push.lock_screen_text), like FCM.
+    assert mock_apns.call_args_list[0].args[1:] == (*push_module.GENERIC_PUSH_FALLBACK, {"url": "/x"})
     assert [c.args[0] for c in mock_fcm.call_args_list] == ["legacy-" + "cd" * 32, "fcm-android"]
 
 

@@ -74,7 +74,7 @@ Must match `VAPID_PUBLIC_KEY`. The Firebase Hosting workflows pass it from GitHu
 
 ## Database
 
-- `push_tokens` (`supabase/migrations/20260519200000_push_tokens.sql`): `athlete_id`, `token` (APNs device token, FCM token or the JSON web push subscription), `platform` (`ios`, `android`, `web`), unique on `token`. `provider` (`apns`, `fcm`, `webpush`) and `invalid_at` come from `20261231210000_push_tokens_apns_provider.sql`. `invalid_at` is set when APNs answers 410 Unregistered or 400 BadDeviceToken; sends skip the row and a new registration of the token clears it. Athlete-owned, protected by RLS.
+- `push_tokens` (`supabase/migrations/20260519200000_push_tokens.sql`): `athlete_id`, `token` (APNs device token, FCM token or the JSON web push subscription), `platform` (`ios`, `android`, `web`), unique on `token`. `provider` (`apns`, `fcm`, `webpush`) and `invalid_at` come from `20261231230127_push_tokens_apns_provider.sql`. `invalid_at` is set when APNs answers 410 Unregistered or 400 BadDeviceToken; sends skip the row and a new registration of the token clears it. Athlete-owned, protected by RLS.
 - `notification_log` (`supabase/migrations/20261106090100_coach_notifications.sql`): one row per notification, unique on `(athlete_id, kind, dedupe_key)`, with `conversation_id` and `pushed`. Inserting the row is the "claim": whichever replica inserts it first sends, so several API replicas or a re-sync never send twice. Athletes can read their own rows; only the service role writes.
 - The same migration adds coach-started threads: `coach_conversations.started_by` (`athlete` or `coach`), `trigger`, `context` (context card JSON), `unread`, and `coach_messages.quick_replies`.
 
