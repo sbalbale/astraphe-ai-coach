@@ -1,0 +1,23 @@
+# Strategic-merge patch for Deployment astraphe/astraphe-api: read the OAuth token
+# encryption keys from their own Secret, astraphe-token-key, instead of the shared
+# astraphe-env Secret. A key set in `env` wins over the same key in envFrom, so this works
+# while astraphe-env still has the old copy; remove it from there afterwards.
+#
+# Apply only AFTER creating the Secret (docs/DEPLOYMENT.md "Token key Secret"); a missing
+# Secret leaves new pods in CreateContainerConfigError (the old pods keep serving).
+# Apply it separately from astraphe-api.patch.yaml, the same way (README.md).
+#
+# Only astraphe-api encrypts or decrypts provider tokens; astraphe-mcp doesn't read the key.
+spec:
+  template:
+    spec:
+      containers:
+        - name: astraphe-api
+          env:
+            - name: OAUTH_TOKEN_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef: { name: astraphe-token-key, key: OAUTH_TOKEN_ENCRYPTION_KEY }
+            # Retired keys (rotation). Optional: absent key means none.
+            - name: OAUTH_TOKEN_ENCRYPTION_KEYS_OLD
+              valueFrom:
+                secretKeyRef: { name: astraphe-token-key, key: OAUTH_TOKEN_ENCRYPTION_KEYS_OLD, optional: true }

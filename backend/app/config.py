@@ -269,6 +269,12 @@ class Settings(BaseSettings):
     # New writes always use OAUTH_TOKEN_ENCRYPTION_KEY. An invalid entry is treated
     # like an invalid primary key (production refuses to start).
     OAUTH_TOKEN_ENCRYPTION_KEYS_OLD: Optional[str] = None
+    # Refuse plaintext (non-Fernet) values on decrypt: such a token reads as "not
+    # connected" instead of being used. Only has an effect when a key is configured.
+    # Default False keeps legacy plaintext rows working; turn it on only after
+    # `backend/scripts/reencrypt_tokens.py --check` reports no plaintext rows in that
+    # database (rollout order: docs/DEPLOYMENT.md "Rejecting plaintext tokens").
+    OAUTH_TOKEN_REJECT_PLAINTEXT: bool = False
     # HMAC secret for the signed OAuth `state` (app/services/oauth_state.py). Falls back to
     # OAUTH_TOKEN_ENCRYPTION_KEY, then SUPABASE_SERVICE_ROLE_KEY, when unset.
     OAUTH_STATE_SECRET: Optional[str] = None

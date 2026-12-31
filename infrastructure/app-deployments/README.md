@@ -6,10 +6,11 @@ The `astraphe-api` and `astraphe-mcp` Deployments were created by hand (Portaine
 |---|---|
 | `astraphe-api.patch.yaml` | Prometheus scrape annotations (port 9464), `OTEL_EXPORTER_OTLP_ENDPOINT` pointing at Tempo, resource requests and a memory limit, TCP readiness and liveness probes on 8080, and a rule that keeps the API off `k3s-4ls2` |
 | `astraphe-mcp.patch.yaml` | The same annotations, resources and probes, on port 8090 |
+| `astraphe-api.token-key.patch.yaml` | Reads `OAUTH_TOKEN_ENCRYPTION_KEY` / `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` from the `astraphe-token-key` Secret. Applied on its own, only after that Secret exists: see `docs/DEPLOYMENT.md` "Token key Secret" |
 
 ## Apply
 
-There is no kubeconfig on the dev machine, so pipe each patch to the k3s VM:
+There is no kubeconfig on the dev machine, so pipe each patch to the k3s VM (the loop applies the two settings patches; the token-key patch is a separate step):
 
 ```sh
 for d in astraphe-api astraphe-mcp; do

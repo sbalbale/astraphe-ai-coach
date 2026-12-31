@@ -1,0 +1,10 @@
+# Encrypted off-site Postgres backups (CronJob supabase/pg-backup). Applied by hand,
+# never by CI. See README.md: the two Secrets it reads must exist first.
+#
+#   kubectl apply -k infrastructure/backups
+#   kubectl -n supabase create job --from=cronjob/pg-backup pg-backup-manual   # test run
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - postgres-backup.yaml

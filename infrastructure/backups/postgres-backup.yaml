@@ -1,0 +1,134 @@
+# Nightly, client-side-encrypted, off-site logical backup of the Supabase Postgres
+# (supabase/supabase-db), kept for 30 days. See README.md.
+#
+# 1. `dump` (init container, postgres 17 client tools): pg_dumpall --globals-only (roles)
+#    and pg_dump -Fc of the `postgres` database into a RAM-backed emptyDir, so no
+#    plaintext dump touches a node disk; then checks the archive reads back.
+# 2. `upload` (rclone): copies the dump through an rclone `crypt` remote (NaCl secretbox:
+#    XSalsa20-Poly1305; file names encrypted too) to an S3-compatible bucket off the
+#    cluster, verifies it with `rclone cryptcheck`, and only then deletes backups older
+#    than 30 days.
+#
+# Secrets (created by hand in namespace supabase; values never in the repo):
+#   pg-backup-db       PGUSER, PGPASSWORD               (a superuser login, README.md)
+#   pg-backup-offsite  RCLONE_CONFIG_OFFSITE_*, RCLONE_CONFIG_BACKUP_REMOTE,
+#                      RCLONE_CONFIG_BACKUP_PASSWORD, RCLONE_CONFIG_BACKUP_PASSWORD2
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: pg-backup
+  namespace: supabase
+  labels: { app: pg-backup }
+spec:
+  # 03:30 UTC: clear of the nightly PBS VM backup (about 05:00-05:45 UTC).
+  schedule: "30 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels: { app: pg-backup }
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 10800
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels: { app: pg-backup }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          # Same rule as the app and observability pods: keep off the smallest node.
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - { key: kubernetes.io/hostname, operator: NotIn, values: [k3s-4ls2] }
+          # uid/gid 70 is `postgres` in the alpine postgres image; rclone runs fine as any uid.
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            seccompProfile: { type: RuntimeDefault }
+          initContainers:
+            - name: dump
+              image: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+              command: ["/bin/sh", "-euc"]
+              args:
+                - |
+                  ts=$(date -u +%Y%m%dT%H%M%SZ)
+                  out=/backup/$ts
+                  mkdir -p "$out"
+                  pg_dumpall --globals-only --file="$out/globals.sql"
+                  pg_dump --format=custom --compress=6 --dbname=postgres --file="$out/postgres.dump"
+                  # Fails if the archive is truncated or unreadable.
+                  pg_restore --list "$out/postgres.dump" > /dev/null
+                  (cd "$out" && sha256sum globals.sql postgres.dump > SHA256SUMS)
+                  ls -l "$out"
+              env:
+                - { name: PGHOST, value: supabase-db.supabase.svc.cluster.local }
+                - { name: PGPORT, value: "5432" }
+                - { name: PGCONNECT_TIMEOUT, value: "30" }
+                - { name: PGAPPNAME, value: pg-backup }
+                - name: PGUSER
+                  valueFrom: { secretKeyRef: { name: pg-backup-db, key: PGUSER } }
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: pg-backup-db, key: PGPASSWORD } }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 100m, memory: 128Mi }
+                # The RAM-backed /backup counts against memory: limit = dump size + headroom.
+                limits: { memory: 3Gi }
+              volumeMounts:
+                - { name: backup, mountPath: /backup }
+          containers:
+            - name: upload
+              image: rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+              command: ["/bin/sh", "-euc"]
+              args:
+                - |
+                  dir=$(ls /backup)
+                  [ "$(echo "$dir" | wc -l)" = 1 ] || { echo "expected one dump directory, got: $dir"; exit 1; }
+                  rclone copy "/backup/$dir" "backup:$dir" --immutable
+                  # Decrypts nothing: compares the plaintext hashes with the stored ciphertext.
+                  rclone cryptcheck "/backup/$dir" "backup:$dir" --one-way
+                  echo "uploaded $dir"
+                  # Retention runs only after today's backup is verified, so failing backups
+                  # never prune the last good copies away.
+                  rclone delete backup: --min-age 30d
+                  rclone rmdirs backup: --leave-root
+                  rclone lsf backup: --dirs-only
+              env:
+                - { name: HOME, value: /tmp }
+                - { name: RCLONE_CONFIG, value: /tmp/rclone.conf }
+                - { name: RCLONE_CONFIG_OFFSITE_TYPE, value: s3 }
+                - { name: RCLONE_CONFIG_BACKUP_TYPE, value: crypt }
+                - { name: RCLONE_CONFIG_BACKUP_FILENAME_ENCRYPTION, value: standard }
+                - { name: RCLONE_CONFIG_BACKUP_DIRECTORY_NAME_ENCRYPTION, value: "true" }
+                # The access key only needs object read/write/delete on the bucket.
+                - { name: RCLONE_S3_NO_CHECK_BUCKET, value: "true" }
+              envFrom:
+                - secretRef: { name: pg-backup-offsite }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 50m, memory: 64Mi }
+                limits: { memory: 3Gi }
+              volumeMounts:
+                - { name: backup, mountPath: /backup, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: backup
+              # RAM, so the plaintext dump never lands on a node disk. Raise sizeLimit (and
+              # both memory limits) if the compressed dump approaches it (README.md).
+              emptyDir: { medium: Memory, sizeLimit: 2Gi }
+            - name: tmp
+              emptyDir: { sizeLimit: 64Mi }
