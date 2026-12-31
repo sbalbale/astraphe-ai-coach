@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from datetime import date, datetime, timedelta
 from typing import Optional, List
 import asyncio
@@ -9,6 +9,7 @@ import numpy as np
 from pydantic import ValidationError
 
 from app.models.athlete import AthleteState, AthleteProfileUpdate
+from app.models.consent import age_band
 from app.services.algorithms import compute_z_score
 from app.services.hr_zones import athlete_dict_with_hr_zones, get_athlete_zones, optional_canonical_hr_zone_method
 from app.services.resend_service import sync_marketing_contact
@@ -523,6 +524,7 @@ async def update_zones(
 @router.patch("/profile")
 async def update_athlete_profile(
     payload: AthleteProfileUpdate,
+    request: Request,
     athlete_id: str = Depends(get_current_athlete),
     db = Depends(get_user_db),
     user_email: str | None = Depends(get_current_user_email),
@@ -535,6 +537,23 @@ async def update_athlete_profile(
     update_data = payload.model_dump(exclude_unset=True)
     if not update_data:
         raise HTTPException(status_code=400, detail="No fields provided for update")
+    if payload.date_of_birth is not None and age_band(payload.date_of_birth) == "under_minimum":
+        # Under 13: not eligible. Nothing is saved and the account is deleted (an account
+        # with a 13+ date on file must have signed in recently; see reject_under_minimum_age).
+        from app.models.consent import parse_dob
+        from app.routers.consents import reject_under_minimum_age
+
+        admin = get_admin_db()
+        try:
+            res = await asyncio.to_thread(
+                admin.table("athletes").select("date_of_birth").eq("id", athlete_id).limit(1).execute
+            )
+            rows = getattr(res, "data", None) or []
+            stored_dob = parse_dob(rows[0].get("date_of_birth")) if rows else None
+        except Exception:
+            logger.warning("[athlete.profile.patch] stored date of birth read failed", exc_info=True)
+            raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.")
+        raise await reject_under_minimum_age(request, admin, athlete_id, stored_dob)
 
     try:
         update_data = normalize_profile_update(update_data)

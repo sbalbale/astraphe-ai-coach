@@ -7,11 +7,13 @@
   import FormAlert from '$lib/components/ui/FormAlert.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { convertPace, isValidPace, normalizeUnits, kgToLbRoundedHalf, lbToKg, cmToFtIn, ftInToCm, formatPaceInput, type Units } from '$lib/utils/units';
-  import { localToday, roundBody, validatePersonalInfo, validateTrainingAnchors, type FieldErrors } from '$lib/utils/profileValidation';
+  import { ageBand, latestToday, localToday, roundBody, validatePersonalInfo, validateTrainingAnchors, type FieldErrors } from '$lib/utils/profileValidation';
+  import { confirm } from '$lib/confirm';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount } from 'svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
+  import { consentStore } from '$lib/stores/consentStore.svelte';
   import { previousEntryPath } from '$lib/nav';
 
   let initialized = $state(false);
@@ -323,6 +325,20 @@
 
   async function handleSubmit() {
     saveError = null;
+    // An under-minimum-age date closes the account on the server: make sure it isn't a
+    // slip of the year picker first (neutral wording; the limit isn't shown).
+    if (ageBand(dob, latestToday()) === 'under_minimum') {
+      const ok = await confirm({
+        title: 'Check your date of birth',
+        message: `You entered ${dob}. Is that right?`,
+        confirmText: "Yes, that's right",
+        cancelText: 'Change it'
+      });
+      if (!ok) {
+        void goto(stepHref(1), { keepFocus: true, noScroll: true });
+        return;
+      }
+    }
     saving = true;
     try {
       const nextWeightKg = units === 'imperial' ? lbToKg(weightLb) : Number(weightKg);
@@ -350,6 +366,9 @@
 
       await athleteStore.updateProfile(payload);
       clearDraft();
+      // A changed date of birth can change what needs agreeing to (13-17: a parent or
+      // guardian's consent); the layout sends the user to /consent if so.
+      await consentStore.refresh(authStore.user?.id ?? null);
       goto('/dashboard', { replaceState: true });
     } catch (e) {
       saveError = errorMessage(e, "Couldn't save your setup. Try again.");

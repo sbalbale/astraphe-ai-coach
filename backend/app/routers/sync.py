@@ -17,7 +17,7 @@ from app.core.cache_invalidation import invalidate_athlete_caches
 from app.core.log_config import bind
 from app.core.redis import get_redis
 from app.services.background import spawn as spawn_background
-from app.dependencies import get_current_athlete, get_user_db, get_admin_db, action_rate_limit, get_user_config, UserConfig
+from app.dependencies import get_current_athlete, get_user_db, get_admin_db, action_rate_limit, get_user_config, UserConfig, require_health_data_consent
 from app.services import whoop
 from app.services import strava as strava_service
 from app.services import intervals_icu as intervals_icu_service
@@ -1498,7 +1498,7 @@ async def _process_strava_event(db, background_tasks, owner_strava_id, activity_
     return Response(status_code=200)
 
 
-@router.get("/oauth/whoop/authorize")
+@router.get("/oauth/whoop/authorize", dependencies=[Depends(require_health_data_consent)])
 async def whoop_oauth_authorize(
     web_return: str = None,
     json_url: bool = Query(False, description="Return authorize URL as JSON (for SPA/native clients)"),
@@ -1553,7 +1553,7 @@ async def whoop_oauth_callback(
         return {"status": "error", "message": "WHOOP connection failed. Please try again."}
 
 
-@router.get("/oauth/strava/authorize")
+@router.get("/oauth/strava/authorize", dependencies=[Depends(require_health_data_consent)])
 async def strava_oauth_authorize(
     web_return: str = None,
     json_url: bool = Query(False, description="Return authorize URL as JSON (for SPA/native clients)"),
@@ -1690,7 +1690,7 @@ async def _link_strava(athlete_id: str, data: dict, db, background_tasks: Backgr
 
 @router.post(
     "/oauth/{provider}/complete",
-    dependencies=[Depends(action_rate_limit("oauth_complete", 20, 3600, "Too many attempts. Try again later."))],
+    dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("oauth_complete", 20, 3600, "Too many attempts. Try again later."))],
 )
 async def oauth_complete(
     provider: str,
@@ -1734,7 +1734,7 @@ async def oauth_complete(
     return {"status": "success", "provider": provider}
 
 
-@router.post("/intervals-icu/connect")
+@router.post("/intervals-icu/connect", dependencies=[Depends(require_health_data_consent)])
 async def intervals_icu_connect(
     payload: IntervalsIcuConnectPayload,
     background_tasks: BackgroundTasks,
@@ -1919,7 +1919,7 @@ async def reprocess_metrics_now(
     return {"status": "success", "mode": "full", **counts}
 
 
-@router.post("/whoop/backfill-biometrics", dependencies=[Depends(action_rate_limit("backfill:whoop_bio", 3, 3600, "Backfill already requested recently. Try again later."))])
+@router.post("/whoop/backfill-biometrics", dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("backfill:whoop_bio", 3, 3600, "Backfill already requested recently. Try again later."))])
 async def whoop_backfill_biometrics_now(
     days: int = 90,
     athlete_id: str = Depends(get_current_athlete),
@@ -1948,7 +1948,7 @@ async def whoop_backfill_biometrics_now(
     return {"status": "success", "scheduled": True, "days": d, "mode": "biometrics_only"}
 
 
-@router.post("/whoop/backfill", dependencies=[Depends(action_rate_limit("backfill:whoop", 3, 3600, "Backfill already requested recently. Try again later."))])
+@router.post("/whoop/backfill", dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("backfill:whoop", 3, 3600, "Backfill already requested recently. Try again later."))])
 async def whoop_backfill_now(
     days: int = 90,
     athlete_id: str = Depends(get_current_athlete),
@@ -1979,7 +1979,7 @@ async def whoop_backfill_now(
     return {"status": "success", "scheduled": True, "days": d}
 
 
-@router.post("/strava/backfill", dependencies=[Depends(action_rate_limit("backfill:strava", 3, 3600, "Backfill already requested recently. Try again later."))])
+@router.post("/strava/backfill", dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("backfill:strava", 3, 3600, "Backfill already requested recently. Try again later."))])
 async def strava_backfill_now(
     days: int = 90,
     athlete_id: str = Depends(get_current_athlete),
@@ -2020,7 +2020,7 @@ async def strava_backfill_now(
     return {"status": "success", "scheduled": True, "days": d}
 
 
-@router.post("/intervals-icu/backfill", dependencies=[Depends(action_rate_limit("backfill:intervals", 3, 3600, "Backfill already requested recently. Try again later."))])
+@router.post("/intervals-icu/backfill", dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("backfill:intervals", 3, 3600, "Backfill already requested recently. Try again later."))])
 async def intervals_icu_backfill_now(
     days: int = 90,
     athlete_id: str = Depends(get_current_athlete),
