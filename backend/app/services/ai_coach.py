@@ -4,6 +4,7 @@ from app.services import coach_guard
 from app.services import coach_tools
 from app.services import gemini_quota
 from app.services import plan_import
+from app.services import safety_guard
 from app.services import session_reference
 from app.services.tool_errors import tool_error
 from app.services.coach_workout_data import (
@@ -95,7 +96,11 @@ def load_coach_instructions() -> str:
     except FileNotFoundError:
         _coach_instructions_cache = None
         logger.warning("[coach] prompt file %s not found; using built-in default", prompt_file)
-        return "You are ASTRAPHE, an elite, data-driven performance coach."
+        return (
+            "You are ASTRAPHE, an AI training assistant. You are not a human, doctor or therapist; "
+            "never diagnose or treat, and send anyone with red-flag symptoms to medical care (911 in "
+            "an emergency) and anyone thinking of self-harm to the 988 Suicide & Crisis Lifeline."
+        )
 
 def _safe_float(v: object) -> float | None:
     try:
@@ -2298,14 +2303,32 @@ def get_coach_response_agentic(
     stats: dict[str, Any] = {"hops": 0, "models": [], "fallback": None}
     t0 = time.perf_counter()
     outcome = "error"
+    # Safety guard (services/safety_guard.py): scans only what the athlete typed, and adds its
+    # fixed blocks to the reply whatever the model wrote.
+    signals = safety_guard.detect(user_text if user_text is not None else coach_guard.athlete_typed_text(message))
+    safety_guard.record_detection(signals)
+    age_band = safety_guard.athlete_age_band(db, athlete_id)
     try:
-        reply, sources = _get_coach_response_agentic(
-            athlete_id, message, current_tss=current_tss, db=db, conversation_id=conversation_id,
-            model_name=model_name, timezone_offset_min=timezone_offset_min, max_tool_hops=max_tool_hops,
-            progress_callback=progress_callback, tools_enabled=tools_enabled, user_text=user_text,
-            has_documents=has_documents, read_only_tools=read_only_tools, _stats=stats,
+        try:
+            reply, sources = _get_coach_response_agentic(
+                athlete_id, message, current_tss=current_tss, db=db, conversation_id=conversation_id,
+                model_name=model_name, timezone_offset_min=timezone_offset_min, max_tool_hops=max_tool_hops,
+                progress_callback=progress_callback, tools_enabled=tools_enabled, user_text=user_text,
+                has_documents=has_documents, read_only_tools=read_only_tools, _stats=stats,
+                _safety_addendum=safety_guard.system_addendum(signals, age_band),
+            )
+        except Exception:
+            if not signals.any:
+                raise
+            # A crisis message still gets its resources when the model call fails. No log
+            # line here: it would tie a crisis turn to the request's athlete_id.
+            reply, sources = safety_guard.CRISIS_FALLBACK_LEAD, []
+            outcome = "safety_fallback"
+        else:
+            outcome = "failure_reply" if reply in COACH_FAILURE_REPLIES else "ok"
+        reply = safety_guard.finalize_reply(
+            reply, signals, age_band=age_band, db=db, athlete_id=athlete_id, conversation_id=conversation_id,
         )
-        outcome = "failure_reply" if reply in COACH_FAILURE_REPLIES else "ok"
         return reply, sources
     finally:
         logger.info(
@@ -2330,6 +2353,7 @@ def _get_coach_response_agentic(
     has_documents: bool | None = None,
     read_only_tools: bool = False,
     _stats: dict[str, Any] | None = None,
+    _safety_addendum: str = "",
 ) -> tuple[str, list[dict[str, str]]]:
     """
     Non-streaming coach reply with manual Gemini function calling (tool loop).
@@ -2386,7 +2410,7 @@ def _get_coach_response_agentic(
         "use the athlete-local current_local_date, current_local_weekday, tomorrow_date, tomorrow_weekday, and upcoming_weekdays from SYSTEM CONTEXT. "
         "For follow-up clarifications, preserve the previously discussed workout date unless the athlete clearly changes it. "
         "Do not infer dates from UTC, server time, or model pretraining."
-    )
+    ) + _safety_addendum
 
     if not db:
         final_prompt = f"{system_with_ctx}\n\nAthlete Message: {message}"
