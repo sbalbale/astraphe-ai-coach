@@ -208,7 +208,7 @@ async def garmin_connection(
 
 @router.get(
     "/oauth/garmin/authorize",
-    dependencies=[Depends(action_rate_limit("garmin_oauth_start", 20, 3600, "Too many attempts. Try again later."))],
+    dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("garmin_oauth_start", 20, 3600, "Too many attempts. Try again later."))],
 )
 async def garmin_oauth_authorize(
     consent: bool = Query(False, description="The user accepted the in-app Garmin data-use and AI processing consent"),
