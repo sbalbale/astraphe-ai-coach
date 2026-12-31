@@ -68,38 +68,49 @@ class Settings(BaseSettings):
     SUPABASE_JWT_ISSUER: Optional[str] = None
 
     # --- LLM Provider ---
-    # "gemini" (Google AI Studio) or "openai" (any OpenAI-compatible chat
-    # completions endpoint — local llama.cpp/llama-swap, vLLM, LM Studio,
-    # etc.). Only affects chat + insights + memory extraction (the model
-    # names below); embeddings (GEMINI_EMBEDDING_MODEL) always use Gemini —
-    # there's no provider-agnostic embeddings path here yet.
-    LLM_PROVIDER: str = "gemini"
+    # Local-only AI is the default: every LLM call (coach chat, analysis blurbs, memory
+    # extraction, conversation titles, debriefs, plan import incl. photos) goes to the
+    # self-hosted OpenAI-compatible endpoint below. No athlete data is sent to Google.
+    # "openai" = any OpenAI-compatible chat completions endpoint (llama.cpp/llama-swap,
+    # vLLM, LM Studio, ...). "gemini" is honoured only when a self-hoster opts in with
+    # ALLOW_GEMINI=true AND a paid key (GEMINI_FREE_TIER=false); otherwise it is treated as
+    # "openai" (services/llm_provider.py: llm_provider_name()). Production refuses to start
+    # with ALLOW_GEMINI=true and GEMINI_FREE_TIER=true (main.py).
+    LLM_PROVIDER: str = "openai"
     # Base URL of an OpenAI-compatible /v1 API (e.g. "http://localhost:8080/v1"
-    # or a llama-swap instance). Required when LLM_PROVIDER=openai.
+    # or a llama-swap instance). Required for any AI feature to work.
     OPENAI_API_BASE_URL: Optional[str] = None
     # Most local OpenAI-compatible servers don't check this at all; set it if
     # yours does (e.g. behind a reverse proxy requiring a bearer token).
     OPENAI_API_KEY: Optional[str] = None
-    # Serve only the coach chat from the OpenAI-compatible endpoint above (e.g. a self-hosted
-    # model), leaving analysis blurbs, memory extraction and titles on LLM_PROVIDER. Set
-    # CHAT_LLM_PROVIDER=openai and CHAT_MODEL to the endpoint's model id. GEMINI_FALLBACK_MODEL
-    # (on Gemini) still takes over when the chat model fails or times out.
+    # Model id on that endpoint (its /v1/models list) for everything except the chat:
+    # analysis, memory extraction, titles and plan import. Empty = CHAT_MODEL. With the
+    # local provider, per-user model overrides and the GEMINI_*_MODEL ids are ignored when
+    # this or CHAT_MODEL is set, so a Gemini model name is never sent anywhere.
+    LLM_MODEL: Optional[str] = None
+    # Model id of the coach chat on the endpoint above. Empty = LLM_MODEL.
+    # CHAT_LLM_PROVIDER=openai is only needed with LLM_PROVIDER=gemini (opt-in): it keeps
+    # the chat on the endpoint while the rest uses Gemini.
     CHAT_LLM_PROVIDER: Optional[str] = None
     CHAT_MODEL: Optional[str] = None
-    # Per-request timeout for that chat model before the turn falls back to Gemini. Generous on
-    # purpose: a busy box can queue a request (its slowest benchmarked hop, long context p90,
-    # was ~32 s).
+    # Per-request timeout for the chat model. Generous on purpose: a busy box can queue a
+    # request (its slowest benchmarked hop, long context p90, was ~32 s).
     CHAT_REQUEST_TIMEOUT_SEC: int = 120
     # Time budget for a whole coach turn on that chat model. Each request to it is also capped
-    # at what is left of this (minus a reserve for Gemini); once too little is left, the rest of
-    # the turn runs on GEMINI_FALLBACK_MODEL instead of waiting on the chat model again.
+    # at what is left of this. With the opt-in Gemini fallback, a reserve is kept for it and
+    # the rest of the turn runs on GEMINI_FALLBACK_MODEL once too little is left; without it
+    # (the default) a failed turn tells the athlete the coach is busy.
     CHAT_TURN_DEADLINE_SEC: int = 240
 
-    # --- Gemini AI ---
-    # Also used for LLM_PROVIDER=openai: these hold whatever model id
-    # strings your OpenAI-compatible server expects (its /v1/models list),
-    # not necessarily anything Gemini-branded despite the setting names —
-    # kept as-is to avoid renaming every call site that reads them.
+    # --- Gemini (opt-in, self-hosters only) ---
+    # Gemini is never called unless ALLOW_GEMINI=true AND GEMINI_FREE_TIER=false. Google's
+    # free tier may use prompts to improve its products, which this service can't allow
+    # for athlete health data, so a free-tier key never enables Gemini.
+    ALLOW_GEMINI: bool = False
+
+    # With LLM_PROVIDER=openai and neither LLM_MODEL nor CHAT_MODEL set, the model ids
+    # below are sent to the OpenAI-compatible endpoint as-is (older self-hosted setups put
+    # their local model ids here).
     GEMINI_API_KEY: str = "test-gemini-key"
     # gemini_quota.py's proactive RPM guardrail assumes Google AI Studio's
     # free-tier limits (30 RPM for the Gemma models this app uses, etc.) and
@@ -110,6 +121,7 @@ class Settings(BaseSettings):
     # backoff, fall back to GEMINI_FALLBACK_MODEL) always stays on
     # regardless of this setting — that's a legitimate response to a real
     # rate-limit error either way, not a guess at one that hasn't happened.
+    # True (the default) also keeps Gemini off entirely: see ALLOW_GEMINI.
     GEMINI_FREE_TIER: bool = True
     # Per-request timeout for the chat/analysis client. Gemini under load can hold one request
     # for minutes (seen: 233s for a single hop); with a cap, the coach loop treats it as
@@ -117,10 +129,13 @@ class Settings(BaseSettings):
     GEMINI_REQUEST_TIMEOUT_SEC: int = 45
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     # Fallback chat model when the primary model is overloaded (e.g. 503 UNAVAILABLE).
+    # Only used when Gemini is opted into (ALLOW_GEMINI); never with the local provider.
     GEMINI_FALLBACK_MODEL: str = "gemini-3.1-flash-lite"
     GEMINI_ANALYSIS_MODEL: str = "gemini-3.1-flash-lite"
     # Plan import (coach tool import_plan): one structured request reads the whole plan.
-    # Tried in order; GEMINI_MODEL is the last resort. The free tier allows these ~5 RPM and
+    # With the local provider it goes to LLM_MODEL (vision for photos; PDFs and other
+    # documents arrive as text from services/file_parser.py). With opt-in Gemini:
+    # tried in order; GEMINI_MODEL is the last resort. The free tier allows these ~5 RPM and
     # ~20 requests a day each, shared by all athletes, hence the per-athlete daily cap.
     GEMINI_IMPORT_MODELS: str = "gemini-3-flash-preview,gemini-3.8-flash,gemini-3.6-flash"
     # Let the chat model (flash-lite) import when every import model is busy. Off: in prod it
@@ -129,7 +144,35 @@ class Settings(BaseSettings):
     PLAN_IMPORT_TIMEOUT_SEC: int = 240
     PLAN_IMPORT_THINKING_LEVEL: str = "LOW"
     PLAN_IMPORTS_PER_DAY: int = 5
+    # Only read when EMBEDDING_PROVIDER=gemini (self-hosters who opt in).
     GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-2"
+
+    # --- Embeddings (coach memory RAG, services/memory.py) ---
+    # "openai": any OpenAI-compatible /v1/embeddings endpoint (the cluster's QMD daemon,
+    # llama.cpp `llama-server --embedding`, vLLM, Ollama, TEI...). Default; nothing goes to
+    # Google. "gemini": Google's embed_content with GEMINI_EMBEDDING_MODEL, only if a
+    # self-hoster sets it explicitly. "none": no embeddings, memory search returns nothing.
+    # When the endpoint is unset or down, memories are still saved (embedding NULL, picked
+    # up later by scripts/reembed_memories.py) and retrieval returns no memories; there is
+    # never a fallback to another provider.
+    EMBEDDING_PROVIDER: str = "openai"
+    # Base URL including /v1, e.g. "http://qmd:8181/v1" or "http://qwen-box:8080/v1".
+    EMBEDDING_API_BASE_URL: Optional[str] = None
+    # Bearer token, if the endpoint checks one.
+    EMBEDDING_API_KEY: Optional[str] = None
+    # Model id the endpoint expects (its /v1/models list). Qwen3-Embedding-0.6B is Apache-2.0;
+    # see docs/AI_COACH.md for EmbeddingGemma's Gemma Terms.
+    EMBEDDING_MODEL: str = "Qwen3-Embedding-0.6B"
+    # Must match the coach_memories.embedding column (migration 20261231180000 sets it,
+    # default 1024). Vectors of any other length are rejected, not stored.
+    EMBEDDING_DIM: int = 1024
+    EMBEDDING_REQUEST_TIMEOUT_SEC: float = 10.0
+    # Optional text put in front of search queries / stored facts before embedding. Some
+    # models are trained with prompts (see docs/AI_COACH.md); empty = raw text.
+    EMBEDDING_QUERY_PREFIX: str = ""
+    EMBEDDING_DOCUMENT_PREFIX: str = ""
+    # Minimum cosine similarity for a memory to be retrieved (match_coach_memories).
+    EMBEDDING_MATCH_THRESHOLD: float = 0.50
 
     # --- Google Cloud ---
     GCP_PROJECT_ID: Optional[str] = None
@@ -281,8 +324,8 @@ class Settings(BaseSettings):
     # --- Web search for the coach ---
     # Base URL of a SearXNG instance (JSON format enabled), e.g.
     # http://searxng.lan-services.svc.cluster.local:8888. Used for the coach's
-    # web_search tool on models that can't use Gemini's native Google Search grounding
-    # (Gemini 3+ on the free tier). Unset = no web_search tool.
+    # web_search tool, the coach's only web search (Google Search grounding is never
+    # used). Unset = no web_search tool.
     SEARXNG_URL: Optional[str] = None
 
     # --- Post-workout debrief (coach_notifications) ---

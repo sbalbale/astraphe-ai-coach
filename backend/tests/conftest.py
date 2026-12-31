@@ -360,3 +360,14 @@ def fresh_coach_context_cache():
     yield
     ai_coach._context_parts_cache.clear()
     ai_coach._coach_instructions_cache = None
+
+
+@pytest.fixture
+def gemini_opt_in(monkeypatch):
+    """The self-hoster opt-in that is the only way any code path reaches Gemini:
+    ALLOW_GEMINI=true, a paid key (GEMINI_FREE_TIER=false) and LLM_PROVIDER=gemini.
+    Default config is local-only (see test_local_only_ai.py)."""
+    monkeypatch.setattr(settings, "ALLOW_GEMINI", True)
+    monkeypatch.setattr(settings, "GEMINI_FREE_TIER", False)
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+    return settings
