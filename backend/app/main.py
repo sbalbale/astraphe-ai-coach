@@ -117,6 +117,17 @@ async def start_notification_loop():
     _spawn(notification_loop(), loop=True)
 
 
+@app.on_event("startup")
+async def start_account_cleanup_loop():
+    # Retries account clean-up a third party blocked (Storage, Resend, provider revokes):
+    # services/cleanup_queue.py. Jobs are claimed with SKIP LOCKED, so every replica can run it.
+    if not settings.BACKGROUND_LOOPS_ENABLED:
+        return
+    from app.services.cleanup_queue import cleanup_loop
+
+    _spawn(cleanup_loop(), loop=True)
+
+
 @app.on_event("shutdown")
 async def shutdown_redis():
     await close_redis()

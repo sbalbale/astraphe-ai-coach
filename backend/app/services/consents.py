@@ -202,12 +202,10 @@ def public_state(state: ConsentState) -> dict[str, Any]:
 async def disconnect_providers(admin_db: Any, athlete_id: str) -> None:
     """Health-data consent withdrawn: stop every provider sync. Grants are revoked where
     the provider supports it and the stored tokens/sessions are deleted (best effort)."""
-    from app.services.account_deletion import revoke_provider_grants
+    from app.services.account_deletion import deregister_providers
 
-    try:
-        await revoke_provider_grants(admin_db, athlete_id)
-    except Exception:  # noqa: BLE001
-        logger.warning("consents: provider revoke failed athlete_id=%s", athlete_id, exc_info=True)
+    # Failed revocations are queued for retry (account_cleanup_jobs) before the tokens go.
+    await deregister_providers(admin_db, athlete_id)
     try:
         await asyncio.to_thread(admin_db.table("oauth_tokens").delete().eq("athlete_id", athlete_id).execute)
         await asyncio.to_thread(
@@ -222,7 +220,12 @@ async def delete_ineligible_account(admin_db: Any, athlete_id: str) -> bool:
     the same way DELETE /v1/athlete does (auth user first; everything cascades).
     Returns whether the auth user was deleted."""
     from app.dependencies import _athlete_ids, invalidate_user_config
-    from app.services.account_deletion import clear_account_caches, delete_storage_objects, revoke_provider_grants
+    from app.services.account_deletion import (
+        clear_account_caches,
+        delete_resend_contact,
+        delete_storage_objects_or_queue,
+        deregister_providers,
+    )
 
     try:
         res = await asyncio.to_thread(
@@ -236,10 +239,13 @@ async def delete_ineligible_account(admin_db: Any, athlete_id: str) -> bool:
     if not user_id:
         return False
     _athlete_ids.pop(user_id, None)
+    await deregister_providers(admin_db, athlete_id)  # never raises; failures are queued
+    email = None
     try:
-        await revoke_provider_grants(admin_db, athlete_id)
-    except Exception:  # noqa: BLE001
-        logger.warning("consents: provider revoke failed athlete_id=%s", athlete_id, exc_info=True)
+        got = await asyncio.to_thread(admin_db.auth.admin.get_user_by_id, user_id)
+        email = getattr(getattr(got, "user", None), "email", None)
+    except Exception:  # noqa: BLE001 — only needed for the Resend clean-up
+        logger.warning("consents: email lookup failed athlete_id=%s", athlete_id, exc_info=True)
     try:
         await asyncio.to_thread(admin_db.auth.admin.delete_user, user_id)
     except Exception:  # noqa: BLE001
@@ -250,8 +256,10 @@ async def delete_ineligible_account(admin_db: Any, athlete_id: str) -> bool:
         await asyncio.to_thread(admin_db.table("athletes").delete().eq("id", athlete_id).execute)
     except Exception:  # noqa: BLE001
         logger.warning("consents: athlete row cleanup failed athlete_id=%s", athlete_id, exc_info=True)
+    if isinstance(email, str):
+        await delete_resend_contact(admin_db, email)
     try:
-        await asyncio.to_thread(delete_storage_objects, admin_db, athlete_id, user_id)
+        await asyncio.to_thread(delete_storage_objects_or_queue, admin_db, athlete_id, user_id)
     except Exception:  # noqa: BLE001
         logger.warning("consents: storage cleanup failed athlete_id=%s", athlete_id, exc_info=True)
     await clear_account_caches(athlete_id, user_id)

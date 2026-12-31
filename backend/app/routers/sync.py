@@ -1897,6 +1897,47 @@ async def _deauthorize_strava(db, athlete_id: str) -> bool:
         return False
 
 
+async def _revoke_whoop_for_unlink(db, athlete_id: str) -> bool:
+    """Best effort: revoke Astraphe's WHOOP grant (WHOOP terms: stop access on disconnect).
+    A refreshed token is used when the stored one expired. When WHOOP is down the encrypted
+    tokens go to the retry queue (account_cleanup_jobs) before the row is deleted. Never
+    raises; the unlink goes ahead either way."""
+    from app.services import cleanup_queue
+    from app.services.account_deletion import _oauth_snapshot_sync, revoke_whoop_token
+    from app.services.whoop_backfill import _ensure_valid_whoop_access_token, _load_whoop_tokens
+
+    ok = False
+    try:
+        access, refresh = await asyncio.to_thread(_load_whoop_tokens, db, athlete_id)
+        if not access:
+            return True  # nothing stored, nothing to revoke
+        try:
+            access = await _ensure_valid_whoop_access_token(athlete_id, access, refresh, db)
+        except Exception:  # noqa: BLE001 — revoke_whoop_token refreshes on a 401 itself
+            logger.info("[whoop.unlink] token check failed; revoking with the stored token")
+        _, refresh = await asyncio.to_thread(_load_whoop_tokens, db, athlete_id)
+        ok = await revoke_whoop_token(access, refresh)
+    except Exception:  # noqa: BLE001
+        logger.warning("[whoop.unlink] revoke failed", exc_info=True)
+    if not ok:
+        try:
+            snapshot = await asyncio.to_thread(_oauth_snapshot_sync, db, athlete_id, "whoop")
+            if snapshot:
+                await asyncio.to_thread(cleanup_queue.enqueue_provider_revoke, db, "whoop", snapshot)
+        except Exception:  # noqa: BLE001
+            logger.warning("[whoop.unlink] couldn't queue the revoke retry", exc_info=True)
+    return ok
+
+
+async def _after_provider_purge(db, athlete_id: str) -> None:
+    """Rebuild PMC / day strain and drop caches once a provider's rows are gone."""
+    from app.services import provider_purge
+
+    await asyncio.to_thread(provider_purge.recompute_after_provider_purge, db, athlete_id)
+    invalidate_context_cache(athlete_id)
+    await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
+
+
 @router.delete("/{provider}")
 async def unlink_integration(
     provider: str,
@@ -1906,7 +1947,13 @@ async def unlink_integration(
     # columns through RLS, and a PostgREST delete returns the deleted rows.
     db = Depends(get_admin_db)
 ):
-    """Unlinks a third-party integration by removing its OAuth tokens."""
+    """Unlinks a third-party integration: revokes the grant where the provider supports
+    it, deletes the data it gave us (Strava, WHOOP, Intervals.icu) and its tokens.
+
+    WHOOP's terms (§4.2(b)) and Strava's (§7.4) require deleting their data on disconnect;
+    Intervals.icu data is deleted too (it can carry other platforms' data, and the privacy
+    policy says unlinking deletes it). The purge runs before the tokens go, so if it fails
+    (500) the app still shows the connection and Unlink can be retried; it's idempotent."""
     prov = (provider or "").strip().lower()
     if not prov:
         raise HTTPException(status_code=400, detail="Missing provider")
@@ -1923,6 +1970,20 @@ async def unlink_integration(
             logger.exception("[strava.unlink] purge failed")
             raise HTTPException(status_code=500, detail="Couldn't delete your Strava data. Please try again.")
         logger.info("[strava.unlink] purged %s", report.as_dict())
+    elif prov in ("whoop", "intervals_icu"):
+        from app.services import provider_purge
+
+        if prov == "whoop":
+            # Revoke first: once WHOOP drops the grant it stops sending webhooks that
+            # would re-add data while the purge runs.
+            await _revoke_whoop_for_unlink(db, athlete_id)
+        try:
+            report = await asyncio.to_thread(provider_purge.purge_provider_for_athlete, db, athlete_id, prov)
+        except Exception:
+            logger.exception("[%s.unlink] purge failed", prov)
+            name = "WHOOP" if prov == "whoop" else "Intervals.icu"
+            raise HTTPException(status_code=500, detail=f"Couldn't delete your {name} data. Please try again.")
+        logger.info("[%s.unlink] purged %s", prov, report.as_dict())
 
     # Delete tokens owned by this athlete for the provider, then verify in parallel
     # whether any remain (helps clients update UI deterministically).
@@ -1937,6 +1998,10 @@ async def unlink_integration(
         invalidate_context_cache(athlete_id)
         await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
         background_tasks.add_task(_after_strava_purge, db, athlete_id)
+    elif prov in ("whoop", "intervals_icu"):
+        invalidate_context_cache(athlete_id)
+        await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
+        background_tasks.add_task(_after_provider_purge, db, athlete_id)
     remaining = await asyncio.to_thread(
         db.table("oauth_tokens")
         .select("id")
