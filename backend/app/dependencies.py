@@ -345,6 +345,31 @@ def reject_third_party_oauth_token(token: str) -> None:
         raise HTTPException(status_code=403, detail="Third-party app tokens can't be used with this API")
 
 
+# The app and scripts match this detail (with status 403) to ask for the TOTP code.
+ADMIN_MFA_REQUIRED_DETAIL = "Admin access requires multi-factor authentication. Verify your TOTP code and retry."
+
+
+def session_has_mfa(claims: dict) -> bool:
+    """
+    True when the session behind these claims passed multi-factor authentication.
+    Supabase Auth sets `aal` to "aal2" once a TOTP (or other second) factor is verified
+    for the session; a password, magic link or OAuth sign-in alone is "aal1".
+    """
+    return claims.get("aal") == "aal2"
+
+
+def require_admin_mfa(token: str) -> None:
+    """
+    For admin routes, after GoTrue has verified `token`: refuse an aal1 session with 403
+    when ADMIN_REQUIRE_MFA is on (the default). Reading the claims unverified is safe only
+    because GoTrue has already verified the token.
+    """
+    if not settings.ADMIN_REQUIRE_MFA:
+        return
+    if not session_has_mfa(unverified_jwt_claims(token)):
+        raise HTTPException(status_code=403, detail=ADMIN_MFA_REQUIRED_DETAIL)
+
+
 def _dev_auth_fallback_allowed() -> bool:
     """The TEST_ATHLETE_ID fallback only ever applies to a local Supabase in development."""
     url = (settings.SUPABASE_URL or "").lower()
