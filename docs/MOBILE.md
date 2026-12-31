@@ -33,7 +33,7 @@ pnpm test          # vitest
 pnpm run check     # svelte-check
 ```
 
-`pnpm run build` runs `vite build` and then `scripts/prune-spa-html.mjs`.
+`pnpm run build` runs `scripts/generate-notices.mjs` (writes `static/third-party-notices.json` and `static/THIRD_PARTY_NOTICES.txt`, shown at Profile → About → Open-source licenses), then `vite build`, then `scripts/prune-spa-html.mjs`.
 
 ## SvelteKit Mode
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import '../app.css';
+  import '$lib/fonts';
   import { onMount, untrack } from 'svelte';
   import { installGlobalHandlers } from '$lib/clientLog';
   import { page } from '$app/stores';
@@ -353,10 +354,6 @@
 </script>
 
 <svelte:window bind:innerWidth onkeydown={onGlobalKey} />
-
-<svelte:head>
-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-</svelte:head>
 
 <!-- Keyboard / screen-reader users jump past the navigation to the page content. -->
 <a

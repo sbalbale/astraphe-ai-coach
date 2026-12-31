@@ -71,7 +71,8 @@
     { label: 'Connected apps', meta: athleteStore.syncStatus == null ? '' : connectedCount ? `${connectedCount} connected` : 'None', href: '/profile/connections' },
     { label: 'Connected AI apps', meta: '', href: '/profile/connected-apps' },
     { label: 'Notifications', meta: notificationsOn ? `${notificationsOn} on` : 'Off', href: '/profile/notifications' },
-    { label: 'Privacy', meta: '', href: '/profile/privacy' }
+    { label: 'Privacy', meta: '', href: '/profile/privacy' },
+    { label: 'About', meta: '', href: '/profile/about' }
   ]);
 
   const tierLabel = $derived(tierDisplayLabel(authStore.tier, authStore.trialEndsAt));
