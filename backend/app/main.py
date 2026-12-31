@@ -420,7 +420,13 @@ app.add_middleware(
 app.add_middleware(
     BodySizeLimitMiddleware,
     max_bytes=settings.WEBHOOK_MAX_BODY_BYTES,
-    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("garmin", "whoop", "strava")),
+    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("whoop", "strava")),
+)
+# Garmin pushes activity details (per-second samples) inline, so its cap is larger.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.GARMIN_WEBHOOK_MAX_BODY_BYTES,
+    path_prefixes=(f"{sync.router.prefix}/garmin/webhook",),
 )
 app.add_middleware(IPRateLimitMiddleware)        # middle
 app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s

@@ -173,6 +173,23 @@ class Settings(BaseSettings):
     # the normal GARMIN_RATE_LIMIT_COOLDOWN_SEC backoff regardless of cadence.
     GARMIN_SYNC_POLL_MINUTES: Optional[int] = None
 
+    # --- Garmin official API data ingestion (services/garmin_official_ingest.py) ---
+    # Base URL of Garmin's Health/Activity API (backfill requests).
+    GARMIN_API_BASE: str = "https://apis.garmin.com/wellness-api/rest"
+    # Hosts a PING notification's callbackURL may point at (https only, exact match,
+    # comma-separated). The user's bearer token is only ever sent to these.
+    GARMIN_CALLBACK_HOSTS: str = "apis.garmin.com"
+    # Backfill (asking Garmin to re-send history) exists only on higher API tiers. The
+    # Starter tier is push/ping only, so this stays off unless the program grants it.
+    GARMIN_BACKFILL_ENABLED: bool = False
+    # Garmin does not document an HMAC signature on its notifications. When set, Garmin is
+    # registered with POST /v1/sync/garmin/webhook/<this token> (a long random secret in
+    # the URL) instead of the X-Garmin-Signature-checked route. Unset: that route is 404.
+    GARMIN_WEBHOOK_PATH_TOKEN: Optional[str] = None
+    # Body cap for the Garmin webhook. activityDetails pushes carry per-second samples
+    # inline (several MB for a long activity), well over WEBHOOK_MAX_BODY_BYTES.
+    GARMIN_WEBHOOK_MAX_BODY_BYTES: int = 16 * 1024 * 1024
+
     # --- OAuth token encryption at rest ---
     # Fernet key (url-safe base64, 32 bytes) for encrypting every provider's
     # oauth_tokens.access_token / refresh_token (WHOOP, Strava, intervals.icu,

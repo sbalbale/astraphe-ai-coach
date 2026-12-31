@@ -77,11 +77,114 @@ Shared sync routes ([`backend/app/routers/sync.py`](../backend/app/routers/sync.
 - `POST /v1/sync/refresh-strain` — recompute day strain for every day with a
   workout or an all-day heart-rate series.
 
-Legacy (unused) official webhook:
+Official Garmin Connect Developer Program webhook (data ingestion):
 
-- `POST /v1/sync/garmin/webhook` — parses the official Health API push-notification
-  shape. Returns 404 unless `GARMIN_WEBHOOK_SECRET` is set; nothing triggers it
-  today (no OAuth1.0a authorize/callback route exists).
+- `POST /v1/sync/garmin/webhook` — receives Health API and Activity API push and
+  ping notifications. Returns 404 unless `GARMIN_WEBHOOK_SECRET` is set. See
+  [Official API Data Ingestion](#official-api-data-ingestion).
+
+## Official API Data Ingestion
+
+`services/garmin_official_ingest.py` turns Garmin Connect Developer Program
+notifications into data. On the Starter tier Garmin only sends data as the user
+syncs a device (push/ping). It has no history pull. Older history comes from a
+user-uploaded Garmin export (history import), not from the API.
+
+**Endpoint.** Every summary type can point at the same URL because the body is
+keyed by summary type (`{"dailies": [...], "sleeps": [...]}`). There are two URLs
+that work the same way after authentication:
+
+- `POST /v1/sync/garmin/webhook`: checks `X-Garmin-Signature` (HMAC-SHA256 of
+  the body with `GARMIN_WEBHOOK_SECRET`). 401 on mismatch, 404 with no secret.
+- `POST /v1/sync/garmin/webhook/<GARMIN_WEBHOOK_PATH_TOKEN>`: Garmin's
+  notification docs describe no body signature, so the registered URL can carry
+  a long random secret instead. 404 for a wrong token or when unset. The token
+  appears in access logs, so treat it like a credential and rotate it if logs leak.
+
+After authentication, the handler:
+
+1. caps the body at `GARMIN_WEBHOOK_MAX_BODY_BYTES` (16 MB), because
+   `activityDetails` pushes carry per-second samples inline;
+2. drops an exact redelivery of a body accepted within 7 days (Redis dedupe;
+   fails open without Redis because every write is an idempotent upsert);
+3. answers 200 at once and stores the data in a background task. Garmin times
+   out a notification that stays open while callbacks are fetched.
+
+**PUSH vs PING.** A push entry carries the summary inline. A ping entry is
+`{userId, callbackURL}`. We fetch the callback with the user's OAuth2 bearer
+token from `oauth_tokens` (`provider='garmin'`, `external_user_id` = Garmin user
+id, decrypted via `token_crypto`). The bearer token is only sent to an https URL
+on a host listed in `GARMIN_CALLBACK_HOSTS` (default `apis.garmin.com`, port 443,
+no userinfo). Responses are capped at 16 MB (JSON) and 64 MB (FIT).
+
+**Mapping.** Source is always `garmin`, so canonical merge, source priority and
+cross-provider dedupe treat it the same as the `garminconnect` poll. The
+existing mapping helpers in `services/garmin.py` are reused:
+
+| Summary type | Stored in |
+|---|---|
+| `activities`, `manuallyUpdatedActivities` | `workouts` via `process_and_save_workout` (key: `garmin_activity_id` / `external_id` = activity id), plus `workouts.device_name` from `deviceName`. Multisport parents (`isParent`) are skipped; their legs arrive as their own activities. |
+| `activityDetails` | the workout above, plus `samples` as Strava-shaped `activity_streams` (gzip in storage via `stream_storage`) and HR zones / TSS / strain |
+| `activityFiles` (ping only) | the FIT file is downloaded and parsed (`_parse_fit`), then replaces the streams and writes `activity_laps` on the stored workout. A file that arrives before its activity summary is skipped. |
+| `dailies` | resting HR → `biometrics`; `timeOffsetHeartRateSamples`, averaged into 2-minute buckets → `heart_rate_series`, then workout detection and day strain |
+| `sleeps` | `biometrics` sleep fields + `sleep_periods` (external id `garmin:<date>`), `sleepLevelsMap` → `sleep_stage_segments`, `naps` → `sleep_periods` (`is_nap`) |
+| `hrv` | `biometrics.hrv_rmssd` (`lastNightAvg`) |
+| `bodyComps` | `weigh_ins` (`save_garmin_weigh_ins`, external id `official:<summaryId>`) |
+
+Acknowledged and not stored, because nothing reads them yet: `epochs`,
+`stressDetails`, `userMetrics`, `pulseOx`, `respiration`, `skinTemp`,
+`healthSnapshot`, `bloodPressures`, `moveIQActivities`. Account events
+(`deregistrations`, `userPermissionsChange`) are handled by the OAuth connection
+code, not by ingestion.
+
+After a notification, each athlete it touched gets a day-strain refresh for each
+workout day, then one TSS recompute and PMC rebuild, then the post-workout
+debrief, so the coach sees the scored workout.
+
+**Ordering and failures.** Garmin sends `activities`, `activityDetails` and
+`activityFiles` as separate POSTs, in no guaranteed order:
+
+- Ingest is serialized per athlete within a process. A save that fails (for
+  example a unique-key race with another replica) is retried once.
+- Streams that are already stored are kept when a later `activityDetails`
+  arrives, so the FIT file's streams are never replaced by the coarser samples.
+- An activity file waits up to about 50 s for its activity summary.
+
+Ping callbacks are retried on timeouts, 429 and 5xx. Because the 200 has already
+been sent, Garmin never redelivers. An entry that still fails is logged (ids and
+error class) and lost. Known gaps:
+
+- An expired access token stays expired until the OAuth connect flow refreshes it.
+- The FIT file of a multisport activity is dropped, because parents aren't stored
+  and their legs keep the streams from `activityDetails`.
+
+**Attribution.** `workouts.device_name` (migration
+`20261231200000_garmin_workout_device_name.sql`) holds the device model from the
+activity summary, so the app can show "Garmin [device]". Daily and sleep
+summaries don't name a device.
+
+**Privacy.** Logs carry summary types, counts, ids and error class names. They
+never include heart rate, sleep, HRV, weight or location values, or tokens.
+
+**Backfill (higher tiers only).** `request_backfill(db, athlete_id,
+summary_type, start, end)` calls
+`GET {GARMIN_API_BASE}/backfill/{summaryType}?summaryStartTimeInSeconds=&summaryEndTimeInSeconds=`
+with the user's bearer token, in windows of at most 90 days. Garmin answers 202
+and later delivers the data through the same webhook. A 409 means the range was
+already requested. It raises `GarminBackfillDisabled` unless
+`GARMIN_BACKFILL_ENABLED=true`, and the Starter tier has no backfill. Nothing calls it
+automatically.
+
+**Config.**
+
+```bash
+GARMIN_WEBHOOK_SECRET=            # required; the endpoint 404s without it
+GARMIN_API_BASE=https://apis.garmin.com/wellness-api/rest
+GARMIN_CALLBACK_HOSTS=apis.garmin.com
+GARMIN_BACKFILL_ENABLED=false
+GARMIN_WEBHOOK_PATH_TOKEN=        # optional; enables /garmin/webhook/<token>
+GARMIN_WEBHOOK_MAX_BODY_BYTES=16777216
+```
 
 ## Data Model
 

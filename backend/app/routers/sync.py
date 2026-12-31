@@ -19,6 +19,7 @@ from app.core.redis import get_redis
 from app.services.background import spawn as spawn_background
 from app.dependencies import get_current_athlete, get_user_db, get_admin_db, action_rate_limit, get_user_config, UserConfig
 from app.services import whoop
+from app.services import garmin_official_ingest
 from app.services import strava as strava_service
 from app.services import intervals_icu as intervals_icu_service
 from app.services.strava import backfill_historical_data as strava_backfill
@@ -463,21 +464,44 @@ async def _garmin_webhook_is_replay(body: bytes) -> bool:
 
 @router.post("/garmin/webhook")
 async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db=Depends(get_admin_db)):
-    """Webhook receiver for Garmin Connect push notifications."""
+    """Webhook receiver for Garmin Connect Developer Program push and ping notifications.
+
+    Every summary type can point at this one URL: the body is keyed by summary type.
+    Verifies the HMAC, drops exact redeliveries, answers 200 at once and stores the data
+    in a background task (services/garmin_official_ingest.py)."""
     body = await request.body()
     signature = request.headers.get("X-Garmin-Signature", "")
     garmin_secret = settings.GARMIN_WEBHOOK_SECRET
     if not garmin_secret:
-        # Fail closed. Garmin sync is poll-only (garmin.poll_loop); without a secret this
-        # endpoint would let anyone inject workouts or overwrite weight for a Garmin
-        # user by display name.
+        # Fail closed: without a secret this endpoint would let anyone inject workouts,
+        # sleep or weight for any linked Garmin user, or make us fetch callback URLs.
         raise HTTPException(status_code=404, detail="Not found")
     expected = hmac.new(
         garmin_secret.encode("utf-8"), body, hashlib.sha256
     ).hexdigest()
     if not hmac.compare_digest(signature, expected):
         raise HTTPException(status_code=401, detail="Invalid Garmin signature")
+    return await _garmin_accept(body, background_tasks, db)
 
+
+@router.post("/garmin/webhook/{path_token}")
+async def garmin_webhook_tokened(
+    path_token: str, request: Request, background_tasks: BackgroundTasks, db=Depends(get_admin_db)
+):
+    """The same receiver, authenticated by a secret in the registered URL.
+
+    Garmin's notification docs describe no body signature, so a deployment that can't get
+    X-Garmin-Signature registers this URL with GARMIN_WEBHOOK_PATH_TOKEN (a long random
+    value). 404 for a wrong token or when the setting is unset, so the route isn't
+    discoverable. Same dedupe, same background ingest."""
+    expected = settings.GARMIN_WEBHOOK_PATH_TOKEN
+    if not expected or not hmac.compare_digest(path_token.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=404, detail="Not found")
+    body = await request.body()
+    return await _garmin_accept(body, background_tasks, db)
+
+
+async def _garmin_accept(body: bytes, background_tasks: BackgroundTasks, db) -> Response:
     try:
         payload = json.loads(body)
     except Exception:
@@ -496,56 +520,17 @@ async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db
 
 
 async def _process_garmin_push(payload, background_tasks: BackgroundTasks, db) -> None:
-    
-    if "activities" in payload:
-        for activity in payload["activities"]:
-            try:
-                athlete_id = await asyncio.to_thread(get_athlete_by_garmin_id, db, activity.get("userId"))
-                if not athlete_id: continue
+    """Queue a verified, deduped notification for ingestion after the 200 goes out.
 
-                # Fetch athlete timezone for correct date mapping
-                athlete_res = await asyncio.to_thread(
-                    db.table("athletes").select("timezone_offset_min").eq("id", athlete_id).single().execute
-                )
-                offset = (athlete_res.data.get("timezone_offset_min") or 0) if athlete_res.data else 0
-                
-                utc_start = datetime.utcfromtimestamp(activity.get("startTimeInSeconds"))
-                local_start = utc_start + timedelta(minutes=offset)
-                
-                workout_payload = WorkoutPayload(
-                    source="garmin",
-                    external_id=str(activity.get("activityId")),
-                    workout_type=map_garmin_sport(activity.get("activityType")),
-                    title=(str(activity.get("activityType") or "")).replace("_", " ").title() or None,
-                    start_time=utc_start,
-                    duration_seconds=activity.get("durationInSeconds"),
-                    tss=activity.get("trainingStressScore")
-                )
-                # Ensure the workout payload date (if used) is local
-                background_tasks.add_task(process_and_save_workout, workout_payload, athlete_id, db)
-            except Exception:
-                logger.warning(
-                    "[garmin.webhook] failed to process activity",
-                    extra={"activity_id": activity.get("activityId") if isinstance(activity, dict) else None},
-                    exc_info=True,
-                )
-
-    if "bodyComps" in payload:
-        for comp in payload["bodyComps"]:
-            try:
-                athlete_id = await asyncio.to_thread(get_athlete_by_garmin_id, db, comp.get("userId"))
-                if not athlete_id: continue
-
-                weight_in_grams = comp.get("weightInGrams")
-                if weight_in_grams:
-                    await asyncio.to_thread(
-                        db.table("athletes").update({
-                            "weight_kg": round(weight_in_grams / 1000, 2)
-                        }).eq("id", athlete_id).execute
-                    )
-                    await invalidate_athlete_caches(athlete_id, profile=True)
-            except Exception:
-                logger.warning("[garmin.webhook] failed to process body comp", exc_info=True)
+    Garmin expects a fast acknowledgement: holding the POST open while fetching ping
+    callbacks causes timeouts and redeliveries. All data summary types (push and ping)
+    are stored by services/garmin_official_ingest.py. Account events
+    (deregistrations, userPermissionsChange) are not data and are not handled here.
+    """
+    if not isinstance(payload, dict):
+        return
+    if garmin_official_ingest.summary_types_in(payload):
+        background_tasks.add_task(garmin_official_ingest.process_notification, payload, db)
 
 
 WHOOP_RECOVERY_RETRY_DELAYS_SEC = (120, 600)
