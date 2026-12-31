@@ -17,7 +17,7 @@ The iOS app never shows Stripe Checkout (Apple in-app purchase comes separately)
 | Stripe REST client (httpx) and webhook signature check | `backend/app/services/stripe_client.py` |
 | Subscriptions → account tier (the only writer of billing premium) | `backend/app/services/entitlements.py` |
 | Emails (acknowledgment, reminders, receipts, notices) | `backend/app/services/billing_notices.py`, sent with `resend_service.send_email` |
-| Tables `subscriptions`, `billing_events` | `supabase/migrations/20261231150000_subscriptions.sql` |
+| Tables `subscriptions`, `billing_events` | `supabase/migrations/20261231232004_subscriptions.sql` |
 | Upgrade page, plan picker, terms and consent box | `mobile/src/routes/upgrade/` |
 
 The official `stripe` Python package is not in `backend/requirements.lock`, so the client
