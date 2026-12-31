@@ -57,6 +57,9 @@ def register_token(
             "token": payload.token,
             "platform": payload.platform,
             "updated_at": "now()",
+            # A device that registers a token again has it back: clear any earlier
+            # 404/410 mark (app.services.push) so pushes resume.
+            "invalid_at": None,
         },
         on_conflict="token",
     ).execute()

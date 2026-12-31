@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +23,13 @@ class Settings(BaseSettings):
     BACKGROUND_LOOPS_ENABLED: bool = True
     # Timed notifications (readiness, digest, weekly summary, sync problems).
     NOTIFICATION_SCHEDULER_ENABLED: bool = True
+    # Daily retention job (app/services/retention.py): prunes dead or stale push tokens and
+    # old GoTrue audit log entries, and strips location fields from stored raw provider
+    # payloads. Stale push tokens: no re-registration (the app re-registers on every
+    # launch) for this many days; 0 keeps them until a push service rejects them.
+    RETENTION_JOB_ENABLED: bool = True
+    RETENTION_AUTH_AUDIT_DAYS: int = Field(default=90, ge=1)
+    RETENTION_PUSH_TOKEN_STALE_DAYS: int = Field(default=270, ge=0)
     # Logging (app/core/log_config.py). LOG_FORMAT: "json" (one object per line, for
     # Loki) or "text"; empty picks text in development and json everywhere else.
     LOG_LEVEL: str = "INFO"
@@ -50,6 +58,16 @@ class Settings(BaseSettings):
     # body before checking the signature. WHOOP and Strava send small id/type envelopes;
     # Garmin push batches activity summaries, roughly 1 KB each. 1 MB leaves ample room.
     WEBHOOK_MAX_BODY_BYTES: int = 1024 * 1024
+    # History import (routers/imports.py, services/history_import.py): a Garmin Connect
+    # data export ZIP, or single FIT / GPX files. The official Garmin API is push-only, so
+    # this is how users bring their past training in. The body cap sits under Cloudflare's
+    # 100 MB request limit; an export larger than that is uploaded as its
+    # DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_*.zip parts, one at a time.
+    HISTORY_IMPORT_ENABLED: bool = True
+    HISTORY_IMPORT_MAX_UPLOAD_BYTES: int = 95 * 1024 * 1024
+    # Where uploads wait for the background job (deleted when it finishes). Default: a
+    # private directory under the system temp dir.
+    HISTORY_IMPORT_TMP_DIR: Optional[str] = None
 
     # --- Supabase ---
     # Defaults allow unit tests to import the app without a real .env.
@@ -192,21 +210,26 @@ class Settings(BaseSettings):
     WHOOP_WEBHOOK_SKIP_SIG_CHECK: bool = False
 
     # --- Garmin API ---
-    # CONSUMER_KEY/SECRET/OAUTH_CONFIRM_URL below are dormant scaffolding for
-    # Garmin's official OAuth1.0a Connect Developer Program flow, which is
-    # partner-approval-only and not currently in use. The active integration
-    # (backend/app/services/garmin.py) instead authenticates via the
-    # community `garminconnect` library using the athlete's own Garmin
-    # username/password (see docs/GARMIN_INTEGRATION.md).
+    # Official Garmin Connect Developer Program (OAuth 2.0 PKCE; see
+    # docs/GARMIN_INTEGRATION.md and app/services/garmin_official.py). Garmin calls the
+    # OAuth2 client id/secret the "consumer key"/"consumer secret"; they are the same
+    # values the developer portal shows. Starter tier: Garmin pushes new data to our
+    # webhooks; there is no history pull.
     GARMIN_CONSUMER_KEY: Optional[str] = None
     GARMIN_CONSUMER_SECRET: Optional[str] = None
     GARMIN_WEBHOOK_SECRET: Optional[str] = None
-    GARMIN_OAUTH_CONFIRM_URL: str = "https://connect.garmin.com/oauthConfirm"
+    GARMIN_OAUTH2_AUTHORIZE_URL: str = "https://connect.garmin.com/oauth2Confirm"
+    GARMIN_OAUTH2_TOKEN_URL: str = "https://connectapi.garmin.com/di-oauth2-service/oauth/token"
+    GARMIN_API_BASE: str = "https://apis.garmin.com"
+    # Unofficial username/password login through the community `garminconnect`
+    # library (app/services/garmin.py): POST /garmin/connect (+ MFA), /garmin/backfill
+    # and the background poll loop. Not affiliated with or endorsed by Garmin, can break
+    # at any time and may violate Garmin's terms, so it is off by default and meant only
+    # for self-hosters running their own instance for themselves. The app shows an
+    # "unofficial" warning when it is on.
+    GARMIN_CREDENTIAL_LOGIN_ENABLED: bool = False
     # How often the background poll loop syncs each connected Garmin athlete.
-    # Hourly by default so sleep/recovery data is fresh soon after waking,
-    # rather than stale for up to several hours. No separate "startup backfill"
-    # setting is needed (unlike Strava/WHOOP) — the poll loop runs its first
-    # tick immediately on startup, which self-heals the same way.
+    # Only used with GARMIN_CREDENTIAL_LOGIN_ENABLED (the official API pushes data).
     GARMIN_SYNC_POLL_HOURS: int = 1
     # Overrides GARMIN_SYNC_POLL_HOURS when set, for sub-hourly polling (e.g.
     # 15). The poll loop reuses the persisted session every tick (never
@@ -215,6 +238,22 @@ class Settings(BaseSettings):
     # SSO-login one — see garmin.py's module docstring. A 429 still triggers
     # the normal GARMIN_RATE_LIMIT_COOLDOWN_SEC backoff regardless of cadence.
     GARMIN_SYNC_POLL_MINUTES: Optional[int] = None
+
+    # --- Garmin official API data ingestion (services/garmin_official_ingest.py) ---
+    # Backfill requests use GARMIN_API_BASE (above) + /wellness-api/rest.
+    # Hosts a PING notification's callbackURL may point at (https only, exact match,
+    # comma-separated). The user's bearer token is only ever sent to these.
+    GARMIN_CALLBACK_HOSTS: str = "apis.garmin.com"
+    # Backfill (asking Garmin to re-send history) exists only on higher API tiers. The
+    # Starter tier is push/ping only, so this stays off unless the program grants it.
+    GARMIN_BACKFILL_ENABLED: bool = False
+    # Garmin does not document an HMAC signature on its notifications. When set, Garmin is
+    # registered with POST /v1/sync/garmin/webhook/<this token> (a long random secret in
+    # the URL) instead of the X-Garmin-Signature-checked route. Unset: that route is 404.
+    GARMIN_WEBHOOK_PATH_TOKEN: Optional[str] = None
+    # Body cap for the Garmin webhook. activityDetails pushes carry per-second samples
+    # inline (several MB for a long activity), well over WEBHOOK_MAX_BODY_BYTES.
+    GARMIN_WEBHOOK_MAX_BODY_BYTES: int = 16 * 1024 * 1024
 
     # --- OAuth token encryption at rest ---
     # Fernet key (url-safe base64, 32 bytes) for encrypting every provider's

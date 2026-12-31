@@ -25,11 +25,15 @@ def _whoop_revoke_url() -> str:
 
 async def revoke_provider_grants(admin_db: Any, athlete_id: str) -> dict[str, bool]:
     """
-    Best effort: tell WHOOP and Strava to drop Astraphe's access, so deleting the
-    account also stops the providers sending us this person's data. Garmin (stored
-    session) and Intervals (API key) have nothing to revoke; their rows go with the
-    account. Returns provider -> revoked.
+    Best effort: tell WHOOP, Strava and Garmin (official connection) to drop Astraphe's
+    access, so deleting the account also stops the providers sending us this person's
+    data. An unofficial Garmin session and Intervals (API key) have nothing to revoke;
+    their rows go with the account. Returns provider -> revoked.
     """
+    out: dict[str, bool] = {}
+    garmin = await _deregister_garmin(admin_db, athlete_id)
+    if garmin is not None:
+        out["garmin"] = garmin
     try:
         res = (
             await asyncio.to_thread(
@@ -43,9 +47,8 @@ async def revoke_provider_grants(admin_db: Any, athlete_id: str) -> dict[str, bo
         rows = res.data or []
     except Exception as e:  # noqa: BLE001
         logger.warning("account deletion: couldn't read tokens for athlete_id=%s: %s", athlete_id, e, exc_info=True)
-        return {}
+        return out
 
-    out: dict[str, bool] = {}
     async with httpx.AsyncClient(timeout=10.0) as client:
         for raw in rows:
             row = decrypt_oauth_row(raw) or {}
@@ -67,6 +70,26 @@ async def revoke_provider_grants(admin_db: Any, athlete_id: str) -> dict[str, bo
                 logger.warning("account deletion: %s revoke failed for athlete_id=%s: %s", provider, athlete_id, e, exc_info=True)
                 out[provider] = False
     return out
+
+
+async def _deregister_garmin(admin_db: Any, athlete_id: str) -> bool | None:
+    """DELETE the Garmin registration (Garmin requires it when the user deletes their
+    account in our app). None when there is no official Garmin connection. The
+    Garmin-sourced rows go with the account (ON DELETE CASCADE)."""
+    from app.services import garmin_official
+
+    try:
+        row = await asyncio.to_thread(garmin_official.load_connection, admin_db, athlete_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("account deletion: couldn't read Garmin connection for athlete_id=%s: %s", athlete_id, type(e).__name__)
+        return None
+    if not row or row.get("auth_method") != garmin_official.AUTH_METHOD_OAUTH2:
+        return None
+    try:
+        return await garmin_official.deregister(admin_db, athlete_id, row)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("account deletion: garmin deregistration failed for athlete_id=%s: %s", athlete_id, type(e).__name__)
+        return False
 
 
 # --- storage and caches (not covered by ON DELETE CASCADE) -----------------------------------

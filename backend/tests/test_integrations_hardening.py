@@ -200,8 +200,8 @@ def test_garmin_webhook_replayed_body_is_acknowledged_but_not_processed(monkeypa
     redis = _FakeRedis()
     monkeypatch.setattr(sync_router, "get_redis", lambda: redis)
     monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh")
-    lookup = MagicMock(return_value=None)
-    monkeypatch.setattr(sync_router, "get_athlete_by_garmin_id", lookup)
+    lookup = AsyncMock(return_value={"saved": 0, "skipped": 1, "failed": 0})
+    monkeypatch.setattr(sync_router.garmin_official_ingest, "process_notification", lookup)
     app.dependency_overrides[get_admin_db] = lambda: MagicMock()
     body = json.dumps({"bodyComps": [{"userId": "g1", "weightInGrams": 70000}]}).encode()
     try:
