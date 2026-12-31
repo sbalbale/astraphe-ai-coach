@@ -19,6 +19,7 @@ from app.core.redis import get_redis
 from app.services.background import spawn as spawn_background
 from app.dependencies import get_current_athlete, get_user_db, get_admin_db, action_rate_limit, get_user_config, UserConfig, require_health_data_consent
 from app.services import whoop
+from app.services import garmin_official_ingest
 from app.services import strava as strava_service
 from app.services import strava_purge
 from app.services import intervals_icu as intervals_icu_service
@@ -255,6 +256,17 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
             "logo_shadow": "rgba(252, 76, 2, 0.40)",
             "btn_shadow": "rgba(252, 76, 2, 0.30)",
         },
+        "garmin": {
+            "page_title": "ASTRAPHE • Garmin approved",
+            "headline": "Garmin approved",
+            "body": "Return to ASTRAPHE to finish linking your Garmin account. New Garmin data syncs once it's linked.",
+            "grad1": "rgba(0, 122, 195, 0.38)",
+            "grad2": "rgba(120, 190, 240, 0.20)",
+            "brand_a": "#007AC3",
+            "brand_b": "#6CC4F5",
+            "logo_shadow": "rgba(0, 122, 195, 0.30)",
+            "btn_shadow": "rgba(0, 122, 195, 0.24)",
+        },
     }
     t = themes.get(provider, themes["whoop"])
     return HTMLResponse(
@@ -464,21 +476,44 @@ async def _garmin_webhook_is_replay(body: bytes) -> bool:
 
 @router.post("/garmin/webhook")
 async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db=Depends(get_admin_db)):
-    """Webhook receiver for Garmin Connect push notifications."""
+    """Webhook receiver for Garmin Connect Developer Program push and ping notifications.
+
+    Every summary type can point at this one URL: the body is keyed by summary type.
+    Verifies the HMAC, drops exact redeliveries, answers 200 at once and stores the data
+    in a background task (services/garmin_official_ingest.py)."""
     body = await request.body()
     signature = request.headers.get("X-Garmin-Signature", "")
     garmin_secret = settings.GARMIN_WEBHOOK_SECRET
     if not garmin_secret:
-        # Fail closed. Garmin sync is poll-only (garmin.poll_loop); without a secret this
-        # endpoint would let anyone inject workouts or overwrite weight for a Garmin
-        # user by display name.
+        # Fail closed: without a secret this endpoint would let anyone inject workouts,
+        # sleep or weight for any linked Garmin user, or make us fetch callback URLs.
         raise HTTPException(status_code=404, detail="Not found")
     expected = hmac.new(
         garmin_secret.encode("utf-8"), body, hashlib.sha256
     ).hexdigest()
     if not hmac.compare_digest(signature, expected):
         raise HTTPException(status_code=401, detail="Invalid Garmin signature")
+    return await _garmin_accept(body, background_tasks, db)
 
+
+@router.post("/garmin/webhook/{path_token}")
+async def garmin_webhook_tokened(
+    path_token: str, request: Request, background_tasks: BackgroundTasks, db=Depends(get_admin_db)
+):
+    """The same receiver, authenticated by a secret in the registered URL.
+
+    Garmin's notification docs describe no body signature, so a deployment that can't get
+    X-Garmin-Signature registers this URL with GARMIN_WEBHOOK_PATH_TOKEN (a long random
+    value). 404 for a wrong token or when the setting is unset, so the route isn't
+    discoverable. Same dedupe, same background ingest."""
+    expected = settings.GARMIN_WEBHOOK_PATH_TOKEN
+    if not expected or not hmac.compare_digest(path_token.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=404, detail="Not found")
+    body = await request.body()
+    return await _garmin_accept(body, background_tasks, db)
+
+
+async def _garmin_accept(body: bytes, background_tasks: BackgroundTasks, db) -> Response:
     try:
         payload = json.loads(body)
     except Exception:
@@ -497,56 +532,17 @@ async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db
 
 
 async def _process_garmin_push(payload, background_tasks: BackgroundTasks, db) -> None:
-    
-    if "activities" in payload:
-        for activity in payload["activities"]:
-            try:
-                athlete_id = await asyncio.to_thread(get_athlete_by_garmin_id, db, activity.get("userId"))
-                if not athlete_id: continue
+    """Queue a verified, deduped notification for ingestion after the 200 goes out.
 
-                # Fetch athlete timezone for correct date mapping
-                athlete_res = await asyncio.to_thread(
-                    db.table("athletes").select("timezone_offset_min").eq("id", athlete_id).single().execute
-                )
-                offset = (athlete_res.data.get("timezone_offset_min") or 0) if athlete_res.data else 0
-                
-                utc_start = datetime.utcfromtimestamp(activity.get("startTimeInSeconds"))
-                local_start = utc_start + timedelta(minutes=offset)
-                
-                workout_payload = WorkoutPayload(
-                    source="garmin",
-                    external_id=str(activity.get("activityId")),
-                    workout_type=map_garmin_sport(activity.get("activityType")),
-                    title=(str(activity.get("activityType") or "")).replace("_", " ").title() or None,
-                    start_time=utc_start,
-                    duration_seconds=activity.get("durationInSeconds"),
-                    tss=activity.get("trainingStressScore")
-                )
-                # Ensure the workout payload date (if used) is local
-                background_tasks.add_task(process_and_save_workout, workout_payload, athlete_id, db)
-            except Exception:
-                logger.warning(
-                    "[garmin.webhook] failed to process activity",
-                    extra={"activity_id": activity.get("activityId") if isinstance(activity, dict) else None},
-                    exc_info=True,
-                )
-
-    if "bodyComps" in payload:
-        for comp in payload["bodyComps"]:
-            try:
-                athlete_id = await asyncio.to_thread(get_athlete_by_garmin_id, db, comp.get("userId"))
-                if not athlete_id: continue
-
-                weight_in_grams = comp.get("weightInGrams")
-                if weight_in_grams:
-                    await asyncio.to_thread(
-                        db.table("athletes").update({
-                            "weight_kg": round(weight_in_grams / 1000, 2)
-                        }).eq("id", athlete_id).execute
-                    )
-                    await invalidate_athlete_caches(athlete_id, profile=True)
-            except Exception:
-                logger.warning("[garmin.webhook] failed to process body comp", exc_info=True)
+    Garmin expects a fast acknowledgement: holding the POST open while fetching ping
+    callbacks causes timeouts and redeliveries. All data summary types (push and ping)
+    are stored by services/garmin_official_ingest.py. Account events
+    (deregistrations, userPermissionsChange) are not data and are not handled here.
+    """
+    if not isinstance(payload, dict):
+        return
+    if garmin_official_ingest.summary_types_in(payload):
+        background_tasks.add_task(garmin_official_ingest.process_notification, payload, db)
 
 
 WHOOP_RECOVERY_RETRY_DELAYS_SEC = (120, 600)
@@ -1897,6 +1893,47 @@ async def _deauthorize_strava(db, athlete_id: str) -> bool:
         return False
 
 
+async def _revoke_whoop_for_unlink(db, athlete_id: str) -> bool:
+    """Best effort: revoke Astraphe's WHOOP grant (WHOOP terms: stop access on disconnect).
+    A refreshed token is used when the stored one expired. When WHOOP is down the encrypted
+    tokens go to the retry queue (account_cleanup_jobs) before the row is deleted. Never
+    raises; the unlink goes ahead either way."""
+    from app.services import cleanup_queue
+    from app.services.account_deletion import _oauth_snapshot_sync, revoke_whoop_token
+    from app.services.whoop_backfill import _ensure_valid_whoop_access_token, _load_whoop_tokens
+
+    ok = False
+    try:
+        access, refresh = await asyncio.to_thread(_load_whoop_tokens, db, athlete_id)
+        if not access:
+            return True  # nothing stored, nothing to revoke
+        try:
+            access = await _ensure_valid_whoop_access_token(athlete_id, access, refresh, db)
+        except Exception:  # noqa: BLE001 — revoke_whoop_token refreshes on a 401 itself
+            logger.info("[whoop.unlink] token check failed; revoking with the stored token")
+        _, refresh = await asyncio.to_thread(_load_whoop_tokens, db, athlete_id)
+        ok = await revoke_whoop_token(access, refresh)
+    except Exception:  # noqa: BLE001
+        logger.warning("[whoop.unlink] revoke failed", exc_info=True)
+    if not ok:
+        try:
+            snapshot = await asyncio.to_thread(_oauth_snapshot_sync, db, athlete_id, "whoop")
+            if snapshot:
+                await asyncio.to_thread(cleanup_queue.enqueue_provider_revoke, db, "whoop", snapshot)
+        except Exception:  # noqa: BLE001
+            logger.warning("[whoop.unlink] couldn't queue the revoke retry", exc_info=True)
+    return ok
+
+
+async def _after_provider_purge(db, athlete_id: str) -> None:
+    """Rebuild PMC / day strain and drop caches once a provider's rows are gone."""
+    from app.services import provider_purge
+
+    await asyncio.to_thread(provider_purge.recompute_after_provider_purge, db, athlete_id)
+    invalidate_context_cache(athlete_id)
+    await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
+
+
 @router.delete("/{provider}")
 async def unlink_integration(
     provider: str,
@@ -1906,7 +1943,13 @@ async def unlink_integration(
     # columns through RLS, and a PostgREST delete returns the deleted rows.
     db = Depends(get_admin_db)
 ):
-    """Unlinks a third-party integration by removing its OAuth tokens."""
+    """Unlinks a third-party integration: revokes the grant where the provider supports
+    it, deletes the data it gave us (Strava, WHOOP, Intervals.icu) and its tokens.
+
+    WHOOP's terms (§4.2(b)) and Strava's (§7.4) require deleting their data on disconnect;
+    Intervals.icu data is deleted too (it can carry other platforms' data, and the privacy
+    policy says unlinking deletes it). The purge runs before the tokens go, so if it fails
+    (500) the app still shows the connection and Unlink can be retried; it's idempotent."""
     prov = (provider or "").strip().lower()
     if not prov:
         raise HTTPException(status_code=400, detail="Missing provider")
@@ -1923,6 +1966,20 @@ async def unlink_integration(
             logger.exception("[strava.unlink] purge failed")
             raise HTTPException(status_code=500, detail="Couldn't delete your Strava data. Please try again.")
         logger.info("[strava.unlink] purged %s", report.as_dict())
+    elif prov in ("whoop", "intervals_icu"):
+        from app.services import provider_purge
+
+        if prov == "whoop":
+            # Revoke first: once WHOOP drops the grant it stops sending webhooks that
+            # would re-add data while the purge runs.
+            await _revoke_whoop_for_unlink(db, athlete_id)
+        try:
+            report = await asyncio.to_thread(provider_purge.purge_provider_for_athlete, db, athlete_id, prov)
+        except Exception:
+            logger.exception("[%s.unlink] purge failed", prov)
+            name = "WHOOP" if prov == "whoop" else "Intervals.icu"
+            raise HTTPException(status_code=500, detail=f"Couldn't delete your {name} data. Please try again.")
+        logger.info("[%s.unlink] purged %s", prov, report.as_dict())
 
     # Delete tokens owned by this athlete for the provider, then verify in parallel
     # whether any remain (helps clients update UI deterministically).
@@ -1937,6 +1994,10 @@ async def unlink_integration(
         invalidate_context_cache(athlete_id)
         await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
         background_tasks.add_task(_after_strava_purge, db, athlete_id)
+    elif prov in ("whoop", "intervals_icu"):
+        invalidate_context_cache(athlete_id)
+        await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
+        background_tasks.add_task(_after_provider_purge, db, athlete_id)
     remaining = await asyncio.to_thread(
         db.table("oauth_tokens")
         .select("id")

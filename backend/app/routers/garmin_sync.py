@@ -1,29 +1,50 @@
-"""Garmin Connect sync routes: credential-based connect (with MFA), backfill.
+"""Garmin routes, mounted at the same ``/v1/sync`` prefix as ``sync.py``.
 
-Mounted at the same ``/v1/sync`` prefix as ``sync.py``. Garmin has no
-consumer-facing OAuth (see ``docs/GARMIN_INTEGRATION.md``), so this mirrors
-the intervals.icu API-key connect flow — an in-app credential form — rather
-than the Strava/WHOOP OAuth-redirect flow.
+Two ways to connect (see ``docs/GARMIN_INTEGRATION.md``):
 
-Split into its own router (rather than added to the already-1700+ line
-``sync.py``) to keep the Garmin surface area easy to find and review.
+- **Official** Garmin Connect Developer Program, OAuth 2.0 PKCE
+  (``app/services/garmin_official.py``): ``GET /oauth/garmin/authorize`` ->
+  Garmin consent -> ``GET /oauth/garmin/callback`` -> ``POST /oauth/garmin/complete``
+  from the signed-in app (same two-step binding as WHOOP/Strava). Lifecycle
+  notifications: ``POST /garmin/webhook/deregistrations/{secret}`` and
+  ``POST /garmin/webhook/user-permissions/{secret}``. ``DELETE /garmin`` deregisters
+  at Garmin and purges Garmin-sourced data.
+- **Unofficial** username/password login via the community ``garminconnect`` library
+  (``/garmin/connect``, ``/garmin/connect/mfa``, ``/garmin/backfill``). Only when
+  ``GARMIN_CREDENTIAL_LOGIN_ENABLED`` (self-hosters); 404 otherwise.
+
+This router is included before ``sync.router`` (main.py) so ``/oauth/garmin/complete``
+and ``DELETE /garmin`` win over sync.py's generic ``/oauth/{provider}/complete`` and
+``DELETE /{provider}``.
 """
 from __future__ import annotations
 
 import asyncio
+import hmac
+import json
 import logging
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.services.background import spawn as spawn_background
 from app.config import settings
 from app.dependencies import get_current_athlete, get_admin_db, action_rate_limit, require_health_data_consent
 from app.services import garmin as garmin_service
+from app.services import garmin_official
+from app.services.oauth_state import OAuthStateError, stash_pending_link, take_pending_link
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix=f"{settings.API_PREFIX}/sync", tags=["Sync & Webhooks"])
+
+
+def _require_credential_login() -> None:
+    """The unofficial password login is for self-hosters only (off by default)."""
+    if not settings.GARMIN_CREDENTIAL_LOGIN_ENABLED:
+        raise HTTPException(status_code=404, detail="Not found")
 
 
 class GarminConnectPayload(BaseModel):
@@ -68,7 +89,7 @@ def _persist_and_schedule(
     }
 
 
-@router.post("/garmin/connect", dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("garmin_login", 5, 3600, "Too many Garmin login attempts. Try again in an hour."))])
+@router.post("/garmin/connect", dependencies=[Depends(_require_credential_login), Depends(require_health_data_consent), Depends(action_rate_limit("garmin_login", 5, 3600, "Too many Garmin login attempts. Try again in an hour."))])
 async def garmin_connect(
     payload: GarminConnectPayload,
     background_tasks: BackgroundTasks,
@@ -100,17 +121,16 @@ async def garmin_connect(
             status_code=401, detail=str(exc) or "Garmin authentication failed"
         )
     except Exception as exc:
-        # Log the real exception server-side, but don't hand an arbitrary/
-        # unexpected exception's message to the client — unlike the typed
-        # errors above (whose messages we control), this branch can catch
-        # anything, including internals we don't want to leak.
-        logger.exception("garmin_connect failed athlete_id=%s: %s", athlete_id, exc)
+        # Neither the client nor the log gets the exception text: garminconnect/garth
+        # messages can echo the username/email (and request URLs). The type is enough to
+        # triage; the traceback (exc_info) would carry the same message, so it's omitted.
+        logger.error("garmin_connect failed athlete_id=%s error_type=%s", athlete_id, type(exc).__name__)
         raise HTTPException(status_code=502, detail="Garmin connect failed")
 
     return _persist_and_schedule(client, athlete_id, admin_db, background_tasks, payload.days)
 
 
-@router.post("/garmin/connect/mfa", dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("garmin_mfa", 10, 3600, "Too many verification attempts. Try again later."))])
+@router.post("/garmin/connect/mfa", dependencies=[Depends(_require_credential_login), Depends(require_health_data_consent), Depends(action_rate_limit("garmin_mfa", 10, 3600, "Too many verification attempts. Try again later."))])
 async def garmin_connect_mfa(
     payload: GarminMfaPayload,
     background_tasks: BackgroundTasks,
@@ -139,13 +159,13 @@ async def garmin_connect_mfa(
         )
     except Exception as exc:
         # See the equivalent comment in garmin_connect() above.
-        logger.exception("garmin_connect_mfa failed athlete_id=%s: %s", athlete_id, exc)
+        logger.error("garmin_connect_mfa failed athlete_id=%s error_type=%s", athlete_id, type(exc).__name__)
         raise HTTPException(status_code=502, detail="Garmin MFA failed")
 
     return _persist_and_schedule(client, athlete_id, admin_db, background_tasks, payload.days)
 
 
-@router.post("/garmin/backfill", dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("backfill:garmin", 3, 3600, "Backfill already requested recently. Try again later."))])
+@router.post("/garmin/backfill", dependencies=[Depends(_require_credential_login), Depends(require_health_data_consent), Depends(action_rate_limit("backfill:garmin", 3, 3600, "Backfill already requested recently. Try again later."))])
 async def garmin_backfill_now(
     days: int = 90,
     athlete_id: str = Depends(get_current_athlete),
@@ -163,3 +183,223 @@ async def garmin_backfill_now(
 
     spawn_background(garmin_service.backfill_historical_data(athlete_id, admin_db, d))
     return {"status": "success", "scheduled": True, "days": d}
+
+
+# ---------------------------------------------------------------------------
+# Official Garmin Connect Developer Program (OAuth 2.0 PKCE)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/garmin/connection")
+async def garmin_connection(
+    athlete_id: str = Depends(get_current_athlete),
+    admin_db=Depends(get_admin_db),
+):
+    """Which Garmin connect options this server offers, and the athlete's connection
+    (no secrets): auth method, permissions granted at Garmin, last reported device."""
+    row = await asyncio.to_thread(garmin_official.load_connection, admin_db, athlete_id)
+    return {
+        "official_available": garmin_official.is_configured(),
+        "credential_login_enabled": bool(settings.GARMIN_CREDENTIAL_LOGIN_ENABLED),
+        "consent_version": garmin_official.CONSENT_VERSION,
+        **garmin_official.connection_summary(row),
+    }
+
+
+@router.get(
+    "/oauth/garmin/authorize",
+    dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("garmin_oauth_start", 20, 3600, "Too many attempts. Try again later."))],
+)
+async def garmin_oauth_authorize(
+    consent: bool = Query(False, description="The user accepted the in-app Garmin data-use and AI processing consent"),
+    web_return: str | None = None,
+    json_url: bool = Query(False, description="Return the authorize URL as JSON (SPA/native clients)"),
+    athlete_id: str = Depends(get_current_athlete),
+):
+    """Step 1: PKCE verifier + signed single-use state, then Garmin's consent page."""
+    from app.routers.sync import _oauth_state
+
+    if not garmin_official.is_configured():
+        raise HTTPException(status_code=503, detail="Garmin connect is not available on this server")
+    if not consent:
+        raise HTTPException(status_code=400, detail="Review and accept how ASTRAPHE uses your Garmin data first.")
+    state = _oauth_state(athlete_id, web_return, garmin_official.PROVIDER)
+    from app.services.oauth_state import verify_state
+
+    nonce = verify_state(state, garmin_official.PROVIDER).nonce
+    verifier = garmin_official.new_code_verifier()
+    try:
+        await garmin_official.store_pkce(nonce, verifier, datetime.now(timezone.utc).isoformat())
+    except garmin_official.GarminPkceUnavailable:
+        raise HTTPException(status_code=503, detail="Connecting is temporarily unavailable. Please try again shortly.")
+    url = garmin_official.build_authorize_url(state, verifier)
+    if json_url:
+        return {"url": url}
+    return RedirectResponse(url=url)
+
+
+@router.get("/oauth/garmin/callback")
+async def garmin_oauth_callback(
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
+    """
+    Step 2: Garmin redirects here. Exchange the code with the PKCE verifier, read the
+    Garmin user id and granted permissions, then park the tokens until the athlete who
+    started the flow confirms from the app (``POST /oauth/garmin/complete``).
+    """
+    from app.routers.sync import _athlete_from_oauth_state, _oauth_return_response
+
+    if error or not code:
+        return {"status": "error", "message": "Garmin connection was cancelled. You can try again from Connected apps."}
+    athlete_id, web_return = await _athlete_from_oauth_state(state, garmin_official.PROVIDER)
+    try:
+        from app.services.oauth_state import verify_state
+
+        nonce = verify_state(state, garmin_official.PROVIDER).nonce
+        verifier, consented_at = await garmin_official.take_pkce(nonce)
+    except (OAuthStateError, garmin_official.GarminPkceUnavailable) as exc:
+        logger.warning("[garmin.oauth.callback] pkce verifier unavailable: %s", exc)
+        raise HTTPException(status_code=400, detail="This connect link has expired. Please try again.")
+    try:
+        token_data = await garmin_official.exchange_code(code, verifier)
+        access_token = token_data["access_token"]
+        garmin_user_id = await garmin_official.fetch_user_id(access_token)
+        try:
+            permissions = await garmin_official.fetch_permissions(access_token)
+        except garmin_official.GarminOfficialError:
+            # Stored as unknown (NULL), not as "nothing granted".
+            logger.warning("[garmin.oauth.callback] couldn't read permissions; storing as unknown")
+            permissions = None
+        result = await stash_pending_link(
+            athlete_id,
+            garmin_official.PROVIDER,
+            garmin_official.pending_link_data(token_data, garmin_user_id, permissions, consented_at),
+        )
+        return _oauth_return_response(garmin_official.PROVIDER, result, web_return)
+    except garmin_official.GarminOfficialError as exc:
+        logger.warning("[garmin.oauth.callback] failed: %s", exc)
+        return {"status": "error", "message": "Garmin connection failed. Please try again."}
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[garmin.oauth.callback] unexpected error_type=%s", type(exc).__name__)
+        return {"status": "error", "message": "Garmin connection failed. Please try again."}
+
+
+class GarminOAuthCompletePayload(BaseModel):
+    result: str = Field(..., min_length=8, max_length=128)
+
+
+@router.post(
+    "/oauth/garmin/complete",
+    dependencies=[Depends(action_rate_limit("oauth_complete", 20, 3600, "Too many attempts. Try again later."))],
+)
+async def garmin_oauth_complete(
+    payload: GarminOAuthCompletePayload,
+    athlete_id: str = Depends(get_current_athlete),
+    admin_db=Depends(get_admin_db),
+):
+    """Step 3 (signed in): link the Garmin account parked by the callback, only for the
+    athlete who started the connect. No backfill: the Starter tier has no history pull;
+    Garmin pushes new data from now on."""
+    from app.routers.sync import _is_unique_violation
+
+    try:
+        pending = await take_pending_link(payload.result, garmin_official.PROVIDER)
+    except OAuthStateError as exc:
+        logger.warning("[garmin.oauth.complete] rejected result code: %s", exc)
+        raise HTTPException(status_code=400, detail="This connection has expired. Please connect again.")
+    if pending.athlete_id != athlete_id:
+        logger.warning("[garmin.oauth.complete] athlete mismatch; not linking")
+        raise HTTPException(
+            status_code=403,
+            detail="This connection was started from a different account. Connect again from this account.",
+        )
+    try:
+        await asyncio.to_thread(
+            admin_db.table("oauth_tokens")
+            .upsert(garmin_official.link_row(athlete_id, pending.data), on_conflict="athlete_id,provider")
+            .execute
+        )
+    except Exception as exc:  # noqa: BLE001
+        if _is_unique_violation(exc):
+            # Garmin user ids are stable across registrations, so this Garmin account is
+            # already linked to another ASTRAPHE account (unique provider+external_user_id).
+            # Not deregistered here: that would also cut off the other account.
+            raise HTTPException(status_code=409, detail="That Garmin account is already linked to another ASTRAPHE account.")
+        logger.error("[garmin.oauth.complete] save failed error_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Couldn't finish connecting. Please try again.")
+    return {"status": "success", "provider": garmin_official.PROVIDER}
+
+
+@router.delete("/garmin")
+async def garmin_disconnect(
+    athlete_id: str = Depends(get_current_athlete),
+    admin_db=Depends(get_admin_db),
+):
+    """
+    Disconnect Garmin. Official connections: DELETE the registration at Garmin (Garmin
+    requires it for an in-app disconnect), delete the tokens and purge Garmin-sourced
+    data. Unofficial credential sessions: delete the stored session (data stays, as before).
+    """
+    row = await asyncio.to_thread(garmin_official.load_connection, admin_db, athlete_id)
+    official = bool(row and row.get("auth_method") == garmin_official.AUTH_METHOD_OAUTH2)
+    try:
+        result = await garmin_official.disconnect(
+            admin_db, athlete_id, call_garmin=official, purge=official, reason="user"
+        )
+    except garmin_official.GarminDeregistrationFailed:
+        raise HTTPException(
+            status_code=502,
+            detail="Garmin didn't confirm the disconnect. Try again in a few minutes, or remove "
+            "ASTRAPHE in Garmin Connect (Settings > Connected Apps).",
+        )
+    return {
+        "status": "success",
+        "provider": garmin_official.PROVIDER,
+        "connected": False,
+        "deregistered": result["deregistered"],
+        "purged": bool(result["purged"]),
+        "message": "Garmin unlinked successfully",
+    }
+
+
+def _require_webhook_secret(secret: str) -> None:
+    expected = (settings.GARMIN_WEBHOOK_SECRET or "").strip()
+    if not expected or not hmac.compare_digest(secret.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+async def _lifecycle_webhook(request: Request, key: str, db) -> Response:
+    body = await request.body()
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return Response(status_code=400)
+    if not isinstance(payload, dict):
+        return Response(status_code=400)
+    try:
+        if key == "deregistrations":
+            await garmin_official.handle_deregistrations(db, garmin_official.notification_entries(payload, key))
+        else:
+            await garmin_official.handle_permission_changes(db, garmin_official.notification_entries(payload, key))
+    except Exception as exc:  # noqa: BLE001
+        # Non-2xx so Garmin redelivers; handlers are idempotent (rows already gone are skipped).
+        logger.error("[garmin.webhook.%s] failed error_type=%s", key, type(exc).__name__, exc_info=True)
+        return Response(status_code=500)
+    return Response(status_code=200)
+
+
+@router.post("/garmin/webhook/deregistrations/{secret}", dependencies=[Depends(_require_webhook_secret)])
+async def garmin_deregistration_webhook(request: Request, db=Depends(get_admin_db)):
+    """Garmin "Deregistrations" notification: the user removed ASTRAPHE in Garmin Connect.
+    Configure this URL (with GARMIN_WEBHOOK_SECRET as the last path segment) in the Garmin
+    developer portal. Deletes the tokens and purges Garmin-sourced data."""
+    return await _lifecycle_webhook(request, "deregistrations", db)
+
+
+@router.post("/garmin/webhook/user-permissions/{secret}", dependencies=[Depends(_require_webhook_secret)])
+async def garmin_permissions_webhook(request: Request, db=Depends(get_admin_db)):
+    """Garmin "User Permissions Change" notification: stores the new permissions, purges
+    data of any kind the user stopped sharing, disconnects when nothing is shared."""
+    return await _lifecycle_webhook(request, "userPermissionsChange", db)

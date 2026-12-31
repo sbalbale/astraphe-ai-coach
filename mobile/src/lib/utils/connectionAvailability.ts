@@ -27,9 +27,19 @@ export function connectBadge(
   return null;
 }
 
-/** Copy for the unlink confirmation. Strava data is deleted on unlink (Strava API §7.4). */
+/**
+ * Copy for the unlink confirmation. Unlinking deletes the data Strava (Strava API §7.4),
+ * WHOOP (WHOOP API terms §4.2(b)) and Intervals.icu sent (DELETE /v1/sync/{provider}).
+ */
 export function unlinkMessage(id: ConnectableAppId | string, name: string): string {
-  return id === 'strava'
-    ? 'Astraphe stops syncing from Strava and deletes the activities, streams and laps it imported from Strava.'
-    : `Astraphe stops syncing from ${name}. Data already imported stays.`;
+  switch (id) {
+    case 'strava':
+      return 'Astraphe stops syncing from Strava and deletes the activities, streams and laps it imported from Strava.';
+    case 'whoop':
+      return 'Astraphe stops syncing from WHOOP and deletes the workouts, sleep, recovery and heart-rate data it imported from WHOOP.';
+    case 'intervals_icu':
+      return 'Astraphe stops syncing from Intervals.icu and deletes the activities, streams and wellness data it imported from Intervals.icu.';
+    default:
+      return `Astraphe stops syncing from ${name}. Data already imported stays.`;
+  }
 }
