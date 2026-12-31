@@ -14,6 +14,7 @@
     completeProviderConnect,
     parseConnectDeepLink,
     parseConnectReturn,
+    visibleConnectApps,
     type OAuthReturn
   } from '$lib/utils/providerConnect';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
@@ -405,6 +406,20 @@
     { id: 'strava', name: 'Strava', mono: 'ST', desc: 'Activities & routes' },
     { id: 'apple', name: 'Apple Health', mono: 'AH', desc: 'Sleep, heart & workouts · read only' }
   ];
+  // The iOS app hides rows that can't be connected there (App Store guideline 2.1): any
+  // row connectBadge() would badge ("Soon" / "Not available" / "iPhone app") unless linked.
+  const shownApps = $derived(
+    visibleConnectApps(
+      APPS,
+      new Set(
+        APPS.filter(
+          (a) => connectBadge(a.id, false, (integrations[a.id] as { available?: boolean }).available, onIos) !== null
+        ).map((a) => a.id)
+      ),
+      (id) => integrations[id].connected,
+      Capacitor.isNativePlatform()
+    )
+  );
 
   const field =
     'w-full h-12 px-3.5 bg-bg0 border border-border rounded-[14px] text-sm text-text0 outline-none focus:border-blue';
@@ -444,7 +459,7 @@
       <p class="m-0 px-1 py-3 text-[13px] text-text2" role="status">Loading your connected apps…</p>
     {/if}
   {:else}
-  {#each APPS as app (app.id)}
+  {#each shownApps as app (app.id)}
     {@const connected = integrations[app.id].connected}
     {@const badge = connectBadge(app.id, connected, (integrations[app.id] as { available?: boolean }).available, onIos)}
     <div class="flex items-center gap-3 p-3.5 rounded-[20px] bg-bg2 border border-border">

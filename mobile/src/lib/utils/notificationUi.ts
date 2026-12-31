@@ -122,6 +122,21 @@ export function emailCapable(id: NotificationTypeId): boolean {
 }
 
 /**
+ * Show the "Email · coming soon" chip? Only on the web: the iOS app shows no coming-soon UI
+ * (App Store guideline 2.1, app completeness).
+ */
+export function showEmailComingSoon(id: NotificationTypeId, isNative: boolean): boolean {
+  return emailCapable(id) && !isNative;
+}
+
+/** The footnote under the notification types; the iOS app leaves out "Email is coming soon". */
+export function notificationChannelNote(isNative: boolean): string {
+  return isNative
+    ? 'Every notification arrives as push, so turning push off turns that notification off.'
+    : 'Email is coming soon. For now every notification arrives as push, so turning push off turns that notification off.';
+}
+
+/**
  * Prefs after tapping a channel, or null when nothing changes. Push is the only channel
  * that delivers (email isn't sent yet, so its chip is "coming soon" and does nothing).
  * Turning push off therefore turns the type off rather than leaving it on with nothing

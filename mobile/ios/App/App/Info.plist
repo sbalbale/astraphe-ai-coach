@@ -33,6 +33,12 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>Astraphe uses the camera only when you choose to take a photo to send to your coach, such as a meal, a workout screen or a training plan.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Astraphe opens your photo library only when you choose a photo to send to your coach.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Astraphe reads the sleep, heart rate, HRV, workout and weight data you allow so your coach can estimate recovery and plan your training. It is used only for your coaching, never for advertising, and never sold.</string>
 	<key>NSHealthUpdateUsageDescription</key>
@@ -45,7 +51,7 @@
 	<string>Main</string>
 	<key>UIRequiredDeviceCapabilities</key>
 	<array>
-		<string>armv7</string>
+		<string>arm64</string>
 	</array>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>

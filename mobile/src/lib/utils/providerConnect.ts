@@ -68,3 +68,19 @@ export async function completeProviderConnect(
     return { ok: false, message: `Couldn't finish connecting ${name}. Check your connection and try again.` };
   }
 }
+
+/**
+ * Apps to list on Connected apps. A "Soon" placeholder row is a coming-soon feature, which App
+ * Store review rejects (guideline 2.1, "app completeness"; 2.3.1, "hidden or undocumented
+ * features"), so the native build drops coming-soon apps the user hasn't linked. The web keeps
+ * them. A linked coming-soon app always stays so the user can still unlink it.
+ */
+export function visibleConnectApps<T extends { id: string }>(
+  apps: readonly T[],
+  comingSoon: ReadonlySet<string>,
+  isConnected: (id: T['id']) => boolean,
+  isNative: boolean
+): T[] {
+  if (!isNative) return [...apps];
+  return apps.filter((a) => !comingSoon.has(a.id) || isConnected(a.id));
+}

@@ -1,7 +1,9 @@
 import { App } from '@capacitor/app';
 import { Preferences } from '@capacitor/preferences';
-import { BackgroundRunner } from '@capacitor/background-runner';
 
+// No background tasks: @capacitor/background-runner was removed because nothing used it and
+// it pulled location and background-fetch capabilities into the iOS build (App Store review
+// asks for a reason for every capability an app declares).
 export async function setupNativeIntegrations() {
   // Setup Deep Links
   App.addListener('appUrlOpen', data => {
@@ -11,21 +13,6 @@ export async function setupNativeIntegrations() {
       // For instance: goto('/connect?success=true')
     }
   });
-
-  // Schedule Background Task
-  try {
-    await BackgroundRunner.requestPermissions({
-      apis: ['geolocation', 'notifications']
-    });
-
-    await BackgroundRunner.dispatchEvent({
-      label: 'com.astraphe.coach.syncHealthKit',
-      event: 'sync',
-      details: {}
-    });
-  } catch (e) {
-    console.log('Background runner not supported or permissions denied', e);
-  }
 }
 
 export async function cacheData(key: string, data: any) {
