@@ -1719,7 +1719,7 @@ async def process_and_save_workout(
     anchor_resting_hr = athlete.get("resting_hr")
     anchor_threshold_hr = athlete.get("threshold_hr")
     anchor_threshold_hr_source = athlete.get("threshold_hr_source")
-    anchor_gender = athlete.get("gender") or "male"
+    anchor_gender = athlete.get("gender")
     # FTP / threshold pace in effect on the workout's date (anchor history, else the profile).
     from app.services.anchor_history import anchors_on, load_history, local_day
 
@@ -1763,7 +1763,7 @@ async def process_and_save_workout(
             resting_hr=int(anchor_resting_hr or 0),
             threshold_hr=int(anchor_threshold_hr or 0),
             sport=mapped_sport,
-            gender=str(anchor_gender),
+            gender=anchor_gender,
             threshold_hr_source=anchor_threshold_hr_source,
             hr_zone_method=athlete.get("hr_zone_method"),
         )
