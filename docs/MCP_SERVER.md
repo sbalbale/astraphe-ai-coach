@@ -32,8 +32,52 @@ also why the per-athlete rate limit exists (see [Rate limiting](#rate-limiting))
 4. That's it — the client can now call the tools listed below, scoped to your account
    only.
 
-To disconnect, revoke the connection from your MCP client's settings (or, if you were
-testing locally, delete the OAuth client registration in Supabase).
+To disconnect, open **Profile > Connected AI apps** in the Astraphe app and tap
+**Disconnect** (this revokes the grant, ending the app's sessions and refresh tokens), or
+remove the connector in your MCP client's settings.
+
+## Data-source controls
+
+What each connected app may read is set per connection in **Profile > Connected AI apps**
+(`mobile/src/routes/profile/connected-apps/`), stored in `public.mcp_connection_settings`:
+
+| Data | Shared with a connected app |
+|---|---|
+| Workouts, plans, training load, zones, other health data | Yes |
+| WHOOP data | Only if the user turns it on for that app (default off) |
+| Garmin data | Only if `GARMIN_MCP_APPROVED=true` on the MCP server **and** `public.mcp_policy.garmin_mcp_approved` is true (set both only with Garmin's written approval) **and** the user turns it on for that app |
+| Coach memory (`list_memories`) | Only if the user turns it on for that app (default off) |
+| Strava data | Never (Strava API Agreement §5.16(b)) |
+| Coach chats, chat uploads, AI analyses, provider tokens | Never |
+
+It's enforced twice:
+
+- **Database.** `supabase/migrations/20261231140000_mcp_data_source_controls.sql` adds
+  restrictive SELECT policies that apply only to tokens with a `client_id` claim. Chats
+  and the rest of the "never" rows are closed; `coach_memories` needs the per-app opt-in;
+  `workouts` (and their streams and laps), `biometrics`, `sleep_periods`,
+  `sleep_stage_segments`, `heart_rate_series`, `weigh_ins` and `athlete_anchor_history`
+  hide any row with a blocked provider behind it (`public.mcp_blocked_sources()`). A
+  biometrics row with one WHOOP field is hidden whole. Training load history
+  (`tss_history`, used by `get_training_load_series` and `simulate_training_impact`) is
+  computed from every workout, so it's hidden entirely while any workout has a blocked
+  provider. This also covers a client calling PostgREST directly with its
+  token. App sessions aren't affected.
+- **MCP server.** `astraphe_mcp/sources.py` reads the connection's settings with the
+  caller's token (fail closed: everything optional off if the read fails), refuses
+  `list_memories` unless shared, refuses workout-id tools for a workout with a blocked
+  provider, nulls biometrics fields whose `metric_sources` provenance is blocked, and drops
+  blocked items from results.
+
+The backend API refuses `client_id` tokens in `get_user_db`, so no route there serves them.
+
+**Verified apps.** `public.mcp_verified_clients` is an admin-curated list (service role
+only) of reviewed apps, by `client_id` or exact https redirect URI; it ships with Claude's
+`https://claude.ai/api/mcp/auth_callback`. The consent screen and the connected-apps list
+show these as verified and everything else as unverified (with an extra confirmation at
+consent). `MCP_REQUIRE_VERIFIED_CLIENT=true` (default false) makes the MCP server refuse
+tool calls from clients whose `client_id` isn't on the list; use it with dynamic client
+registration off, since DCR gives every install its own `client_id`.
 
 ## Tools (read-only)
 
@@ -48,7 +92,7 @@ testing locally, delete the OAuth client registration in Supabase).
 | `summarize_workouts` | Rollup of completed workouts for a week/month/range: total TSS, hours, sport mix |
 | `compare_workouts` | Side-by-side comparison of two completed workouts |
 | `get_athlete_zones` | HR zone boundaries and FTP/threshold anchors |
-| `list_memories` | Coach memories (race goals, injuries, preferences, etc.) |
+| `list_memories` | Coach memories (race goals, injuries, preferences, etc.), only if the user shared coach memory with this app |
 | `simulate_training_impact` | Projects CTL/ATL/TSB on a target date after an assumed TSS load — a read-only projection, writes nothing |
 | `calculate_nutrition` | Estimates energy/carb/fluid targets for a planned effort — pure computation, writes nothing |
 
