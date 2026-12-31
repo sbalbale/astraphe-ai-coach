@@ -16,9 +16,9 @@ RUN apt-get update && apt-get install -y \
 # Copy only requirements first to leverage Docker cache
 COPY requirements.txt requirements.lock ./
 
-# Install the exact pins (the full dependency closure of requirements.txt), not whatever
-# PyPI has newest at build time.
-RUN pip install --no-cache-dir -r requirements.lock
+# Install the exact, hashed pins (the full dependency closure of requirements.txt), not whatever
+# PyPI has newest at build time. --require-hashes makes pip reject any download whose hash differs.
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 
 # --- runtime ---------------------------------------------------------------------------
 # Same base and digest as the builder, so the copied /usr/local (interpreter + site-packages

@@ -3,7 +3,10 @@
 Applies to every provider's ``oauth_tokens.access_token`` / ``refresh_token``
 (WHOOP, Strava, intervals.icu, Garmin) — not just one integration. Plaintext
 legacy rows (no Fernet prefix) are accepted on decrypt so existing
-connections keep working after the key is introduced or rotated.
+connections keep working after the key is introduced or rotated, unless
+``OAUTH_TOKEN_REJECT_PLAINTEXT`` is on (then they read as undecryptable).
+``scripts/reencrypt_tokens.py`` encrypts those rows and moves rows on retired
+keys to the primary key.
 
 Two decrypt entry points, deliberately different failure behavior:
 
@@ -93,14 +96,35 @@ def encrypt_token(plaintext: str) -> str:
     return f.encrypt(plaintext.encode("utf-8")).decode("utf-8")
 
 
+def is_encrypted(stored: str) -> bool:
+    """True when ``stored`` looks like a Fernet token (not a legacy plaintext value)."""
+    return bool(stored) and stored.startswith(_FERNET_PREFIX)
+
+
+def primary_fernet() -> Fernet | None:
+    """The primary key alone (no retired keys), or None when no valid key is set.
+    Used by scripts/reencrypt_tokens.py to tell rows already on the primary key apart
+    from rows still on a retired one."""
+    raw = (settings.OAUTH_TOKEN_ENCRYPTION_KEY or "").strip()
+    return _parse_key(raw, "OAUTH_TOKEN_ENCRYPTION_KEY") if raw else None
+
+
 def decrypt_token(stored: str) -> str:
-    """Decrypt a Fernet blob, or return plaintext legacy values unchanged."""
+    """
+    Decrypt a Fernet blob, or return plaintext legacy values unchanged.
+
+    With ``OAUTH_TOKEN_REJECT_PLAINTEXT`` on (and a key configured), a plaintext value
+    raises ``InvalidToken`` instead, so callers treat it like an undecryptable token.
+    """
     if not stored:
         return stored
     f = _fernet()
     if f is None:
         return stored
-    if not stored.startswith(_FERNET_PREFIX):
+    if not is_encrypted(stored):
+        if settings.OAUTH_TOKEN_REJECT_PLAINTEXT:
+            logger.warning("Rejected plaintext stored token (OAUTH_TOKEN_REJECT_PLAINTEXT is on)")
+            raise InvalidToken
         return stored
     try:
         return f.decrypt(stored.encode("utf-8")).decode("utf-8")

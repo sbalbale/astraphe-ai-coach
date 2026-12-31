@@ -1,0 +1,40 @@
+# Longhorn StorageClass whose volumes are LUKS-encrypted (dm-crypt) on every replica, so
+# the data on the nodes' disks, and Longhorn backups taken from these volumes, are
+# encrypted at rest. Longhorn 1.7 "Volume Encryption".
+#
+# Needs, before any PVC uses it (see README.md):
+#   - dm_crypt loaded and cryptsetup installed on every node;
+#   - the Secret longhorn-system/longhorn-crypto (keys CRYPTO_KEY_VALUE, CRYPTO_KEY_PROVIDER,
+#     CRYPTO_KEY_CIPHER, CRYPTO_KEY_HASH, CRYPTO_KEY_SIZE, CRYPTO_PBKDF), created by hand.
+#     Its value is not in the repo. A PVC stays Pending until the Secret exists.
+#
+# Not the default class, and no pvc-autoresizer annotation: Longhorn 1.7 expands encrypted
+# volumes offline only, so a volume on this class is grown by hand with its workload
+# scaled to zero (README.md "Growing an encrypted volume").
+#
+# Existing volumes are not converted by applying this. Moving one is a data copy
+# (README.md "Moving an existing volume").
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-encrypted
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+# Retain: deleting a PVC by mistake must not destroy the only encrypted copy of the DB.
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
+parameters:
+  # Same replica count as the cluster's `longhorn` class (3 replicas on 3 nodes; see the
+  # infra-longhorn-scheduling alert). Check with `kubectl get sc longhorn -o yaml` first.
+  numberOfReplicas: "3"
+  staleReplicaTimeout: "2880"
+  fromBackup: ""
+  fsType: ext4
+  dataLocality: disabled
+  encrypted: "true"
+  csi.storage.k8s.io/provisioner-secret-name: longhorn-crypto
+  csi.storage.k8s.io/provisioner-secret-namespace: longhorn-system
+  csi.storage.k8s.io/node-publish-secret-name: longhorn-crypto
+  csi.storage.k8s.io/node-publish-secret-namespace: longhorn-system
+  csi.storage.k8s.io/node-stage-secret-name: longhorn-crypto
+  csi.storage.k8s.io/node-stage-secret-namespace: longhorn-system

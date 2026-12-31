@@ -67,7 +67,7 @@ jobs:
       - name: Install dependencies
         # The exact pins the production image installs (backend/Dockerfile), so tests run
         # against the same versions that ship.
-        run: pip install -r backend/requirements.lock
+        run: pip install --require-hashes -r backend/requirements.lock
 
       - name: Run backend tests with coverage gate (80%)
         # app/config.py's Settings already default SUPABASE_URL/SUPABASE_KEY/

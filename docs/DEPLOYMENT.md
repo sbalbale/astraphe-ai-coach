@@ -60,7 +60,7 @@ All deploy secrets belong in the `production` **environment**, not in repository
 | `FIREBASE_SERVICE_ACCOUNT_ASTRAPHEAI` | Firebase workflows | Firebase Hosting deploy auth. |
 | `VITE_API_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_KEY`, `VITE_VAPID_PUBLIC_KEY` | Firebase workflows | Build-time frontend config. |
 
-Runtime settings for the API (Supabase URL and keys, `GEMINI_API_KEY`, `REDIS_URL`, `OAUTH_TOKEN_ENCRYPTION_KEY`, provider credentials, push and email keys) are set on the cluster Deployments, not in the workflows. See `backend/app/config.py` for the full list.
+Runtime settings for the API (Supabase URL and keys, `GEMINI_API_KEY`, `REDIS_URL`, provider credentials, push and email keys) are set on the cluster Deployments, not in the workflows: most in the `astraphe-env` Secret, the token encryption keys in their own `astraphe-token-key` Secret (see [Token key Secret](#token-key-secret)). See `backend/app/config.py` for the full list.
 
 Variables. Set these on the `production` environment only (Settings → Environments → production → Environment variables, or `gh variable set NAME --env production`), never at repository level: a repository-level copy is used whenever the environment has none, so a stale one there could quietly bring root deploys back.
 
@@ -245,13 +245,15 @@ To rotate the secret, set the new value in Cloudflare and in `astraphe-env` toge
 
 ## Dependency pinning
 
-- **Backend Python packages:** `backend/requirements.txt` lists the top-level dependencies; `backend/requirements.lock` holds the exact `==` pins of the whole dependency closure for Linux / CPython 3.12. The image and CI's `backend` job install the lock. To update: change `requirements.txt`, install and run the tests, then regenerate the lock. Preferred, with hashes (`pip` then refuses anything whose hash differs):
+- **Backend Python packages:** `backend/requirements.txt` lists the top-level dependencies; `backend/requirements.lock` holds the exact `==` pins, with sha256 hashes, of the whole dependency closure for Linux x86_64 / CPython 3.12. The image and CI's `backend` job install it with `pip install --require-hashes`, so pip refuses any download whose hash differs. To update: change `requirements.txt`, install and run the tests, then regenerate the lock with uv 0.14.0, letting only the packages you mean to change move:
 
   ```bash
-  # Keep the current versions, add hashes:
-  uv pip compile backend/requirements.lock --python-platform x86_64-manylinux_2_28 \
-    --python-version 3.12 --generate-hashes -o backend/requirements.lock.new
-  mv backend/requirements.lock.new backend/requirements.lock
+  grep -v '^#' backend/requirements.lock > /tmp/body.txt     # current pins as preferences
+  uv pip compile backend/requirements.txt --python-platform x86_64-manylinux_2_28 \
+    --python-version 3.12 --generate-hashes --no-header --no-annotate \
+    -o /tmp/body.txt -P <package>                             # one -P per package to move
+  # then replace everything below the header comment in backend/requirements.lock with /tmp/body.txt
+  scripts/lock-mcp-requirements.sh                            # keep the MCP lock in step
   ```
 
 - **MCP server Python packages:** `mcp-server/requirements.lock` is the full, hashed closure of `backend/requirements.txt` + `mcp-server/requirements.txt`, held to `backend/requirements.lock`'s versions where they overlap. `mcp-server/Dockerfile` and CI's `mcp-server` job install it with `pip install --require-hashes`. Regenerate it whenever `backend/requirements.lock` or either `requirements.txt` changes:
@@ -265,7 +267,6 @@ To rotate the secret, set the new value in Cloudflare and in `astraphe-env` toge
 
 Still to do:
 
-- [ ] Generate hashes for `backend/requirements.lock` (command above; `uv` wasn't available when the lock was made).
 - [ ] Drop `build-essential`, `pytest` and `pytest-cov` from the runtime images with a multi-stage build (they're only needed to build wheels and run tests).
 
 ## Removing the WHOOP export from git history
@@ -306,6 +307,19 @@ Then:
 2. GitHub keeps `refs/pull/*` for every PR, pointing at the old commits, and you can't delete them. Ask GitHub Support to purge those refs and cached views (their "Removing sensitive data from a repository" guide covers the request).
 3. Re-clone everywhere (every machine, any Codespaces or CI caches). Don't pull into an old clone.
 4. Recreate the `v1.0.0`/`v2.0.0` releases if they now point at missing tags.
+
+## Encryption at rest and backups
+
+All applied by hand on the cluster, never by CI. Each has its own runbook:
+
+| What | How | Runbook |
+|---|---|---|
+| Kubernetes Secrets in the k3s datastore | k3s `--secrets-encryption` (AES-CBC) | [`infrastructure/encryption`](../infrastructure/encryption/README.md#k3s-secrets-encryption) |
+| Volume data (Postgres, Redis, Loki, ...) on node disks, and Longhorn backups of it | Longhorn LUKS volumes via the `longhorn-encrypted` StorageClass, plus a copy-based migration for existing volumes | [`infrastructure/encryption`](../infrastructure/encryption/README.md#encrypted-longhorn-storageclass) |
+| Off-site database backups | Nightly `pg_dump`, encrypted in the pod with rclone `crypt`, uploaded to an S3-compatible bucket, 30-day retention (CronJob `supabase/pg-backup`) | [`infrastructure/backups`](../infrastructure/backups/README.md) |
+| Provider OAuth tokens in `oauth_tokens` | Fernet in the app (`backend/app/services/token_crypto.py`), key in its own Secret | [Token key Secret](#token-key-secret) |
+
+Suggested order, so nothing running breaks: off-site backups first (they're the safety net for the rest), then k3s secrets encryption, then the token key Secret, then the encrypted StorageClass, rehearsed on a small volume before the database is moved in a maintenance window.
 
 ## Self-Hosting
 
@@ -357,14 +371,59 @@ When `APP_ENV=production` (also the default when `APP_ENV` is unset):
 - OAuth connect callbacks need Redis (`REDIS_URL`) for the single-use state check: without it, or while Redis is down, WHOOP/Strava callbacks return 503 instead of skipping the check.
 - A post-OAuth `web_return` may only point at a host in `OAUTH_RETURN_HOSTS` (default `astrapheai.com,app.astrapheai.com`; exact hosts, https only, no wildcard subdomains). Add a staging or preview web host there if it starts provider connects.
 
+### Token key Secret
+
+`OAUTH_TOKEN_ENCRYPTION_KEY` (and `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD`, when set) live in their own Secret, `astraphe/astraphe-token-key`, so access to them can be granted, audited and rotated apart from the other settings in `astraphe-env`. Only `astraphe-api` reads them; the MCP server doesn't. Moving them there from `astraphe-env` changes no value, so no token stops decrypting:
+
+```sh
+# 1. Copy the current value(s) into the new Secret (from a node, as cluster admin).
+KEY=$(kubectl -n astraphe get secret astraphe-env -o jsonpath='{.data.OAUTH_TOKEN_ENCRYPTION_KEY}' | base64 -d)
+OLD=$(kubectl -n astraphe get secret astraphe-env -o jsonpath='{.data.OAUTH_TOKEN_ENCRYPTION_KEYS_OLD}' | base64 -d)
+kubectl -n astraphe create secret generic astraphe-token-key \
+  --from-literal=OAUTH_TOKEN_ENCRYPTION_KEY="$KEY" ${OLD:+--from-literal=OAUTH_TOKEN_ENCRYPTION_KEYS_OLD="$OLD"}
+unset KEY OLD
+# 2. Point the Deployment at it (env wins over envFrom, so this is safe while astraphe-env still has a copy).
+kubectl -n astraphe patch deploy astraphe-api --patch-file=infrastructure/app-deployments/astraphe-api.token-key.patch.yaml
+kubectl -n astraphe rollout status deploy/astraphe-api
+# 3. Only after the rollout is healthy, remove both keys from astraphe-env (a key left there
+#    would still apply whenever the new Secret lacks it), and restart once more.
+kubectl -n astraphe patch secret astraphe-env --type json -p '[{"op":"remove","path":"/data/OAUTH_TOKEN_ENCRYPTION_KEY"}]'
+kubectl -n astraphe patch secret astraphe-env --type json -p '[{"op":"remove","path":"/data/OAUTH_TOKEN_ENCRYPTION_KEYS_OLD"}]'   # only if it existed
+kubectl -n astraphe rollout restart deploy/astraphe-api
+```
+
+`OAUTH_STATE_SECRET` and the coach guard fall back to `OAUTH_TOKEN_ENCRYPTION_KEY` when unset; they get the same value from the new Secret, so nothing changes for them. Keep an offline copy of every key that is still listed (see [`infrastructure/encryption`](../infrastructure/encryption/README.md)).
+
 ### Rotating the token key
 
-`OAUTH_TOKEN_ENCRYPTION_KEY` encrypts every provider token in `oauth_tokens`. `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` (comma-separated, optional) lists retired keys that are still tried on decrypt, so a rotation doesn't disconnect anyone:
+`OAUTH_TOKEN_ENCRYPTION_KEY` encrypts every provider token in `oauth_tokens`. `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` (comma-separated, optional) lists retired keys that are still tried on decrypt (`MultiFernet`), so a rotation never disconnects anyone:
 
 1. Generate a new key: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
-2. Set `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` to the current key (append to any existing list), then set `OAUTH_TOKEN_ENCRYPTION_KEY` to the new key. Change both in the same rollout.
-3. Restart the API and workers. New writes (connects, WHOOP/Strava token refreshes) use the new key; old rows still decrypt.
-4. Keep the old key listed until every row has been rewritten. Intervals.icu API keys and Garmin sessions are only rewritten on reconnect, so in practice keep it until those users reconnect, or re-encrypt the rows (decrypt with `decrypt_token`, write back with `encrypt_token`) before removing it. A row whose key was removed reads as "not connected".
+2. **Teach every pod the new key first.** In `astraphe-token-key`, append the new key to `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` (create the entry if absent) and leave `OAUTH_TOKEN_ENCRYPTION_KEY` alone. `kubectl -n astraphe rollout restart deploy/astraphe-api` and wait for `kubectl -n astraphe rollout status deploy/astraphe-api`. Nothing is written with the new key yet.
+3. **Then promote it.** Set `OAUTH_TOKEN_ENCRYPTION_KEY` to the new key and put the previous primary in `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` (the new key can stay listed there; it is ignored when it equals the primary). Restart and wait for `rollout status` again. During this rollout old and new pods each hold both keys, so whatever one writes, the other can read.
+4. **Only after that rollout has finished**, re-encrypt the existing rows under the new key with `backend/scripts/reencrypt_tokens.py --apply`, then `--check` (below). Intervals.icu API keys and Garmin sessions are otherwise only rewritten on reconnect.
+5. Once `--check` passes, drop the retired key from `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` and restart. Never remove a key before `--check` passes: a row still on a removed key reads as "not connected".
+
+### Re-encrypting stored tokens
+
+`backend/scripts/reencrypt_tokens.py` walks `oauth_tokens` and, for `access_token` and `refresh_token`, encrypts any plaintext value with the primary key and moves values still on a retired key to the primary key. Values already on the primary key are left alone, so it is idempotent; each write is compare-and-set on the value it read, so a token the API refreshes mid-run is never overwritten. It never prints token values. It needs the production environment: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and the same key settings as the API (for example `kubectl -n astraphe exec deploy/astraphe-api -- python scripts/reencrypt_tokens.py ...`, since the image contains `scripts/`).
+
+```sh
+python scripts/reencrypt_tokens.py           # dry run: counts and row ids, writes nothing
+python scripts/reencrypt_tokens.py --apply   # rewrite; exits 1 if anything is left
+python scripts/reencrypt_tokens.py --check   # exit 0 only when every token is on the primary key
+```
+
+Values that decrypt with no configured key are reported and left alone, and `--check` fails on them too, so a mistyped or missing retired key can't hide behind an "OK". If the right key really is gone, those tokens are unrecoverable: the users must reconnect (deleting their `oauth_tokens` row, or having them disconnect and reconnect, clears the count).
+
+### Rejecting plaintext tokens
+
+`OAUTH_TOKEN_REJECT_PLAINTEXT` (default `false`) controls legacy plaintext values. While it is `false`, a stored token without the Fernet prefix is used as is, which is how rows written before the key existed keep working. When `true` (and a key is configured), such a value reads as undecryptable: the provider shows as "not connected" and the user reconnects. Rollout order, so production never breaks:
+
+1. Deploy this release with the flag unset (`false`). Behavior is unchanged.
+2. Run `reencrypt_tokens.py` (dry run), then `--apply`, then `--check` against production until it exits 0.
+3. Set `OAUTH_TOKEN_REJECT_PLAINTEXT=true` in `astraphe-env` and restart the API.
+4. If anything misbehaves, set it back to `false` and restart; no data is changed by the flag.
 
 If `OAUTH_STATE_SECRET` is unset, OAuth state signing falls back to `OAUTH_TOKEN_ENCRYPTION_KEY`, so a rotation also voids connect links started in the last 10 minutes. Set `OAUTH_STATE_SECRET` to avoid that.
 
