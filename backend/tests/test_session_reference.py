@@ -346,7 +346,9 @@ def test_whole_session_streams_in_one_call_keep_their_place_in_time():
     power = ([250.0] * 120 + [100.0] * 60) * 18  # 54 min of 2' on / 1' off
     power[0:30] = [None] * 30  # a dropout must not shift the rest
     row = {"time_series": {"power": power, "watts": power}, "resolution_seconds": 1}
-    with patch.object(cwd, "fetch_stream_row_columns", return_value=row):
+    with patch.object(cwd, "fetch_stream_row_columns", return_value=row), patch.object(
+        cwd, "fetch_workout_by_id", return_value={"id": "w3", "source": "garmin"}
+    ):
         out = cwd.slice_stream_window(object(), "a", "w3", start_offset_min=0, end_offset_min=60, metrics=["power"])  # type: ignore[arg-type]
     m = out["metrics"]["power"]
     assert m["seconds_per_point"] == 30.0 and len(m["points"]) == 108

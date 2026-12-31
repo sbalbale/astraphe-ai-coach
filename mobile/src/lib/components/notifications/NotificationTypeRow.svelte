@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { Capacitor } from '@capacitor/core';
   /** One notification type: switch, description, where it opens, timing and channels. */
   import ToggleSwitch from '$lib/components/ToggleSwitch.svelte';
   import { NOTIFICATION_OPTIONS, type NotificationTypePrefs } from '$lib/notificationSettings';
-  import { emailCapable, type TypeMeta } from '$lib/utils/notificationUi';
+  import { showEmailComingSoon, type TypeMeta } from '$lib/utils/notificationUi';
 
   let {
     meta,
@@ -23,7 +24,8 @@
   } = $props();
 
   const opts = $derived(NOTIFICATION_OPTIONS[meta.id]);
-  const canEmail = $derived(emailCapable(meta.id));
+  // No "coming soon" chip in the iOS app (App Store guideline 2.1); the web keeps it.
+  const showEmailSoon = $derived(showEmailComingSoon(meta.id, Capacitor.isNativePlatform()));
 
   const chip = (on: boolean, dis = false) =>
     `min-h-9 px-3 rounded-[10px] text-[12px] font-medium ${
@@ -62,7 +64,7 @@
           <!-- Push is the channel that delivers: turning it off turns this notification off. -->
           <button type="button" aria-pressed={prefs.push} {disabled} class={chip(prefs.push)} title={prefs.push ? 'Turning push off turns this notification off' : undefined} onclick={() => onchannel('push')}>Push</button>
           <!-- Email isn't sent yet; only types that will support it show the chip. -->
-          {#if canEmail}<span class="inline-flex items-center {chip(false, true)}">Email · coming soon</span>{/if}
+          {#if showEmailSoon}<span class="inline-flex items-center {chip(false, true)}">Email · coming soon</span>{/if}
         </div>
       </div>
     </div>

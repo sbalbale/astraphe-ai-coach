@@ -5,13 +5,16 @@
   import BrandMark from '$lib/components/ui/BrandMark.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import FormAlert from '$lib/components/ui/FormAlert.svelte';
+  import HealthAiAcknowledgement from '$lib/components/onboarding/HealthAiAcknowledgement.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { convertPace, isValidPace, normalizeUnits, kgToLbRoundedHalf, lbToKg, cmToFtIn, ftInToCm, formatPaceInput, type Units } from '$lib/utils/units';
-  import { localToday, roundBody, validatePersonalInfo, validateTrainingAnchors, type FieldErrors } from '$lib/utils/profileValidation';
+  import { ageBand, isGender, latestToday, localToday, roundBody, validatePersonalInfo, validateTrainingAnchors, type FieldErrors, type Gender } from '$lib/utils/profileValidation';
+  import { confirm } from '$lib/confirm';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount } from 'svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
+  import { consentStore } from '$lib/stores/consentStore.svelte';
   import { previousEntryPath } from '$lib/nav';
 
   let initialized = $state(false);
@@ -39,7 +42,7 @@
   // Start empty: "Finish setup" was enabled straight away with an invented birth date,
   // gender, 75 kg and 180 cm, which were then stored as the athlete's real data.
   let dob = $state('');
-  let gender = $state<'' | 'male' | 'female'>('');
+  let gender = $state<'' | Gender>('');
 
   // canonical fields (what the backend expects); NaN = not entered (empty input)
   let weightKg = $state(NaN);
@@ -68,7 +71,8 @@
   const genderOptions = [
     { value: '', label: 'Select…' },
     { value: 'male', label: 'Male' },
-    { value: 'female', label: 'Female' }
+    { value: 'female', label: 'Female' },
+    { value: 'unspecified', label: 'Prefer not to say' }
   ];
 
   // The setup form is shown in four steps; everything is still saved once, at the end.
@@ -153,7 +157,7 @@
     units = normalizeUnits(p?.measurement_units);
     timeFormat = (p?.time_format === '24h' ? '24h' : '12h') as any;
     dob = p?.date_of_birth || '';
-    gender = p?.gender === 'female' || p?.gender === 'male' ? p.gender : '';
+    gender = isGender(p?.gender) ? p.gender : '';
 
     weightKg = Number(p?.weight_kg) > 0 ? Number(p?.weight_kg) : NaN;
     heightCm = Number(p?.height_cm) > 0 ? Number(p?.height_cm) : NaN;
@@ -177,6 +181,32 @@
 
   const DRAFT_KEY = $derived(`astraphe:onboarding-draft:${authStore.user?.id ?? 'anon'}`);
 
+  /**
+   * The health & AI disclaimer must be acknowledged before setup. Kept for the session with
+   * the draft, so a reload or Back doesn't ask again.
+   */
+  const ACK_KEY = $derived(`astraphe:health-ai-ack:${authStore.user?.id ?? 'anon'}`);
+  function readHealthAck(key: string): boolean {
+    try {
+      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(key) === '1';
+    } catch {
+      return false; // storage blocked: ask on this visit
+    }
+  }
+  // Read before the first render, so a reload doesn't flash the disclaimer over the form.
+  let healthAck = $state(readHealthAck(`astraphe:health-ai-ack:${authStore.user?.id ?? 'anon'}`));
+  $effect(() => {
+    if (!healthAck && readHealthAck(ACK_KEY)) healthAck = true;
+  });
+  function acceptHealthAck() {
+    healthAck = true;
+    try {
+      sessionStorage.setItem(ACK_KEY, '1');
+    } catch {
+      // storage blocked: the acknowledgement lasts for this page only
+    }
+  }
+
   function restoreDraft() {
     try {
       const raw = sessionStorage.getItem(DRAFT_KEY);
@@ -187,7 +217,7 @@
       if (d.units === 'metric' || d.units === 'imperial') units = d.units;
       if (d.timeFormat === '12h' || d.timeFormat === '24h') timeFormat = d.timeFormat;
       if (typeof d.dob === 'string') dob = d.dob;
-      if (d.gender === 'male' || d.gender === 'female' || d.gender === '') gender = d.gender;
+      if (isGender(d.gender) || d.gender === '') gender = d.gender;
       weightKg = num(d.weightKg);
       heightCm = num(d.heightCm);
       weightLb = num(d.weightLb);
@@ -228,7 +258,7 @@
   const haveSport = $derived(!!sport?.trim());
   const haveUnits = $derived(units === 'metric' || units === 'imperial');
   const haveTime = $derived(timeFormat === '12h' || timeFormat === '24h');
-  const haveAboutYou = $derived(/^\d{4}-\d{2}-\d{2}$/.test(dob) && (gender === 'male' || gender === 'female'));
+  const haveAboutYou = $derived(/^\d{4}-\d{2}-\d{2}$/.test(dob) && isGender(gender));
   const haveBio = $derived.by(() => {
     const w = units === 'imperial' ? lbToKg(weightLb) : Number(weightKg);
     const h = units === 'imperial' ? ftInToCm(heightFt, heightIn) : Number(heightCm);
@@ -323,6 +353,20 @@
 
   async function handleSubmit() {
     saveError = null;
+    // An under-minimum-age date closes the account on the server: make sure it isn't a
+    // slip of the year picker first (neutral wording; the limit isn't shown).
+    if (ageBand(dob, latestToday()) === 'under_minimum') {
+      const ok = await confirm({
+        title: 'Check your date of birth',
+        message: `You entered ${dob}. Is that right?`,
+        confirmText: "Yes, that's right",
+        cancelText: 'Change it'
+      });
+      if (!ok) {
+        void goto(stepHref(1), { keepFocus: true, noScroll: true });
+        return;
+      }
+    }
     saving = true;
     try {
       const nextWeightKg = units === 'imperial' ? lbToKg(weightLb) : Number(weightKg);
@@ -350,6 +394,9 @@
 
       await athleteStore.updateProfile(payload);
       clearDraft();
+      // A changed date of birth can change what needs agreeing to (13-17: a parent or
+      // guardian's consent); the layout sends the user to /consent if so.
+      await consentStore.refresh(authStore.user?.id ?? null);
       goto('/dashboard', { replaceState: true });
     } catch (e) {
       saveError = errorMessage(e, "Couldn't save your setup. Try again.");
@@ -376,6 +423,12 @@
   class="min-h-full flex flex-col bg-bg0 px-6"
   style="padding-top: max(24px, env(safe-area-inset-top, 0px)); padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));"
 >
+  {#if !healthAck}
+  <div class="w-full max-w-md mx-auto flex-1 flex flex-col">
+    <BrandMark size={40} wordmark class="mt-6 mb-3" />
+    <HealthAiAcknowledgement onAccept={acceptHealthAck} />
+  </div>
+  {:else}
   <form onsubmit={handleFormSubmit} novalidate class="w-full max-w-md mx-auto flex-1 flex flex-col">
     <BrandMark size={40} wordmark class="mt-6 mb-8" />
 
@@ -509,4 +562,5 @@
       </Button>
     </div>
   </form>
+  {/if}
 </div>

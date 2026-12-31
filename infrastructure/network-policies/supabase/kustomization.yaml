@@ -1,0 +1,12 @@
+# Ingress NetworkPolicies for the self-hosted Supabase namespace (supabase). Kept out of
+# the parent kustomization on purpose: Supabase's manifests aren't in this repo, so its
+# pod labels, Kong port and any NodePorts must be checked live first. Apply as its own
+# step, after the parent policies have run cleanly. See ../README.md, "Supabase".
+#
+#   kubectl apply -k infrastructure/network-policies/supabase      # roll out
+#   kubectl delete -k infrastructure/network-policies/supabase     # roll back
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - supabase.yaml

@@ -1,0 +1,20 @@
+diff --git a/ios/Sources/HealthPlugin/Health.swift b/ios/Sources/HealthPlugin/Health.swift
+index b004bfef75a4c2b45153dc2b46dc4c5f7faf3e3e..80b350c6a82435255754a9f2dfde90765539825e 100644
+--- a/ios/Sources/HealthPlugin/Health.swift
++++ b/ios/Sources/HealthPlugin/Health.swift
+@@ -2238,7 +2238,14 @@ final class Health {
+                             "date": date,
+                             "type": activityTypeString,
+                             "duration": durationInMinutes,
+-                            "source": source
++                            "source": source,
++                            // ASTRAPHE patch: exact timing and a stable id, so a synced
++                            // workout can be de-duplicated against other providers.
++                            "startDate": self.isoFormatter.string(from: workout.startDate),
++                            "endDate": self.isoFormatter.string(from: workout.endDate),
++                            "durationSeconds": Int(round(workout.duration)),
++                            "uuid": workout.uuid.uuidString,
++                            "sourceId": workout.sourceRevision.source.bundleIdentifier
+                         ]
+                         
+                         if let distance = distance {

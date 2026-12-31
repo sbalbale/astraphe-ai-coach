@@ -12,10 +12,12 @@
   import { navTo } from '$lib/nav';
   import { useUnsavedChanges } from '$lib/unsavedChanges';
   import {
+    isGender,
     localToday,
     personalInfoPatch,
     validatePersonalInfo,
     type FieldErrors,
+    type Gender,
     type PersonalInfoForm,
     type RequiredProfileFields
   } from '$lib/utils/profileValidation';
@@ -29,7 +31,7 @@
   // Empty until set: a made-up birth date / gender used to be saved with any edit
   // (age and gender feed HR estimates and TRIMP).
   let dob = $state('');
-  let gender = $state<'' | 'male' | 'female'>('');
+  let gender = $state<'' | Gender>('');
 
   // canonical fields (what the backend expects); NaN = unknown, shown as an empty field
   let weightKg = $state(NaN);
@@ -87,7 +89,8 @@
   const genderOptions = $derived([
     ...(baseline?.gender ? [] : [{ value: '', label: 'Not set' }]),
     { value: 'male', label: 'Male' },
-    { value: 'female', label: 'Female' }
+    { value: 'female', label: 'Female' },
+    { value: 'unspecified', label: 'Prefer not to say' }
   ]);
 
   function syncDisplayFromCanonical() {
@@ -122,7 +125,7 @@
     name = athleteStore.profile?.display_name || authStore.user?.user_metadata?.full_name || '';
     dob = athleteStore.profile?.date_of_birth || '';
     const g = athleteStore.profile?.gender;
-    gender = g === 'female' || g === 'male' ? g : '';
+    gender = isGender(g) ? g : '';
 
     weightKg = currentWeightKg ?? NaN;
     heightCm = currentHeightCm;

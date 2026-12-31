@@ -43,6 +43,22 @@ STREAM_KEYS = (
 
 # Strava read limits are tight (~100/15min per app); backfill spaces out detail fetches.
 STRAVA_BACKFILL_REQUEST_GAP_S = 1.5
+STRAVA_DISABLED_DETAIL = (
+    "Strava isn't available in Astraphe. Strava's API terms don't allow its data to be used "
+    "with an AI coach, so the integration is turned off."
+)
+
+
+def strava_enabled() -> bool:
+    """``STRAVA_ENABLED`` (default off; see docs/STRAVA_INTEGRATION.md)."""
+    return bool(settings.STRAVA_ENABLED)
+
+
+def require_strava_enabled() -> None:
+    """404 for any route that reads from or connects to Strava while it's disabled."""
+    if not strava_enabled():
+        raise HTTPException(status_code=404, detail=STRAVA_DISABLED_DETAIL)
+
 STRAVA_RATE_LIMIT_COOLDOWN_S = 900  # 15 min rolling window when no Retry-After
 
 _background_tasks: set[asyncio.Task] = set()
@@ -54,6 +70,8 @@ def schedule_hydrate_streams_background(db: Any, athlete_id: str, workout_id: st
 
     Asyncio tasks without a strong ref may be garbage collected/cancelled.
     """
+    if not strava_enabled():
+        return
     try:
         task = asyncio.create_task(_hydrate_streams_background(db, athlete_id, workout_id))
     except RuntimeError:  # expected: no running loop
@@ -932,6 +950,9 @@ async def ingest_strava_activity(
     If access_token is set, skips get_valid_token (avoids redundant DB reads during backfill).
     ``athlete_id`` may be passed from the webhook (oauth_tokens) when ``athletes.strava_athlete_id`` is unset.
     """
+    if not strava_enabled():
+        logger.info("[strava.ingest] Strava disabled; not ingesting activity_id=%s", activity_id)
+        return None
     athlete = None
     if athlete_id:
         athlete_res = (
@@ -1235,6 +1256,8 @@ async def backfill_historical_data(
 
     Returns the number of activities ingested.
     """
+    if not strava_enabled():
+        return 0
     if hours is not None:
         cutoff_start = datetime.now(timezone.utc) - timedelta(hours=hours)
         window_label = f"{hours}h"
@@ -1423,6 +1446,8 @@ async def backfill_historical_data(
 
 async def backfill_recent(hours: int = 24) -> None:
     """Self-heal missed Strava webhooks after deploy/restart for all connected athletes."""
+    if not strava_enabled():
+        return
     from app.dependencies import get_admin_db
 
     db = get_admin_db()
@@ -1588,6 +1613,7 @@ async def refetch_workout_from_strava(
     delay: bool = False,
 ) -> dict[str, Any]:
     """Re-download activity detail, streams, and laps from Strava for one stored workout."""
+    require_strava_enabled()
     wres = (
         await asyncio.to_thread(
             db.table("workouts")
@@ -1686,6 +1712,7 @@ async def hydrate_workout_streams(
     Fetch Strava streams when ``activity_streams`` is missing for a linked workout.
     Idempotent when a stream row already exists.
     """
+    require_strava_enabled()
     wres = (
         await asyncio.to_thread(
             db.table("workouts")

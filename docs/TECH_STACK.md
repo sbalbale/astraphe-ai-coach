@@ -53,7 +53,7 @@ Key choices:
 | redis[hiredis] | Redis client (asyncio and sync) |
 | garminconnect / fitdecode | Garmin Connect client and FIT parsing |
 | cryptography | Fernet encryption of OAuth tokens at rest |
-| pypdf / python-docx / openpyxl / xlrd | Coach document uploads |
+| pypdf / python-docx / openpyxl | Coach document uploads |
 | pywebpush | Web push notifications |
 | firebase-admin | Native push notifications |
 | pytest / pytest-cov | Backend tests (80% coverage gate in CI) |

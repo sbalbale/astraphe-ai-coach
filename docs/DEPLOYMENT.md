@@ -226,6 +226,7 @@ Both the API and the MCP server rate-limit per client IP. The production path is
 |---|---|
 | `CLOUDFLARE_EDGE_SECRET` | The value Cloudflare sends as `X-Astraphe-Edge`. Unset: no check. Lives in the `astraphe-env` Secret, which both Deployments load. |
 | `CLOUDFLARE_EDGE_ENFORCE` | `false` (default): only count and log the check. `true`: trust `CF-Connecting-IP` / `X-Forwarded-For` only on requests with a valid header; others are keyed on their socket peer. |
+| `CLOUDFLARE_EDGE_ENFORCE_REQUIRED` | API only. `false` (default): with `APP_ENV=production` and `CLOUDFLARE_EDGE_ENFORCE` off, startup logs a `SECURITY` error but starts. `true`: startup refuses instead. Set it once production enforces. |
 
 The header is checked with a constant-time compare and stripped by the outermost middleware (`backend/app/core/edge.py`, `mcp-server/astraphe_mcp/edge.py`), so the secret never reaches handlers, logs, traces or error reports.
 

@@ -25,6 +25,8 @@
     healthkit: { label: 'HealthKit', mono: '' },
     intervals_icu: { label: 'Intervals.icu', mono: 'I' },
     manual: { label: 'Manual', mono: 'M' },
+    // FIT / GPX files and Garmin data exports (Connected apps → Import history).
+    file_import: { label: 'Imported file', mono: 'F' },
     // Sessions found in the all-day heart rate rather than recorded as a workout.
     hr_detected: { label: 'Detected from heart rate', mono: '' },
   };
@@ -56,6 +58,7 @@
     healthkit: 'Heart rate · Workouts',
     intervals_icu: 'Intervals · Power · Laps',
     manual: 'Logged by hand',
+    file_import: 'From an uploaded FIT / GPX file',
     hr_detected: 'Found in your all-day heart rate',
   };
 

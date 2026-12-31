@@ -9,25 +9,34 @@
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import { assessClientTrust, isSameRedirectTarget, parseVerifiedClients } from '$lib/utils/oauthClientTrust';
+  import { supabase } from '$lib/supabase';
+  import { loadVerifiedClients, recordApprovedConnection } from '$lib/connectedAiApps';
 
   /**
-   * What an approved client can do. The token it gets is a user token, so it can read
-   * everything this account can read through Supabase (not only the MCP tools): say so.
-   * Don't promise it can't change anything until GoTrue/backend block writes from OAuth
-   * tokens (security review services H1/L1).
+   * What an approved client can do. Its token is a user token, limited for connected apps
+   * by RLS (supabase/migrations/20261231140000_mcp_data_source_controls.sql): no coach
+   * chats, no Strava data, and WHOOP, Garmin and coach memory only after the user turns
+   * them on for this app in Profile > Connected AI apps.
    */
   const ACCESS_ROWS = [
     {
-      title: 'Read all your training data',
+      title: 'Read your training data',
       detail:
-        'Read access to everything in your Astraphe account: workouts, routes, health and body data, plans, coach chats and coach memory.',
+        'Workouts, routes, plans, training load, zones, your profile and daily health data such as sleep and heart rate.',
+    },
+    {
+      title: 'Only what you choose from WHOOP, Garmin and coach memory',
+      detail:
+        "Off until you turn it on for this app in Profile > Connected AI apps. Your coach chats and Strava data are never shared.",
     },
   ];
 
   // Dynamic client registration is on, so the client name is self-chosen. Clients whose
   // client_id or exact redirect URI is on this list skip the extra confirmation; everyone
   // else gets an "Unverified app" warning (see $lib/utils/oauthClientTrust).
-  const VERIFIED_CLIENTS = parseVerifiedClients(import.meta.env.VITE_VERIFIED_OAUTH_CLIENTS);
+  // Built-in/env list first; the admin-curated public.mcp_verified_clients rows are merged
+  // in when the request loads.
+  let VERIFIED_CLIENTS = $state(parseVerifiedClients(import.meta.env.VITE_VERIFIED_OAUTH_CLIENTS));
 
   // GoTrue's OAuth Server redirects here (site_url + authorization_url_path from
   // supabase/config.toml's [auth.oauth_server]) with only an opaque authorization_id —
@@ -104,6 +113,7 @@
         const body = await res.json().catch(() => ({}));
         throw new Error(body.msg || `Request failed (${res.status})`);
       }
+      VERIFIED_CLIENTS = await loadVerifiedClients(supabase, import.meta.env.VITE_VERIFIED_OAUTH_CLIENTS);
       details = await res.json();
       status = 'ready';
     } catch (e) {
@@ -150,6 +160,9 @@
           return;
         }
         throw new Error('Unexpected redirect; the connection was not completed.');
+      }
+      if (action === 'approve' && details) {
+        await recordApprovedConnection(supabase, details.user.id, details.client.id, details.redirect_uri);
       }
       window.location.href = new URL(String(body.redirect_url)).toString();
     } catch (e) {

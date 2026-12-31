@@ -3,9 +3,15 @@
 # the repo; the `app=<deployment name>` labels used below are the ones ci-dispatch.sh
 # relies on (`kubectl get pods -l app=<deployment>`).
 #
-# Ingress only. Egress stays open: the API and MCP server call Supabase, Gemini and
-# other LLM providers, Garmin, Strava, push and email services, SearXNG in another
-# namespace and Tempo, and that set can't be listed reliably as IP blocks.
+# Egress from the API, MCP server, photon-bridge and tunnel stays open. They call
+# Supabase, the self-hosted LLM (OPENAI_API_BASE_URL, an https host), the embeddings
+# server at 10.1.1.122:8090 (llama.cpp), SearXNG at
+# searxng.lan-services.svc.cluster.local:8888, Garmin, WHOOP, push and email services
+# and Tempo, and that set can't be listed reliably as IP blocks. Do not add an egress
+# policy that selects those pods without allowing all of the above.
+#
+# Redis is the exception (policies 6 and 7): it only accepts the API, the MCP server and
+# the exporter, and it may not open connections itself.
 #
 # Traffic from a pod's own node (kubelet readiness/liveness probes) is always allowed
 # by kube-router, so the probes need no rule. That exemption is per node: traffic from
@@ -22,8 +28,11 @@ spec:
   podSelector: {}
   policyTypes: [Ingress]
 ---
-# 2. Pods in the namespace talk to each other freely: API <-> Redis, MCP -> Redis,
-#    photon-bridge -> astraphe-api-lb:8000, API -> photon-bridge:8790, tunnel -> API/MCP.
+# 2. Pods in the namespace talk to each other freely (photon-bridge ->
+#    astraphe-api-lb:8000, API -> photon-bridge:8790, tunnel -> API/MCP), except that
+#    Redis is left to policy 6. NotIn also matches pods without an `app` label, so if
+#    the Redis pod isn't labelled app=astraphe-redis this still selects it and nothing
+#    is cut off (it fails open); README.md, "Before applying", checks the label.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -31,7 +40,9 @@ metadata:
   namespace: astraphe
   labels: { app.kubernetes.io/part-of: astraphe-network-policies }
 spec:
-  podSelector: {}
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: NotIn, values: [astraphe-redis] }
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -97,23 +108,48 @@ spec:
       ports:
         - { protocol: TCP, port: 9464 }
 ---
-# 6. Redis port, from observability/redis-exporter only (besides the namespace itself).
-#    Selects every pod because the astraphe-redis pod's labels aren't recorded in the
-#    repo; once checked (`kubectl -n astraphe get pods --show-labels`), narrow it.
+# 6. Redis: port 6379 only, from the API, the MCP server and observability/redis-exporter.
+#    Nothing else in the namespace (photon-bridge, the tunnel) can reach it. Redis also
+#    requires a password (infrastructure/redis/README.md); this is the network layer.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-redis-exporter
+  name: allow-redis-clients
   namespace: astraphe
   labels: { app.kubernetes.io/part-of: astraphe-network-policies }
 spec:
-  podSelector: {}
+  podSelector:
+    matchLabels: { app: astraphe-redis }
   policyTypes: [Ingress]
   ingress:
     - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [astraphe-api, astraphe-mcp] }
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: observability }
           podSelector:
             matchLabels: { app: redis-exporter }
       ports:
         - { protocol: TCP, port: 6379 }
+---
+# 7. Redis opens no connections of its own (no replication, no modules that call out):
+#    deny its egress except DNS. Replies to the clients above are part of their
+#    connections and aren't affected.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-egress-dns-only
+  namespace: astraphe
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchLabels: { app: astraphe-redis }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }

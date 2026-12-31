@@ -109,16 +109,23 @@ describe('requestPushPermission (web)', () => {
 describe('initPushNotifications (native)', () => {
   beforeEach(() => isNativePlatformMock.mockReturnValue(true));
 
-  it('stops after checkPermissions if not granted after prompting', async () => {
+  it('never shows the OS prompt itself: an unasked device needs the explainer first', async () => {
     checkPermissionsMock.mockResolvedValue({ receive: 'prompt' });
-    requestPermissionsMock.mockResolvedValue({ receive: 'denied' });
-    await initPushNotifications();
+    await expect(initPushNotifications()).resolves.toBe('needs-permission');
+    expect(requestPermissionsMock).not.toHaveBeenCalled();
+    expect(registerMock).not.toHaveBeenCalled();
+  });
+
+  it('a denied device is skipped without registering', async () => {
+    checkPermissionsMock.mockResolvedValue({ receive: 'denied' });
+    await expect(initPushNotifications()).resolves.toBe('skipped');
+    expect(requestPermissionsMock).not.toHaveBeenCalled();
     expect(registerMock).not.toHaveBeenCalled();
   });
 
   it('registers and wires up all listeners when granted', async () => {
     checkPermissionsMock.mockResolvedValue({ receive: 'granted' });
-    await initPushNotifications();
+    await expect(initPushNotifications()).resolves.toBe('ok');
     expect(registerMock).toHaveBeenCalled();
     expect(addListenerMock).toHaveBeenCalledTimes(4);
     const events = addListenerMock.mock.calls.map((c) => c[0]);
@@ -130,12 +137,29 @@ describe('initPushNotifications (native)', () => {
     ]);
   });
 
-  it('the registration listener posts the token and platform', async () => {
+  it('the registration listener posts the iOS token as an APNs token', async () => {
     checkPermissionsMock.mockResolvedValue({ receive: 'granted' });
     await initPushNotifications();
     const registrationHandler = addListenerMock.mock.calls.find((c) => c[0] === 'registration')![1];
     await registrationHandler({ value: 'tok123' });
-    expect(apiPostMock).toHaveBeenCalledWith('/v1/notifications/token', { token: 'tok123', platform: 'ios' });
+    expect(apiPostMock).toHaveBeenCalledWith('/v1/notifications/token', {
+      token: 'tok123',
+      platform: 'ios',
+      provider: 'apns'
+    });
+  });
+
+  it('an Android token is posted as FCM', async () => {
+    getPlatformMock.mockReturnValue('android');
+    checkPermissionsMock.mockResolvedValue({ receive: 'granted' });
+    await initPushNotifications();
+    const registrationHandler = addListenerMock.mock.calls.find((c) => c[0] === 'registration')![1];
+    await registrationHandler({ value: 'fcm-tok' });
+    expect(apiPostMock).toHaveBeenCalledWith('/v1/notifications/token', {
+      token: 'fcm-tok',
+      platform: 'android',
+      provider: 'fcm'
+    });
   });
 
   it('the registrationError listener logs without throwing', async () => {
@@ -227,7 +251,8 @@ describe('initPushNotifications (web)', () => {
       expect(subscribe).toHaveBeenCalled();
       expect(apiPostMock).toHaveBeenCalledWith('/v1/notifications/token', {
         token: JSON.stringify({ endpoint: 'https://push.example/1' }),
-        platform: 'web'
+        platform: 'web',
+        provider: 'webpush'
       });
     });
 
@@ -258,6 +283,22 @@ describe('initPushNotifications (web)', () => {
       getSubscription.mockResolvedValue({ endpoint: 'x' });
       expect(await hasWebPushSubscription()).toBe(true);
     });
+  });
+
+  it('in the installed app, an unasked browser needs the explainer, never an automatic prompt', async () => {
+    isStandaloneMock.mockReturnValue(true);
+    vi.stubEnv('VITE_VAPID_PUBLIC_KEY', 'BEl62iUYgUivxIkv69yViEuiBIa');
+    vi.stubGlobal('PushManager', function PushManager() {});
+    const register = vi.fn();
+    Object.defineProperty(navigator, 'serviceWorker', { value: { register }, configurable: true });
+    const requestPermission = vi.fn();
+    vi.stubGlobal('Notification', { permission: 'default', requestPermission });
+    await expect(initPushNotifications()).resolves.toBe('needs-permission');
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+    // @ts-expect-error test cleanup
+    delete navigator.serviceWorker;
   });
 
   it('does nothing when serviceWorker/PushManager are unsupported', async () => {

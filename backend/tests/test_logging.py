@@ -207,6 +207,28 @@ def test_client_log_writes_entries_to_client_logger(client, caplog, allow_client
     assert rec.client_request_id == "r1" and rec.app_version == "2.0.0"
 
 
+def test_client_log_scrubs_email_addresses(client, caplog, allow_client_log):
+    with caplog.at_level(logging.INFO, logger="client"):
+        res = client.post(
+            "/v1/client-log",
+            json={
+                "user_agent": "Mozilla/5.0",
+                "entries": [{
+                    "message": "AuthApiError: User already registered: jane.doe+tri@Example.co.uk",
+                    "stack": "signUp@https://app.astrapheai.com/_app/x.js:1:2\nGET /v1/x?email=jane%40gmail.com",
+                    "source": "signup",
+                    "route": "/auth/signup",
+                }],
+            },
+        )
+    assert res.status_code == 204
+    rec = next(r for r in caplog.records if r.name == "client")
+    assert rec.getMessage() == "AuthApiError: User already registered: [email]"
+    # Stack frames (fn@https://host/...) survive; the encoded address doesn't.
+    assert rec.client_stack == "signUp@https://app.astrapheai.com/_app/x.js:1:2\nGET /v1/x?email=[email]"
+    assert "jane" not in caplog.text
+
+
 def test_client_log_rejects_oversized_batches(client, allow_client_log):
     entries = [{"message": "e"}] * (client_log.MAX_ENTRIES + 1)
     assert client.post("/v1/client-log", json={"entries": entries}).status_code == 422

@@ -16,7 +16,9 @@ from app.dependencies import (
     invalidate_user_config,
     get_user_db,
     reject_third_party_oauth_token,
+    require_admin_mfa,
 )
+from app.services.security_events import record_security_event, record_security_event_sync
 
 logger = logging.getLogger(__name__)
 
@@ -75,24 +77,78 @@ class MergeCoachMemoryDuplicatesRequest(BaseModel):
 async def get_admin_user(
     credentials: HTTPAuthorizationCredentials = Security(security),
     db: Client = Depends(get_user_db),
+    admin_db: Client = Depends(get_admin_db),
 ) -> dict:
-    """Verifies the caller has app_metadata.is_admin = true."""
+    """
+    Verifies the caller has app_metadata.is_admin = true and, when ADMIN_REQUIRE_MFA is on
+    (the default), a session that passed MFA (aal2). A signed-in user refused here is
+    recorded in security_events (admin.access_denied / admin.mfa_required).
+    """
     token = credentials.credentials
     try:
         # Off the event loop with a timeout (garbage tokens used to stall the worker).
         user_res = await _auth_get_user(db, token)
-        # Third-party (MCP) OAuth tokens never get admin access, even for an admin user.
-        reject_third_party_oauth_token(token)
         u = user_res.user
+        user_id = str(u.id)
         app_meta = getattr(u, "app_metadata", None) or {}
-        if not app_meta.get("is_admin"):
-            raise HTTPException(status_code=403, detail="Admin access required")
-        return {"user_id": u.id}
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
         logger.warning("admin auth failed: %s", type(e).__name__)
         raise HTTPException(status_code=401, detail="Authentication failed")
+
+    try:
+        # Third-party (MCP) OAuth tokens never get admin access, even for an admin user.
+        reject_third_party_oauth_token(token)
+    except HTTPException:
+        await _record_denied(admin_db, user_id, "third_party_token", bool(app_meta.get("is_admin")))
+        raise
+    if not app_meta.get("is_admin"):
+        await _record_denied(admin_db, user_id, "not_admin", False)
+        raise HTTPException(status_code=403, detail="Admin access required")
+    try:
+        require_admin_mfa(token)
+    except HTTPException:
+        await record_security_event(admin_db, "admin.mfa_required", actor_user_id=user_id)
+        raise
+    return {"user_id": u.id}
+
+
+# A non-admin can call /v1/admin/* in a loop; record their refusals at most once per user
+# and reason per window so the append-only table and the alerts don't fill with them (the
+# "API 401/403 spike" alert covers floods). Per process; refusals of an admin account's
+# token are always recorded.
+_DENIED_WINDOW_S = 600
+_denied_recently: dict[tuple[str, str], float] = {}
+
+
+async def _record_denied(admin_db: Client, user_id: str, reason: str, is_admin: bool) -> None:
+    import time
+
+    now = time.monotonic()
+    key = (user_id, reason)
+    if not is_admin:
+        if _denied_recently.get(key, 0.0) > now:
+            return
+        if len(_denied_recently) > 10_000:
+            _denied_recently.clear()
+        _denied_recently[key] = now + _DENIED_WINDOW_S
+    await record_security_event(
+        admin_db,
+        "admin.access_denied",
+        actor_user_id=user_id,
+        details={"reason": reason, "account_is_admin": is_admin},
+    )
+
+
+async def _audit(admin: dict, admin_db: Client, event_type: str, subject_user_id: str | None = None, **details) -> None:
+    await record_security_event(
+        admin_db,
+        event_type,
+        actor_user_id=str(admin.get("user_id")) if admin.get("user_id") else None,
+        subject_user_id=subject_user_id,
+        details=details,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +194,7 @@ async def list_users(
 ):
     """List all users with their config. Paginated (max 100 per page)."""
     per_page = max(1, min(per_page, 100))
+    await _audit(_admin, admin_db, "admin.users_listed", page=page, per_page=per_page)
     try:
         res = admin_db.auth.admin.list_users(page=page, per_page=per_page)
         users = res if isinstance(res, list) else getattr(res, "users", [])
@@ -161,6 +218,7 @@ async def get_user(
     admin_db: Client = Depends(get_admin_db),
 ):
     """Get a single user's config."""
+    await _audit(_admin, admin_db, "admin.user_viewed", subject_user_id=user_id)
     try:
         res = admin_db.auth.admin.get_user_by_id(user_id)
         u = res.user if hasattr(res, "user") else res
@@ -220,6 +278,15 @@ async def update_user_config(
         res = admin_db.auth.admin.update_user_by_id(user_id, {"app_metadata": update})
         u = res.user if hasattr(res, "user") else res
         await invalidate_user_config(user_id)
+        await _audit(
+            _admin,
+            admin_db,
+            "admin.user_updated",
+            subject_user_id=user_id,
+            fields=sorted(update),
+            tier=payload.tier,
+            is_admin=payload.is_admin,
+        )
         if payload.tier is not None:
             try:  # keep the athletes.tier mirror in step
                 admin_db.table("athletes").update({"tier": payload.tier}).eq("user_id", user_id).execute()
@@ -253,6 +320,7 @@ async def clear_user_config_field(
     try:
         admin_db.auth.admin.update_user_by_id(user_id, {"app_metadata": {field: None}})
         await invalidate_user_config(user_id)
+        await _audit(_admin, admin_db, "admin.user_config_cleared", subject_user_id=user_id, field=field)
         return {"status": "success", "cleared": field, "user_id": user_id}
     except Exception as e:
         logger.exception("[admin] Failed to clear field: %r", e)
@@ -361,17 +429,32 @@ def merge_coach_memory_duplicates(
 
     deleted = 0
     if not payload.dry_run and ids_to_delete:
-        # Chunk deletes to keep requests small and reduce the blast radius if something fails.
-        for i in range(0, len(ids_to_delete), delete_chunk_size):
-            chunk = ids_to_delete[i : i + delete_chunk_size]
-            if not chunk:
-                continue
-            try:
-                admin_db.table("coach_memories").delete().in_("id", chunk).execute()
-                deleted += len(chunk)
-            except Exception as e:
-                logger.exception("[admin] delete failed after deleting %s: %r", deleted, e)
-                raise HTTPException(status_code=500, detail=f"Delete failed after deleting {deleted}")
+        outcome = "error"
+        try:
+            # Chunk deletes to keep requests small and reduce the blast radius if something fails.
+            for i in range(0, len(ids_to_delete), delete_chunk_size):
+                chunk = ids_to_delete[i : i + delete_chunk_size]
+                if not chunk:
+                    continue
+                try:
+                    admin_db.table("coach_memories").delete().in_("id", chunk).execute()
+                    deleted += len(chunk)
+                except Exception as e:
+                    logger.exception("[admin] delete failed after deleting %s: %r", deleted, e)
+                    raise HTTPException(status_code=500, detail=f"Delete failed after deleting {deleted}")
+            outcome = "success"
+        finally:
+            record_security_event_sync(
+                admin_db,
+                "admin.coach_memories_deduplicated",
+                actor_user_id=str(_admin.get("user_id")) if _admin.get("user_id") else None,
+                details={
+                    "athlete_id": athlete_id,
+                    "would_delete": len(ids_to_delete),
+                    "deleted": deleted,
+                    "outcome": outcome,
+                },
+            )
 
     return {
         "status": "success",
@@ -402,6 +485,7 @@ async def list_premium_requests(
     status = (status or "pending").strip().lower()
     if status != "all" and status not in pr.STATUSES:
         raise HTTPException(status_code=400, detail="status must be pending, approved, declined or all")
+    await _audit(_admin, admin_db, "admin.premium_requests_listed", status=status)
     try:
         rows = await asyncio.to_thread(pr.list_requests, admin_db, None if status == "all" else status, limit)
     except Exception as e:
@@ -425,21 +509,33 @@ async def _decide_premium_request(request_id: str, approve: bool, admin: dict, a
     from app.services import premium_requests as pr
 
     req = user = None
+    outcome = "error"
     try:
         req, user = await asyncio.to_thread(pr.decide, admin_db, request_id, approve, admin.get("user_id"))
+        outcome = "success"
     except pr.PremiumRequestError as e:
+        outcome = f"refused_{e.status_code}"
         raise HTTPException(status_code=e.status_code, detail=e.detail)
     except Exception as e:
         logger.exception("[admin] Failed to decide premium request %s: %r", request_id, e)
         raise HTTPException(status_code=500, detail="Failed to update the premium request")
     finally:
+        subject_user_id = getattr(user, "id", None) or (req or {}).get("user_id")
         if approve:
             # The tier may be saved even when a later step failed; drop the cached config.
-            approved_user_id = getattr(user, "id", None) or (req or {}).get("user_id")
-            if not approved_user_id:
-                approved_user_id = await asyncio.to_thread(_premium_request_user_id, admin_db, request_id)
-            if approved_user_id:
-                await invalidate_user_config(approved_user_id)
+            if not subject_user_id:
+                subject_user_id = await asyncio.to_thread(_premium_request_user_id, admin_db, request_id)
+            if subject_user_id:
+                await invalidate_user_config(subject_user_id)
+        # Recorded on failure too: an approval can save the tier before a later step fails.
+        await _audit(
+            admin,
+            admin_db,
+            "admin.premium_request_approved" if approve else "admin.premium_request_declined",
+            subject_user_id=subject_user_id,
+            request_id=request_id,
+            outcome=outcome,
+        )
     out: dict = {"status": "success", "request": req}
     if user is not None and getattr(user, "id", None):
         out["user"] = _format_user(user)

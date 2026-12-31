@@ -60,7 +60,7 @@ Score/metric coloring is centralized in `$lib/scoreColors.ts` (tone → class / 
 
 ## Typography
 
-Fonts load from Google Fonts in `src/routes/+layout.svelte`.
+Fonts are self-hosted via `@fontsource` in `src/lib/fonts.ts`. Never load fonts (or anything else) from a CDN; the CSP in `svelte.config.js` blocks it.
 
 - `font-sans` = **Inter**: UI and prose.
 - `font-mono` = **JetBrains Mono**: numbers, metrics, eyebrow labels
