@@ -149,7 +149,7 @@ def rescore_tss(
                 resting_hr=int(profile.get("resting_hr") or 0),
                 threshold_hr=int(profile.get("threshold_hr") or 0),
                 sport=_sport_for_db(normalize_sport(r.get("sport") or "other")),
-                gender=str(profile.get("gender") or "male"),
+                gender=profile.get("gender"),
                 threshold_hr_source=profile.get("threshold_hr_source"),
                 hr_zone_method=profile.get("hr_zone_method"),
             )

@@ -70,8 +70,10 @@
     { label: 'Training settings', meta: focus[0] ?? '', href: '/profile/training-settings' },
     { label: 'Connected apps', meta: athleteStore.syncStatus == null ? '' : connectedCount ? `${connectedCount} connected` : 'None', href: '/profile/connections' },
     { label: 'Subscription', meta: '', href: '/upgrade' },
+    { label: 'Connected AI apps', meta: '', href: '/profile/connected-apps' },
     { label: 'Notifications', meta: notificationsOn ? `${notificationsOn} on` : 'Off', href: '/profile/notifications' },
-    { label: 'Privacy', meta: '', href: '/profile/privacy' }
+    { label: 'Privacy', meta: '', href: '/profile/privacy' },
+    { label: 'About', meta: '', href: '/profile/about' }
   ]);
 
   const tierLabel = $derived(tierDisplayLabel(authStore.tier, authStore.trialEndsAt));
@@ -136,5 +138,5 @@
   </nav>
 
   <button type="button" class="h-12 rounded-[14px] border border-border bg-transparent text-red text-sm font-medium cursor-pointer" onclick={handleSignOut}>Sign out</button>
-  <span class="self-center font-mono text-[11px] text-text2/70">Astraphe · open source</span>
+  <span class="self-center font-mono text-[11px] text-text2/70">Astraphe · source-available</span>
 </div>

@@ -8,11 +8,13 @@
   import HealthAiAcknowledgement from '$lib/components/onboarding/HealthAiAcknowledgement.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { convertPace, isValidPace, normalizeUnits, kgToLbRoundedHalf, lbToKg, cmToFtIn, ftInToCm, formatPaceInput, type Units } from '$lib/utils/units';
-  import { localToday, roundBody, validatePersonalInfo, validateTrainingAnchors, type FieldErrors } from '$lib/utils/profileValidation';
+  import { ageBand, isGender, latestToday, localToday, roundBody, validatePersonalInfo, validateTrainingAnchors, type FieldErrors, type Gender } from '$lib/utils/profileValidation';
+  import { confirm } from '$lib/confirm';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount } from 'svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
+  import { consentStore } from '$lib/stores/consentStore.svelte';
   import { previousEntryPath } from '$lib/nav';
 
   let initialized = $state(false);
@@ -40,7 +42,7 @@
   // Start empty: "Finish setup" was enabled straight away with an invented birth date,
   // gender, 75 kg and 180 cm, which were then stored as the athlete's real data.
   let dob = $state('');
-  let gender = $state<'' | 'male' | 'female'>('');
+  let gender = $state<'' | Gender>('');
 
   // canonical fields (what the backend expects); NaN = not entered (empty input)
   let weightKg = $state(NaN);
@@ -69,7 +71,8 @@
   const genderOptions = [
     { value: '', label: 'Select…' },
     { value: 'male', label: 'Male' },
-    { value: 'female', label: 'Female' }
+    { value: 'female', label: 'Female' },
+    { value: 'unspecified', label: 'Prefer not to say' }
   ];
 
   // The setup form is shown in four steps; everything is still saved once, at the end.
@@ -154,7 +157,7 @@
     units = normalizeUnits(p?.measurement_units);
     timeFormat = (p?.time_format === '24h' ? '24h' : '12h') as any;
     dob = p?.date_of_birth || '';
-    gender = p?.gender === 'female' || p?.gender === 'male' ? p.gender : '';
+    gender = isGender(p?.gender) ? p.gender : '';
 
     weightKg = Number(p?.weight_kg) > 0 ? Number(p?.weight_kg) : NaN;
     heightCm = Number(p?.height_cm) > 0 ? Number(p?.height_cm) : NaN;
@@ -214,7 +217,7 @@
       if (d.units === 'metric' || d.units === 'imperial') units = d.units;
       if (d.timeFormat === '12h' || d.timeFormat === '24h') timeFormat = d.timeFormat;
       if (typeof d.dob === 'string') dob = d.dob;
-      if (d.gender === 'male' || d.gender === 'female' || d.gender === '') gender = d.gender;
+      if (isGender(d.gender) || d.gender === '') gender = d.gender;
       weightKg = num(d.weightKg);
       heightCm = num(d.heightCm);
       weightLb = num(d.weightLb);
@@ -255,7 +258,7 @@
   const haveSport = $derived(!!sport?.trim());
   const haveUnits = $derived(units === 'metric' || units === 'imperial');
   const haveTime = $derived(timeFormat === '12h' || timeFormat === '24h');
-  const haveAboutYou = $derived(/^\d{4}-\d{2}-\d{2}$/.test(dob) && (gender === 'male' || gender === 'female'));
+  const haveAboutYou = $derived(/^\d{4}-\d{2}-\d{2}$/.test(dob) && isGender(gender));
   const haveBio = $derived.by(() => {
     const w = units === 'imperial' ? lbToKg(weightLb) : Number(weightKg);
     const h = units === 'imperial' ? ftInToCm(heightFt, heightIn) : Number(heightCm);
@@ -350,6 +353,20 @@
 
   async function handleSubmit() {
     saveError = null;
+    // An under-minimum-age date closes the account on the server: make sure it isn't a
+    // slip of the year picker first (neutral wording; the limit isn't shown).
+    if (ageBand(dob, latestToday()) === 'under_minimum') {
+      const ok = await confirm({
+        title: 'Check your date of birth',
+        message: `You entered ${dob}. Is that right?`,
+        confirmText: "Yes, that's right",
+        cancelText: 'Change it'
+      });
+      if (!ok) {
+        void goto(stepHref(1), { keepFocus: true, noScroll: true });
+        return;
+      }
+    }
     saving = true;
     try {
       const nextWeightKg = units === 'imperial' ? lbToKg(weightLb) : Number(weightKg);
@@ -377,6 +394,9 @@
 
       await athleteStore.updateProfile(payload);
       clearDraft();
+      // A changed date of birth can change what needs agreeing to (13-17: a parent or
+      // guardian's consent); the layout sends the user to /consent if so.
+      await consentStore.refresh(authStore.user?.id ?? null);
       goto('/dashboard', { replaceState: true });
     } catch (e) {
       saveError = errorMessage(e, "Couldn't save your setup. Try again.");

@@ -85,7 +85,7 @@ def test_create_conversation_returns_new_id(coach_client, fake_db, test_athlete_
 def test_delete_conversation_success(coach_client, fake_db, test_athlete_id):
     res = coach_client.delete("/v1/coach/conversations/00000000-0000-0000-0000-0000000000c1")
     assert res.status_code == 200
-    assert res.json() == {"status": "success"}
+    assert res.json()["status"] == "success"
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +155,16 @@ def test_upload_document_rejects_unsupported_extension(coach_client, fake_db, te
         files={"file": ("notes.txt", b"hello", "text/plain")},
     )
     assert res.status_code == 415
+
+
+def test_upload_document_rejects_legacy_xls_with_a_hint(coach_client, fake_db, test_athlete_id):
+    # xlrd was removed (one fewer binary parser for untrusted uploads).
+    res = coach_client.post(
+        "/v1/coach/upload-document",
+        files={"file": ("plan.xls", b"\xd0\xcf\x11\xe0", "application/vnd.ms-excel")},
+    )
+    assert res.status_code == 415
+    assert ".xlsx" in res.json()["detail"]
 
 
 def test_upload_document_rejects_oversized_file(coach_client, fake_db, test_athlete_id):
@@ -234,7 +244,8 @@ def test_initialize_coach_falls_back_on_error(coach_client, fake_db, test_athlet
 # ---------------------------------------------------------------------------
 
 
-def test_conversations_endpoint_403_for_non_premium(client, fake_db):
+def test_conversations_readable_but_not_creatable_without_premium(client, fake_db):
+    """Reading your own chats is a data-access right (compliance U5); starting one isn't."""
     free_config = UserConfig(
         user_id="u1", tier="free", gemini_model="m", gemini_analysis_model="m2",
         rate_limit_rpm=5, rate_limit_rph=20, is_admin=False,
@@ -242,12 +253,14 @@ def test_conversations_endpoint_403_for_non_premium(client, fake_db):
     app.dependency_overrides[get_user_config] = lambda: free_config
     app.dependency_overrides[get_user_db] = lambda: fake_db
     try:
-        res = client.get("/v1/coach/conversations")
+        listed = client.get("/v1/coach/conversations")
+        created = client.post("/v1/coach/conversations", json={"title": "x"})
     finally:
         app.dependency_overrides.pop(get_user_config, None)
         app.dependency_overrides.pop(get_user_db, None)
 
-    assert res.status_code == 403
+    assert listed.status_code == 200
+    assert created.status_code == 403
 
 
 @pytest.mark.parametrize(

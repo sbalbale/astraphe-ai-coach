@@ -277,8 +277,12 @@ def test_redis_payload_keeps_only_the_fields_get_user_config_reads(monkeypatch):
     monkeypatch.setattr(deps, "_auth_get_user", _GoTrue(meta))
     first = _config()
     stored = json.loads(redis.data["user_config:user-1"]["s:sess-1"])["app_metadata"]
-    assert stored == {"tier": "premium", "is_admin": True, "rate_limit_rpm": 5}
-    assert _config() == first
+    # is_admin is never cached: admin checks ask GoTrue (require_fresh_admin).
+    assert stored == {"tier": "premium", "rate_limit_rpm": 5}
+    assert first.is_admin is True
+    cached = _config()
+    assert cached.tier == first.tier and cached.rate_limit_rpm == first.rate_limit_rpm
+    assert cached.is_admin is False
 
 
 def test_redis_blip_never_serves_a_copy_another_replica_invalidated(monkeypatch):

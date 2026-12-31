@@ -207,7 +207,7 @@ COACH_SAFETY_EVENTS = Counter(
 # --- Series initialisation ---------------------------------------------------------------
 
 # The long-running loops started from main.py (each calls loop_iteration with one of these).
-KNOWN_LOOPS = ("token_refresh", "garmin_poll", "notification")
+KNOWN_LOOPS = ("token_refresh", "garmin_poll", "notification", "retention", "account_cleanup")
 
 
 def init_known_series(llm_models: Iterable[tuple[str, str | None]] = ()) -> None:

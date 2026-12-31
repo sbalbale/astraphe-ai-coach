@@ -22,6 +22,7 @@ from app.dependencies import (
     get_current_gemini_analysis_model,
     get_current_user_tier,
     get_user_db,
+    require_ai_consents,
     run_supabase_call,
 )
 from app.services.algorithms import compute_z_score
@@ -1297,7 +1298,7 @@ def _get_or_compute(
     return {"content": final_text, "fingerprint": fp, "cached": False, "model": used_model}
 
 
-@router.get("/recovery")
+@router.get("/recovery", dependencies=[Depends(require_ai_consents)])
 async def recovery_analysis(
     day: Optional[str] = Query(None, description="YYYY-MM-DD"),
     athlete_id: str = Depends(get_current_athlete),
@@ -1311,7 +1312,7 @@ async def recovery_analysis(
     return {"status": "success", "analysis": analysis}
 
 
-@router.get("/sleep")
+@router.get("/sleep", dependencies=[Depends(require_ai_consents)])
 async def sleep_analysis(
     day: Optional[str] = Query(None, description="YYYY-MM-DD"),
     athlete_id: str = Depends(get_current_athlete),
@@ -1325,7 +1326,7 @@ async def sleep_analysis(
     return {"status": "success", "analysis": analysis}
 
 
-@router.get("/strain")
+@router.get("/strain", dependencies=[Depends(require_ai_consents)])
 async def strain_analysis(
     day: Optional[str] = Query(None, description="YYYY-MM-DD"),
     athlete_id: str = Depends(get_current_athlete),
@@ -1339,7 +1340,7 @@ async def strain_analysis(
     return {"status": "success", "analysis": analysis}
 
 
-@router.get("/training-load")
+@router.get("/training-load", dependencies=[Depends(require_ai_consents)])
 async def training_load_analysis(
     end_day: Optional[str] = Query(None, description="YYYY-MM-DD"),
     athlete_id: str = Depends(get_current_athlete),
@@ -1392,7 +1393,7 @@ async def _cached_dashboard_analysis(db: Client, athlete_id: str, scope_key: str
         return None
 
 
-@router.get("/dashboard-summary")
+@router.get("/dashboard-summary", dependencies=[Depends(require_ai_consents)])
 async def dashboard_summary_analysis(
     day: Optional[str] = Query(None, description="YYYY-MM-DD"),
     athlete_id: str = Depends(get_current_athlete),
@@ -1482,7 +1483,7 @@ _WORKOUT_ANALYSIS_SELECT = (
 )
 
 
-@router.get("/workout/{workout_id}")
+@router.get("/workout/{workout_id}", dependencies=[Depends(require_ai_consents)])
 async def workout_analysis(
     workout_id: UUID,
     athlete_id: str = Depends(get_current_athlete),
@@ -1536,7 +1537,7 @@ async def workout_analysis(
     return {"status": "success", "analysis": analysis}
 
 
-@router.get("/time-in-zones")
+@router.get("/time-in-zones", dependencies=[Depends(require_ai_consents)])
 async def time_in_zones_analysis(
     window_start: Optional[str] = Query(None, description="YYYY-MM-DD"),
     window_end: Optional[str] = Query(None, description="YYYY-MM-DD"),

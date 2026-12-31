@@ -11,7 +11,7 @@ from app.core.request_context import RequestContextMiddleware
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.security_headers import SECURITY_HEADERS
 from app.services.background import spawn
-from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account, coach_reports, billing
+from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, healthkit, plan, debug, analysis, training_plans, admin, notifications, weight, account, account_export, consents, coach_reports, imports, billing
 from app.config import settings
 from app.core.log_config import configure_logging
 from app.core.tracing import configure_tracing
@@ -19,7 +19,7 @@ from app.core.tracing import configure_tracing
 configure_logging()
 
 from app.core.rate_limiter import RateLimiter
-from app.core.redis import close_redis, describe_redis_url, ping_redis
+from app.core.redis import close_redis, describe_redis_url, ping_redis, redis_url_has_password
 from app.core.supabase_health import ping_supabase
 from app.services.token_refresh import token_refresh_loop
 from app.services.garmin import poll_loop as garmin_poll_loop
@@ -98,10 +98,11 @@ async def start_whoop_startup_backfill():
 
 @app.on_event("startup")
 async def start_garmin_poll_loop():
-    # Garmin has no webhook (see docs/GARMIN_INTEGRATION.md), so this loop is
-    # the only sync path — it also self-heals on restart since its first
-    # tick runs immediately, before the first sleep.
-    if not settings.BACKGROUND_LOOPS_ENABLED:
+    # Polls the unofficial garminconnect sessions (self-hosters only). The official
+    # Garmin API pushes data to /garmin/webhook instead, so with
+    # GARMIN_CREDENTIAL_LOGIN_ENABLED off (the default) nothing polls Garmin. The first
+    # tick runs immediately, so it self-heals on restart.
+    if not (settings.BACKGROUND_LOOPS_ENABLED and settings.GARMIN_CREDENTIAL_LOGIN_ENABLED):
         return
     _spawn(garmin_poll_loop(), loop=True)
 
@@ -115,6 +116,28 @@ async def start_notification_loop():
     from app.services.notification_scheduler import notification_loop
 
     _spawn(notification_loop(), loop=True)
+
+
+@app.on_event("startup")
+async def start_retention_loop():
+    # Daily: prune dead push tokens and old auth audit entries, strip raw-payload GPS.
+    # One replica per day runs it (Redis claim); every step is idempotent anyway.
+    if not (settings.BACKGROUND_LOOPS_ENABLED and settings.RETENTION_JOB_ENABLED):
+        return
+    from app.services.retention import retention_loop
+
+    _spawn(retention_loop(), loop=True)
+
+
+@app.on_event("startup")
+async def start_account_cleanup_loop():
+    # Retries account clean-up a third party blocked (Storage, Resend, provider revokes):
+    # services/cleanup_queue.py. Jobs are claimed with SKIP LOCKED, so every replica can run it.
+    if not settings.BACKGROUND_LOOPS_ENABLED:
+        return
+    from app.services.cleanup_queue import cleanup_loop
+
+    _spawn(cleanup_loop(), loop=True)
 
 
 @app.on_event("startup")
@@ -194,6 +217,18 @@ async def validate_production_config():
         logger.warning("[startup] CLOUDFLARE_EDGE_ENFORCE is on but CLOUDFLARE_EDGE_SECRET is unset; no edge check runs")
     elif (settings.CLOUDFLARE_EDGE_SECRET or "").strip():
         logger.info("[startup] Cloudflare edge header check on, enforce=%s", settings.CLOUDFLARE_EDGE_ENFORCE)
+    if settings.APP_ENV == "production" and not settings.CLOUDFLARE_EDGE_ENFORCE:
+        # Without enforcement, any LAN or in-cluster caller can pick its own client IP
+        # (CF-Connecting-IP) and so its rate-limit bucket. Refuse only when the operator
+        # has said production is meant to enforce; otherwise shout.
+        msg = (
+            "CLOUDFLARE_EDGE_ENFORCE is off in production: client IPs from CF-Connecting-IP / "
+            "X-Forwarded-For are trusted without proof the request came through Cloudflare. "
+            "Follow docs/DEPLOYMENT.md#cloudflare-edge-header-client-ip and set it to true."
+        )
+        if settings.CLOUDFLARE_EDGE_ENFORCE_REQUIRED:
+            raise RuntimeError(msg + " Refusing to start (CLOUDFLARE_EDGE_ENFORCE_REQUIRED=true).")
+        logger.error("[startup] SECURITY: %s", msg)
     if settings.APP_ENV == "production" and settings.WHOOP_WEBHOOK_SKIP_SIG_CHECK:
         raise RuntimeError(
             "WHOOP_WEBHOOK_SKIP_SIG_CHECK must not be set when APP_ENV=production "
@@ -214,6 +249,13 @@ async def validate_production_config():
             # without Redis for the single-use state check (services/oauth_state.py).
             logger.error(
                 "[startup] REDIS_URL is unset in production: WHOOP/Strava connect callbacks will return 503."
+            )
+        elif not redis_url_has_password(settings.REDIS_URL):
+            # Redis holds cached health data and session-scoped auth fields. Warn until
+            # the password rollout (infrastructure/redis/README.md) is done.
+            logger.error(
+                "[startup] SECURITY: REDIS_URL has no password in production. Put the Redis "
+                "password in REDIS_URL (astraphe-env Secret); see infrastructure/redis/README.md."
             )
     if not settings.STRAVA_WEBHOOK_PATH_SECRET:
         logger.warning(
@@ -454,14 +496,27 @@ app.add_middleware(
     # or the cap silently stops applying.
     path_prefixes=(f"{coach.router.prefix}/upload-document",),
 )
+# History import (Garmin export ZIP / FIT / GPX): its own, larger cap, plus room for the
+# multipart framing. Same root_path caveat as above.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.HISTORY_IMPORT_MAX_UPLOAD_BYTES + 1024 * 1024,
+    path_prefixes=(imports.router.prefix,),
+)
 # Same cap for the provider webhooks: unauthenticated until the signature check, which
 # needs the whole body, and exempt from the per-IP limit below (vendor bursts come from
 # a few shared IPs). Same root_path caveat as above.
 app.add_middleware(
     BodySizeLimitMiddleware,
     max_bytes=settings.WEBHOOK_MAX_BODY_BYTES,
-    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("garmin", "whoop", "strava"))
+    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("whoop", "strava"))
     + (f"{billing.router.prefix}{billing.WEBHOOK_PATH}",),
+)
+# Garmin pushes activity details (per-second samples) inline, so its cap is larger.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.GARMIN_WEBHOOK_MAX_BODY_BYTES,
+    path_prefixes=(f"{sync.router.prefix}/garmin/webhook",),
 )
 app.add_middleware(IPRateLimitMiddleware)        # middle
 app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s
@@ -494,8 +549,11 @@ app.include_router(biometrics.router)
 app.include_router(weight.router)
 app.include_router(coach.router)
 app.include_router(coach_reports.router)
-app.include_router(sync.router)
+# garmin_sync first: its /oauth/garmin/complete and DELETE /garmin must win over sync.py's
+# generic /oauth/{provider}/complete and DELETE /{provider}.
 app.include_router(garmin_sync.router)
+app.include_router(healthkit.router)
+app.include_router(sync.router)
 app.include_router(plan.router)
 app.include_router(training_plans.router)
 if settings.APP_ENV != "production":
@@ -503,9 +561,12 @@ if settings.APP_ENV != "production":
 app.include_router(analysis.router)
 app.include_router(admin.router)
 app.include_router(account.router)
+app.include_router(account_export.router)
+app.include_router(consents.router)
 app.include_router(billing.router)
 app.include_router(notifications.router)
 app.include_router(client_log.router)
+app.include_router(imports.router)
 
 @app.get("/health")
 async def health_check():

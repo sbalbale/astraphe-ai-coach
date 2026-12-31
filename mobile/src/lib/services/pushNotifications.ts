@@ -34,9 +34,20 @@ export async function requestPushPermission(): Promise<boolean> {
   }
 }
 
+/**
+ * Which push service a token belongs to. On iOS the app has no Firebase SDK, so
+ * Capacitor reports the raw APNs device token (hex) and the backend sends it straight to
+ * APNs; Android tokens are FCM registration tokens.
+ */
+export type PushProvider = 'apns' | 'fcm' | 'webpush';
+
+export function nativePushProvider(platform: string): PushProvider {
+  return platform === 'ios' ? 'apns' : 'fcm';
+}
+
 // The token this device registered for the signed-in user, so sign-out can remove it
 // (otherwise the previous user's coach notifications keep arriving on this device).
-let _registered: { token: string; platform: string } | null = null;
+let _registered: { token: string; platform: string; provider: PushProvider } | null = null;
 
 /** Remove this device's push token from the signed-in account. Best-effort. */
 export async function unregisterPushToken(): Promise<void> {
@@ -58,22 +69,33 @@ export function safeNotificationPath(url: unknown): string {
 }
 
 /**
- * How web push setup ended, so the settings button can say why it didn't turn on:
- * 'ok' (subscribed and saved), 'skipped' (a browser tab without permission yet, or iOS
- * outside the Home Screen app), 'unsupported', 'not-configured' (no VAPID key in this
- * build), 'no-service-worker' (it never became ready), 'failed' (subscribe or save threw).
+ * How push setup ended, so the settings button can say why it didn't turn on:
+ * 'ok' (subscribed and saved), 'needs-permission' (the OS hasn't been asked yet: show the
+ * explainer first, see $lib/pushPrimer), 'skipped' (denied, a browser tab without
+ * permission yet, or iOS outside the Home Screen app), 'unsupported', 'not-configured' (no
+ * VAPID key in this build), 'no-service-worker' (it never became ready), 'failed'
+ * (subscribe or save threw).
  */
-export type PushSetupResult = 'ok' | 'skipped' | 'unsupported' | 'not-configured' | 'no-service-worker' | 'failed';
+export type PushSetupResult =
+  | 'ok'
+  | 'needs-permission'
+  | 'skipped'
+  | 'unsupported'
+  | 'not-configured'
+  | 'no-service-worker'
+  | 'failed';
 
 /**
- * Full push setup: request permission, register token, attach listeners.
- * Safe to call multiple times — Capacitor deduplicates listeners.
+ * Push setup for a device that already has notification permission: register the token
+ * and attach listeners. It never shows the OS permission prompt itself: when permission
+ * hasn't been asked yet it returns 'needs-permission', and the caller shows the explainer
+ * ($lib/pushPrimer) or the settings screen's button, which call requestPushPermission()
+ * and then this. Safe to call multiple times (listeners are replaced, not stacked).
  */
 export async function initPushNotifications(): Promise<PushSetupResult> {
   try {
     if (Capacitor.isNativePlatform()) {
-      await _initNativePush();
-      return 'ok';
+      return await _initNativePush();
     }
     return await _initWebPush();
   } catch (e) {
@@ -82,12 +104,11 @@ export async function initPushNotifications(): Promise<PushSetupResult> {
   }
 }
 
-async function _initNativePush(): Promise<void> {
-  let permStatus = await PushNotifications.checkPermissions();
-  if (permStatus.receive === 'prompt') {
-    permStatus = await PushNotifications.requestPermissions();
-  }
-  if (permStatus.receive !== 'granted') return;
+async function _initNativePush(): Promise<PushSetupResult> {
+  const permStatus = await PushNotifications.checkPermissions();
+  // 'prompt-with-rationale' is Android's "asked once, ask again with a reason".
+  if (permStatus.receive === 'prompt' || permStatus.receive === 'prompt-with-rationale') return 'needs-permission';
+  if (permStatus.receive !== 'granted') return 'skipped';
 
   // Listeners first: a fast 'registration' event fired before the listener existed
   // was lost, and the token never reached the server.
@@ -96,7 +117,7 @@ async function _initNativePush(): Promise<void> {
   {
     await PushNotifications.addListener('registration', async (token) => {
       const platform = Capacitor.getPlatform() as 'ios' | 'android';
-      _registered = { token: token.value, platform };
+      _registered = { token: token.value, platform, provider: nativePushProvider(platform) };
       await api.post('/v1/notifications/token', _registered).catch((e) => console.warn('[Push] Saving the token failed:', e));
     });
 
@@ -118,6 +139,7 @@ async function _initNativePush(): Promise<void> {
   // Re-registering re-emits 'registration', which posts the token for the *current*
   // user (a new sign-in on this device).
   await PushNotifications.register();
+  return 'ok';
 }
 
 /**
@@ -172,15 +194,11 @@ async function _initWebPush(): Promise<PushSetupResult> {
     return 'not-configured';
   }
 
-  // No permission, no push: don't register the worker for nothing. In a browser tab, ask
-  // only from the settings screen's button (it requests permission first); this also runs
-  // on every sign-in, without a user gesture.
+  // No permission, no push: don't register the worker for nothing. Never ask from here:
+  // this runs on every sign-in, without a user gesture. In a browser tab only the settings
+  // screen's button asks; in the installed app the explainer ($lib/pushPrimer) offers it.
   if (Notification.permission === 'denied') return 'skipped';
-  if (Notification.permission !== 'granted') {
-    if (!standalone) return 'skipped';
-    const result = await Notification.requestPermission();
-    if (result !== 'granted') return 'skipped';
-  }
+  if (Notification.permission !== 'granted') return standalone ? 'needs-permission' : 'skipped';
 
   const reg = await pushServiceWorker();
   if (!reg?.pushManager) return 'no-service-worker';
@@ -193,7 +211,7 @@ async function _initWebPush(): Promise<PushSetupResult> {
     });
   }
 
-  _registered = { token: JSON.stringify(sub.toJSON()), platform: 'web' };
+  _registered = { token: JSON.stringify(sub.toJSON()), platform: 'web', provider: 'webpush' };
   await api.post('/v1/notifications/token', _registered);
   return 'ok';
 }

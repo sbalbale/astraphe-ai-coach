@@ -56,6 +56,8 @@ class UserConfig:
     gemini_analysis_model: str # model for analysis endpoints
     rate_limit_rpm: int        # AI requests per minute
     rate_limit_rph: int        # AI requests per hour
+    # Never cached: False on a cache hit. Gate admin-only actions on
+    # require_fresh_admin(), which asks GoTrue every time.
     is_admin: bool
 
 
@@ -204,6 +206,9 @@ def _user_db_for_token(token: str) -> Client:
 
 
 async def get_user_db(credentials: HTTPAuthorizationCredentials = Security(security)) -> Client:
+    # Connected AI app (MCP) tokens never get a DB client from this API, whatever the
+    # route: they could otherwise read coach chats and memories through it.
+    reject_third_party_oauth_token(credentials.credentials)
     return _user_db_for_token(credentials.credentials)
 
 
@@ -343,6 +348,31 @@ def reject_third_party_oauth_token(token: str) -> None:
     """
     if unverified_jwt_claims(token).get("client_id"):
         raise HTTPException(status_code=403, detail="Third-party app tokens can't be used with this API")
+
+
+# The app and scripts match this detail (with status 403) to ask for the TOTP code.
+ADMIN_MFA_REQUIRED_DETAIL = "Admin access requires multi-factor authentication. Verify your TOTP code and retry."
+
+
+def session_has_mfa(claims: dict) -> bool:
+    """
+    True when the session behind these claims passed multi-factor authentication.
+    Supabase Auth sets `aal` to "aal2" once a TOTP (or other second) factor is verified
+    for the session; a password, magic link or OAuth sign-in alone is "aal1".
+    """
+    return claims.get("aal") == "aal2"
+
+
+def require_admin_mfa(token: str) -> None:
+    """
+    For admin routes, after GoTrue has verified `token`: refuse an aal1 session with 403
+    when ADMIN_REQUIRE_MFA is on (the default). Reading the claims unverified is safe only
+    because GoTrue has already verified the token.
+    """
+    if not settings.ADMIN_REQUIRE_MFA:
+        return
+    if not session_has_mfa(unverified_jwt_claims(token)):
+        raise HTTPException(status_code=403, detail=ADMIN_MFA_REQUIRED_DETAIL)
 
 
 def _dev_auth_fallback_allowed() -> bool:
@@ -492,6 +522,30 @@ def last_sign_in_timestamp(claims: dict) -> int | None:
     return max(stamps) if stamps else None
 
 
+def token_recently_signed_in(token: str | None) -> bool:
+    """Whether a token the request has already verified (get_current_athlete) comes from
+    a sign-in within REAUTH_MAX_AGE_SECONDS. False for a missing or unreadable token."""
+    import time
+
+    if not token:
+        return False
+    try:
+        signed_in_at = last_sign_in_timestamp(unverified_jwt_claims(token))
+    except Exception:  # noqa: BLE001
+        return False
+    now = time.time()
+    return (
+        signed_in_at is not None
+        and now - signed_in_at <= REAUTH_MAX_AGE_SECONDS
+        and signed_in_at - now <= _REAUTH_CLOCK_SKEW_SECONDS
+    )
+
+
+def bearer_token(request: Any) -> str | None:
+    header = (getattr(request, "headers", None) or {}).get("authorization") or ""
+    return header[7:].strip() if header.lower().startswith("bearer ") else None
+
+
 async def get_recently_authenticated_user(
     credentials: HTTPAuthorizationCredentials = Security(security),
     db: Client = Depends(get_user_db),
@@ -602,7 +656,9 @@ def _resolve_rate_limits(app_meta: dict, tier: str) -> tuple[int, int]:
 # involved). If Redis errors, GoTrue is asked. Without Redis, this process keeps the
 # same shape, with a per-user generation counter in place of the version.
 _USER_CONFIG_CACHE_MAX = 10_000
-# Only what get_user_config reads is cached.
+# Only what get_user_config reads is cached. is_admin is deliberately left out: an admin
+# grant or revoke must take effect at once, and the cache (Redis, shared by every pod)
+# must not hold privilege. Admin checks go through require_fresh_admin().
 _USER_CONFIG_META_KEYS = (
     "tier",
     "trial_ends_at",
@@ -610,7 +666,6 @@ _USER_CONFIG_META_KEYS = (
     "gemini_analysis_model",
     "rate_limit_rpm",
     "rate_limit_rph",
-    "is_admin",
 )
 _user_config_cache: dict[str, dict[str, tuple[dict, Any, int, float]]] = {}
 # user id -> (generation, monotonic time of the last bump)
@@ -825,7 +880,8 @@ async def get_user_config(
             gemini_analysis_model=analysis_model,
             rate_limit_rpm=rpm,
             rate_limit_rph=rph,
-            is_admin=bool(app_meta.get("is_admin", False)),
+            # Only trusted when read from GoTrue just now (never from the cache).
+            is_admin=bool(cached is None and app_meta.get("is_admin", False)),
         )
     except HTTPException:
         raise
@@ -838,6 +894,35 @@ async def get_user_config(
         # with a spurious 403 "Premium membership required".
         logger.warning("get_user_config: auth lookup failed: %s", e, exc_info=True)
         raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.")
+
+
+ADMIN_REQUIRED_DETAIL = "Admin access required"
+
+
+async def require_fresh_admin(token: str, db: Client) -> str:
+    """
+    Raise 403 unless GoTrue says, right now, that the token's user has
+    app_metadata.is_admin. Never reads a cache, so a revoked admin loses access at once.
+    Third-party (MCP) OAuth tokens never pass, even for an admin user. Returns the user id.
+    """
+    try:
+        user_res = await _auth_get_user(db, token)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        # Same split as get_user_config: a bad token is 401, a GoTrue outage is a
+        # retryable 503 (a 401 would make clients drop a valid session).
+        err_str = str(e).lower()
+        if any(k in err_str for k in ("invalid", "expired", "unauthorized", "jwt", "token")):
+            raise HTTPException(status_code=401, detail="Invalid or expired token") from e
+        logger.warning("fresh admin check: auth lookup failed: %s", type(e).__name__)
+        raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.") from e
+    reject_third_party_oauth_token(token)
+    u = getattr(user_res, "user", None)
+    app_meta = (getattr(u, "app_metadata", None) or {}) if u is not None else {}
+    if u is None or not app_meta.get("is_admin"):
+        raise HTTPException(status_code=403, detail=ADMIN_REQUIRED_DETAIL)
+    return u.id
 
 
 # ---------------------------------------------------------------------------
@@ -906,3 +991,64 @@ async def get_current_gemini_analysis_model(
     config: UserConfig = Depends(get_user_config),
 ) -> str:
     return config.gemini_analysis_model
+
+
+# ---------------------------------------------------------------------------
+# Consents (athlete_consents; app/models/consent.py has the current versions)
+# ---------------------------------------------------------------------------
+
+async def get_consent_state(
+    athlete_id: str = Depends(get_current_athlete),
+    db: Client = Depends(get_admin_db),
+):
+    """The caller's date of birth and active consents. Read with the service role,
+    scoped to the athlete id from the verified token (the gated routes don't all have a
+    user client). Fails closed: if they can't be read, the request is refused (503)."""
+    from app.services import consents as consent_service
+
+    try:
+        return await run_supabase_call(lambda: consent_service.load_consent_state(db, athlete_id))
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("consents: state read failed athlete_id=%s", athlete_id, exc_info=True)
+        raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.")
+
+
+def require_consents(kinds: tuple[str, ...] | None = None):
+    """
+    Refuse the request with 403 ``{"code": "consent_required", "missing": [...]}`` unless
+    the caller has a date of birth (13+), the account consents (Terms, Privacy Policy, US
+    residency), parental consent when aged 13-17, and every kind in ``kinds`` (all the
+    required ones when None) at its current version. The app routes to its consent
+    screen on that code. Use as ``Depends(require_consents(("health_data",)))``.
+    """
+
+    async def _dep(state=Depends(get_consent_state)) -> None:
+        from app.services.consents import CONSENT_REQUIRED_CODE
+
+        missing = state.missing(kinds)
+        if missing:
+            withdrawn_only = all(state.deliberately_withdrawn(k) for k in missing)
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": CONSENT_REQUIRED_CODE,
+                    "missing": missing,
+                    # Withdrawn in Privacy settings: the app doesn't block, it explains.
+                    "withdrawn": withdrawn_only,
+                    "message": (
+                        "You turned this off in Privacy settings. Turn it back on there to use it."
+                        if withdrawn_only
+                        else "Review and accept the latest terms and permissions to continue."
+                    ),
+                },
+            )
+
+    return _dep
+
+
+# Shared gates for the routers: the AI coach / AI analysis need both health-data and
+# AI-processing consent; provider connect, sync and backfill need health-data consent.
+require_ai_consents = require_consents(("health_data", "ai_processing"))
+require_health_data_consent = require_consents(("health_data",))

@@ -2,11 +2,11 @@
 
 Self-hosted logs, traces, metrics, dashboards and alerts for the k3s cluster.
 
-- **Logs:** every pod in the `astraphe` and `supabase` namespaces, plus Kubernetes events from those and `observability`, kept for **30 days** and searchable in Grafana.
+- **Logs:** every pod in the `astraphe` and `supabase` namespaces, plus Kubernetes events from those and `observability`, kept for **30 days** and searchable in Grafana. Security streams (the backend's `app.security` audit logger and the Supabase auth container) are kept for **1 year** (`retention_stream` in `loki-config.yaml`; see `docs/INCIDENT_RESPONSE.md`).
 - **Scope:** this stack covers Astraphe only, not the rest of the homelab. Logs, events and the workload and volume alerts are limited to the `astraphe`, `supabase` and `observability` namespaces. Node, disk and Longhorn-capacity alerts stay cluster-wide, because Astraphe runs on that hardware.
 - **Traces:** the backend's OpenTelemetry traces, kept for **7 days** in Tempo and linked both ways with the logs (see [Traces](#traces)).
 - **Metrics:** the existing `monitoring/prometheus-server` (Helm, 30-day retention, capped at 18 GB on a 20 Gi volume) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server, plus the backend and MCP pods once they are annotated (see [Service metrics](#service-metrics)), the Redis and Postgres exporters and Longhorn (see [Databases and storage](#databases-and-storage)).
-- **Dashboards:** the **Astraphe service** metrics dashboard (with slow and failed traces) and the **Astraphe backend** log dashboard, plus eight vendored cluster, node, database and storage dashboards in the **Infra** folder.
+- **Dashboards:** the **Astraphe service** metrics dashboard (with slow and failed traces) and the **Astraphe backend** log dashboard, plus seven vendored cluster, node and database dashboards in the **Infra** folder.
 - **Alerts:** three log-based rules on the backend and fourteen metric rules on the cluster, databases and storage, all emailed.
 
 | Component | What it does | Kind | Memory (request / limit) |
@@ -92,17 +92,23 @@ Don't expose Grafana publicly without Access in front of it.
 
 - **Astraphe → Astraphe service** (`grafana/astraphe-service.json`): Prometheus RED, slow and failed traces, background work, LLM, MCP and pod panels. See [Service metrics](#service-metrics).
 - **Astraphe → Astraphe backend** (`grafana/astraphe-backend.json`): Loki-based request, error and log panels.
-- **Infra** (`grafana/dashboards/`, sources and licenses in `NOTICE.md`): Node Exporter Full; Kubernetes Global / Namespaces / Nodes / Pods; Redis, PostgreSQL and Longhorn (see [Databases and storage](#databases-and-storage)). They use the `prometheus` datasource uid.
+- **Infra** (`grafana/dashboards/`, sources and licenses in `NOTICE.md`): Node Exporter Full; Kubernetes Global / Namespaces / Nodes / Pods; Redis and PostgreSQL (see [Databases and storage](#databases-and-storage)). They use the `prometheus` datasource uid.
 
 ### Alerts
 
-`grafana/alerts.yaml` provisions these rules, in two groups.
+`grafana/alerts.yaml` provisions these rules, in three groups.
 
 **Astraphe** (Loki):
 
 - **Backend error spike:** more than 20 ERROR lines in 5 minutes.
 - **API 5xx responses:** more than 10 in 5 minutes.
 - **Background job errors:** 3 or more ERROR lines carrying a `job` in 15 minutes.
+
+**Astraphe security** (`astraphe-security` group, label `kind=security`; runbook in `docs/INCIDENT_RESPONSE.md`):
+
+- **API 401/403 spike:** more than 50 refused requests in 10 minutes (Prometheus `astraphe_http_requests_total`).
+- **Admin route used:** any `admin.*` event on the `app.security` logger in 5 minutes, including refusals of the admin account (no MFA, third-party token). Non-admins refused on admin routes don't count here; the 401/403 spike alert covers floods. Fires when you do admin work yourself.
+- **MCP client registered:** any `POST .../oauth/clients/register` in the `supabase` namespace's logs in 15 minutes.
 
 **Infra** (Prometheus, one alert per node, pod or volume):
 
@@ -192,13 +198,34 @@ kubectl -n observability create secret generic postgres-exporter \
 kubectl -n observability rollout restart deploy/postgres-exporter
 ```
 
+### TLS to Postgres
+
+The exporter connects with `sslmode=require` (encrypted, server certificate not verified). Postgres must have SSL on, or the exporter can't connect and **Postgres down** fires. Check before applying `exporters.yaml`:
+
+```sh
+kubectl -n supabase exec supabase-db-0 -- psql -U supabase_admin -d postgres -Atc 'SHOW ssl'   # must print "on"
+```
+
+If it prints `off`, turn SSL on first, or apply the rest of this kustomization and hold `exporters.yaml` at the previous revision until it is on. A self-signed certificate is enough for `require`. Postgres needs `ssl_cert_file` and `ssl_key_file` (`SHOW ssl_cert_file;`) to exist, be readable by the `postgres` user, and the key to be mode 0600; then `ALTER SYSTEM SET ssl = on; SELECT pg_reload_conf();`. Check `SHOW ssl` again before applying. Turning SSL on doesn't affect clients that don't ask for it (Supabase's own services connect without TLS inside the cluster).
+
+Afterwards, `pg_stat_ssl` shows the exporter's connections with `ssl = t`:
+
+```sh
+kubectl -n supabase exec supabase-db-0 -- psql -U supabase_admin -d postgres -Atc \
+  "select a.usename, s.ssl, s.version from pg_stat_ssl s join pg_stat_activity a using (pid) where a.usename = 'prometheus_exporter'"
+```
+
+### Redis password
+
+The Redis exporter authenticates as `default` with the `password` key of the `redis-exporter` Secret in `observability`. The Secret is optional: without it the exporter connects without a password, so the manifest can be applied before the Redis password rollout. Create it as part of that rollout ([`../redis/README.md`](../redis/README.md)), then `kubectl -n observability rollout restart deploy/redis-exporter`.
+
 ### Dashboards
 
-All three are in the **Infra** folder; sources and licenses are in `grafana/dashboards/NOTICE.md`.
+Both are in the **Infra** folder; sources and licenses are in `grafana/dashboards/NOTICE.md`.
 
 - **Infra / Redis** (`redis.json`, grafana.com 763 by the redis_exporter author): memory against maxmemory, clients, commands, hit ratio, evictions, network.
 - **Infra / PostgreSQL** (`postgres.json`, the postgres_exporter mixin dashboard): transactions, row activity, buffers, cache hit ratio, deadlocks, connections per database.
-- **Infra / Longhorn** (`longhorn.json`, grafana.com 17626, linked from the Longhorn docs): node and disk usage, volume health and capacity, volume IOPS, throughput and latency, manager and instance-manager resources.
+- **Longhorn** is not vendored: the dashboard linked from the Longhorn docs (grafana.com/dashboards/17626) has no license, so it can't be redistributed here. To use it, import it by ID in Grafana (**Dashboards → New → Import**, ID `17626`) and pick the `prometheus` datasource. The Longhorn alerts below don't depend on it.
 
 ### Alerts
 

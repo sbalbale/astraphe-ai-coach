@@ -1,0 +1,14 @@
+# Encryption at rest for the k3s cluster. Applied by hand, never by CI. See README.md.
+#
+#   kubectl apply -k infrastructure/encryption     # the longhorn-encrypted StorageClass
+#
+# Only the StorageClass is a resource here. The k3s config drop-in
+# (k3s-secrets-encryption.config.yaml) goes on the server nodes, and
+# copy-volume-job.template.yaml is a one-off template filled in with envsubst.
+# The Secret longhorn-system/longhorn-crypto is created by hand (README.md); its value is
+# never in the repo.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - longhorn-encrypted-storageclass.yaml

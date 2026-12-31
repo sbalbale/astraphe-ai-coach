@@ -1019,6 +1019,11 @@ def handle_calculate_nutrition(
     }
 
 
+# Coach memory is off (athletes.privacy_settings.memory_extraction = false).
+_MEMORY_OFF = {
+    "error": "memory_off",
+    "message": "The athlete turned off coach memory in Profile > Privacy, so nothing was saved.",
+}
 _MEMORY_REJECTED = {
     "error": "memory_rejected",
     "message": (
@@ -1036,15 +1041,17 @@ def handle_save_memory(
     db: Client,
 ) -> dict[str, Any]:
     """Persist an important athlete fact to long-term coach memory."""
-    from app.services.memory import sanitize_memory_text, save_coach_memory
+    from app.services.memory import memory_saving_enabled, sanitize_memory_text, save_coach_memory
 
     if not str(args.get("content", "")).strip():
         return {"error": "content is required"}
     content = sanitize_memory_text(args.get("content"))
     if not content:
         return _MEMORY_REJECTED
+    if not memory_saving_enabled(athlete_id, db):
+        return _MEMORY_OFF
     try:
-        if not save_coach_memory(athlete_id, content, db):
+        if not save_coach_memory(athlete_id, content, db, setting_checked=True):
             return {"error": "memory_not_saved"}
         return {"status": "saved", "content": content}
     except Exception as e:
@@ -1072,11 +1079,19 @@ def handle_update_memory(
     if args.get("content") is not None:
         if not str(args["content"]).strip():
             return {"error": "content cannot be empty"}
-        from app.services.memory import _embedding_fields, _embedding_or_none, sanitize_memory_text
+        from app.services.memory import (
+            _embedding_fields,
+            _embedding_or_none,
+            memory_saving_enabled,
+            sanitize_memory_text,
+        )
 
         content = sanitize_memory_text(args["content"])  # same checks and cap as save_memory
         if not content:
             return _MEMORY_REJECTED
+        # Rewriting a memory's text is saving a new fact: not while coach memory is off.
+        if not memory_saving_enabled(athlete_id, db):
+            return _MEMORY_OFF
         update["content"] = content
         # The old vector would keep matching the old text; NULL (endpoint down) is filled in
         # later by scripts/reembed_memories.py.
