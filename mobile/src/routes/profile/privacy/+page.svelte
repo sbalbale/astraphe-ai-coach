@@ -184,6 +184,33 @@
   </div>
 
   <div class="flex flex-col gap-2">
+    <span class="font-mono text-[11px] text-text2">Your data</span>
+    <section aria-label="Your data" class="bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col">
+      {#each [
+        { href: '/profile/privacy/export', title: 'Download my data', desc: 'A copy of everything we hold about you, including the companies we share it with.' },
+        { href: '/profile/privacy/chats', title: 'Coach chats', desc: 'Read and delete your past conversations with the coach.' },
+        { href: '/profile/privacy/memories', title: 'Coach memories', desc: 'See and delete what the AI coach remembers about you.' }
+      ] as row, i (row.href)}
+        <button
+          type="button"
+          class="flex items-center gap-4 py-3.5 text-left bg-transparent border-0 p-0 cursor-pointer text-text0 {i ? 'border-t border-border' : ''}"
+          onclick={() => navTo(row.href)}
+        >
+          <span class="flex-1 min-w-0 flex flex-col gap-0.5">
+            <span class="text-base font-medium">{row.title}</span>
+            <span class="text-[13px] leading-[1.4] text-text2">{row.desc}</span>
+          </span>
+          <span aria-hidden="true" class="text-text2">›</span>
+        </button>
+      {/each}
+      <p class="m-0 py-3.5 border-t border-border text-[13px] leading-[1.45] text-text2">
+        You can always read, download and delete your coach chats and memories, even without Premium or after
+        withdrawing a consent. To correct your details, edit your profile.
+      </p>
+    </section>
+  </div>
+
+  <div class="flex flex-col gap-2">
     <span class="font-mono text-[11px] text-red">Danger zone</span>
     <section aria-label="Delete account" class="flex flex-col gap-3 p-5 rounded-[24px] bg-red-dim border border-red/30">
       <p class="m-0 text-sm leading-[1.45] text-text0">Deleting your account removes your workouts, plan, biometrics and coach history. This can't be undone.</p>

@@ -322,6 +322,14 @@ class Settings(BaseSettings):
     EMAIL_DELIVERY: Optional[str] = None
     MAILPIT_URL: str = "http://127.0.0.1:55324"
 
+    # --- Admin access ---
+    # Admin routes (/v1/admin/*) need a session that passed multi-factor authentication
+    # (JWT claim aal=aal2, i.e. a verified TOTP code). Enroll a TOTP factor on the admin
+    # account BEFORE deploying with this on, or every admin route answers 403; see
+    # docs/INCIDENT_RESPONSE.md, "Admin MFA". Set false only for that enrollment window or
+    # a local Supabase without MFA.
+    ADMIN_REQUIRE_MFA: bool = True
+
     # --- Redis ---
     # Local dev:  redis://localhost:6379
     # Upstash:    rediss://default:<token>@<host>.upstash.io:6380

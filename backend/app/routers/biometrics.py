@@ -368,6 +368,44 @@ async def delete_sleep_period(
     await invalidate_athlete_caches(athlete_id)
     return {"status": "success", "deleted_id": str(period_id), "date": day}
 
+# Tables holding one athlete-local day of health data, keyed (athlete_id, date).
+_DAY_TABLES = ("biometrics", "sleep_periods", "sleep_stage_segments", "heart_rate_series")
+
+
+def _delete_day_sync(day: str, athlete_id: str, db) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for table in _DAY_TABLES:
+        res = db.table(table).delete().eq("athlete_id", athlete_id).eq("date", day).execute()
+        out[table] = len(getattr(res, "data", None) or [])
+    return out
+
+
+@router.delete("/day/{day}", dependencies=[Depends(_biometrics_write_limit)])
+async def delete_biometrics_day(
+    day: date,
+    athlete_id: str = Depends(get_current_athlete),
+    db = Depends(get_user_db),
+):
+    """
+    Delete one day of the athlete's daily health data: the daily biometrics row (HRV,
+    resting HR, sleep, recovery and the rest), that day's sleep periods and stage
+    segments, and its all-day heart-rate series. Workouts and weigh-ins have their own
+    delete. Not consent-gated: deleting your own data is always allowed. A connected
+    provider that still holds the day may send it again on a later sync or backfill.
+    """
+    try:
+        deleted = await asyncio.to_thread(_delete_day_sync, day.isoformat(), athlete_id, db)
+    except Exception:  # noqa: BLE001
+        logger.exception("[biometrics] Failed to delete day %s", day)
+        # Some tables may already be cleared: drop the caches so nothing shows stale values.
+        await invalidate_athlete_caches(athlete_id)
+        raise HTTPException(status_code=500, detail="Couldn't delete all of that day. Try again.")
+    if not any(deleted.values()):
+        raise HTTPException(status_code=404, detail="No data for that day")
+    await invalidate_athlete_caches(athlete_id)
+    return {"status": "success", "date": day.isoformat(), "deleted": deleted}
+
+
 @router.get("/heart-rate")
 async def get_heart_rate_day(
     day: Optional[date] = Query(None, alias="date"),
