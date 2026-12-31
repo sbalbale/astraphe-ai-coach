@@ -217,3 +217,11 @@ def test_strava_webhook_rejects_wrong_subscription_id():
             resp = client.post(WEBHOOK_URL, json=payload)
     assert resp.status_code == 200
     mock_ingest.assert_not_called()
+
+
+@pytest.fixture(autouse=True)
+def _strava_enabled(monkeypatch):
+    """These tests cover the integration itself; it is off by default (STRAVA_ENABLED)."""
+    from app.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "STRAVA_ENABLED", True)
