@@ -58,6 +58,16 @@ class Settings(BaseSettings):
     # body before checking the signature. WHOOP and Strava send small id/type envelopes;
     # Garmin push batches activity summaries, roughly 1 KB each. 1 MB leaves ample room.
     WEBHOOK_MAX_BODY_BYTES: int = 1024 * 1024
+    # History import (routers/imports.py, services/history_import.py): a Garmin Connect
+    # data export ZIP, or single FIT / GPX files. The official Garmin API is push-only, so
+    # this is how users bring their past training in. The body cap sits under Cloudflare's
+    # 100 MB request limit; an export larger than that is uploaded as its
+    # DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_*.zip parts, one at a time.
+    HISTORY_IMPORT_ENABLED: bool = True
+    HISTORY_IMPORT_MAX_UPLOAD_BYTES: int = 95 * 1024 * 1024
+    # Where uploads wait for the background job (deleted when it finishes). Default: a
+    # private directory under the system temp dir.
+    HISTORY_IMPORT_TMP_DIR: Optional[str] = None
 
     # --- Supabase ---
     # Defaults allow unit tests to import the app without a real .env.
@@ -311,6 +321,14 @@ class Settings(BaseSettings):
     # "off". Unset: "resend" when RESEND_FROM_EMAIL is set, otherwise "off".
     EMAIL_DELIVERY: Optional[str] = None
     MAILPIT_URL: str = "http://127.0.0.1:55324"
+
+    # --- Admin access ---
+    # Admin routes (/v1/admin/*) need a session that passed multi-factor authentication
+    # (JWT claim aal=aal2, i.e. a verified TOTP code). Enroll a TOTP factor on the admin
+    # account BEFORE deploying with this on, or every admin route answers 403; see
+    # docs/INCIDENT_RESPONSE.md, "Admin MFA". Set false only for that enrollment window or
+    # a local Supabase without MFA.
+    ADMIN_REQUIRE_MFA: bool = True
 
     # --- Redis ---
     # Local dev:  redis://localhost:6379

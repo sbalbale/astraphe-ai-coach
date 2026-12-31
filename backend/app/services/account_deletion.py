@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -178,3 +180,226 @@ async def clear_account_caches(athlete_id: str, user_id: str) -> int:
     except Exception as e:  # noqa: BLE001 - keys expire on their TTLs anyway
         logger.warning("account deletion: cache cleanup failed for athlete_id=%s: %s", athlete_id, e, exc_info=True)
     return deleted
+
+
+# --- provider deregistration hooks and retries ----------------------------------------------
+#
+# revoke_provider_grants (above) revokes WHOOP and Strava in place. Another provider plugs in with register_provider_hook():
+#
+#   register_provider_hook(ProviderHook(
+#       provider="acme",
+#       deregister=acme_deregister,        # (admin_db, athlete_id) -> True / False / None
+#       snapshot=acme_retry_payload,       # (admin_db, athlete_id) -> dict | None, read
+#                                          #   before the account is gone
+#       retry=acme_retry,                  # (payload) -> True when done (or never possible)
+#   ))
+#
+# deregister_providers() runs revoke_provider_grants and then every hook's deregister. A
+# provider that answered False (down, 5xx, timeout) gets a provider_revoke job in
+# account_cleanup_jobs holding its snapshot, and services/cleanup_queue.py calls its retry
+# until it succeeds or the job runs out of attempts: deleting the account never waits on a
+# third party. A hook with deregister=None only adds snapshot / retry for a provider that
+# revoke_provider_grants already handles (WHOOP and Strava, below).
+
+DeregisterFn = Callable[[Any, str], Awaitable["bool | None"]]
+SnapshotFn = Callable[[Any, str], Awaitable["dict[str, Any] | None"]]
+RetryFn = Callable[[dict[str, Any]], Awaitable[bool]]
+
+
+@dataclass(frozen=True)
+class ProviderHook:
+    provider: str
+    deregister: DeregisterFn | None = None
+    snapshot: SnapshotFn | None = None
+    retry: RetryFn | None = None
+
+
+_PROVIDER_HOOKS: dict[str, ProviderHook] = {}
+
+
+def register_provider_hook(hook: ProviderHook) -> None:
+    """Add (or replace) the deregistration hook for ``hook.provider``."""
+    _PROVIDER_HOOKS[hook.provider] = hook
+
+
+def provider_hook(provider: str) -> ProviderHook | None:
+    return _PROVIDER_HOOKS.get(provider)
+
+
+async def deregister_providers(admin_db: Any, athlete_id: str) -> dict[str, bool]:
+    """Revoke every provider grant before the account is deleted; queue a retry for each
+    one that failed. Never raises. Returns provider -> revoked now."""
+    from app.services import cleanup_queue
+
+    try:
+        out = dict(await revoke_provider_grants(admin_db, athlete_id))
+    except Exception:  # noqa: BLE001
+        logger.warning("account deletion: provider revocation failed athlete_id=%s", athlete_id, exc_info=True)
+        out = {}
+    for name, hook in list(_PROVIDER_HOOKS.items()):
+        if hook.deregister is None or name in out:
+            continue
+        try:
+            result = await hook.deregister(admin_db, athlete_id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("account deletion: %s deregistration failed athlete_id=%s: %s", name, athlete_id, type(e).__name__)
+            result = False
+        if result is not None:
+            out[name] = bool(result)
+    # revoke_provider_grants returns {} when it couldn't read the tokens: a provider with
+    # a token still stored and no result was not revoked, so it's queued like a failure.
+    for name, hook in _PROVIDER_HOOKS.items():
+        if hook.deregister is None and name not in out and hook.snapshot is not None:
+            out_missing = await _snapshot_or_none(hook, admin_db, athlete_id)
+            if out_missing:
+                out[name] = False
+    for name, ok in out.items():
+        if ok:
+            continue
+        hook = _PROVIDER_HOOKS.get(name)
+        if hook is None or hook.snapshot is None or hook.retry is None:
+            logger.warning("account deletion: %s revoke failed and has no retry hook athlete_id=%s", name, athlete_id)
+            continue
+        try:
+            payload = await hook.snapshot(admin_db, athlete_id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("account deletion: %s retry snapshot failed athlete_id=%s: %s", name, athlete_id, type(e).__name__)
+            payload = None
+        if payload:
+            await asyncio.to_thread(cleanup_queue.enqueue_provider_revoke, admin_db, name, payload)
+    return out
+
+
+async def _snapshot_or_none(hook: ProviderHook, admin_db: Any, athlete_id: str) -> dict[str, Any] | None:
+    try:
+        return await hook.snapshot(admin_db, athlete_id) if hook.snapshot else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _oauth_snapshot_sync(admin_db: Any, athlete_id: str, provider: str) -> dict[str, Any] | None:
+    """The provider's stored token row, tokens still Fernet-encrypted (as stored), for a
+    retry job. The row id and provider user id let the retry tell a later re-link apart
+    (cleanup_queue skips the revoke then, so it can't cut the new connection)."""
+    res = (
+        admin_db.table("oauth_tokens")
+        .select("id,external_user_id,access_token,refresh_token")
+        .eq("athlete_id", athlete_id)
+        .eq("provider", provider)
+        .limit(1)
+        .execute()
+    )
+    rows = getattr(res, "data", None) or []
+    if not rows or not rows[0].get("access_token"):
+        return None
+    row = rows[0]
+    out = {k: row[k] for k in ("access_token", "refresh_token") if row.get(k)}
+    out["athlete_id"] = athlete_id
+    if row.get("id"):
+        out["token_row_id"] = str(row["id"])
+    if row.get("external_user_id"):
+        out["external_user_id"] = str(row["external_user_id"])
+    return out
+
+
+def _decrypt(value: Any) -> str | None:
+    from app.services.token_crypto import decrypt_token
+
+    if not value:
+        return None
+    try:
+        return decrypt_token(str(value))
+    except Exception:  # noqa: BLE001 — a key rotated away; nothing left to call with
+        logger.warning("provider revoke retry: token no longer decrypts")
+        return None
+
+
+async def revoke_whoop_token(access_token: str, refresh_token: str | None = None) -> bool:
+    """DELETE WHOOP's user/access grant. True when revoked, or when the token is dead and
+    can't be refreshed (WHOOP no longer honours it, so there is nothing left to revoke).
+    False when WHOOP is down / erroring (retry later)."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.delete(_whoop_revoke_url(), headers={"Authorization": f"Bearer {access_token}"})
+        if resp.status_code < 300:
+            return True
+        if resp.status_code != 401:
+            logger.warning("WHOOP revoke returned HTTP %s", resp.status_code)
+            return False
+    if not refresh_token:
+        return True
+    from fastapi import HTTPException
+
+    from app.services import whoop
+
+    try:
+        fresh = await whoop.refresh_oauth_token(refresh_token)
+    except HTTPException as e:
+        # 400/401: the refresh token is dead too, so the grant can't be used by anyone.
+        return e.status_code in (400, 401)
+    except Exception:  # noqa: BLE001
+        return False
+    new_token = (fresh or {}).get("access_token")
+    if not new_token:
+        return True
+    return await revoke_whoop_token(new_token, None)
+
+
+async def revoke_strava_token(access_token: str) -> bool:
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.post(STRAVA_DEAUTHORIZE_URL, data={"access_token": access_token})
+    # 401: the token is already invalid (revoked or expired); nothing more we can do.
+    return resp.status_code < 300 or resp.status_code == 401
+
+
+async def _whoop_snapshot(admin_db: Any, athlete_id: str) -> dict[str, Any] | None:
+    return await asyncio.to_thread(_oauth_snapshot_sync, admin_db, athlete_id, "whoop")
+
+
+async def _strava_snapshot(admin_db: Any, athlete_id: str) -> dict[str, Any] | None:
+    return await asyncio.to_thread(_oauth_snapshot_sync, admin_db, athlete_id, "strava")
+
+
+async def _whoop_retry(payload: dict[str, Any]) -> bool:
+    token = _decrypt(payload.get("access_token"))
+    if not token:
+        return True  # nothing usable left to call WHOOP with
+    return await revoke_whoop_token(token, _decrypt(payload.get("refresh_token")))
+
+
+async def _strava_retry(payload: dict[str, Any]) -> bool:
+    token = _decrypt(payload.get("access_token"))
+    if not token:
+        return True
+    return await revoke_strava_token(token)
+
+
+register_provider_hook(ProviderHook("whoop", snapshot=_whoop_snapshot, retry=_whoop_retry))
+register_provider_hook(ProviderHook("strava", snapshot=_strava_snapshot, retry=_strava_retry))
+
+
+# --- Resend contact and storage, with retries -------------------------------------------------
+
+
+async def delete_resend_contact(admin_db: Any, email: str | None) -> bool:
+    """Remove the account's address from the Resend audience; queue a retry if Resend is
+    down. Never raises. True when removed now (or nothing to remove)."""
+    from app.services import cleanup_queue
+    from app.services.resend_service import delete_marketing_contact
+
+    if not email:
+        return True
+    if await delete_marketing_contact(email):
+        return True
+    await asyncio.to_thread(cleanup_queue.enqueue_resend_delete, admin_db, email)
+    return False
+
+
+def delete_storage_objects_or_queue(admin_db: Any, athlete_id: str, user_id: str) -> dict[str, int]:
+    """delete_storage_objects, queueing a retry when any bucket failed. Never raises."""
+    from app.services import cleanup_queue
+
+    removed = delete_storage_objects(admin_db, athlete_id, user_id)
+    failed = sorted(b for b, n in removed.items() if n < 0)
+    if failed:
+        cleanup_queue.enqueue_storage_cleanup(admin_db, athlete_id, user_id, failed)
+    return removed

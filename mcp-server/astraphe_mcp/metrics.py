@@ -29,7 +29,7 @@ HTTP_REQUEST_DURATION = Histogram(
 )
 TOOL_CALLS = Counter(
     "astraphe_mcp_tool_calls_total",
-    "MCP tool calls by tool and outcome (success|error|rate_limited|unauthenticated|not_found).",
+    "MCP tool calls by tool and outcome (success|error|rate_limited|unauthenticated|not_found|forbidden).",
     ["tool", "outcome"],
 )
 TOOL_CALL_DURATION = Histogram(

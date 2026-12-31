@@ -204,6 +204,9 @@ def _user_db_for_token(token: str) -> Client:
 
 
 async def get_user_db(credentials: HTTPAuthorizationCredentials = Security(security)) -> Client:
+    # Connected AI app (MCP) tokens never get a DB client from this API, whatever the
+    # route: they could otherwise read coach chats and memories through it.
+    reject_third_party_oauth_token(credentials.credentials)
     return _user_db_for_token(credentials.credentials)
 
 
@@ -343,6 +346,31 @@ def reject_third_party_oauth_token(token: str) -> None:
     """
     if unverified_jwt_claims(token).get("client_id"):
         raise HTTPException(status_code=403, detail="Third-party app tokens can't be used with this API")
+
+
+# The app and scripts match this detail (with status 403) to ask for the TOTP code.
+ADMIN_MFA_REQUIRED_DETAIL = "Admin access requires multi-factor authentication. Verify your TOTP code and retry."
+
+
+def session_has_mfa(claims: dict) -> bool:
+    """
+    True when the session behind these claims passed multi-factor authentication.
+    Supabase Auth sets `aal` to "aal2" once a TOTP (or other second) factor is verified
+    for the session; a password, magic link or OAuth sign-in alone is "aal1".
+    """
+    return claims.get("aal") == "aal2"
+
+
+def require_admin_mfa(token: str) -> None:
+    """
+    For admin routes, after GoTrue has verified `token`: refuse an aal1 session with 403
+    when ADMIN_REQUIRE_MFA is on (the default). Reading the claims unverified is safe only
+    because GoTrue has already verified the token.
+    """
+    if not settings.ADMIN_REQUIRE_MFA:
+        return
+    if not session_has_mfa(unverified_jwt_claims(token)):
+        raise HTTPException(status_code=403, detail=ADMIN_MFA_REQUIRED_DETAIL)
 
 
 def _dev_auth_fallback_allowed() -> bool:
