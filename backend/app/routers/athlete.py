@@ -679,12 +679,23 @@ async def delete_athlete_account(
     Order matters: deleting the auth user cascades to the athlete row and everything
     keyed on it (every public table, premium_requests and push_tokens included), so it's
     one step that either happens or doesn't. (Deleting the athlete first left an orphaned
-    login that got 404s whenever the auth delete failed.) WHOOP and Strava grants are
-    revoked first, best effort. After the auth delete, the files the cascade can't reach
-    (activity-streams/{athlete_id}/, coach-uploads/coach/{user_id}/) and every cached key
-    for the athlete are removed, best effort.
+    login that got 404s whenever the auth delete failed.) Provider grants are revoked first
+    (WHOOP and Strava, plus whatever revoke_provider_grants or a registered ProviderHook
+    covers, e.g. an official Garmin connection). After the
+    auth delete, the address is removed from the Resend audience, the files the cascade
+    can't reach (activity-streams/{athlete_id}/, coach-uploads/coach/{user_id}/) and every
+    cached key for the athlete are removed.
+
+    None of that third-party clean-up can fail the request: whatever a provider, Resend or
+    Storage couldn't do now is queued in account_cleanup_jobs and retried
+    (services/cleanup_queue.py).
     """
-    from app.services.account_deletion import clear_account_caches, delete_storage_objects, revoke_provider_grants
+    from app.services.account_deletion import (
+        clear_account_caches,
+        delete_resend_contact,
+        delete_storage_objects_or_queue,
+        deregister_providers,
+    )
 
     res = await asyncio.to_thread(
         db.table("athletes").select("user_id").eq("id", athlete_id).maybe_single().execute
@@ -699,7 +710,7 @@ async def delete_athlete_account(
 
     _athlete_ids.pop(user_id, None)  # this process's user -> athlete cache
 
-    revoked = await revoke_provider_grants(admin_db, athlete_id)
+    revoked = await deregister_providers(admin_db, athlete_id)
     if revoked:
         logger.info("[athlete.delete] provider revocation athlete_id=%s: %s", athlete_id, revoked)
 
@@ -715,7 +726,10 @@ async def delete_athlete_account(
         await asyncio.to_thread(admin_db.table("athletes").delete().eq("id", athlete_id).execute)
     except Exception as e:
         logger.warning("[athlete.delete] athlete row cleanup failed athlete_id=%s: %r", athlete_id, e, exc_info=True)
-    removed = await asyncio.to_thread(delete_storage_objects, admin_db, athlete_id, user_id)
+    email = getattr(auth_user, "email", None)
+    if isinstance(email, str):
+        await delete_resend_contact(admin_db, email)  # marketing audience; queued if Resend is down
+    removed = await asyncio.to_thread(delete_storage_objects_or_queue, admin_db, athlete_id, user_id)
     logger.info("[athlete.delete] storage cleanup athlete_id=%s: %s", athlete_id, removed)
     await clear_account_caches(athlete_id, user_id)
     return {"status": "success", "message": "Account deleted successfully"}

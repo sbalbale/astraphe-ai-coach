@@ -27,7 +27,15 @@ describe('unlinkMessage', () => {
     expect(unlinkMessage('strava', 'Strava')).toMatch(/deletes the activities/);
   });
 
+  it('says WHOOP data is deleted on unlink (WHOOP terms §4.2(b))', () => {
+    expect(unlinkMessage('whoop', 'WHOOP')).toMatch(/deletes the workouts, sleep, recovery and heart-rate data/);
+  });
+
+  it('says Intervals.icu data is deleted on unlink', () => {
+    expect(unlinkMessage('intervals_icu', 'Intervals.icu')).toMatch(/deletes the activities, streams and wellness data/);
+  });
+
   it('keeps the old copy for other providers', () => {
-    expect(unlinkMessage('whoop', 'WHOOP')).toBe('Astraphe stops syncing from WHOOP. Data already imported stays.');
+    expect(unlinkMessage('garmin', 'Garmin')).toBe('Astraphe stops syncing from Garmin. Data already imported stays.');
   });
 });
