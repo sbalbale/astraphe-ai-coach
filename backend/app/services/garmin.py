@@ -1,8 +1,11 @@
-"""Garmin Connect integration via the community ``garminconnect`` library.
+"""UNOFFICIAL Garmin Connect integration via the community ``garminconnect`` library.
 
-Garmin has no self-serve OAuth for individual/small-business developers — the
-official Connect Developer Program is partner-approval-only and, as of 2026,
-is reportedly not accepting new signups. This service authenticates with the
+Only active with ``GARMIN_CREDENTIAL_LOGIN_ENABLED`` (off by default; self-hosters
+only). It is not affiliated with or endorsed by Garmin, can break whenever Garmin
+changes its login, and may violate Garmin's terms. The hosted service uses the
+official Connect Developer Program instead (``app/services/garmin_official.py``).
+
+This service authenticates with the
 athlete's own Garmin username/password via ``garminconnect`` (which wraps
 Garmin's mobile-app SSO login, including MFA), then persists only the
 resulting session tokens — never the password — for reuse on every
@@ -260,21 +263,25 @@ def get_client_for_athlete(athlete_id: str, db: Any) -> Garmin | None:
     """Load and restore the persisted Garmin session for an athlete, or None."""
     res = (
         db.table("oauth_tokens")
-        .select("access_token")
+        .select("access_token,auth_method")
         .eq("athlete_id", athlete_id)
         .eq("provider", PROVIDER)
         .maybe_single()
         .execute()
     )
     row = getattr(res, "data", None) if res else None
+    if row and row.get("auth_method") == "oauth2":
+        # An official (OAuth2) connection: a bearer token, not a garminconnect session.
+        return None
     blob = row.get("access_token") if row else None
     if not blob:
         return None
     try:
         return restore_session(blob)
     except Exception as exc:
+        # Type only: garminconnect/garth messages can include the account's username.
         logger.warning(
-            "garmin.restore_session failed athlete_id=%s: %s", athlete_id, exc, exc_info=True
+            "garmin.restore_session failed athlete_id=%s error_type=%s", athlete_id, type(exc).__name__
         )
         return None
 
@@ -331,6 +338,7 @@ def persist_session(
         "provider": PROVIDER,
         "access_token": serialize_session(client),
         "refresh_token": None,
+        "auth_method": "credential",
     }
     if external_user_id:
         payload["external_user_id"] = external_user_id
@@ -2004,6 +2012,8 @@ async def poll_tick(db: Any) -> int:
         db.table("oauth_tokens")
         .select("athlete_id")
         .eq("provider", PROVIDER)
+        # Only unofficial sessions: official (oauth2) connections are push-only.
+        .eq("auth_method", "credential")
         .execute
     )
     athlete_ids = [row["athlete_id"] for row in (getattr(res, "data", None) or [])]

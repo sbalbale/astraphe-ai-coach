@@ -98,10 +98,11 @@ async def start_whoop_startup_backfill():
 
 @app.on_event("startup")
 async def start_garmin_poll_loop():
-    # Garmin has no webhook (see docs/GARMIN_INTEGRATION.md), so this loop is
-    # the only sync path — it also self-heals on restart since its first
-    # tick runs immediately, before the first sleep.
-    if not settings.BACKGROUND_LOOPS_ENABLED:
+    # Polls the unofficial garminconnect sessions (self-hosters only). The official
+    # Garmin API pushes data to /garmin/webhook instead, so with
+    # GARMIN_CREDENTIAL_LOGIN_ENABLED off (the default) nothing polls Garmin. The first
+    # tick runs immediately, so it self-heals on restart.
+    if not (settings.BACKGROUND_LOOPS_ENABLED and settings.GARMIN_CREDENTIAL_LOGIN_ENABLED):
         return
     _spawn(garmin_poll_loop(), loop=True)
 
@@ -437,7 +438,13 @@ app.add_middleware(
 app.add_middleware(
     BodySizeLimitMiddleware,
     max_bytes=settings.WEBHOOK_MAX_BODY_BYTES,
-    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("garmin", "whoop", "strava")),
+    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("whoop", "strava")),
+)
+# Garmin pushes activity details (per-second samples) inline, so its cap is larger.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.GARMIN_WEBHOOK_MAX_BODY_BYTES,
+    path_prefixes=(f"{sync.router.prefix}/garmin/webhook",),
 )
 app.add_middleware(IPRateLimitMiddleware)        # middle
 app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s
@@ -470,8 +477,10 @@ app.include_router(biometrics.router)
 app.include_router(weight.router)
 app.include_router(coach.router)
 app.include_router(coach_reports.router)
-app.include_router(sync.router)
+# garmin_sync first: its /oauth/garmin/complete and DELETE /garmin must win over sync.py's
+# generic /oauth/{provider}/complete and DELETE /{provider}.
 app.include_router(garmin_sync.router)
+app.include_router(sync.router)
 app.include_router(plan.router)
 app.include_router(training_plans.router)
 if settings.APP_ENV != "production":

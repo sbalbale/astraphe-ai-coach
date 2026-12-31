@@ -354,7 +354,7 @@ def test_ai_endpoints_need_consent(make_client, method, path):
 @pytest.mark.parametrize(
     "method,path,body",
     [
-        ("post", "/v1/sync/garmin/connect", {"username": "a", "password": "b"}),
+        ("get", "/v1/sync/oauth/garmin/authorize?consent=true", None),
         ("post", "/v1/sync/intervals-icu/connect", {"api_key": "k", "intervals_athlete_id": "i1"}),
         ("get", "/v1/sync/oauth/whoop/authorize?json_url=true", None),
         ("post", "/v1/sync/whoop/backfill", None),

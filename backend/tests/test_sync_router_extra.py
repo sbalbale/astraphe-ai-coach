@@ -187,7 +187,9 @@ def test_oauth_complete_rejects_unknown_code_and_wrong_provider():
     _override(athlete_id="ath-1", admin_db=admin_db)
     try:
         assert client.post("/v1/sync/oauth/strava/complete", json={"result": "nope-nope-nope"}).status_code == 400
-        assert client.post("/v1/sync/oauth/garmin/complete", json={"result": "nope-nope-nope"}).status_code == 404
+        # Garmin has its own /oauth/garmin/complete (garmin_sync.py); other providers 404.
+        assert client.post("/v1/sync/oauth/garmin/complete", json={"result": "nope-nope-nope"}).status_code == 400
+        assert client.post("/v1/sync/oauth/intervals_icu/complete", json={"result": "nope-nope-nope"}).status_code == 404
         with patch.object(
             whoop_service, "exchange_oauth_code", AsyncMock(return_value={"access_token": "tok"})
         ), patch.object(whoop_service, "fetch_profile", AsyncMock(return_value={"user_id": "wu-1"})):
@@ -304,8 +306,13 @@ def test_oauth_connected_success_response_strava():
 
 
 def test_oauth_connected_success_response_unknown_provider_defaults_to_whoop():
-    resp = sync_router._oauth_connected_success_response("astrapheai://x", "garmin")
+    resp = sync_router._oauth_connected_success_response("astrapheai://x", "polar")
     assert b"WHOOP approved" in resp.body
+
+
+def test_oauth_connected_success_response_garmin_theme():
+    resp = sync_router._oauth_connected_success_response("astrapheai://x", "garmin")
+    assert b"Garmin approved" in resp.body
 
 
 def test_webhook_int_none():
@@ -1222,127 +1229,39 @@ def test_garmin_webhook_invalid_json_400():
         _teardown()
 
 
-def test_garmin_webhook_activity_no_athlete_found_skipped():
+def test_garmin_webhook_activity_is_queued_for_ingest():
     admin_db = MagicMock()
-    admin_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(
-        data=[]
-    )
     app.dependency_overrides[get_admin_db] = lambda: admin_db
+    body = {"activities": [{"userId": "g1", "activityId": 555, "startTimeInSeconds": 1_700_000_000}]}
     try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"):
-            res = _garmin_signed_post(
-                "/v1/sync/garmin/webhook",
-                json={"activities": [{"userId": "g1", "startTimeInSeconds": 1_700_000_000}]},
-            )
+        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"), patch.object(
+            sync_router.garmin_official_ingest, "process_notification", AsyncMock()
+        ) as ingest:
+            res = _garmin_signed_post("/v1/sync/garmin/webhook", json=body)
         assert res.status_code == 200
+        ingest.assert_awaited_once()
+        assert ingest.await_args.args[0] == body
+        assert ingest.await_args.args[1] is admin_db
     finally:
         _teardown()
 
 
-def test_garmin_webhook_activity_schedules_save():
+def test_garmin_webhook_account_event_only_is_not_queued():
     admin_db = MagicMock()
-    admin_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(
-        data=[{"athlete_id": "ath-1"}]
-    )
-    admin_db.table.return_value.select.return_value.eq.return_value.single.return_value.execute.return_value = SimpleNamespace(
-        data={"timezone_offset_min": -120}
-    )
     app.dependency_overrides[get_admin_db] = lambda: admin_db
     try:
         with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"), patch.object(
-            sync_router, "process_and_save_workout", AsyncMock()
-        ):
-            res = _garmin_signed_post(
-                "/v1/sync/garmin/webhook",
-                json={
-                    "activities": [
-                        {
-                            "userId": "g1",
-                            "activityId": 555,
-                            "activityType": "RUNNING",
-                            "startTimeInSeconds": 1_700_000_000,
-                            "durationInSeconds": 1800,
-                            "trainingStressScore": 55.0,
-                        }
-                    ]
-                },
-            )
+            sync_router.garmin_official_ingest, "process_notification", AsyncMock()
+        ) as ingest:
+            res = _garmin_signed_post("/v1/sync/garmin/webhook", json={"deregistrations": [{"userId": "g1"}]})
         assert res.status_code == 200
+        ingest.assert_not_awaited()
     finally:
         _teardown()
 
 
-def test_garmin_webhook_activity_processing_exception_is_swallowed():
-    admin_db = MagicMock()
-    admin_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.side_effect = RuntimeError(
-        "db exploded"
-    )
-    app.dependency_overrides[get_admin_db] = lambda: admin_db
-    try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"):
-            res = _garmin_signed_post(
-                "/v1/sync/garmin/webhook",
-                json={"activities": [{"userId": "g1", "startTimeInSeconds": 1_700_000_000}]},
-            )
-        assert res.status_code == 200
-    finally:
-        _teardown()
-
-
-def test_garmin_webhook_body_comp_no_athlete_found_skipped():
-    admin_db = MagicMock()
-    admin_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(
-        data=[]
-    )
-    app.dependency_overrides[get_admin_db] = lambda: admin_db
-    try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"):
-            res = _garmin_signed_post(
-                "/v1/sync/garmin/webhook",
-                json={"bodyComps": [{"userId": "g1", "weightInGrams": 70000}]},
-            )
-        assert res.status_code == 200
-    finally:
-        _teardown()
-
-
-def test_garmin_webhook_body_comp_updates_weight():
-    admin_db = MagicMock()
-    admin_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(
-        data=[{"athlete_id": "ath-1"}]
-    )
-    app.dependency_overrides[get_admin_db] = lambda: admin_db
-    try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"):
-            res = _garmin_signed_post(
-                "/v1/sync/garmin/webhook",
-                json={"bodyComps": [{"userId": "g1", "weightInGrams": 70000}]},
-            )
-        assert res.status_code == 200
-        admin_db.table.return_value.update.assert_called_once_with({"weight_kg": 70.0})
-    finally:
-        _teardown()
-
-
-def test_garmin_webhook_body_comp_no_weight_skips_update():
-    admin_db = MagicMock()
-    admin_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(
-        data=[{"athlete_id": "ath-1"}]
-    )
-    app.dependency_overrides[get_admin_db] = lambda: admin_db
-    try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"):
-            res = _garmin_signed_post(
-                "/v1/sync/garmin/webhook",
-                json={"bodyComps": [{"userId": "g1"}]},
-            )
-        assert res.status_code == 200
-        admin_db.table.return_value.update.assert_not_called()
-    finally:
-        _teardown()
-
-
-def test_garmin_webhook_body_comp_processing_exception_is_swallowed():
+def test_garmin_webhook_ingest_exception_does_not_fail_ack():
+    """A failure inside the background ingest never turns the acknowledged 200 into an error."""
     admin_db = MagicMock()
     admin_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.side_effect = RuntimeError(
         "db exploded"
