@@ -17,11 +17,14 @@ export class ApiError extends Error {
   readonly status: number;
   /** The response's X-Request-ID, to find this request in the backend logs. */
   readonly requestId?: string;
-  constructor(message: string, status: number, requestId?: string) {
+  /** The server's machine-readable code, when `detail` was `{code, message}` (e.g. "consent_required"). */
+  readonly code?: string;
+  constructor(message: string, status: number, requestId?: string, code?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.requestId = requestId;
+    this.code = code;
   }
 }
 
@@ -51,6 +54,11 @@ export async function apiErrorFrom(res: Response, fallback: string = SAVE_FAILED
   }
   const status = res.status;
   const requestId = res.headers?.get?.('x-request-id') ?? undefined;
+  // Structured detail: {code, message} (consent and age gate answers).
+  if (detail && typeof detail === 'object' && typeof (detail as { code?: unknown }).code === 'string') {
+    const d = detail as { code: string; message?: unknown };
+    return new ApiError(readableDetail(d.message) ?? fallback, status, requestId, d.code);
+  }
   if (status === 503 || status === 504) return new ApiError('The server is busy right now. Try again in a minute.', status, requestId);
   if (status === 429) return new ApiError(readableDetail(detail) ?? 'Too many requests. Wait a moment and try again.', status, requestId);
   return new ApiError(readableDetail(detail) ?? fallback, status, requestId);

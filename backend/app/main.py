@@ -11,7 +11,7 @@ from app.core.request_context import RequestContextMiddleware
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.security_headers import SECURITY_HEADERS
 from app.services.background import spawn
-from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account, coach_reports
+from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account, consents, coach_reports
 from app.config import settings
 from app.core.log_config import configure_logging
 from app.core.tracing import configure_tracing
@@ -479,6 +479,7 @@ if settings.APP_ENV != "production":
 app.include_router(analysis.router)
 app.include_router(admin.router)
 app.include_router(account.router)
+app.include_router(consents.router)
 app.include_router(notifications.router)
 app.include_router(client_log.router)
 

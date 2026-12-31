@@ -50,6 +50,15 @@ class AthleteProfileUpdate(BaseModel):
     time_format: Optional[str] = Field(None, max_length=10)
     timezone_offset_min: Optional[int] = Field(None, ge=-840, le=840)
 
+    @field_validator("date_of_birth")
+    @classmethod
+    def _plausible_dob(cls, v: Optional[date]) -> Optional[date]:
+        # Future / implausibly old dates are a 422. Under 13 is handled by the router,
+        # which deletes the account (app.models.consent).
+        from app.models.consent import check_date_of_birth
+
+        return check_date_of_birth(v)
+
     @field_validator("sport_focus")
     @classmethod
     def _short_sports(cls, v: Optional[List[str]]) -> Optional[List[str]]:

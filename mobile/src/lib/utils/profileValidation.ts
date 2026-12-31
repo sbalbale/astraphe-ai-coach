@@ -45,6 +45,43 @@ export function localToday(d = new Date()): string {
 export const CANT_BE_EMPTY = "Can't be empty";
 
 /**
+ * Age rules (the backend has the same in app/models/consent.py): under 13 can't use
+ * ASTRAPHE, 13-17 needs a parent or guardian's consent. Never show the cutoff to the user.
+ */
+export const MINIMUM_AGE = 13;
+export const ADULT_AGE = 18;
+export type AgeBand = 'under_minimum' | 'minor' | 'adult';
+
+/**
+ * The latest calendar date anywhere (UTC+14), as the server uses for age checks
+ * (app/models/consent.py latest_today), so the app and the server agree on a birthday.
+ */
+export function latestToday(now: number = Date.now()): string {
+  return new Date(now + 14 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/** Whole years from dob to today (both YYYY-MM-DD), or null when either isn't a date. */
+export function ageOn(dob: string, today: string = localToday()): number | null {
+  const re = /^(\d{4})-(\d{2})-(\d{2})$/;
+  const b = re.exec(dob ?? '');
+  const t = re.exec(today ?? '');
+  if (!b || !t) return null;
+  let years = Number(t[1]) - Number(b[1]);
+  if (t[2] + t[3] < b[2] + b[3]) years -= 1;
+  return years;
+}
+
+/** under_minimum / minor / adult, or null without a usable date of birth. */
+export function ageBand(dob: string, today: string = localToday()): AgeBand | null {
+  const age = ageOn(dob, today);
+  if (age == null || dob > today) return null;
+  if (age < MINIMUM_AGE) return 'under_minimum';
+  if (age < ADULT_AGE) return 'minor';
+  return 'adult';
+}
+
+
+/**
  * Fields the profile needs for its maths (age and sex for heart-rate estimates and TRIMP,
  * height and weight for W/kg and calories). Onboarding asks for all of them; Personal info
  * won't empty one that's set (there is no "unknown" to go back to). Optional training
