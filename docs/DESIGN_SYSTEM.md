@@ -45,10 +45,15 @@ Backdrop blur is used only on overlays (modal scrim, dropdown/select/time-picker
 | `text-text0` | `--text0` | `#EDEBE6` | Primary text |
 | `text-text1` | `--text1` | `#A9A69E` | Secondary text |
 | `text-text2` | `--text2` | `#8A877F` | Muted labels/metadata |
-| `text-text3` | none | `#6A6A72` | Quietest text: shortcut hints, placeholders |
+| `text-text3` | none | `#86868F` | Quietest text: shortcut hints, placeholders |
 | `text-on-accent` | none | `#0B1420` | Text on sky fills (primary buttons, selected chips) |
 
 `text3` and `on-accent` are Tailwind-only; there is no matching CSS variable.
+
+Contrast (WCAG 2.1 AA, 4.5:1 for body text) against the darkest/lightest surfaces `bg0`/`bg3`:
+`text0` 16.2/13.8, `text1` 7.9/6.8, `text2` 5.4/4.6, `text3` 5.3/4.6. `text3` was `#6A6A72`
+(3.6/3.1) and was lightened to pass; it stays a shade darker than `text2`. Don't dim text below these with opacity
+(`text-text2/60` and similar) for anything a user has to read.
 
 ### Accents
 
