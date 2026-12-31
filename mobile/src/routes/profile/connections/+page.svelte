@@ -14,6 +14,7 @@
     completeProviderConnect,
     parseConnectDeepLink,
     parseConnectReturn,
+    visibleConnectApps,
     type OAuthReturn
   } from '$lib/utils/providerConnect';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
@@ -291,6 +292,10 @@
   ];
   /** Not offered yet: Strava's API needs a paid plan. Someone already linked can still unlink. */
   const COMING_SOON: ReadonlySet<AppId> = new Set(['strava', 'apple']);
+  // The iOS app hides "Soon" rows (App Store guideline 2.1); the web still shows them.
+  const shownApps = $derived(
+    visibleConnectApps(APPS, COMING_SOON, (id) => integrations[id].connected, Capacitor.isNativePlatform())
+  );
 
   const field =
     'w-full h-12 px-3.5 bg-bg0 border border-border rounded-[14px] text-sm text-text0 outline-none focus:border-blue';
@@ -325,7 +330,7 @@
       <p class="m-0 px-1 py-3 text-[13px] text-text2" role="status">Loading your connected apps…</p>
     {/if}
   {:else}
-  {#each APPS as app (app.id)}
+  {#each shownApps as app (app.id)}
     {@const connected = integrations[app.id].connected}
     <div class="flex items-center gap-3 p-3.5 rounded-[20px] bg-bg2 border border-border">
       <span aria-hidden="true" class="shrink-0 w-11 h-11 rounded-xl bg-bg3 flex items-center justify-center font-mono text-[13px] text-text1">{app.mono}</span>

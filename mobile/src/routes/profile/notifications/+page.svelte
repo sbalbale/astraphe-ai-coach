@@ -32,6 +32,7 @@
     permissionNotGrantedMessage,
     permissionState,
     quietNote,
+    notificationChannelNote,
     testResultMessage,
     toggleChannel,
     toggleType as toggleTypePrefs,
@@ -205,7 +206,7 @@
           {/each}
         </section>
       {/each}
-      <span class="px-1 text-[11px] leading-normal text-text3">Email is coming soon. For now every notification arrives as push, so turning push off turns that notification off.</span>
+      <span class="px-1 text-[11px] leading-normal text-text3">{notificationChannelNote(Capacitor.isNativePlatform())}</span>
     </div>
 
     <div class="flex flex-col gap-2.5 min-w-0">

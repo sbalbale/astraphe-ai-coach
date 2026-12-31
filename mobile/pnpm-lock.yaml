@@ -23,9 +23,6 @@ importers:
       '@capacitor/app':
         specifier: 8.1.0
         version: 8.1.0(@capacitor/core@8.3.1)
-      '@capacitor/background-runner':
-        specifier: 3.0.0
-        version: 3.0.0(@capacitor/core@8.3.1)
       '@capacitor/browser':
         specifier: 8.0.3
         version: 8.0.3(@capacitor/core@8.3.1)
@@ -711,11 +708,6 @@ packages:
 
   '@capacitor/app@8.1.0':
     resolution: {integrity: sha512-MlmttTOWHDedr/G4SrhNRxsXMqY+R75S4MM4eIgzsgCzOYhb/MpCkA5Q3nuOCfL1oHm26xjUzqZ5aupbOwdfYg==}
-    peerDependencies:
-      '@capacitor/core': '>=8.0.0'
-
-  '@capacitor/background-runner@3.0.0':
-    resolution: {integrity: sha512-BSUypHc9P7p8A8O7a686ifzUWq6W03n384C+WVpUrXHvwZdtpvm7gJO3NIXACb9mvYuKv+bh4CYv7YfB4rBIcg==}
     peerDependencies:
       '@capacitor/core': '>=8.0.0'
 
@@ -6774,10 +6766,6 @@ snapshots:
       '@capacitor/core': 8.3.1
 
   '@capacitor/app@8.1.0(@capacitor/core@8.3.1)':
-    dependencies:
-      '@capacitor/core': 8.3.1
-
-  '@capacitor/background-runner@3.0.0(@capacitor/core@8.3.1)':
     dependencies:
       '@capacitor/core': 8.3.1
 
