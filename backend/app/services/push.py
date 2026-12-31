@@ -32,6 +32,37 @@ _WEB_PUSH_HOST_SUFFIXES: tuple[str, ...] = (
 )
 _WEB_PUSH_TIMEOUT_SEC = 10
 
+# Returned by the senders instead of False when the push service says the token no longer
+# exists (FCM UNREGISTERED, web push 404/410). The row is marked invalid_at and the
+# daily retention job (app.services.retention) deletes it.
+TOKEN_GONE = "gone"
+_GONE_STATUSES = frozenset({404, 410})
+
+
+def _status_of(exc: Exception) -> Optional[int]:
+    """HTTP status behind a firebase-admin or pywebpush error, if there is one."""
+    for attr in ("http_response", "response"):
+        status = getattr(getattr(exc, attr, None), "status_code", None)
+        if isinstance(status, int):
+            return status
+    return None
+
+
+def fcm_token_gone(exc: Exception) -> bool:
+    """True only for FCM's UNREGISTERED error. Other NOT_FOUND errors can mean a project
+    misconfiguration (wrong project_id), which would otherwise mark every token gone."""
+    try:
+        from firebase_admin import messaging
+
+        return isinstance(exc, messaging.UnregisteredError)
+    except Exception:  # expected: firebase-admin missing
+        return False
+
+
+def web_push_token_gone(exc: Exception) -> bool:
+    """True when the browser push service answered 404 or 410 for the subscription."""
+    return _status_of(exc) in _GONE_STATUSES
+
 
 def web_push_endpoint_allowed(endpoint: object) -> bool:
     """True only for an https URL on a known browser push service, default port, no userinfo."""
@@ -122,7 +153,7 @@ def _init_firebase_locked() -> bool:
         return False
 
 
-def _send_fcm(token: str, title: str, body: str, data: dict) -> bool:
+def _send_fcm(token: str, title: str, body: str, data: dict) -> bool | str:
     if not _init_firebase():
         return False
     try:
@@ -141,11 +172,14 @@ def _send_fcm(token: str, title: str, body: str, data: dict) -> bool:
         messaging.send(message)
         return True
     except Exception as exc:
+        if fcm_token_gone(exc):
+            logger.info("FCM token is gone (token=...%s); marking it invalid", token[-6:])
+            return TOKEN_GONE
         logger.warning("FCM send failed (token=...%s): %s", token[-6:], exc, exc_info=True)
         return False
 
 
-def _send_web_push(subscription_json: str, title: str, body: str, data: dict) -> bool:
+def _send_web_push(subscription_json: str, title: str, body: str, data: dict) -> bool | str:
     from app.config import settings
 
     if not settings.VAPID_PRIVATE_KEY or not settings.VAPID_PUBLIC_KEY:
@@ -173,6 +207,9 @@ def _send_web_push(subscription_json: str, title: str, body: str, data: dict) ->
             session.close()
         return True
     except Exception as exc:
+        if web_push_token_gone(exc):
+            logger.info("Web push subscription is gone; marking it invalid")
+            return TOKEN_GONE
         logger.warning("Web push failed: %s", exc, exc_info=True)
         return False
 
@@ -222,11 +259,13 @@ def send_push_to_athlete(
 
         tokens_res = (
             db.table("push_tokens")
-            .select("token,platform")
+            .select("token,platform,invalid_at")
             .eq("athlete_id", athlete_id)
             .execute()
         )
-        tokens = tokens_res.data or []
+        # A token a push service already rejected is skipped until the device registers it
+        # again (which clears invalid_at) or the retention job deletes it.
+        tokens = [t for t in (tokens_res.data or []) if not t.get("invalid_at")]
         if not tokens:
             return 0
 
@@ -246,6 +285,9 @@ def send_push_to_athlete(
                 ok = _send_web_push(token, title, body, data or {})
             else:
                 ok = False
+            if ok == TOKEN_GONE:
+                _mark_token_gone(db, athlete_id, token)
+                continue
             if ok:
                 sent += 1
 
@@ -253,6 +295,21 @@ def send_push_to_athlete(
     except Exception as exc:
         logger.exception("send_push_to_athlete failed for %s: %s", athlete_id, exc)
         return 0
+
+
+def _mark_token_gone(db, athlete_id: str, token: str) -> None:
+    from datetime import datetime, timezone
+
+    try:
+        (
+            db.table("push_tokens")
+            .update({"invalid_at": datetime.now(timezone.utc).isoformat()})
+            .eq("athlete_id", athlete_id)
+            .eq("token", token)
+            .execute()
+        )
+    except Exception as exc:
+        logger.warning("could not mark push token invalid: %s", exc, exc_info=True)
 
 
 async def send_push_to_athlete_async(*args, **kwargs) -> int:

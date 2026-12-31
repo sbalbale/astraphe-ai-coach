@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +23,13 @@ class Settings(BaseSettings):
     BACKGROUND_LOOPS_ENABLED: bool = True
     # Timed notifications (readiness, digest, weekly summary, sync problems).
     NOTIFICATION_SCHEDULER_ENABLED: bool = True
+    # Daily retention job (app/services/retention.py): prunes dead or stale push tokens and
+    # old GoTrue audit log entries, and strips location fields from stored raw provider
+    # payloads. Stale push tokens: no re-registration (the app re-registers on every
+    # launch) for this many days; 0 keeps them until a push service rejects them.
+    RETENTION_JOB_ENABLED: bool = True
+    RETENTION_AUTH_AUDIT_DAYS: int = Field(default=90, ge=1)
+    RETENTION_PUSH_TOKEN_STALE_DAYS: int = Field(default=270, ge=0)
     # Logging (app/core/log_config.py). LOG_FORMAT: "json" (one object per line, for
     # Loki) or "text"; empty picks text in development and json everywhere else.
     LOG_LEVEL: str = "INFO"

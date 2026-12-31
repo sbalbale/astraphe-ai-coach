@@ -35,7 +35,7 @@ CREATE TABLE public.athletes (
   privacy_settings jsonb DEFAULT '{"marketing": false, "share_data": true}'::jsonb,
   measurement_units text DEFAULT 'metric'::text NOT NULL,
   time_format text DEFAULT '12h'::text NOT NULL,
-  gender text DEFAULT 'male'::text NOT NULL,
+  gender text,
   timezone_offset_min integer DEFAULT 0 NOT NULL,
   tier text DEFAULT 'trial'::text NOT NULL,
   threshold_hr_source text,
@@ -55,7 +55,7 @@ END) STORED,
   CONSTRAINT athletes_pkey PRIMARY KEY (id),
   CONSTRAINT athletes_strava_athlete_id_key UNIQUE (strava_athlete_id),
   CONSTRAINT athletes_user_id_unique UNIQUE (user_id),
-  CONSTRAINT athletes_gender_check CHECK (lower(gender) = ANY (ARRAY['male'::text, 'female'::text])),
+  CONSTRAINT athletes_gender_check CHECK (gender IS NULL OR lower(gender) = ANY (ARRAY['male'::text, 'female'::text, 'unspecified'::text])),
   CONSTRAINT athletes_goal_weight_kg_check CHECK (goal_weight_kg IS NULL OR goal_weight_kg >= 20::numeric AND goal_weight_kg <= 350::numeric),
   CONSTRAINT athletes_max_hr_source_check CHECK (max_hr_source IS NULL OR (max_hr_source = ANY (ARRAY['manual'::text, 'estimated'::text]))),
   CONSTRAINT athletes_resting_hr_source_check CHECK (resting_hr_source IS NULL OR (resting_hr_source = ANY (ARRAY['manual'::text, 'measured'::text]))),
@@ -63,15 +63,6 @@ END) STORED,
   CONSTRAINT athletes_tier_check CHECK (tier = ANY (ARRAY['free'::text, 'trial'::text, 'premium'::text])),
   CONSTRAINT hr_zone_method_valid CHECK (hr_zone_method IS NULL OR (hr_zone_method = ANY (ARRAY['lthr'::text, 'hrr'::text, 'max_hr'::text]))),
   CONSTRAINT athletes_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE
-);
-
-
-
-CREATE TABLE public.messaging_events (
-  provider text NOT NULL,
-  message_id text NOT NULL,
-  created_at timestamp with time zone DEFAULT now() NOT NULL,
-  CONSTRAINT messaging_events_pkey PRIMARY KEY (provider, message_id)
 );
 
 
@@ -240,6 +231,7 @@ CREATE TABLE public.push_tokens (
   platform text NOT NULL,
   created_at timestamp with time zone DEFAULT now(),
   updated_at timestamp with time zone DEFAULT now(),
+  invalid_at timestamp with time zone,
   CONSTRAINT push_tokens_pkey PRIMARY KEY (id),
   CONSTRAINT push_tokens_athlete_id_token_key UNIQUE (athlete_id, token),
   CONSTRAINT push_tokens_platform_check CHECK (platform = ANY (ARRAY['ios'::text, 'android'::text, 'web'::text])),
