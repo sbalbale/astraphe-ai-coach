@@ -44,10 +44,18 @@ export function localToday(d = new Date()): string {
 
 export const CANT_BE_EMPTY = "Can't be empty";
 
+/** Stored values of athletes.gender (CHECK constraint). 'unspecified' ("Prefer not to say")
+ *  uses a neutral heart-rate load constant; the column may also be null (never set). */
+export const GENDERS = ['male', 'female', 'unspecified'] as const;
+export type Gender = (typeof GENDERS)[number];
+export function isGender(v: unknown): v is Gender {
+  return typeof v === 'string' && (GENDERS as readonly string[]).includes(v);
+}
+
 /**
  * Fields the profile needs for its maths (age and sex for heart-rate estimates and TRIMP,
  * height and weight for W/kg and calories). Onboarding asks for all of them; Personal info
- * won't empty one that's set (there is no "unknown" to go back to). Optional training
+ * won't empty one that's set (gender has "Prefer not to say" instead). Optional training
  * anchors (FTP, max HR, threshold HR and pace, resting HR) can be cleared instead: the app
  * then goes back to its estimate or the wearable's value.
  */

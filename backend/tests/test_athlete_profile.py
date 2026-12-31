@@ -183,6 +183,9 @@ def test_normalize_profile_update_matches_settings_screen_rules():
     assert athlete_profile.normalize_profile_update({"max_hr": None})["max_hr_source"] is None
     with pytest.raises(athlete_profile.ProfileValueError):
         athlete_profile.normalize_profile_update({"gender": "x"})
+    # Optional since migration 20261231170000: 'unspecified' is a real answer, null clears it.
+    assert athlete_profile.normalize_profile_update({"gender": " Unspecified "})["gender"] == "unspecified"
+    assert athlete_profile.normalize_profile_update({"gender": None})["gender"] is None
 
 
 def test_update_profile_tool_is_offered():

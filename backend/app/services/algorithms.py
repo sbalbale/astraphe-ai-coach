@@ -103,13 +103,29 @@ def calculate_cycling_tss(duration_sec: int, np_watts: float, ftp: int) -> float
 # CONTINUOUS HEART RATE STRESS (HRSS)
 # ==========================================
 
+# Banister's lactate-curve constant by sex. Gender is optional (null or 'unspecified'
+# since migration 20261231170000); without it the midpoint of the two published values
+# is used rather than assuming either.
+BANISTER_K_MALE = 1.92
+BANISTER_K_FEMALE = 1.67
+BANISTER_K_UNSPECIFIED = round((BANISTER_K_MALE + BANISTER_K_FEMALE) / 2, 3)
+
+
+def banister_k(gender: Optional[str]) -> float:
+    g = str(gender or "").strip().lower()
+    if g == "male":
+        return BANISTER_K_MALE
+    if g == "female":
+        return BANISTER_K_FEMALE
+    return BANISTER_K_UNSPECIFIED
+
 def compute_hrss_timeseries(
     hr_series: np.ndarray,
     max_hr: int,
     resting_hr: int,
     threshold_hr: int,
     sport: str = "other",
-    gender: str = "male",
+    gender: Optional[str] = None,
 ) -> float:
     """
     Calculates Heart Rate Stress Score (HRSS) continuously from a 1-second heart rate array.
@@ -119,7 +135,7 @@ def compute_hrss_timeseries(
         return 0.0
 
     # Banister's constant (k) for the exponential lactate accumulation curve
-    k = 1.92 if str(gender).lower() == "male" else 1.67
+    k = banister_k(gender)
 
     # 1. Calculate Heart Rate Reserve (HRR) for every second
     hr_series_clipped = np.clip(hr_series, resting_hr, max_hr)
@@ -150,7 +166,7 @@ def compute_hrss_from_zones(
     resting_hr: int,
     threshold_hr: int,
     sport: str = "other",
-    gender: str = "male",
+    gender: Optional[str] = None,
     threshold_hr_source: Optional[str] = None,
     hr_zone_method: Optional[str] = None,
 ) -> float:
@@ -163,7 +179,7 @@ def compute_hrss_from_zones(
     if max_hr <= resting_hr or threshold_hr <= resting_hr:
         return 0.0
 
-    k = 1.92 if str(gender).lower() == "male" else 1.67
+    k = banister_k(gender)
 
     # Baseline: 1-hour TRIMP at LTHR
     lthr_hrr = (threshold_hr - resting_hr) / (max_hr - resting_hr)

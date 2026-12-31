@@ -115,6 +115,17 @@ async def start_notification_loop():
     _spawn(notification_loop(), loop=True)
 
 
+@app.on_event("startup")
+async def start_retention_loop():
+    # Daily: prune dead push tokens and old auth audit entries, strip raw-payload GPS.
+    # One replica per day runs it (Redis claim); every step is idempotent anyway.
+    if not (settings.BACKGROUND_LOOPS_ENABLED and settings.RETENTION_JOB_ENABLED):
+        return
+    from app.services.retention import retention_loop
+
+    _spawn(retention_loop(), loop=True)
+
+
 @app.on_event("shutdown")
 async def shutdown_redis():
     await close_redis()

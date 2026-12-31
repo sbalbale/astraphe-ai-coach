@@ -11,6 +11,7 @@ import {
   MAX_DISTINCT_PER_SESSION,
   noteRequestId,
   reportError,
+  scrubEmails,
 } from './clientLog';
 import { ApiError } from './apiError';
 
@@ -27,6 +28,23 @@ describe('clientLog', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('scrubs email addresses from message and stack before queueing', () => {
+    const err = new Error('User already registered: jane.doe+tri@Example.co.uk');
+    err.stack = 'signUp@https://app.astrapheai.com/_app/x.js:1:2\nGET /v1/x?email=jane%40gmail.com';
+    reportError(err, 'signup');
+    const [entry] = _pending();
+    expect(entry.message).toBe('Error: User already registered: [email]');
+    expect(entry.stack).toBe('signUp@https://app.astrapheai.com/_app/x.js:1:2\nGET /v1/x?email=[email]');
+    expect(JSON.stringify(entry)).not.toContain('jane');
+  });
+
+  it('scrubEmails leaves non-addresses alone', () => {
+    expect(scrubEmails('node_modules/.pnpm/@sveltejs+kit@2.5.0/x')).toBe('node_modules/.pnpm/@sveltejs+kit@2.5.0/x');
+    expect(scrubEmails('x@localhost')).toBe('x@localhost');
+    expect(scrubEmails(undefined)).toBeUndefined();
+    expect(scrubEmails('a@b.io and c@d.org')).toBe('[email] and [email]');
   });
 
   it('de-duplicates repeats into a count', () => {
