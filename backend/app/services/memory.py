@@ -8,10 +8,12 @@ import json
 import logging
 import re
 import string
+import time
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+import httpx
 from google import genai
 from google.genai import types
 from supabase import Client
@@ -23,10 +25,6 @@ from app.services.time_utils import coerce_timezone_offset_min, local_datetime_f
 
 logger = logging.getLogger(__name__)
 
-# Embeddings have no OpenAI-compatible equivalent wired up (LLM_PROVIDER
-# only swaps chat/insights/memory-extraction text generation) — always use
-# the real Gemini client for embed_content(), regardless of LLM_PROVIDER.
-_client = genai.Client(api_key=settings.GEMINI_API_KEY)
 _llm_client = get_llm_client()
 
 _MEMORY_EXTRACT_PROMPT = """\
@@ -62,13 +60,50 @@ Return ONLY a JSON array (or [] if nothing meets the bar) of objects:
 JSON array:"""
 
 
+class EmbeddingUnavailable(RuntimeError):
+    """The embedding endpoint is unset, down, or returned something unusable."""
+
+
+# After a failed call, skip the endpoint for this long so a down embedding server costs
+# one timeout, not one per chat turn.
+_EMBED_COOLDOWN_SEC = 30.0
+_embed_down_until = 0.0
+_http_client: httpx.Client | None = None
+_gemini_client: Any = None
+
+
+def _embedding_provider() -> str:
+    return (settings.EMBEDDING_PROVIDER or "").strip().lower() or "none"
+
+
+def embeddings_enabled() -> bool:
+    provider = _embedding_provider()
+    if provider == "openai":
+        return bool((settings.EMBEDDING_API_BASE_URL or "").strip())
+    return provider == "gemini"
+
+
+def _get_http_client() -> httpx.Client:
+    global _http_client
+    if _http_client is None:
+        _http_client = httpx.Client(timeout=settings.EMBEDDING_REQUEST_TIMEOUT_SEC)
+    return _http_client
+
+
+def _get_gemini_client() -> Any:
+    # Only built when a self-hoster explicitly sets EMBEDDING_PROVIDER=gemini.
+    global _gemini_client
+    if _gemini_client is None:
+        _gemini_client = genai.Client(api_key=settings.GEMINI_API_KEY)
+    return _gemini_client
+
+
 def _get_embedding_model_name() -> str:
     m = settings.GEMINI_EMBEDDING_MODEL
     return m if m.startswith("models/") else f"models/{m}"
 
 
-def _extract_embedding(text: str) -> list[float]:
-    resp = _client.models.embed_content(model=_get_embedding_model_name(), contents=text)
+def _gemini_embedding_values(resp: Any) -> list[float]:
     emb = getattr(resp, "embedding", None)
     if emb is None:
         emb = getattr(resp, "embeddings", None)
@@ -84,6 +119,102 @@ def _extract_embedding(text: str) -> list[float]:
         return resp["embedding"]  # type: ignore[index]
     except Exception:  # expected: response shape probe; no embedding field means none
         return []
+
+
+def _openai_embed(texts: list[str]) -> list[list[float]]:
+    base = (settings.EMBEDDING_API_BASE_URL or "").strip().rstrip("/")
+    headers = {"Content-Type": "application/json"}
+    if settings.EMBEDDING_API_KEY:
+        headers["Authorization"] = f"Bearer {settings.EMBEDDING_API_KEY}"
+    resp = _get_http_client().post(
+        f"{base}/embeddings",
+        json={"model": settings.EMBEDDING_MODEL, "input": texts, "encoding_format": "float"},
+        headers=headers,
+        timeout=settings.EMBEDDING_REQUEST_TIMEOUT_SEC,
+    )
+    resp.raise_for_status()
+    data = resp.json().get("data")
+    if not isinstance(data, list) or len(data) != len(texts):
+        raise EmbeddingUnavailable("embedding response has no data for every input")
+    # The spec returns one item per input with an "index"; don't trust the order.
+    ordered = sorted(data, key=lambda d: d.get("index", 0) if isinstance(d, dict) else 0)
+    return [d.get("embedding") if isinstance(d, dict) else None for d in ordered]
+
+
+def embed_texts(texts: list[str], *, is_query: bool = False) -> list[list[float]]:
+    """One embedding per text from the configured provider, each EMBEDDING_DIM long.
+
+    Raises EmbeddingUnavailable when embeddings are off, the endpoint is unset, down or
+    cooling down after a failure, or a vector has the wrong length. Never falls back to
+    another provider."""
+    global _embed_down_until
+    if not texts:
+        return []
+    provider = _embedding_provider()
+    if provider not in ("openai", "gemini"):
+        raise EmbeddingUnavailable(f"embeddings disabled (EMBEDDING_PROVIDER={provider})")
+    if provider == "openai" and not (settings.EMBEDDING_API_BASE_URL or "").strip():
+        raise EmbeddingUnavailable("EMBEDDING_API_BASE_URL is not set")
+    if time.monotonic() < _embed_down_until:
+        raise EmbeddingUnavailable("embedding endpoint failed recently; cooling down")
+    prefix = settings.EMBEDDING_QUERY_PREFIX if is_query else settings.EMBEDDING_DOCUMENT_PREFIX
+    inputs = [f"{prefix}{t}" for t in texts]
+    try:
+        if provider == "openai":
+            vectors = _openai_embed(inputs)
+        else:
+            client = _get_gemini_client()
+            vectors = [
+                _gemini_embedding_values(client.models.embed_content(model=_get_embedding_model_name(), contents=t))
+                for t in inputs
+            ]
+    except httpx.HTTPStatusError as e:
+        # A 4xx is about this input (too long, bad model id...), not an outage: no cooldown.
+        if e.response.status_code >= 500 or e.response.status_code == 429:
+            _embed_down_until = time.monotonic() + _EMBED_COOLDOWN_SEC
+        raise EmbeddingUnavailable(f"embedding request failed: HTTP {e.response.status_code}") from e
+    except Exception as e:
+        _embed_down_until = time.monotonic() + _EMBED_COOLDOWN_SEC
+        if isinstance(e, EmbeddingUnavailable):
+            raise
+        raise EmbeddingUnavailable(f"embedding request failed: {type(e).__name__}") from e
+    dim = settings.EMBEDDING_DIM
+    out: list[list[float]] = []
+    for v in vectors:
+        if not isinstance(v, list) or len(v) != dim:
+            # A misconfigured EMBEDDING_DIM/model; a wrong-length vector can't be stored or
+            # compared, so treat it like an outage rather than write it.
+            _embed_down_until = time.monotonic() + _EMBED_COOLDOWN_SEC
+            got = len(v) if isinstance(v, list) else type(v).__name__
+            raise EmbeddingUnavailable(f"embedding has length {got}, EMBEDDING_DIM is {dim}")
+        out.append([float(x) for x in v])
+    return out
+
+
+def embedding_cooling_down() -> bool:
+    return time.monotonic() < _embed_down_until
+
+
+def _extract_embedding(text: str, *, is_query: bool = False) -> list[float]:
+    """Embedding for one text. Raises EmbeddingUnavailable (see embed_texts)."""
+    return embed_texts([text], is_query=is_query)[0]
+
+
+def _embedding_or_none(text: str) -> list[float] | None:
+    """Embedding for a fact being stored, or None when embeddings are unavailable: the fact
+    is saved anyway and scripts/reembed_memories.py fills the embedding in later."""
+    try:
+        return _extract_embedding(text) or None
+    except EmbeddingUnavailable as e:
+        logger.warning("[memory] storing memory without embedding: %s", e)
+        return None
+
+
+def _embedding_fields(embedding: list[float] | None) -> dict[str, Any]:
+    return {
+        "embedding": embedding,
+        "embedding_model": settings.EMBEDDING_MODEL if embedding else None,
+    }
 
 
 MEMORY_MAX_CHARS = 200
@@ -167,11 +298,10 @@ def save_coach_memory(athlete_id: str, content: str, db: Client, event_date: str
             # Best-effort only; still attempt insert below.
             logger.warning("[memory] duplicate check failed; inserting anyway", exc_info=True)
 
-        embedding = _extract_embedding(content)
         payload = {
             "athlete_id": athlete_id,
             "content": content,
-            "embedding": embedding,
+            **_embedding_fields(_embedding_or_none(content)),
             "memory_type": "note",
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -186,6 +316,7 @@ def save_coach_memory(athlete_id: str, content: str, db: Client, event_date: str
                 payload.pop("memory_type", None)
                 payload.pop("updated_at", None)
                 payload.pop("event_date", None)
+                payload.pop("embedding_model", None)
                 db.table("coach_memories").insert(payload).execute()
             else:
                 raise
@@ -238,7 +369,7 @@ def upsert_race_memory(
     content = " | ".join(parts)[:200]
 
     try:
-        embedding = _extract_embedding(content)
+        embedding = _embedding_fields(_embedding_or_none(content))
         existing = (
             db.table("coach_memories")
             .select("id,content,event_date,entity_key")
@@ -257,7 +388,7 @@ def upsert_race_memory(
                 .update(
                     {
                         "content": content,
-                        "embedding": embedding,
+                        **embedding,
                         "event_date": iso,
                         "updated_at": datetime.now(timezone.utc).isoformat(),
                     }
@@ -277,7 +408,7 @@ def upsert_race_memory(
                     "entity_key": key,
                     "event_date": iso,
                     "content": content,
-                    "embedding": embedding,
+                    **embedding,
                     "updated_at": datetime.now(timezone.utc).isoformat(),
                 }
             )
@@ -331,13 +462,25 @@ def should_skip_rag_for_message(message: str) -> bool:
 
 
 def retrieve_relevant_memories(athlete_id: str, query: str, db: Client, top_k: int = 5) -> list[dict]:
+    """Memories most similar to the query. Empty (no error) when embeddings are unavailable."""
+    if not embeddings_enabled():
+        return []
     try:
-        embedding = _extract_embedding(query)
+        try:
+            embedding = _extract_embedding(query, is_query=True)
+        except EmbeddingUnavailable as e:
+            logger.warning("[memory] retrieval skipped: %s", e)
+            return []
+        if not embedding:
+            return []
         result = db.rpc("match_coach_memories", {
             "athlete_id": athlete_id,
             "query_embedding": embedding,
-            "match_threshold": 0.50,
+            "match_threshold": settings.EMBEDDING_MATCH_THRESHOLD,
             "match_count": top_k,
+            # Only vectors from the same model are comparable (a model swap at the same
+            # dimension leaves old vectors in place until reembed_memories.py runs).
+            "query_model": settings.EMBEDDING_MODEL,
         }).execute()
         rows = result.data or []
         ids = [r.get("id") for r in rows if r.get("id")]

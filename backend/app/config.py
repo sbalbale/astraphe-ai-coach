@@ -71,8 +71,7 @@ class Settings(BaseSettings):
     # "gemini" (Google AI Studio) or "openai" (any OpenAI-compatible chat
     # completions endpoint — local llama.cpp/llama-swap, vLLM, LM Studio,
     # etc.). Only affects chat + insights + memory extraction (the model
-    # names below); embeddings (GEMINI_EMBEDDING_MODEL) always use Gemini —
-    # there's no provider-agnostic embeddings path here yet.
+    # names below); embeddings have their own EMBEDDING_* settings.
     LLM_PROVIDER: str = "gemini"
     # Base URL of an OpenAI-compatible /v1 API (e.g. "http://localhost:8080/v1"
     # or a llama-swap instance). Required when LLM_PROVIDER=openai.
@@ -129,7 +128,35 @@ class Settings(BaseSettings):
     PLAN_IMPORT_TIMEOUT_SEC: int = 240
     PLAN_IMPORT_THINKING_LEVEL: str = "LOW"
     PLAN_IMPORTS_PER_DAY: int = 5
+    # Only read when EMBEDDING_PROVIDER=gemini (self-hosters who opt in).
     GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-2"
+
+    # --- Embeddings (coach memory RAG, services/memory.py) ---
+    # "openai": any OpenAI-compatible /v1/embeddings endpoint (the cluster's QMD daemon,
+    # llama.cpp `llama-server --embedding`, vLLM, Ollama, TEI...). Default; nothing goes to
+    # Google. "gemini": Google's embed_content with GEMINI_EMBEDDING_MODEL, only if a
+    # self-hoster sets it explicitly. "none": no embeddings, memory search returns nothing.
+    # When the endpoint is unset or down, memories are still saved (embedding NULL, picked
+    # up later by scripts/reembed_memories.py) and retrieval returns no memories; there is
+    # never a fallback to another provider.
+    EMBEDDING_PROVIDER: str = "openai"
+    # Base URL including /v1, e.g. "http://qmd:8181/v1" or "http://qwen-box:8080/v1".
+    EMBEDDING_API_BASE_URL: Optional[str] = None
+    # Bearer token, if the endpoint checks one.
+    EMBEDDING_API_KEY: Optional[str] = None
+    # Model id the endpoint expects (its /v1/models list). Qwen3-Embedding-0.6B is Apache-2.0;
+    # see docs/AI_COACH.md for EmbeddingGemma's Gemma Terms.
+    EMBEDDING_MODEL: str = "Qwen3-Embedding-0.6B"
+    # Must match the coach_memories.embedding column (migration 20261231180000 sets it,
+    # default 1024). Vectors of any other length are rejected, not stored.
+    EMBEDDING_DIM: int = 1024
+    EMBEDDING_REQUEST_TIMEOUT_SEC: float = 10.0
+    # Optional text put in front of search queries / stored facts before embedding. Some
+    # models are trained with prompts (see docs/AI_COACH.md); empty = raw text.
+    EMBEDDING_QUERY_PREFIX: str = ""
+    EMBEDDING_DOCUMENT_PREFIX: str = ""
+    # Minimum cosine similarity for a memory to be retrieved (match_coach_memories).
+    EMBEDDING_MATCH_THRESHOLD: float = 0.50
 
     # --- Google Cloud ---
     GCP_PROJECT_ID: Optional[str] = None

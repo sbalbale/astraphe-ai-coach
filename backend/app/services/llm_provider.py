@@ -22,8 +22,8 @@ Known, accepted gaps versus real Gemini when LLM_PROVIDER=openai:
 - No Google Search grounding tool (Gemini-proprietary; simply dropped from
   the translated tool list — see _gemini_tools_to_openai — so
   _extract_grounding_sources() naturally returns [] instead of erroring).
-- No embeddings — GEMINI_EMBEDDING_MODEL / memory RAG retrieval always uses
-  the real Gemini client regardless of LLM_PROVIDER.
+- No embeddings here — memory RAG embeddings have their own EMBEDDING_*
+  settings (services/memory.py embed_texts; OpenAI-compatible by default).
 """
 from __future__ import annotations
 

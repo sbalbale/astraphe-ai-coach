@@ -462,14 +462,12 @@ async def update_memory(
     if update.get("event_date") is not None:
         update["event_date"] = update["event_date"].isoformat()
     if "content" in update:
-        # Retrieval searches by embedding: the old one would keep matching the old text.
-        from app.services.memory import _extract_embedding
+        # Retrieval searches by embedding: the old one would keep matching the old text. With
+        # the embedding endpoint unset or down the new text is saved with no embedding
+        # (scripts/reembed_memories.py fills it in later), never with the stale one.
+        from app.services.memory import _embedding_fields, _embedding_or_none
 
-        try:
-            update["embedding"] = await asyncio.to_thread(_extract_embedding, update["content"])
-        except Exception:  # noqa: BLE001
-            logger.warning("[coach.memories] re-embedding failed memory_id=%s", memory_id, exc_info=True)
-            raise HTTPException(status_code=503, detail="Couldn't update the memory right now. Try again.")
+        update.update(_embedding_fields(await asyncio.to_thread(_embedding_or_none, update["content"])))
     update["updated_at"] = _now_iso()
     res = await asyncio.to_thread(
         db.table("coach_memories")
