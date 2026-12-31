@@ -29,7 +29,7 @@ from app.services import security_events as se
 ADMIN_ID = "11111111-1111-1111-1111-111111111111"
 USER_ID = "22222222-2222-2222-2222-222222222222"
 MIGRATION = (
-    Path(__file__).resolve().parents[2] / "supabase" / "migrations" / "20261231160000_security_events.sql"
+    Path(__file__).resolve().parents[2] / "supabase" / "migrations" / "20261231223243_security_events.sql"
 )
 
 

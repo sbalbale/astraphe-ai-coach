@@ -3,7 +3,7 @@
 The backend records admin actions here; database triggers record the events that happen
 outside the API (provider token link/unlink, account deletion, MCP client registration and
 consent, MFA factor changes, admin-flag changes; see
-supabase/migrations/20261231160000_security_events.sql). Rows are kept for one year.
+supabase/migrations/20261231223243_security_events.sql). Rows are kept for one year.
 
 Each event is also written as one log line on the ``app.security`` logger, which Loki keeps
 for a year (infrastructure/observability/loki-config.yaml) and which the Grafana alerts
