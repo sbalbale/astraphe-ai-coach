@@ -401,9 +401,10 @@ def test_notification_without_token_or_link_is_acknowledged(apple):
 
 
 def test_notification_checks(apple):
-    # Another app's notification (bundle id, then appAppleId).
-    assert _notify(apple, _notification("SUBSCRIBED", _txn(), bundleId="com.other")).status_code == 400
-    assert _notify(apple, _notification("SUBSCRIBED", _txn(), appAppleId=1)).status_code == 400
+    # Apple-signed but for another app (bundle id, appAppleId): acknowledged so Apple
+    # doesn't retry, and nothing stored.
+    assert _notify(apple, _notification("SUBSCRIBED", _txn(), bundleId="com.other")).status_code == 200
+    assert _notify(apple, _notification("SUBSCRIBED", _txn(), appAppleId=1)).status_code == 200
     # Forged signature, malformed body.
     forged = {"signedPayload": _CA().sign({"notificationType": "TEST", "notificationUUID": "x", "data": {}})}
     assert _notify(apple, forged).status_code == 400
@@ -447,7 +448,10 @@ def test_expire_stale(apple, monkeypatch):
     assert apple.users[UID].app_metadata["tier"] == "premium"
 
 
-def test_purchase_records_consent_on_new_row_only(apple):
+def test_purchase_consent_recorded_even_when_notification_came_first(apple):
+    # Apple's SUBSCRIBED notification often lands before the app posts the purchase.
+    assert _notify(apple, _notification("SUBSCRIBED", _txn(), signed=NOW + timedelta(seconds=10))).status_code == 200
+    assert _subs(apple)[0].get("consent_at") is None
     r = apple.post(
         "/v1/billing/apple/transactions",
         json={"signed_transactions": [CA.sign(_txn())], "consent": True, "terms_version": "2026-12"},
@@ -455,10 +459,63 @@ def test_purchase_records_consent_on_new_row_only(apple):
     assert r.status_code == 200
     row = _subs(apple)[0]
     assert row["consent_terms_version"] == "2026-12" and row["consent_at"]
-    first = row["consent_at"]
-    apple.post(
-        "/v1/billing/apple/transactions",
-        json={"signed_transactions": [CA.sign(_txn(signed=NOW + timedelta(seconds=5)))], "consent": True, "terms_version": "2027-01"},
-    )
+    # A restore (no consent) leaves it alone.
+    apple.post("/v1/billing/apple/transactions", json={"signed_transactions": [CA.sign(_txn(signed=NOW + timedelta(minutes=1)))]})
+    assert _subs(apple)[0]["consent_terms_version"] == "2026-12"
+
+
+def test_resubscribe_for_another_account_after_lapse_moves_the_row(apple):
+    # Account A's subscription expired; the same Apple ID buys again for account OTHER.
+    # Apple keeps the originalTransactionId.
+    _notify(apple, _notification("EXPIRED", _txn(expires=NOW - timedelta(days=2)), status=2, signed=NOW - timedelta(days=2)))
+    assert _subs(apple)[0]["user_id"] == UID
+    app.dependency_overrides[account_router.get_current_auth_user] = lambda: apple.users[OTHER]
+    r = apple.post("/v1/billing/apple/transactions", json={"signed_transactions": [CA.sign(_txn(token=OTHER))]})
+    assert r.status_code == 200 and r.json()["linked"] == 1
+    (row,) = _subs(apple)
+    assert row["user_id"] == OTHER and row["athlete_id"] == "ath-2" and row["status"] == "active"
+    assert apple.users[OTHER].app_metadata["tier"] == "premium"
+    assert apple.users[UID].app_metadata["tier"] == "free"
+
+
+def test_active_row_never_moves(apple):
+    _notify(apple, _notification("SUBSCRIBED", _txn()))
+    late = _notification("DID_RENEW", _txn(token=OTHER, signed=NOW + timedelta(minutes=1)), signed=NOW + timedelta(minutes=1))
+    assert _notify(apple, late).status_code == 200
+    assert _subs(apple)[0]["user_id"] == UID
+
+
+def test_free_trial_keeps_the_regular_price(apple):
+    trial = _txn(offerType=1, offerDiscountType="FREE_TRIAL", price=0)
+    body = _notification("SUBSCRIBED", trial, renewal={"autoRenewStatus": 1, "renewalPrice": 9990, "currency": "USD"})
+    assert _notify(apple, body).status_code == 200
     row = _subs(apple)[0]
-    assert row["consent_terms_version"] == "2026-12" and row["consent_at"] == first
+    assert row["status"] == "trialing" and row["amount_cents"] == 999
+    # Without renewal info the $0 trial price isn't stored either.
+    apple.post("/v1/billing/apple/transactions", json={"signed_transactions": [CA.sign(_txn("2000000000000009", offerType=1, offerDiscountType="FREE_TRIAL", price=0))]})
+    other = [r for r in _subs(apple) if r["provider_subscription_id"] == "2000000000000009"][0]
+    assert other.get("amount_cents") is None
+
+
+def test_insert_race_rechecks_owner(apple, monkeypatch):
+    """Another account inserts the row between our read and our insert: re-read, 409."""
+    real_table = apple.db.table
+    state = {"raced": False}
+
+    def table(name):
+        q = real_table(name)
+        if name == "subscriptions" and not state["raced"]:
+            orig_insert = q.insert
+
+            def insert(payload):
+                state["raced"] = True
+                apple.db.rows.setdefault("subscriptions", []).append({**payload, "user_id": OTHER, "synced_at": payload["synced_at"]})
+                return orig_insert(payload)
+
+            q.insert = insert
+        return q
+
+    monkeypatch.setattr(apple.db, "table", table)
+    r = apple.post("/v1/billing/apple/transactions", json={"signed_transactions": [CA.sign(_txn(token=None, signed=NOW + timedelta(seconds=5)))]})
+    assert r.status_code == 409
+    assert _subs(apple)[0]["user_id"] == OTHER

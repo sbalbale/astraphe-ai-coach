@@ -170,13 +170,20 @@ package is already listed in `ios/App/CapApp-SPM/Package.swift`.
 purchase has no token (an offer code redeemed in the App Store, for example), it's the
 signed-in account that posts it. Anyone else posting it gets a 409. One Apple subscription
 unlocks one Astraphe account, and a restore while signed in to a different account doesn't
-move it. A notification for a purchase with no token and no linked account is acknowledged
+move it. The exception: Apple keeps the `originalTransactionId` when an Apple ID subscribes
+again in the same group. So once the linked account's subscription has lapsed, a new purchase
+tagged with another account's token moves the row to that account. The old account's tier
+is recomputed, and it loses Premium. A notification for a purchase with no token and no linked account is acknowledged
 but not stored. The row is created when the user taps Restore Purchases.
 
 **Statuses.** `active`, `trialing` (introductory free trial), `past_due` (Apple's billing
 grace period: keeps Premium, and `current_period_end` is the grace end), `billing_retry` (no
 grace period: no Premium), `expired`, `revoked` (refund or Family Sharing removal). The
 notification's `data.status` wins; without it the status comes from the transaction's dates.
+
+**Prices.** `amount_cents` is the regular renewal price. It comes from the renewal info's
+`renewalPrice`, or from the transaction's `price` when it wasn't bought with an offer. A
+free-trial transaction reports a price of 0, so that price is never stored.
 
 **Order and duplicates.** Each notification is claimed in `billing_events` as
 `apple:<notificationUUID>`. A repeat delivery is answered 200 with `duplicate: true`. If
@@ -208,7 +215,9 @@ optional OCSP check:
 On top of that, the bundle id must equal `APPLE_IAP_BUNDLE_ID`. The environment must be
 `Production`, or `Sandbox` while `APPLE_IAP_ALLOW_SANDBOX` is on. Xcode's local StoreKit
 testing is always refused. For production notifications, `appAppleId` must equal
-`APPLE_IAP_APP_APPLE_ID` when that's set. Tests sign their fixtures with a throwaway test CA
+`APPLE_IAP_APP_APPLE_ID` when that's set. A notification that is signed by Apple but fails
+these checks gets a 200 and a warning in the log, and nothing is stored, because Apple would
+otherwise retry it for days. A bad signature gets a 400. Tests sign their fixtures with a throwaway test CA
 (`backend/tests/test_billing_apple.py`).
 
 **Sandbox.** App Review and TestFlight buy in the sandbox even when the app talks to the
@@ -255,7 +264,7 @@ production server, so `APPLE_IAP_ALLOW_SANDBOX` defaults to on. Sandbox rows hav
 | Renews automatically unless turned off 24 hours before the period ends; charged to the Apple ID | `appleRenewalTerms` |
 | How to cancel: Settings › [your name] › Subscriptions; "Manage in the App Store" opens Apple's sheet | `appleRenewalTerms`, `/upgrade` subscription card |
 | Links to the Terms of Use (EULA), Privacy Policy and Subscription Terms (3.1.2) | `AppleSubscribe.svelte` |
-| Separate unticked consent box (CA B&P 17602) | `AppleSubscribe.svelte`. The server stores `consent_at` and the terms version on the row the purchase creates |
+| Separate unticked consent box (CA B&P 17602) | `AppleSubscribe.svelte`. After a purchase, the app sends `consent` with the terms version, and the server stores `consent_at` and the version on that subscription row, even if Apple's notification created the row first. A restore never sends consent |
 | Restore Purchases (3.1.1) | `AppleSubscribe.svelte` |
 | Acknowledgment, receipts, renewal and price-increase notices, one-click cancellation | **Apple**, as merchant of record. Astraphe sends no billing email for Apple subscriptions |
 | Deleting the account doesn't cancel the App Store subscription, with a link to manage it | `profile/delete-account/+page.svelte` |

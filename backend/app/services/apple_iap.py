@@ -168,11 +168,17 @@ def row_from_transaction(
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "synced_at": signed_at.isoformat(),
     }
-    if isinstance(txn.get("price"), int) and txn["price"] >= 0:
-        # Apple reports prices in milliunits of the currency.
+    # The regular price the subscription renews at, in milliunits of the currency. A
+    # transaction bought with an offer (free trial: price 0) doesn't show it, so prefer
+    # the renewal info's price and otherwise keep what's stored.
+    renewal = renewal or {}
+    if isinstance(renewal.get("renewalPrice"), int) and renewal["renewalPrice"] >= 0 and not renewal.get("offerType"):
+        row["amount_cents"] = renewal["renewalPrice"] // 10
+        row["currency"] = str(renewal.get("currency") or "USD").lower()
+    elif isinstance(txn.get("price"), int) and txn["price"] >= 0 and not txn.get("offerType"):
         row["amount_cents"] = txn["price"] // 10
         row["currency"] = str(txn.get("currency") or "USD").lower()
-    if renewal is not None and renewal.get("autoRenewStatus") in (0, 1):
+    if renewal.get("autoRenewStatus") in (0, 1):
         row["cancel_at_period_end"] = renewal["autoRenewStatus"] == 0
     return row
 
@@ -193,59 +199,89 @@ def _sub_query(admin_db: Any, original_id: str):
     return admin_db.table(SUBS_TABLE).select("*").eq("provider", PROVIDER).eq("provider_subscription_id", original_id)
 
 
-INSERT_ONLY = ("user_id", "athlete_id", "consent_at", "consent_terms_version")
+CONSENT_FIELDS = ("consent_at", "consent_terms_version")
+_CONFLICT = (
+    "This App Store subscription belongs to a different Astraphe account. Sign in to that account to use it."
+)
+
+
+def _owner_for(prev: Optional[dict], token_user: Optional[str], claim_user: Optional[str]) -> Optional[str]:
+    """Who a subscription belongs to. The account already linked to this
+    originalTransactionId, else the purchase's appAccountToken, else the caller
+    (`claim_user`, a signed-in user posting a purchase made without a token).
+
+    Apple keeps the originalTransactionId when an Apple ID resubscribes in the same group,
+    so a lapsed row moves to a new appAccountToken: account B buying after account A's
+    subscription ended owns the new purchase."""
+    if prev is None:
+        return token_user or claim_user
+    linked = prev.get("user_id")
+    if token_user and token_user != linked and not entitlements.subscription_grants_premium(prev):
+        return token_user
+    return linked
 
 
 def _store_sync(
     admin_db: Any, row: dict, token_user: Optional[str], claim_user: Optional[str], consent: Optional[dict] = None
-) -> Optional[dict]:
-    """Insert or update one Apple subscription. The owner is the user already linked to
-    this originalTransactionId, else the purchase's appAccountToken, else the caller
-    (`claim_user`, a signed-in user posting a purchase made without a token). A caller
-    who isn't the owner gets a 409: one App Store subscription unlocks one account."""
+) -> tuple[Optional[dict], Optional[str]]:
+    """Insert or update one Apple subscription (owner: see _owner_for). A caller who isn't
+    the owner gets a 409: one App Store subscription unlocks one account. Returns (stored
+    row, the previous owner if the row moved to another account)."""
     oid = row["provider_subscription_id"]
-    prev_res = _sub_query(admin_db, oid).limit(1).execute()
-    prev = prev_res.data[0] if prev_res.data else None
-    owner = (prev or {}).get("user_id") or token_user or claim_user
-    if not owner:
-        logger.info("apple iap: %s has no appAccountToken and no linked account yet; not stored", oid)
-        return None
-    if claim_user and owner != claim_user:
-        raise AppleIapError(
-            409, "This App Store subscription belongs to a different Astraphe account. Sign in to that account to use it."
-        )
-    ath = admin_db.table("athletes").select("id").eq("user_id", owner).limit(1).execute()
-    full = {**row, **(consent or {}), "user_id": owner, "athlete_id": ath.data[0].get("id") if ath.data else None}
-    try:
-        if prev is None:
-            try:
-                admin_db.table(SUBS_TABLE).insert(full).execute()
-                return full
-            except Exception as e:  # noqa: BLE001
-                if not _is_unique_violation(e):
-                    raise
-                # Another delivery inserted it first: fall through to the guarded update.
-        update = {k: v for k, v in full.items() if k not in INSERT_ONLY}
-        res = (
-            admin_db.table(SUBS_TABLE)
-            .update(update)
-            .eq("provider", PROVIDER)
-            .eq("provider_subscription_id", oid)
-            .lt("synced_at", row["synced_at"])
-            .execute()
-        )
-    except Exception as e:  # noqa: BLE001
-        if _is_fk_violation(e):
-            logger.info("apple iap: user %s is gone; %s not stored", owner, oid)
-            return None
-        raise
+    for _attempt in range(3):
+        prev_res = _sub_query(admin_db, oid).limit(1).execute()
+        prev = prev_res.data[0] if prev_res.data else None
+        owner = _owner_for(prev, token_user, claim_user)
+        if not owner:
+            logger.info("apple iap: %s has no appAccountToken and no linked account yet; not stored", oid)
+            return None, None
+        if claim_user and owner != claim_user:
+            raise AppleIapError(409, _CONFLICT)
+        moved_from = prev.get("user_id") if prev is not None and prev.get("user_id") != owner else None
+        ath = admin_db.table("athletes").select("id").eq("user_id", owner).limit(1).execute()
+        full = {**row, "user_id": owner, "athlete_id": ath.data[0].get("id") if ath.data else None}
+        try:
+            if prev is None:
+                try:
+                    admin_db.table(SUBS_TABLE).insert({**full, **(consent or {})}).execute()
+                    return {**full, **(consent or {})}, None
+                except Exception as e:  # noqa: BLE001
+                    if not _is_unique_violation(e):
+                        raise
+                    continue  # another delivery inserted it first: re-read and re-check the owner
+            update = dict(full) if moved_from else {k: v for k, v in full.items() if k not in ("user_id", "athlete_id")}
+            q = (
+                admin_db.table(SUBS_TABLE)
+                .update(update)
+                .eq("provider", PROVIDER)
+                .eq("provider_subscription_id", oid)
+                .lt("synced_at", row["synced_at"])
+            )
+            res = q.eq("user_id", prev.get("user_id")).execute() if prev.get("user_id") else q.execute()
+        except Exception as e:  # noqa: BLE001
+            if _is_fk_violation(e):
+                logger.info("apple iap: user %s is gone; %s not stored", owner, oid)
+                return None, None
+            raise
+        break
+    else:
+        raise RuntimeError(f"apple iap: {oid} kept changing while being stored")
+
+    if consent:
+        # The consent box ticked right before this purchase. Written whatever the order:
+        # the purchase's notification often creates the row before the app posts.
+        admin_db.table(SUBS_TABLE).update(consent).eq("provider", PROVIDER).eq(
+            "provider_subscription_id", oid
+        ).eq("user_id", owner).execute()
     if res.data:
-        return {**(prev or {}), **full}
+        if moved_from:
+            logger.info("apple iap: %s moved to a new account after it lapsed", oid)
+        return {**prev, **full, **(consent or {})}, moved_from
     cur = _sub_query(admin_db, oid).limit(1).execute()
     stored = cur.data[0] if cur.data else None
     if stored and claim_user and stored.get("user_id") != claim_user:
-        raise AppleIapError(409, "This App Store subscription belongs to a different Astraphe account.")
-    return stored
+        raise AppleIapError(409, _CONFLICT)
+    return stored, None
 
 
 async def apply_transaction(
@@ -278,16 +314,18 @@ async def apply_transaction(
     when = signed_at or apple_jws._signed_at(txn)
     status = derive_status(txn, renewal, status_code, now)
     row = row_from_transaction(txn, renewal, status, plan, env, when)
-    # The separate auto-renewal consent box the app showed before Apple's sheet; kept on
-    # the row the purchase creates (never overwritten by a later restore).
+    # The separate auto-renewal consent box the app showed before Apple's sheet. Only the
+    # purchase flow sends it (never a restore), so it belongs to this purchase.
     consent = (
         {"consent_at": now.isoformat(), "consent_terms_version": consent_terms_version}
         if consent_terms_version
         else None
     )
-    stored = await asyncio.to_thread(_store_sync, admin_db, row, account_token(txn), claim_user, consent)
+    stored, moved_from = await asyncio.to_thread(_store_sync, admin_db, row, account_token(txn), claim_user, consent)
     if stored and stored.get("user_id"):
         await entitlements.sync_user_entitlement(admin_db, stored["user_id"])
+    if moved_from:
+        await entitlements.sync_user_entitlement(admin_db, moved_from)
     return stored
 
 
@@ -325,7 +363,13 @@ async def process_notification(admin_db: Any, signed_payload: str) -> bool:
         # Summary notifications (RENEWAL_EXTENSION) and others with no app data.
         logger.info("apple iap: notification %s (%s) has no data; acknowledged", nid, ntype)
         return True
-    check_app(data, app_apple_id=True)
+    try:
+        check_app(data, app_apple_id=True)
+    except AppleIapError as e:
+        # Genuinely Apple-signed but not for this server (another app, or Sandbox with
+        # APPLE_IAP_ALLOW_SANDBOX off): acknowledge, or Apple retries it for days.
+        logger.warning("apple iap: notification %s (%s) not for this server: %s", nid, ntype, e.detail)
+        return True
     key = f"apple:{nid}"
     if not await asyncio.to_thread(_claim_sync, admin_db, key, f"apple.{ntype}"[:60]):
         return False

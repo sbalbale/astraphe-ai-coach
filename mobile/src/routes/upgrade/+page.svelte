@@ -55,15 +55,15 @@
   let apple = $state<AppleStatus>(APPLE_OFF);
   let manageError = $state('');
 
+  /** Apple status everywhere (the web shows an App Store subscription too); StoreKit only in the app. */
   async function loadApple() {
-    if (!native) return;
     try {
       apple = await getAppleStatus();
     } catch {
       apple = APPLE_OFF;
       return;
     }
-    if (apple.enabled) void syncCurrent();
+    if (native && apple.enabled) void syncCurrent();
   }
 
   /** Re-send this Apple ID's current subscriptions (renewals the server may have missed). */
@@ -153,7 +153,12 @@
   const canSubscribe = $derived(
     billing.enabled && !native && billing.plans.length > 0 && tier !== 'premium' && !subActive
   );
-  const canBuyApple = $derived(native && apple.enabled && apple.products.length > 0 && tier !== 'premium' && !subActive);
+  // Apple's billing retry (no grace period): Premium is paused, but buying again can't fix
+  // it; the payment method in the Apple ID can.
+  const appleRetry = $derived(apple.subscription?.status === 'billing_retry');
+  const canBuyApple = $derived(
+    native && apple.enabled && apple.products.length > 0 && tier !== 'premium' && !subActive && !appleRetry
+  );
   const canOffer = $derived(canSubscribe || canBuyApple);
 
   function day(iso: string | number | null | undefined): string {
@@ -262,7 +267,9 @@
         {planName(sub.interval)}{sub.amount_cents != null ? ` · ${formatMoney(sub.amount_cents, sub.currency ?? 'usd')}/${perPeriod(sub.interval)} plus tax` : ''}
       </span>
       <span class="text-[13px] leading-[1.45] text-text2">
-        {#if !subActive}
+        {#if sub.provider === 'apple' && sub.status === 'billing_retry'}
+          Apple couldn't renew it, so Premium is paused. Update your payment method in Settings › [your name] › Payment & Shipping and Apple will try again.
+        {:else if !subActive}
           Ended. You can subscribe again below.
         {:else if sub.cancel_at_period_end}
           Cancelled. You keep Premium until {longDate(sub.current_period_end)} and won't be charged again.
@@ -285,7 +292,7 @@
           <span class="text-[12px] leading-[1.45] text-text2">Update your card, switch plans or cancel online. Cancelling stops future charges.</span>
         {/if}
       {/if}
-      {#if subActive && sub.provider === 'apple'}
+      {#if (subActive || appleRetry) && sub.provider === 'apple'}
         {#if native}
           {#if manageError}<FormAlert>{manageError}</FormAlert>{/if}
           <Button variant="secondary" onclick={onManageApple}>Manage in the App Store</Button>

@@ -148,7 +148,7 @@ describe('/upgrade with and without web billing', () => {
     billingApi.getBillingStatus.mockResolvedValue(ON);
     appleApi.getAppleStatus.mockResolvedValue(APPLE_ON);
     const web = await render();
-    expect(appleApi.getAppleStatus).not.toHaveBeenCalled();
+    expect(iap.currentEntitlements).not.toHaveBeenCalled();
     expect(web.querySelector('[data-testid="apple-subscribe"]')).toBeNull();
     mounted.forEach((m) => unmount(m));
     mounted = [];
@@ -187,6 +187,38 @@ describe('/upgrade with and without web billing', () => {
     const manage = [...card.querySelectorAll('button')].find((b) => b.textContent?.includes('Manage in the App Store'))!;
     manage.click();
     expect(iap.manageSubscriptions).toHaveBeenCalled();
+    expect(el.querySelector('[data-testid="apple-subscribe"]')).toBeNull();
+  });
+
+  it('shows an App Store subscription on the web too, with where to manage it', async () => {
+    account.getUpgradeStatus.mockResolvedValue({ ...USED_TRIAL, tier: 'premium' });
+    billingApi.getBillingStatus.mockResolvedValue(ON);
+    appleApi.getAppleStatus.mockResolvedValue({
+      ...APPLE_ON,
+      subscription: {
+        provider: 'apple', status: 'active', plan: 'annual', interval: 'year', amount_cents: 9999,
+        currency: 'usd', cancel_at_period_end: false, current_period_end: '2027-12-01T12:00:00Z', trial_end: null
+      }
+    });
+    const el = await render();
+    const card = el.querySelector('[data-testid="subscription-card"]')!;
+    expect(card.textContent).toContain('Premium Annual');
+    expect(card.querySelector('[data-testid="apple-manage-note"] a')?.getAttribute('href')).toBe(APPLE_ON.manage_url);
+    expect(iap.currentEntitlements).not.toHaveBeenCalled();
+  });
+
+  it('in Apple billing retry, explains how to fix payment instead of offering a new purchase', async () => {
+    native.mockReturnValue(true);
+    billingApi.getBillingStatus.mockResolvedValue(OFF);
+    appleApi.getAppleStatus.mockResolvedValue({
+      ...APPLE_ON,
+      subscription: {
+        provider: 'apple', status: 'billing_retry', plan: 'monthly', interval: 'month', amount_cents: 999,
+        currency: 'usd', cancel_at_period_end: false, current_period_end: '2027-01-01T12:00:00Z', trial_end: null
+      }
+    });
+    const el = await render();
+    expect(el.querySelector('[data-testid="subscription-card"]')?.textContent).toContain("Apple couldn't renew it");
     expect(el.querySelector('[data-testid="apple-subscribe"]')).toBeNull();
   });
 });
