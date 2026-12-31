@@ -114,7 +114,12 @@ _SPORT_CANONICAL_LOOKUP: dict[str, str] = {k.lower(): v for k, v in SPORT_CANONI
 
 # hr_detected (sessions found in all-day heart rate, see hr_activity_detection) is last:
 # built from 2-minute averages, it yields to anything actually recorded, even manual.
-SOURCE_PRIORITY = ["garmin", "whoop", "intervals_icu", "strava", "healthkit", "manual", "hr_detected"]
+# file_import (FIT / GPX files and Garmin data exports, services/history_import.py) ranks
+# below every connected provider and below manual entries, so an import never overwrites a
+# synced or hand-logged workout it merges into.
+SOURCE_PRIORITY = [
+    "garmin", "whoop", "intervals_icu", "strava", "healthkit", "manual", "file_import", "hr_detected",
+]
 HR_DETECTED_SOURCE = "hr_detected"
 
 _DB_SPORTS = frozenset({"run", "bike", "swim", "strength", "row", "mobility", "other"})

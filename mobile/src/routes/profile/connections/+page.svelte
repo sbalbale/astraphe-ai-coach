@@ -398,6 +398,19 @@
     {/if}
   </div>
   {/if}
+
+  <!-- History import: the official Garmin connection only sends new activities. -->
+  <a
+    href="/profile/connections/import"
+    class="flex items-center gap-3 p-3.5 rounded-[20px] bg-bg2 border border-border no-underline text-text0"
+  >
+    <span aria-hidden="true" class="shrink-0 w-11 h-11 rounded-xl bg-bg3 flex items-center justify-center font-mono text-[13px] text-text1">↑</span>
+    <span class="flex-1 min-w-0 flex flex-col gap-0.5">
+      <span class="text-base font-medium">Import history</span>
+      <span class="text-[13px] text-text2 truncate">Garmin export (.zip), FIT or GPX files</span>
+    </span>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" class="shrink-0 text-text2"><path d="m9 6 6 6-6 6"></path></svg>
+  </a>
 </div>
 
 <Modal
