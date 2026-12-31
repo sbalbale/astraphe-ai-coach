@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 
 import jwt
@@ -88,6 +89,7 @@ def test_is_apns_token():
     assert not apns.is_apns_token("ab" * 10)  # too short
     assert not apns.is_apns_token("fcm-token:APA91bH" + "x" * 140)
     assert not apns.is_apns_token(TOKEN + "/../x")
+    assert not apns.is_apns_token(TOKEN + "\n")  # `$` would match before a final newline
     assert not apns.is_apns_token(None)
 
 
@@ -168,8 +170,8 @@ def test_other_errors_are_plain_failures(monkeypatch, configured, status, reason
 def test_expired_provider_token_is_minted_again_and_retried_once(monkeypatch, configured):
     client = _Client(_Response(403, "ExpiredProviderToken"), _Response(200))
     _use_client(monkeypatch, client)
-    # Make the first JWT look old so the fresh one differs.
-    apns._jwt_cache = ("stale-jwt", 0.0 + 10**10)
+    # A cached JWT older than Apple's 20-minute minimum refresh interval.
+    apns._jwt_cache = ("stale-jwt", time.time() - 30 * 60)  # 30 min old: still in use, replaceable
 
     assert apns.send_apns(TOKEN, "T", "B") is True
     assert len(client.calls) == 2
@@ -180,10 +182,32 @@ def test_expired_provider_token_is_minted_again_and_retried_once(monkeypatch, co
 def test_invalid_provider_token_is_not_retried(monkeypatch, configured):
     client = _Client(_Response(403, "InvalidProviderToken"))
     _use_client(monkeypatch, client)
+    apns._jwt_cache = ("old-jwt", time.time() - 30 * 60)
 
     assert apns.send_apns(TOKEN, "T", "B") is False
     assert len(client.calls) == 1
     assert apns._jwt_cache is None
+
+
+def test_fresh_rejected_provider_token_is_kept_to_avoid_429s(monkeypatch, configured):
+    """A wrong key id or clock skew: re-minting on every send would hit Apple's 20-minute
+    refresh limit (429 TooManyProviderTokenUpdates), so a fresh token is kept and not retried."""
+    client = _Client(_Response(403, "ExpiredProviderToken"), _Response(403, "InvalidProviderToken"))
+    _use_client(monkeypatch, client)
+
+    assert apns.send_apns(TOKEN, "T", "B") is False
+    first_jwt = apns._jwt_cache[0]
+    assert apns.send_apns(TOKEN, "T", "B") is False
+    assert len(client.calls) == 2
+    assert apns._jwt_cache[0] == first_jwt
+    assert client.calls[1]["headers"]["authorization"] == f"bearer {first_jwt}"
+
+
+def test_oversized_title_is_not_sent(monkeypatch, configured):
+    client = _Client()
+    _use_client(monkeypatch, client)
+    assert apns.send_apns(TOKEN, "T" * 5000, "B") is False
+    assert client.calls == []
 
 
 def test_network_error_is_a_failure_not_a_raise(monkeypatch, configured):

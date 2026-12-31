@@ -31,6 +31,9 @@ PRODUCTION_HOST = "https://api.push.apple.com"
 SANDBOX_HOST = "https://api.sandbox.push.apple.com"
 
 _JWT_TTL_SEC = 50 * 60
+# Apple answers 429 TooManyProviderTokenUpdates to a new provider token within 20 minutes
+# of the last one, so a rejected token is only replaced once it is at least this old.
+_JWT_MIN_REFRESH_SEC = 20 * 60
 _TIMEOUT_SEC = 10
 # APNs rejects a payload over 4 KB (PayloadTooLarge).
 _MAX_PAYLOAD_BYTES = 4096
@@ -40,8 +43,10 @@ _MAX_PAYLOAD_BYTES = 4096
 _TOKEN_RE = re.compile(r"^[0-9a-fA-F]{64,200}$")
 
 # 400 reasons that mean this device token will never work again. BadDeviceToken is also
-# what a development (sandbox) token gets from the production host; a stray sandbox token
-# is just as undeliverable there, and a new registration from the device clears the mark.
+# what a token from the other APNs environment gets (a development build's token on the
+# production host, or the other way round): just as undeliverable from this backend, and
+# the app registers again on every launch, which clears the mark (so after fixing a wrong
+# APNS_USE_SANDBOX, devices come back as they open the app).
 _GONE_REASONS = frozenset({"BadDeviceToken", "Unregistered"})
 _PROVIDER_TOKEN_REASONS = frozenset({"ExpiredProviderToken", "InvalidProviderToken"})
 
@@ -54,7 +59,7 @@ _client: Any = None
 
 def is_apns_token(token: object) -> bool:
     """True for a hex APNs device token (what Capacitor reports on iOS without Firebase)."""
-    return isinstance(token, str) and bool(_TOKEN_RE.match(token))
+    return isinstance(token, str) and _TOKEN_RE.fullmatch(token) is not None
 
 
 def apns_configured() -> bool:
@@ -102,6 +107,18 @@ def _reset_provider_token() -> None:
     global _jwt_cache
     with _jwt_lock:
         _jwt_cache = None
+
+
+def _discard_rejected_provider_token(now: Optional[float] = None) -> bool:
+    """APNs rejected the provider token: drop it so the next send mints a new one, but only
+    if it is old enough for Apple to accept a replacement. Returns True if it was dropped."""
+    global _jwt_cache
+    now = time.time() if now is None else now
+    with _jwt_lock:
+        if _jwt_cache is not None and now - _jwt_cache[1] < _JWT_MIN_REFRESH_SEC:
+            return False
+        _jwt_cache = None
+        return True
 
 
 def _http_client():
@@ -167,6 +184,10 @@ def send_apns(token: str, title: str, body: str, data: Optional[dict] = None) ->
     except Exception as exc:
         logger.warning("APNs payload could not be built: %s", exc, exc_info=True)
         return False
+    if len(payload) > _MAX_PAYLOAD_BYTES:
+        # Title and data alone are over the limit; APNs would answer 413.
+        logger.warning("APNs send skipped: payload is %d bytes even with an empty body", len(payload))
+        return False
 
     url = f"{_host()}/3/device/{token}"
     for attempt in range(2):
@@ -188,12 +209,21 @@ def send_apns(token: str, title: str, body: str, data: Optional[dict] = None) ->
             return True
         reason = _reason(response)
         if status == 410 or (status == 400 and reason in _GONE_REASONS):
-            logger.info("APNs token is gone (token=...%s, %s %s); marking it invalid", token[-6:], status, reason)
+            if reason == "BadDeviceToken":
+                logger.warning(
+                    "APNs BadDeviceToken (token=...%s) from %s; marking it invalid. If every iOS "
+                    "token gets this, APNS_USE_SANDBOX doesn't match the app build's aps-environment.",
+                    token[-6:],
+                    _host(),
+                )
+            else:
+                logger.info("APNs token is gone (token=...%s, %s %s); marking it invalid", token[-6:], status, reason)
             return TOKEN_GONE
         if status == 403 and reason in _PROVIDER_TOKEN_REASONS:
-            # Mint a new provider token; an expired one is worth one retry.
-            _reset_provider_token()
-            if reason == "ExpiredProviderToken" and attempt == 0:
+            # A new provider token, if Apple will take one yet; an expired one is worth one
+            # retry. A token that is fresh but rejected is a wrong key/team id or clock skew,
+            # which re-minting on every send would only turn into 429s.
+            if _discard_rejected_provider_token() and reason == "ExpiredProviderToken" and attempt == 0:
                 continue
         logger.warning("APNs rejected the push (token=...%s): %s %s", token[-6:], status, reason)
         return False

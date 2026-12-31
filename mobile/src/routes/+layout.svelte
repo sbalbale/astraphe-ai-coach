@@ -32,6 +32,8 @@
   import { safeNotificationPath } from '$lib/services/pushNotifications';
   import PushPrimer from '$lib/components/notifications/PushPrimer.svelte';
   import { enablePushFromPrimer, shouldShowPushPrimer, snoozePushPrimer } from '$lib/pushPrimer';
+  import { enablePushMessage } from '$lib/utils/notificationUi';
+  import { notice } from '$lib/notice.svelte';
 
   /** The element that scrolls the page (the window never does): see lib/scrollRestore. */
   let scroller = $state<HTMLElement | null>(null);
@@ -84,9 +86,10 @@
   async function enablePushPrimer() {
     pushPrimerBusy = true;
     try {
-      await enablePushFromPrimer();
+      const message = enablePushMessage(await enablePushFromPrimer());
+      if (message) notice.error(message);
     } catch {
-      // best-effort; Profile → Notifications shows the state and can retry
+      notice.error(enablePushMessage('failed') ?? "Couldn't turn on push.");
     } finally {
       pushPrimerBusy = false;
       pushPrimerOpen = false;
