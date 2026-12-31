@@ -64,6 +64,7 @@ export function enablePushMessage(result: PushSetupResult): string | null {
   switch (result) {
     case 'ok':
     case 'skipped':
+    case 'needs-permission':
       return null;
     case 'not-configured':
       return "Push isn't set up for this version of Astraphe yet.";

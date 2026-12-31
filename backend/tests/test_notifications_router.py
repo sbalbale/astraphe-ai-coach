@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from app.config import settings
@@ -112,7 +114,9 @@ def test_register_token_moves_token_with_service_role_for_session_athlete():
         "athlete_id": "athlete-1",
         "token": "shared-device-token",
         "platform": "ios",
+        "provider": "fcm",
         "updated_at": "now()",
+        "invalid_at": None,
     }
     assert admin_db.recorder["upsert_kwargs"] == {"on_conflict": "token"}
 
@@ -281,3 +285,62 @@ def test_register_token_logs_when_token_changes_athlete(caplog):
     assert res.status_code == 200
     assert admin_db.recorder["upsert_payload"]["athlete_id"] == "athlete-1"
     assert any("push token moved" in r.getMessage() for r in caplog.records)
+
+
+APNS_TOKEN = "0f" * 32
+
+
+def _register(json_body, admin_db=None):
+    db = _TokenDb()
+    admin = admin_db or _TokenDb()
+    _override(db, admin)
+    try:
+        with TestClient(app) as client:
+            res = client.post("/v1/notifications/token", json=json_body)
+    finally:
+        app.dependency_overrides = {}
+    return res, admin
+
+
+def test_register_ios_apns_token_stores_provider_and_clears_invalid_mark():
+    res, admin = _register({"token": APNS_TOKEN, "platform": "ios", "provider": "apns"})
+
+    assert res.status_code == 200
+    payload = admin.recorder["upsert_payload"]
+    assert payload["provider"] == "apns"
+    assert payload["platform"] == "ios"
+    assert payload["invalid_at"] is None
+
+
+def test_register_ios_hex_token_without_provider_is_apns():
+    """Older app builds send no provider: a hex iOS token is the raw APNs token."""
+    res, admin = _register({"token": APNS_TOKEN, "platform": "ios"})
+    assert res.status_code == 200
+    assert admin.recorder["upsert_payload"]["provider"] == "apns"
+
+
+def test_register_android_token_is_fcm():
+    res, admin = _register({"token": "fcm:APA91b-token", "platform": "android"})
+    assert res.status_code == 200
+    assert admin.recorder["upsert_payload"]["provider"] == "fcm"
+
+
+def test_register_rejects_non_hex_apns_token():
+    res, admin = _register({"token": "abc/../../x", "platform": "ios", "provider": "apns"})
+    assert res.status_code == 422
+    assert "upsert_payload" not in admin.recorder
+
+
+@pytest.mark.parametrize(
+    "platform,provider",
+    [("android", "apns"), ("web", "apns"), ("ios", "webpush"), ("web", "fcm")],
+)
+def test_register_rejects_provider_platform_mismatch(platform, provider):
+    res, admin = _register({"token": APNS_TOKEN, "platform": platform, "provider": provider})
+    assert res.status_code == 422
+    assert "upsert_payload" not in admin.recorder
+
+
+def test_register_rejects_unknown_provider():
+    res, _ = _register({"token": APNS_TOKEN, "platform": "ios", "provider": "pigeon"})
+    assert res.status_code == 422

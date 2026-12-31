@@ -326,6 +326,18 @@ class Settings(BaseSettings):
     VAPID_PRIVATE_KEY: Optional[str] = None
     VAPID_SUBJECT: str = "mailto:admin@astraphe.app"
 
+    # Native iOS push straight to APNs (app.services.apns), token-based auth. Off unless
+    # APNS_KEY_P8, APNS_KEY_ID and APNS_TEAM_ID are all set. APNS_KEY_P8 is the contents of
+    # the AuthKey_<KEYID>.p8 file from Apple Developer → Keys (a literal "\n" in an env var
+    # is read as a newline). APNS_USE_SANDBOX=true sends to the development host, for
+    # builds signed with aps-environment=development (Xcode runs); TestFlight and App
+    # Store builds need the production host (false).
+    APNS_KEY_P8: Optional[str] = None
+    APNS_KEY_ID: Optional[str] = None
+    APNS_TEAM_ID: Optional[str] = None
+    APNS_BUNDLE_ID: str = "com.astraphe.coach"
+    APNS_USE_SANDBOX: bool = False
+
     # --- Web search for the coach ---
     # Base URL of a SearXNG instance (JSON format enabled), e.g.
     # http://searxng.lan-services.svc.cluster.local:8888. Used for the coach's

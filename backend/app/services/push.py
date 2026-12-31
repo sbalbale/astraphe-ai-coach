@@ -1,11 +1,12 @@
 """
 Push notification delivery service.
 
-Supports two delivery paths:
-  - FCM (firebase-admin)  →  iOS (APNs bridge) and Android
+Supports three delivery paths:
+  - APNs (app.services.apns, token auth over HTTP/2)  →  iOS app (raw APNs device tokens)
+  - FCM (firebase-admin)  →  Android, and iOS tokens registered through Firebase
   - VAPID web push (pywebpush)  →  browser / PWA
 
-Both are optional at runtime: if the relevant credentials are absent the
+All are optional at runtime: if the relevant credentials are absent the
 send functions return False and log a warning rather than raising.
 """
 
@@ -31,6 +32,29 @@ _WEB_PUSH_HOST_SUFFIXES: tuple[str, ...] = (
     ".push.apple.com",
 )
 _WEB_PUSH_TIMEOUT_SEC = 10
+
+# Returned by the senders instead of False when the push service says the token no longer
+# exists (APNs 410 / BadDeviceToken). The row is marked invalid_at and later sends skip it.
+TOKEN_GONE = "gone"
+
+
+def token_provider(platform: object, token: object, provider: object = None) -> Optional[str]:
+    """Which service a stored token goes to: 'apns', 'fcm' or 'webpush' (None: unknown).
+
+    Rows from before the provider column have none: an iOS token that is hex is the raw
+    APNs device token Capacitor reports without Firebase; anything else on iOS/Android is
+    an FCM registration token."""
+    from app.services.apns import is_apns_token
+
+    if provider in ("apns", "fcm", "webpush"):
+        return provider  # type: ignore[return-value]
+    if platform == "web":
+        return "webpush"
+    if platform == "ios":
+        return "apns" if is_apns_token(token) else "fcm"
+    if platform == "android":
+        return "fcm"
+    return None
 
 
 def web_push_endpoint_allowed(endpoint: object) -> bool:
@@ -222,20 +246,27 @@ def send_push_to_athlete(
 
         tokens_res = (
             db.table("push_tokens")
-            .select("token,platform")
+            .select("token,platform,provider,invalid_at")
             .eq("athlete_id", athlete_id)
             .execute()
         )
-        tokens = tokens_res.data or []
+        # A token a push service already rejected is skipped until the device registers it
+        # again (which clears invalid_at).
+        tokens = [t for t in (tokens_res.data or []) if not t.get("invalid_at")]
         if not tokens:
             return 0
 
         sent = 0
         for row in tokens:
             token, platform = row["token"], row["platform"]
-            if platform in ("ios", "android"):
+            provider = token_provider(platform, token, row.get("provider"))
+            if provider == "apns":
+                from app.services.apns import send_apns
+
+                ok = send_apns(token, title, body, data or {})
+            elif provider == "fcm":
                 ok = _send_fcm(token, title, body, data or {})
-            elif platform == "web":
+            elif provider == "webpush":
                 if parse_web_subscription(token) is None:
                     # Not a browser push service (stored before the allowlist): drop it.
                     try:
@@ -246,6 +277,9 @@ def send_push_to_athlete(
                 ok = _send_web_push(token, title, body, data or {})
             else:
                 ok = False
+            if ok == TOKEN_GONE:
+                _mark_token_gone(db, athlete_id, token)
+                continue
             if ok:
                 sent += 1
 
@@ -253,6 +287,21 @@ def send_push_to_athlete(
     except Exception as exc:
         logger.exception("send_push_to_athlete failed for %s: %s", athlete_id, exc)
         return 0
+
+
+def _mark_token_gone(db, athlete_id: str, token: str) -> None:
+    from datetime import datetime, timezone
+
+    try:
+        (
+            db.table("push_tokens")
+            .update({"invalid_at": datetime.now(timezone.utc).isoformat()})
+            .eq("athlete_id", athlete_id)
+            .eq("token", token)
+            .execute()
+        )
+    except Exception as exc:
+        logger.warning("could not mark push token invalid: %s", exc, exc_info=True)
 
 
 async def send_push_to_athlete_async(*args, **kwargs) -> int:
