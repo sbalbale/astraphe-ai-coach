@@ -50,7 +50,17 @@ def new_trial_ends_at(now: datetime | None = None) -> str:
 
 def persist_trial_expiry(admin_db: Any, user_id: str) -> None:
     """Write the downgrade back (auth app_metadata and athletes.tier), so the app's
-    session and admin views show free too. Idempotent; errors are the caller's to log."""
+    session and admin views show free too. Idempotent; errors are the caller's to log.
+    Re-reads the user first: if the tier is no longer 'trial' (a subscription or an admin
+    made it premium meanwhile), nothing is written, so that change isn't overwritten."""
+    try:
+        got = admin_db.auth.admin.get_user_by_id(user_id)
+        fresh = getattr(getattr(got, "user", None) or got, "app_metadata", None)
+    except Exception:  # noqa: BLE001 - expected: fall back to the unconditional write
+        logger.debug("trial expiry: fresh user read failed user_id=%s", user_id, exc_info=True)
+        fresh = None
+    if isinstance(fresh, dict) and stored_tier(fresh) != "trial":
+        return
     admin_db.auth.admin.update_user_by_id(user_id, {"app_metadata": {"tier": "free"}})
     admin_db.table("athletes").update({"tier": "free"}).eq("user_id", user_id).execute()
 

@@ -109,6 +109,7 @@ _TABLES: tuple[TableSpec, ...] = (
     TableSpec("premium_requests", key="user_id"),
     TableSpec("history_import_jobs"),
     TableSpec("mcp_connection_settings", key="user_id"),
+    TableSpec("subscriptions", key="user_id"),
 )
 
 EXPORTED_TABLES = tuple(t.name for t in _TABLES)
@@ -155,6 +156,13 @@ def recipients_for(providers: set[str], has_push: bool, marketing_opt_in: bool) 
             "role": "Former connected service (disabled; Strava-sourced data is purged)",
             "data": "Strava sent us activities while connected. The connection is turned off.",
             "applies": _p("strava"),
+        },
+        {
+            "name": "Stripe, Inc.",
+            "role": "Payment processor for web subscriptions",
+            "data": "Your email address, billing address and payment details (entered on Stripe's own page; "
+                    "we never see your card number), and your subscription status.",
+            "applies": _p("stripe"),
         },
         {
             "name": "Resend (Resend, Inc.)",
@@ -423,6 +431,8 @@ def write_export(
         }
 
         providers, has_push, marketing = _recipient_facts(admin_db, athlete_id, counts)
+        if counts.get("subscriptions"):
+            providers = set(providers) | {"stripe"}
         zf.writestr(
             "recipients.json",
             json.dumps({"recipients": recipients_for(providers, has_push, marketing)}, indent=2),

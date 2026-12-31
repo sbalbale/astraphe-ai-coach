@@ -1,0 +1,615 @@
+"""Web subscriptions (Stripe): signature check, entitlements, the billing router end to end
+(checkout, portal, signed webhooks with dedupe), reminders, price-change notices, account
+deletion. Stripe is faked at stripe_client.request; email at stripe_billing.send_email."""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import settings
+from app.dependencies import get_admin_db, get_current_athlete
+from app.main import app
+from app.routers import account as account_router
+from app.routers import admin as admin_router
+from app.services import entitlements
+from app.services import stripe_billing as sb
+from app.services import stripe_client as sc
+
+WHSEC = "whsec_test_secret"
+NOW = datetime.now(timezone.utc)
+
+
+# --- fakes -------------------------------------------------------------------------------------
+
+class _Q:
+    def __init__(self, db, table):
+        self.db, self.table, self.filters = db, table, []
+        self.op, self.payload, self._limit, self._range = "select", None, None, None
+
+    def select(self, *_a, **_k):
+        return self
+
+    def insert(self, payload):
+        self.op, self.payload = "insert", payload
+        return self
+
+    def update(self, payload):
+        self.op, self.payload = "update", payload
+        return self
+
+    def upsert(self, payload, on_conflict=""):
+        self.op, self.payload, self.conflict = "upsert", payload, on_conflict.split(",")
+        return self
+
+    def delete(self):
+        self.op = "delete"
+        return self
+
+    def eq(self, c, v):
+        self.filters.append(lambda r: r.get(c) == v)
+        return self
+
+    def in_(self, c, vs):
+        self.filters.append(lambda r: r.get(c) in vs)
+        return self
+
+    def gte(self, c, v):
+        self.filters.append(lambda r: r.get(c) is not None and _d(r[c]) >= _d(v))
+        return self
+
+    def lt(self, c, v):
+        self.filters.append(lambda r: r.get(c) is None or _d(r[c]) < _d(v))
+        return self
+
+    def lte(self, c, v):
+        self.filters.append(lambda r: r.get(c) is not None and _d(r[c]) <= _d(v))
+        return self
+
+    def limit(self, n):
+        self._limit = n
+        return self
+
+    def range(self, a, b):
+        self._range = (a, b)
+        return self
+
+    def execute(self):
+        rows = self.db.rows.setdefault(self.table, [])
+        if self.op == "insert":
+            if self.table == "billing_events" and any(r["event_id"] == self.payload["event_id"] for r in rows):
+                raise RuntimeError('duplicate key value violates unique constraint "billing_events_pkey"')
+            if self.table == "subscriptions" and any(
+                r["provider_subscription_id"] == self.payload["provider_subscription_id"] for r in rows
+            ):
+                raise RuntimeError("23505 duplicate key value")
+            rows.append(dict(self.payload))
+            return SimpleNamespace(data=[dict(self.payload)])
+        if self.op == "upsert":
+            for r in rows:
+                if all(r.get(k) == self.payload.get(k) for k in self.conflict):
+                    r.update(self.payload)
+                    return SimpleNamespace(data=[dict(r)])
+            rows.append({"created_at": NOW.isoformat(), **self.payload})
+            return SimpleNamespace(data=[dict(self.payload)])
+        hits = [r for r in rows if all(f(r) for f in self.filters)]
+        if self.op == "update":
+            for r in hits:
+                r.update(self.payload)
+        elif self.op == "delete":
+            self.db.rows[self.table] = [r for r in rows if r not in hits]
+        if self._range:
+            hits = hits[self._range[0] : self._range[1] + 1]
+        if self._limit is not None:
+            hits = hits[: self._limit]
+        return SimpleNamespace(data=[dict(r) for r in hits])
+
+
+def _d(v):
+    return sb._dt(v)
+
+
+def _user(uid="u1", meta=None, email="jo@example.com"):
+    return SimpleNamespace(id=uid, app_metadata=dict(meta or {}), created_at="2026-01-01T00:00:00Z", email=email)
+
+
+class _Db:
+    def __init__(self, users):
+        self.rows = {"athletes": [{"id": "ath-1", "user_id": "u1", "tier": "free"}]}
+        self.users = users
+        self.auth = MagicMock()
+
+        def update_user_by_id(uid, attrs):
+            u = self.users[uid]
+            u.app_metadata = {**u.app_metadata, **attrs.get("app_metadata", {})}
+            return SimpleNamespace(user=u)
+
+        self.auth.admin.update_user_by_id.side_effect = update_user_by_id
+        self.auth.admin.get_user_by_id.side_effect = lambda uid: SimpleNamespace(user=self.users[uid])
+
+    def table(self, name):
+        return _Q(self, name)
+
+
+class _Stripe:
+    """Routes stripe_client.request calls; records them."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, str, dict]] = []
+        self.subs: dict[str, dict] = {}
+        self.invoices: dict[str, dict] = {}
+        self.fail_subscription_writes = False
+
+    async def __call__(self, method, path, params=None, *, idempotency_key=None):
+        self.calls.append((method, path, params or {}))
+        if path.startswith("/prices/"):
+            pid = path.split("/")[-1]
+            interval = "year" if pid == "price_annual" else "month"
+            return {"id": pid, "unit_amount": 9900 if interval == "year" else 999, "currency": "usd",
+                    "recurring": {"interval": interval, "interval_count": 1}}
+        if path == "/checkout/sessions":
+            return {"id": "cs_1", "url": "https://checkout.stripe.com/c/pay/cs_1"}
+        if path == "/billing_portal/sessions":
+            return {"id": "bps_1", "url": "https://billing.stripe.com/p/session/1"}
+        if path == "/subscriptions":
+            return {"data": [s for s in self.subs.values() if s["customer"] == params["customer"]]}
+        if path.startswith("/subscriptions/"):
+            sid = path.split("/")[-1]
+            if self.fail_subscription_writes and method != "GET":
+                raise sc.StripeError("Stripe unreachable", 0)
+            if method == "DELETE":
+                self.subs[sid]["status"] = "canceled"
+            elif method == "POST":
+                self.subs[sid].update(params or {})
+            return self.subs[sid]
+        if path.startswith("/invoices/"):
+            return self.invoices[path.split("/")[-1]]
+        if path == "/refunds":
+            return {"id": "re_1"}
+        raise AssertionError(f"unexpected Stripe call {method} {path}")
+
+
+def _sub(sid="sub_1", status="active", interval="month", user_id="u1", **kw):
+    return {
+        "id": sid,
+        "customer": "cus_1",
+        "status": status,
+        "cancel_at_period_end": False,
+        "current_period_end": int((NOW + timedelta(days=30)).timestamp()),
+        "start_date": int(NOW.timestamp()),
+        "trial_end": None,
+        "latest_invoice": "in_1",
+        "metadata": {"user_id": user_id, "consent_at": "2026-12-31T00:00:00Z", "terms_version": "2026-12"},
+        "items": {"data": [{"price": {"id": f"price_{'annual' if interval == 'year' else 'monthly'}",
+                                      "unit_amount": 9900 if interval == "year" else 999, "currency": "usd",
+                                      "recurring": {"interval": interval}}}]},
+        **kw,
+    }
+
+
+@pytest.fixture
+def billing(monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "sk_test_x")
+    monkeypatch.setattr(settings, "STRIPE_WEBHOOK_SECRET", WHSEC)
+    monkeypatch.setattr(settings, "STRIPE_PRICE_MONTHLY", "price_monthly")
+    monkeypatch.setattr(settings, "STRIPE_PRICE_ANNUAL", "price_annual")
+    monkeypatch.setattr(settings, "STRIPE_TRIAL_DAYS", 0)
+    sb.clear_price_cache()
+    stripe = _Stripe()
+    monkeypatch.setattr(sc, "request", stripe)
+    mail = AsyncMock(return_value=True)
+    monkeypatch.setattr(sb, "send_email", mail)
+    users = {"u1": _user(meta={"tier": "free", "trial_used": True, "trial_ends_at": "2026-01-15T00:00:00Z"})}
+    db = _Db(users)
+    app.dependency_overrides[account_router.get_current_auth_user] = lambda: users["u1"]
+    app.dependency_overrides[get_current_athlete] = lambda: "ath-1"
+    app.dependency_overrides[get_admin_db] = lambda: db
+    with TestClient(app) as c:
+        c.db, c.stripe, c.mail, c.users = db, stripe, mail, users
+        yield c
+    app.dependency_overrides = {}
+    sb.clear_price_cache()
+
+
+def _post_event(client, event, secret=WHSEC, ts=None):
+    body = json.dumps(event).encode()
+    return client.post(
+        "/v1/billing/stripe/webhook",
+        content=body,
+        headers={"Stripe-Signature": sc.sign_payload(body, secret, ts), "Content-Type": "application/json"},
+    )
+
+
+def _event(eid, etype, obj):
+    return {"id": eid, "type": etype, "data": {"object": obj}}
+
+
+def _checkout_done(country="US", sid="sub_1"):
+    return _event("evt_cs", "checkout.session.completed", {
+        "id": "cs_1", "mode": "subscription", "client_reference_id": "u1", "subscription": sid,
+        "customer_details": {"address": {"country": country}},
+    })
+
+
+# --- stripe_client -----------------------------------------------------------------------------
+
+def test_encode_form_brackets():
+    out = sc.encode_form({"a": {"b": 1, "c": None}, "l": [{"x": True}], "s": "v"})
+    assert out == [("a[b]", "1"), ("l[0][x]", "true"), ("s", "v")]
+
+
+def test_verify_webhook():
+    body = b'{"id":"evt_1","type":"invoice.paid"}'
+    assert sc.verify_webhook(body, sc.sign_payload(body, WHSEC), WHSEC)["id"] == "evt_1"
+    with pytest.raises(ValueError):
+        sc.verify_webhook(body, sc.sign_payload(body, "whsec_other"), WHSEC)
+    with pytest.raises(ValueError):
+        sc.verify_webhook(body, sc.sign_payload(body, WHSEC, int(time.time()) - 3600), WHSEC)
+    with pytest.raises(ValueError):
+        sc.verify_webhook(body, None, WHSEC)
+    with pytest.raises(ValueError):
+        sc.verify_webhook(body + b" ", sc.sign_payload(body, WHSEC), WHSEC)
+
+
+def test_billing_disabled_without_config(monkeypatch):
+    for k in ("STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_MONTHLY", "STRIPE_PRICE_ANNUAL"):
+        monkeypatch.setattr(settings, k, None)
+    assert not sc.billing_enabled()
+
+
+# --- entitlements ------------------------------------------------------------------------------
+
+def test_paying_subscription_grants_premium():
+    assert entitlements.decide_tier_update({"tier": "free"}, [{"status": "active", "provider": "stripe"}]) == {
+        "tier": "premium", "premium_source": "stripe"}
+    assert entitlements.decide_tier_update({"tier": "trial"}, [{"status": "past_due", "provider": "apple"}]) == {
+        "tier": "premium", "premium_source": "apple"}
+
+
+def test_admin_premium_is_never_taken_away():
+    assert entitlements.decide_tier_update({"tier": "premium"}, []) is None
+    assert entitlements.decide_tier_update({"tier": "premium"}, [{"status": "canceled", "provider": "stripe"}]) is None
+
+
+def test_billing_premium_ends_back_to_trial_or_free():
+    future = (NOW + timedelta(days=3)).isoformat()
+    meta = {"tier": "premium", "premium_source": "stripe", "trial_ends_at": future}
+    assert entitlements.decide_tier_update(meta, [{"status": "canceled"}]) == {"tier": "trial", "premium_source": None}
+    meta["trial_ends_at"] = "2026-01-01T00:00:00Z"
+    assert entitlements.decide_tier_update(meta, [{"status": "unpaid"}]) == {"tier": "free", "premium_source": None}
+
+
+def test_no_change_for_free_without_subscription():
+    assert entitlements.decide_tier_update({"tier": "free"}, []) is None
+    assert entitlements.decide_tier_update({"tier": "trial"}, [{"status": "incomplete"}]) is None
+
+
+# --- router: disabled ----------------------------------------------------------------------------
+
+def test_disabled_status_and_routes(monkeypatch):
+    for k in ("STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_MONTHLY", "STRIPE_PRICE_ANNUAL"):
+        monkeypatch.setattr(settings, k, None)
+    app.dependency_overrides[account_router.get_current_auth_user] = lambda: _user()
+    app.dependency_overrides[get_current_athlete] = lambda: "ath-1"
+    app.dependency_overrides[get_admin_db] = lambda: MagicMock()
+    try:
+        with TestClient(app) as c:
+            assert c.get("/v1/billing/status").json() == {"status": "success", "enabled": False}
+            assert c.post("/v1/billing/checkout", json={"plan": "monthly", "consent": True}).status_code == 404
+            assert c.post("/v1/billing/portal").status_code == 404
+            assert c.post("/v1/billing/stripe/webhook", content=b"{}").status_code == 404
+    finally:
+        app.dependency_overrides = {}
+
+
+# --- router: checkout and portal ---------------------------------------------------------------
+
+def test_status_lists_live_prices(billing):
+    r = billing.get("/v1/billing/status").json()
+    assert r["enabled"] is True
+    assert {p["plan"]: p["amount_cents"] for p in r["plans"]} == {"monthly": 999, "annual": 9900}
+    assert r["subscription"] is None and r["trial_days"] == 0
+    assert r["terms_version"] == settings.BILLING_TERMS_VERSION
+    assert r["terms_url"].endswith("/subscription-terms")
+
+
+def test_checkout_requires_consent_and_current_terms(billing):
+    r = billing.post("/v1/billing/checkout", json={"plan": "monthly", "consent": False, "terms_version": "2026-12"})
+    assert r.status_code == 400
+    r = billing.post("/v1/billing/checkout", json={"plan": "monthly", "consent": True, "terms_version": "old"})
+    assert r.status_code == 409
+    assert not [c for c in billing.stripe.calls if c[1] == "/checkout/sessions"]
+
+
+def test_checkout_session_params(billing):
+    r = billing.post("/v1/billing/checkout", json={"plan": "annual", "consent": True, "terms_version": "2026-12"})
+    assert r.status_code == 200
+    assert r.json()["url"].startswith("https://checkout.stripe.com/")
+    params = next(c[2] for c in billing.stripe.calls if c[1] == "/checkout/sessions")
+    assert params["mode"] == "subscription"
+    assert params["line_items"] == [{"price": "price_annual", "quantity": 1}]
+    assert params["automatic_tax"] == {"enabled": True}
+    assert params["billing_address_collection"] == "required"
+    assert params["customer_email"] == "jo@example.com"
+    assert params["subscription_data"]["metadata"]["user_id"] == "u1"
+    assert params["subscription_data"]["metadata"]["consent_at"]
+    assert params["subscription_data"]["trial_period_days"] is None  # trial already used
+    assert "Renews automatically every year at $99.00" in params["custom_text"]["submit"]["message"]
+
+
+def test_checkout_offers_card_trial_only_to_never_trialed(billing, monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_TRIAL_DAYS", 8)
+    billing.users["u1"].app_metadata = {"tier": "free"}
+    billing.post("/v1/billing/checkout", json={"plan": "monthly", "consent": True, "terms_version": "2026-12"})
+    params = next(c[2] for c in billing.stripe.calls if c[1] == "/checkout/sessions")
+    assert params["subscription_data"]["trial_period_days"] == 8
+    monkeypatch.setattr(settings, "STRIPE_TRIAL_DAYS", 7)  # reminder would land on day 0: refused
+    assert sb.configured_trial_days() == 0
+
+
+def test_checkout_refused_with_existing_subscription_or_admin_premium(billing):
+    billing.db.rows["subscriptions"] = [{"user_id": "u1", "provider": "stripe", "status": "active",
+                                         "provider_subscription_id": "sub_0", "provider_customer_id": "cus_1"}]
+    body = {"plan": "monthly", "consent": True, "terms_version": "2026-12"}
+    assert billing.post("/v1/billing/checkout", json=body).status_code == 409
+    billing.db.rows["subscriptions"] = []
+    billing.users["u1"].app_metadata = {"tier": "premium"}
+    assert billing.post("/v1/billing/checkout", json=body).status_code == 409
+
+
+def test_portal(billing):
+    assert billing.post("/v1/billing/portal").status_code == 404
+    billing.db.rows["subscriptions"] = [{"user_id": "u1", "provider": "stripe", "status": "active",
+                                         "provider_subscription_id": "sub_0", "provider_customer_id": "cus_9"}]
+    r = billing.post("/v1/billing/portal")
+    assert r.status_code == 200 and r.json()["url"].startswith("https://billing.stripe.com/")
+    assert billing.stripe.calls[-1][2]["customer"] == "cus_9"
+
+
+# --- router: webhooks ----------------------------------------------------------------------------
+
+def test_webhook_rejects_bad_signature(billing):
+    assert _post_event(billing, _checkout_done(), secret="whsec_wrong").status_code == 400
+    assert billing.users["u1"].app_metadata["tier"] == "free"
+
+
+def test_checkout_completed_grants_premium_and_acknowledges_once(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    r = _post_event(billing, _checkout_done())
+    assert r.status_code == 200 and r.json() == {"received": True, "duplicate": False}
+    meta = billing.users["u1"].app_metadata
+    assert meta["tier"] == "premium" and meta["premium_source"] == "stripe"
+    assert billing.db.rows["athletes"][0]["tier"] == "premium"
+    row = billing.db.rows["subscriptions"][0]
+    assert row["status"] == "active" and row["billing_interval"] == "month" and row["consent_at"]
+    assert billing.mail.await_count == 1
+    to, subject, text, _html = billing.mail.await_args.args
+    assert to == "jo@example.com" and "Premium Monthly" in subject
+    assert "$9.99 per month" in text and "renews automatically" in text and "Cancel plan" in text
+    # Same event again: deduplicated, nothing re-sent.
+    r = _post_event(billing, _checkout_done())
+    assert r.json()["duplicate"] is True and billing.mail.await_count == 1
+
+
+def test_non_us_checkout_is_cancelled_and_refunded(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    billing.stripe.invoices["in_1"] = {"id": "in_1", "payment_intent": "pi_1", "amount_paid": 999}
+    assert _post_event(billing, _checkout_done(country="CA")).status_code == 200
+    assert ("DELETE", "/subscriptions/sub_1", {}) in billing.stripe.calls
+    assert any(c[1] == "/refunds" and c[2] == {"payment_intent": "pi_1"} for c in billing.stripe.calls)
+    assert billing.users["u1"].app_metadata["tier"] == "free"
+    assert "only to residents of the United States" in billing.mail.await_args.args[2]
+
+
+def test_subscription_deleted_downgrades_billing_premium(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    _post_event(billing, _checkout_done())
+    billing.stripe.subs["sub_1"] = _sub(status="canceled")
+    r = _post_event(billing, _event("evt_del", "customer.subscription.deleted", {"id": "sub_1"}))
+    assert r.status_code == 200
+    assert billing.users["u1"].app_metadata["tier"] == "free"
+    assert billing.db.rows["athletes"][0]["tier"] == "free"
+
+
+def test_subscription_deleted_keeps_admin_premium(billing):
+    billing.users["u1"].app_metadata = {"tier": "premium"}
+    billing.stripe.subs["sub_1"] = _sub(status="canceled")
+    _post_event(billing, _event("evt_del", "customer.subscription.deleted", {"id": "sub_1"}))
+    assert billing.users["u1"].app_metadata["tier"] == "premium"
+
+
+def test_cancel_at_period_end_sends_confirmation(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    _post_event(billing, _checkout_done())
+    billing.stripe.subs["sub_1"] = _sub(cancel_at_period_end=True)
+    _post_event(billing, _event("evt_upd", "customer.subscription.updated", {"id": "sub_1"}))
+    assert "is cancelled" in billing.mail.await_args.args[1]
+    assert billing.users["u1"].app_metadata["tier"] == "premium"  # until the period ends
+
+
+def test_trial_will_end_reminder_once(billing):
+    trial_end = int((NOW + timedelta(days=3)).timestamp())
+    billing.stripe.subs["sub_1"] = _sub(status="trialing", trial_end=trial_end)
+    _post_event(billing, _event("evt_t1", "customer.subscription.trial_will_end", {"id": "sub_1"}))
+    _post_event(billing, _event("evt_t2", "customer.subscription.trial_will_end", {"id": "sub_1"}))
+    assert billing.mail.await_count == 1
+    assert "free trial is ending" in billing.mail.await_args.args[1]
+
+
+def test_invoice_paid_receipt_and_payment_failed(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    inv = {"id": "in_2", "subscription": "sub_1", "billing_reason": "subscription_cycle", "amount_paid": 1062,
+           "amount_due": 1062, "currency": "usd", "lines": {"data": []}}
+    _post_event(billing, _event("evt_p", "invoice.paid", inv))
+    assert "receipt" in billing.mail.await_args.args[1] and "$10.62" in billing.mail.await_args.args[2]
+    billing.stripe.subs["sub_1"] = _sub(status="past_due")
+    _post_event(billing, _event("evt_f", "invoice.payment_failed", {**inv, "id": "in_3"}))
+    assert "didn't go through" in billing.mail.await_args.args[1]
+    assert billing.users["u1"].app_metadata["tier"] == "premium"  # past_due keeps access during retries
+    first = {**inv, "id": "in_4", "billing_reason": "subscription_create"}
+    n = billing.mail.await_count
+    _post_event(billing, _event("evt_c", "invoice.paid", first))
+    assert billing.mail.await_count == n  # the acknowledgment covers the first charge
+
+
+def test_failed_processing_is_retried(billing, monkeypatch):
+    billing.stripe.subs["sub_1"] = _sub()
+    real = entitlements.sync_user_entitlement
+    calls = {"n": 0}
+
+    async def flaky(db, uid):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("gotrue down")
+        return await real(db, uid)
+
+    monkeypatch.setattr(entitlements, "sync_user_entitlement", flaky)
+    assert _post_event(billing, _checkout_done()).status_code == 500
+    assert not [r for r in billing.db.rows.get("billing_events", []) if r["event_id"] == "evt:evt_cs"]
+    # Stripe's retry runs it again.
+    assert _post_event(billing, _checkout_done()).json()["duplicate"] is False
+    assert billing.users["u1"].app_metadata["tier"] == "premium"
+
+
+def test_unhandled_event_is_acknowledged(billing):
+    assert _post_event(billing, _event("evt_x", "customer.created", {"id": "cus_1"})).status_code == 200
+
+
+# --- reminders -------------------------------------------------------------------------------------
+
+def _row(**kw):
+    base = {"user_id": "u1", "provider": "stripe", "provider_subscription_id": "sub_1", "status": "active",
+            "billing_interval": "month", "amount_cents": 999, "currency": "usd", "cancel_at_period_end": False,
+            "current_period_end": (NOW + timedelta(days=20)).isoformat(), "trial_end": None,
+            "started_at": NOW.isoformat()}
+    return {**base, **kw}
+
+
+def test_reminder_sweep(billing):
+    billing.db.rows["subscriptions"] = [
+        _row(provider_subscription_id="sub_t", status="trialing", trial_end=(NOW + timedelta(days=6)).isoformat()),
+        _row(provider_subscription_id="sub_t_late", status="trialing", trial_end=(NOW + timedelta(days=12)).isoformat()),
+        _row(provider_subscription_id="sub_a", billing_interval="year", amount_cents=9900),
+        _row(provider_subscription_id="sub_a_far", billing_interval="year",
+             current_period_end=(NOW + timedelta(days=60)).isoformat()),
+        _row(provider_subscription_id="sub_a_cancelled", billing_interval="year", cancel_at_period_end=True),
+        _row(provider_subscription_id="sub_m_old", started_at=(NOW - timedelta(days=400)).isoformat()),
+        _row(provider_subscription_id="sub_m_new"),
+    ]
+    sent = asyncio.run(sb.run_reminders(billing.db, NOW))
+    assert sent == {"trial": 1, "renewal": 1, "yearly": 1}
+    assert asyncio.run(sb.run_reminders(billing.db, NOW)) == {"trial": 0, "renewal": 0, "yearly": 0}
+    subjects = [c.args[1] for c in billing.mail.await_args_list]
+    assert any("renews soon" in s for s in subjects) and any("trial is ending" in s for s in subjects)
+
+
+def test_email_failure_is_retried_by_the_next_sweep(billing):
+    billing.db.rows["subscriptions"] = [_row(billing_interval="year")]
+    billing.mail.return_value = False
+    assert asyncio.run(sb.run_reminders(billing.db, NOW))["renewal"] == 0
+    billing.mail.return_value = True
+    assert asyncio.run(sb.run_reminders(billing.db, NOW))["renewal"] == 1
+
+
+# --- price change notice (admin) -------------------------------------------------------------------
+
+def test_price_change_notice(billing):
+    app.dependency_overrides[admin_router.get_admin_user] = lambda: {"user_id": "admin"}
+    billing.db.rows["subscriptions"] = [_row(price_id="price_monthly"), _row(provider_subscription_id="sub_2",
+                                                                              price_id="price_monthly", status="canceled")]
+    soon = (NOW + timedelta(days=10)).date().isoformat()
+    body = {"price_id": "price_monthly", "new_amount_cents": 1299, "effective_date": soon}
+    assert billing.post("/v1/billing/admin/price-change-notice", json=body).status_code == 400
+    body["effective_date"] = (NOW + timedelta(days=45)).date().isoformat()
+    r = billing.post("/v1/billing/admin/price-change-notice", json=body)
+    assert r.json()["subscribers"] == 1 and r.json()["sent"] == 1
+    text = billing.mail.await_args.args[2]
+    assert "from $9.99 to $12.99" in text and "cancel before it takes effect" in text
+    assert billing.post("/v1/billing/admin/price-change-notice", json=body).json()["sent"] == 0  # once
+
+
+def test_price_change_notice_needs_admin(billing):
+    body = {"price_id": "p", "new_amount_cents": 1, "effective_date": "2030-01-01"}
+    assert billing.post("/v1/billing/admin/price-change-notice", json=body).status_code in (401, 403)
+
+
+# --- review fixes: duplicates, stale writes, required emails ---------------------------------------
+
+def test_second_checkout_is_cancelled_and_refunded(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    _post_event(billing, _checkout_done())
+    billing.stripe.subs["sub_2"] = _sub(sid="sub_2", latest_invoice="in_2")
+    billing.stripe.invoices["in_2"] = {"id": "in_2", "payment_intent": "pi_2", "amount_paid": 999}
+    ev = _checkout_done(sid="sub_2")
+    ev["id"] = "evt_cs2"
+    assert _post_event(billing, ev).status_code == 200
+    assert ("DELETE", "/subscriptions/sub_2", {}) in billing.stripe.calls
+    assert any(c[1] == "/refunds" and c[2] == {"payment_intent": "pi_2"} for c in billing.stripe.calls)
+    assert "duplicate" in billing.mail.await_args.args[1]
+    assert billing.users["u1"].app_metadata["tier"] == "premium"  # the first one still counts
+
+
+def test_older_read_does_not_overwrite_newer_row(billing):
+    billing.stripe.subs["sub_1"] = _sub(status="canceled")
+    later = (NOW + timedelta(minutes=5)).isoformat()
+    row, _ = sb._store_sync(billing.db, billing.stripe.subs["sub_1"], "u1", later)
+    assert row["status"] == "canceled"
+    stale = _sub(status="active")
+    row, prev = sb._store_sync(billing.db, stale, "u1", NOW.isoformat())
+    assert row["status"] == "canceled" and prev["status"] == "canceled"
+    assert billing.db.rows["subscriptions"][0]["status"] == "canceled"
+
+
+def test_webhook_email_failure_makes_stripe_retry(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    billing.mail.return_value = False
+    settings_mode = settings.EMAIL_DELIVERY
+    settings.EMAIL_DELIVERY = "resend"
+    try:
+        assert _post_event(billing, _checkout_done()).status_code == 500
+        billing.mail.return_value = True
+        assert _post_event(billing, _checkout_done()).json()["duplicate"] is False
+        assert billing.mail.await_count == 2
+    finally:
+        settings.EMAIL_DELIVERY = settings_mode
+
+
+def test_webhook_succeeds_when_email_is_off(billing, monkeypatch):
+    billing.stripe.subs["sub_1"] = _sub()
+    billing.mail.return_value = False
+    monkeypatch.setattr(settings, "EMAIL_DELIVERY", "off")
+    assert _post_event(billing, _checkout_done()).status_code == 200
+
+
+# --- account deletion ------------------------------------------------------------------------------
+
+def test_account_deletion_stops_renewals_then_cancels(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    billing.stripe.subs["sub_unstored"] = _sub(sid="sub_unstored")  # webhook not stored yet
+    billing.db.rows["subscriptions"] = [_row(provider_customer_id="cus_1"),
+                                        _row(provider_subscription_id="sub_old", status="canceled")]
+    ids = asyncio.run(sb.stop_renewals_for_deletion(billing.db, "u1"))
+    assert ids == ["sub_1", "sub_unstored"]
+    assert all(billing.stripe.subs[i]["cancel_at_period_end"] is True for i in ids)
+    assert asyncio.run(sb.finish_cancellations_after_deletion(ids)) == 2
+    assert billing.stripe.subs["sub_1"]["status"] == "canceled"
+
+
+def test_account_deletion_stops_when_stripe_is_down(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    billing.db.rows["subscriptions"] = [_row(provider_customer_id="cus_1")]
+    billing.stripe.fail_subscription_writes = True
+    with pytest.raises(sb.BillingError) as exc:
+        asyncio.run(sb.stop_renewals_for_deletion(billing.db, "u1"))
+    assert exc.value.status_code == 503
+
+
+def test_account_deletion_noop_without_billing(monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", None)
+    assert asyncio.run(sb.stop_renewals_for_deletion(MagicMock(), "u1")) == []

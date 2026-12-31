@@ -1,11 +1,15 @@
 <script lang="ts">
   /**
    * Upgrade to Premium. Every premium note and the Profile tier badge link here.
-   * No payment provider yet: a free account that never had a trial can start the 14-day
-   * trial; otherwise it asks for Premium (an admin approves it). When payments arrive, only
-   * the action section below changes (see `upgradeAction` in lib/utils/tier).
+   * A free account that never had a trial can start the 14-day trial (no card). With web
+   * billing configured on the server (Stripe), the web app also offers a subscription with
+   * its auto-renewal terms and consent (WebSubscribe) and, once subscribed, "Manage
+   * subscription" (Stripe Customer Portal: update card, switch plan, cancel). Without it, or
+   * in the native app, a used trial leads to "Request Premium" (an admin approves it).
    */
+  import { Capacitor } from '@capacitor/core';
   import { onMount } from 'svelte';
+  import { goto } from '$app/navigation';
   import { format } from 'date-fns';
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -22,6 +26,9 @@
     type UpgradeStatus
   } from '$lib/api/account';
   import { TRIAL_DAYS, tierDisplayLabel, upgradeAction } from '$lib/utils/tier';
+  import { BILLING_OFF, getBillingStatus, openBillingPortal, type BillingStatus } from '$lib/api/billing';
+  import { formatMoney, longDate, perPeriod, planName } from '$lib/utils/billing';
+  import WebSubscribe from './WebSubscribe.svelte';
 
   let status = $state<UpgradeStatus | null>(null);
   let loading = $state(true);
@@ -32,11 +39,26 @@
   let trialStarted = $state(false);
   let note = $state('');
 
+  let billing = $state<BillingStatus>(BILLING_OFF);
+  let checkoutDone = $state(false);
+  let portalBusy = $state(false);
+  let portalError = $state('');
+  // Stripe Checkout is web-only; the iOS app gets Apple in-app purchase (U15b).
+  const native = Capacitor.isNativePlatform();
+
+  async function loadBilling() {
+    try {
+      billing = await getBillingStatus();
+    } catch {
+      billing = BILLING_OFF; // the page works without it, as on servers with no billing
+    }
+  }
+
   async function load() {
     loading = true;
     loadError = '';
     try {
-      status = await getUpgradeStatus();
+      [status] = await Promise.all([getUpgradeStatus(), loadBilling()]);
     } catch (e) {
       loadError = errorMessage(e, "Couldn't load your plan details. Try again.");
     } finally {
@@ -44,7 +66,28 @@
     }
   }
 
-  onMount(load);
+  onMount(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('checkout') === 'success') {
+      checkoutDone = true;
+      void goto(window.location.pathname, { replaceState: true, noScroll: true, keepFocus: true }).catch(() => {});
+      // The webhook sets the tier; refresh the session so the JWT carries it.
+      void authStore.refreshUser({ token: true }).catch(() => {});
+    }
+    void load();
+  });
+
+  async function onManage() {
+    portalBusy = true;
+    portalError = '';
+    try {
+      window.location.assign(await openBillingPortal());
+    } catch (e) {
+      portalError = errorMessage(e, "Couldn't open subscription management. Try again.");
+      portalBusy = false;
+    }
+  }
+
 
   // The server's tier wins; until it answers, the session's.
   const tier = $derived(status?.tier ?? authStore.tier);
@@ -54,6 +97,11 @@
   const label = $derived(tierDisplayLabel(tier, endsAtMs));
   const action = $derived(status ? upgradeAction(status) : null);
   const request = $derived(status?.premium_request ?? null);
+  const sub = $derived(billing.subscription);
+  const subActive = $derived(!!sub && ['active', 'trialing', 'past_due'].includes(sub.status));
+  const canSubscribe = $derived(
+    billing.enabled && !native && billing.plans.length > 0 && tier !== 'premium' && !subActive
+  );
 
   function day(iso: string | number | null | undefined): string {
     if (iso == null) return '';
@@ -147,6 +195,44 @@
     {/if}
   </section>
 
+  {#if checkoutDone}
+    <FormAlert tone="success">
+      Thanks for subscribing. We've emailed you a confirmation with your plan, price and how to cancel. Premium
+      turns on as soon as the payment is confirmed; if it isn't on yet, reopen this page in a moment.
+    </FormAlert>
+  {/if}
+
+  {#if sub}
+    <section aria-label="Subscription" class="flex flex-col gap-3 p-5 rounded-[24px] bg-bg2 border border-border" data-testid="subscription-card">
+      <span class="text-[13px] text-text2">Subscription</span>
+      <span class="text-[16px] font-medium text-text0">
+        {planName(sub.interval)}{sub.amount_cents != null ? ` · ${formatMoney(sub.amount_cents, sub.currency ?? 'usd')}/${perPeriod(sub.interval)} plus tax` : ''}
+      </span>
+      <span class="text-[13px] leading-[1.45] text-text2">
+        {#if !subActive}
+          Ended. You can subscribe again below.
+        {:else if sub.cancel_at_period_end}
+          Cancelled. You keep Premium until {longDate(sub.current_period_end)} and won't be charged again.
+        {:else if sub.status === 'trialing'}
+          Free trial until {longDate(sub.trial_end)}. Unless you cancel before then, you'll be charged {formatMoney(sub.amount_cents, sub.currency ?? 'usd')} plus tax on that date. Renews automatically every {perPeriod(sub.interval)} until you cancel.
+        {:else if sub.status === 'past_due'}
+          Your last payment didn't go through. Update your card to keep Premium.
+        {:else}
+          Renews automatically on {longDate(sub.current_period_end)} until you cancel.
+        {/if}
+      </span>
+      {#if subActive && sub.provider === 'stripe'}
+        {#if native}
+          <span class="text-[13px] leading-[1.45] text-text2">To change or cancel, sign in at app.astrapheai.com and open Profile → Subscription → Manage subscription.</span>
+        {:else}
+          {#if portalError}<FormAlert>{portalError}</FormAlert>{/if}
+          <Button variant="secondary" onclick={onManage} disabled={portalBusy}>{portalBusy ? 'Opening…' : 'Manage subscription'}</Button>
+          <span class="text-[12px] leading-[1.45] text-text2">Update your card, switch plans or cancel online. Cancelling stops future charges.</span>
+        {/if}
+      {/if}
+    </section>
+  {/if}
+
   {#if trialStarted}
     <FormAlert tone="success">
       Your {TRIAL_DAYS}-day trial has started{endsAtMs ? ` and runs until ${day(endsAtMs)}` : ''}. The training plan and coach are open now.
@@ -162,7 +248,7 @@
       onretry={load}
       retrying={loading}
     />
-  {:else if action === 'start-trial'}
+  {:else if action === 'start-trial' && !canSubscribe}
     <section aria-label="Start a free trial" class="flex flex-col gap-3">
       <p class="m-0 px-1 text-[14px] leading-[1.5] text-text1">
         Try everything free for {TRIAL_DAYS} days. No payment details needed; at the end the account goes back to Free.
@@ -170,6 +256,18 @@
       {#if actionError}<FormAlert>{actionError}</FormAlert>{/if}
       <Button onclick={onStartTrial} disabled={busy}>{busy ? 'Starting trial…' : `Start ${TRIAL_DAYS}-day free trial`}</Button>
     </section>
+  {:else if canSubscribe}
+    {#if action === 'start-trial'}
+      <section aria-label="Start a free trial" class="flex flex-col gap-3">
+        <p class="m-0 px-1 text-[14px] leading-[1.5] text-text1">
+          Try everything free for {TRIAL_DAYS} days. No payment details needed; at the end the account goes back to Free.
+        </p>
+        {#if actionError}<FormAlert>{actionError}</FormAlert>{/if}
+        <Button variant="secondary" onclick={onStartTrial} disabled={busy}>{busy ? 'Starting trial…' : `Start ${TRIAL_DAYS}-day free trial`}</Button>
+      </section>
+      <p class="m-0 px-1 text-[13px] text-text2">Or subscribe now:</p>
+    {/if}
+    <WebSubscribe status={billing} />
   {:else if action === 'request'}
     <form onsubmit={onRequest} class="flex flex-col gap-3" aria-label="Request Premium">
       <p class="m-0 px-1 text-[14px] leading-[1.5] text-text1">

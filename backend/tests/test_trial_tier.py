@@ -43,6 +43,15 @@ def test_persist_trial_expiry_writes_both_places():
     admin.table.assert_called_with("athletes")
 
 
+def test_persist_trial_expiry_skips_a_tier_changed_meanwhile():
+    admin = MagicMock()
+    admin.auth.admin.get_user_by_id.return_value = SimpleNamespace(
+        user=SimpleNamespace(app_metadata={"tier": "premium", "premium_source": "stripe"})
+    )
+    tiers.persist_trial_expiry(admin, "u1")
+    admin.auth.admin.update_user_by_id.assert_not_called()
+
+
 def test_apply_trial_expiry_downgrades_and_schedules_write_back():
     dependencies._trial_expiry_written.clear()
     user = SimpleNamespace(id="u-exp", created_at="2020-01-01T00:00:00Z")

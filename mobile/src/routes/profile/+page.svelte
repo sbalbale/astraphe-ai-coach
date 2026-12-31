@@ -69,6 +69,7 @@
     { label: 'Password', meta: hasPassword(authStore.user) ? '' : 'Not set', href: '/profile/password' },
     { label: 'Training settings', meta: focus[0] ?? '', href: '/profile/training-settings' },
     { label: 'Connected apps', meta: athleteStore.syncStatus == null ? '' : connectedCount ? `${connectedCount} connected` : 'None', href: '/profile/connections' },
+    { label: 'Subscription', meta: '', href: '/upgrade' },
     { label: 'Connected AI apps', meta: '', href: '/profile/connected-apps' },
     { label: 'Notifications', meta: notificationsOn ? `${notificationsOn} on` : 'Off', href: '/profile/notifications' },
     { label: 'Privacy', meta: '', href: '/profile/privacy' },
