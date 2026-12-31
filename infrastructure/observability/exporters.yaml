@@ -2,7 +2,9 @@
 # Postgres (supabase/supabase-db). No Service: monitoring/prometheus-server's
 # kubernetes-pods job scrapes the pods directly through the prometheus.io/* annotations.
 # The Postgres login comes from the Secret postgres-exporter (keys username, password),
-# created by hand; see README.md, "Databases and storage".
+# created by hand; see README.md, "Databases and storage". The Redis password comes from
+# the Secret redis-exporter (key password), created by hand; see
+# infrastructure/redis/README.md. No secret values live in this file.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,8 +34,16 @@ spec:
           ports:
             - { name: metrics, containerPort: 9121 }
           env:
-            # No password on astraphe-redis; add REDIS_PASSWORD from a Secret if one is set.
             - { name: REDIS_ADDR, value: "redis://astraphe-redis.astraphe.svc.cluster.local:6379" }
+            # AUTH default <password>. The two-argument form also succeeds while Redis
+            # still has no password (Redis 6+), so this can roll out before requirepass.
+            # Without a password the exporter sends no AUTH at all.
+            - { name: REDIS_USER, value: default }
+            - name: REDIS_PASSWORD
+              valueFrom:
+                # optional: the exporter keeps working (unauthenticated) until the Secret
+                # exists, so this manifest can be applied before the password rollout.
+                secretKeyRef: { name: redis-exporter, key: password, optional: true }
           readinessProbe:
             httpGet: { path: /health, port: metrics }
             periodSeconds: 30
@@ -73,7 +83,12 @@ spec:
           image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1@sha256:a88794758ad461c75f3825b51cde4bde730bdff04b3b24d00efe14217e41f615
           args:
             # v0.21 deprecates the DATA_SOURCE_URI env var in favour of this flag.
-            - --datasource.uri=supabase-db.supabase.svc.cluster.local:5432/postgres?sslmode=disable
+            # sslmode=require: the exporter's password and query results are encrypted in
+            # transit. It doesn't verify the server certificate (Supabase's is
+            # self-signed); verify-full needs the CA mounted. Postgres must have ssl=on
+            # (check: SHOW ssl;), or the exporter can't connect; see README.md,
+            # "Databases and storage".
+            - --datasource.uri=supabase-db.supabase.svc.cluster.local:5432/postgres?sslmode=require
             # No config file: there are no auth modules (single target).
             - --config.file=
             # Connections: the exporter hard-codes one pooled connection for pg_up and the

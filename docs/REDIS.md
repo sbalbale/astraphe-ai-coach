@@ -93,6 +93,10 @@ docker compose down
 
 The API runs in the maintainer's k3s cluster (namespace `astraphe`), deployed by `.github/workflows/deploy.yml`. `REDIS_URL` comes from the deployed environment, not the workflow; the Redis deployment and its hostname are not defined in this repo. See [DEPLOYMENT.md](./DEPLOYMENT.md).
 
+Production Redis requires a password. `REDIS_URL` comes from the `astraphe-env` Secret (key `REDIS_URL`) as `redis://default:<password>@astraphe-redis.astraphe.svc.cluster.local:6379/0`; the password itself is in the `astraphe-redis-auth` Secret (key `password`). A URL with a password but no username (`redis://:<password>@host`) also works: the client then authenticates as `default` (`backend/app/core/redis.py`, `redis_client_kwargs`). In production the API logs a `SECURITY` error at startup when `REDIS_URL` has no password. The step-by-step rollout, which never leaves the app unable to connect, is in [`infrastructure/redis/README.md`](../infrastructure/redis/README.md).
+
+The per-user config cache (`user_config:{uid}`) never stores `is_admin`. Admin-only actions check it fresh with GoTrue (`require_fresh_admin` in `backend/app/dependencies.py`), so a revoked admin loses access at once.
+
 ## Health Check
 
 `GET /health` reports Redis state:

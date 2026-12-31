@@ -630,14 +630,29 @@ def test_refresh_strain_scores_now():
 # ---------------------------------------------------------------------------
 
 
+def _gotrue_admin(is_admin: bool):
+    """GoTrue's answer for the fresh admin check (require_fresh_admin)."""
+    return patch(
+        "app.dependencies._auth_get_user",
+        AsyncMock(return_value=SimpleNamespace(user=SimpleNamespace(id="u-1", app_metadata={"is_admin": is_admin}))),
+    )
+
+
+_BEARER = {"Authorization": "Bearer test-token"}
+
+
 def test_reprocess_metrics_now_default_is_strain_refresh():
     admin_db = MagicMock()
-    _override(admin_db=admin_db)
+    _override(admin_db=admin_db, user_db=MagicMock())
     try:
         with patch.object(
             sync_router, "refresh_all_daily_strain_sync", return_value={"updated": 1}
-        ), patch.object(sync_router, "invalidate_context_cache"):
-            res = client.post("/v1/sync/reprocess-metrics")
+        ), patch.object(sync_router, "invalidate_context_cache"), patch(
+            "app.dependencies._auth_get_user", AsyncMock()
+        ) as gotrue:
+            res = client.post("/v1/sync/reprocess-metrics", headers=_BEARER)
+        # The fast path needs no admin check.
+        gotrue.assert_not_awaited()
         assert res.status_code == 200
         assert res.json()["mode"] == "strain_refresh"
     finally:
@@ -646,12 +661,12 @@ def test_reprocess_metrics_now_default_is_strain_refresh():
 
 def test_reprocess_metrics_now_full_success():
     admin_db = MagicMock()
-    _override(admin_db=admin_db, is_admin=True)
+    _override(admin_db=admin_db, user_db=MagicMock())
     try:
         with patch.object(
             sync_router, "reprocess_athlete_metrics", AsyncMock(return_value={"workouts": 5})
-        ), patch.object(sync_router, "invalidate_context_cache"):
-            res = client.post("/v1/sync/reprocess-metrics", params={"full": "true"})
+        ), patch.object(sync_router, "invalidate_context_cache"), _gotrue_admin(True):
+            res = client.post("/v1/sync/reprocess-metrics", params={"full": "true"}, headers=_BEARER)
         assert res.status_code == 200
         body = res.json()
         assert body["mode"] == "full"
@@ -662,11 +677,26 @@ def test_reprocess_metrics_now_full_success():
 
 def test_reprocess_metrics_full_is_admin_only():
     admin_db = MagicMock()
-    _override(admin_db=admin_db)
+    _override(admin_db=admin_db, user_db=MagicMock())
     try:
-        with patch.object(sync_router, "reprocess_athlete_metrics", AsyncMock()) as full:
-            res = client.post("/v1/sync/reprocess-metrics", params={"full": "true"})
+        with patch.object(sync_router, "reprocess_athlete_metrics", AsyncMock()) as full, _gotrue_admin(False):
+            res = client.post("/v1/sync/reprocess-metrics", params={"full": "true"}, headers=_BEARER)
         assert res.status_code == 403
+        assert res.json()["detail"] == "Full reprocess is admin-only"
+        full.assert_not_awaited()
+    finally:
+        _teardown()
+
+
+def test_reprocess_metrics_full_ignores_a_stale_cached_admin_flag():
+    # The user-config cache said admin, but GoTrue (asked fresh) says the grant was revoked.
+    admin_db = MagicMock()
+    _override(admin_db=admin_db, user_db=MagicMock(), is_admin=True)
+    try:
+        with patch.object(sync_router, "reprocess_athlete_metrics", AsyncMock()) as full, _gotrue_admin(False) as gotrue:
+            res = client.post("/v1/sync/reprocess-metrics", params={"full": "true"}, headers=_BEARER)
+        assert res.status_code == 403
+        gotrue.assert_awaited_once()
         full.assert_not_awaited()
     finally:
         _teardown()
@@ -674,12 +704,12 @@ def test_reprocess_metrics_full_is_admin_only():
 
 def test_reprocess_metrics_now_full_failure_returns_500():
     admin_db = MagicMock()
-    _override(admin_db=admin_db, is_admin=True)
+    _override(admin_db=admin_db, user_db=MagicMock())
     try:
         with patch.object(
             sync_router, "reprocess_athlete_metrics", AsyncMock(side_effect=RuntimeError("boom"))
-        ):
-            res = client.post("/v1/sync/reprocess-metrics", params={"full": "true"})
+        ), _gotrue_admin(True):
+            res = client.post("/v1/sync/reprocess-metrics", params={"full": "true"}, headers=_BEARER)
         assert res.status_code == 500
     finally:
         _teardown()

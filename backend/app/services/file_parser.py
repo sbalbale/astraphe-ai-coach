@@ -1,6 +1,8 @@
 """
 Document parsing utilities for the ASTRAPHE AI coach.
-Supports PDF, Word (.docx), CSV, and Excel (XLSX/XLS) file types.
+Supports PDF, Word (.docx), CSV, and Excel (.xlsx) file types. Legacy .xls is not
+parsed (it needed xlrd, one more binary parser for untrusted uploads); the upload
+endpoint asks for .xlsx or CSV instead.
 
 Every parser stops as soon as it has _MAX_CHARS of text, and bounds the work it does
 on a hostile file (page / sheet / row counts, zip expansion for XLSX), since only the
@@ -74,7 +76,7 @@ def _check_xlsx_expansion(file_bytes: bytes) -> None:
 
 
 def _cell_text(v: object) -> str:
-    """Spreadsheet cell as text; whole-number floats lose the trailing .0 (xlrd gives 3.0)."""
+    """Spreadsheet cell as text; whole-number floats lose the trailing .0 (openpyxl can give 3.0)."""
     if v is None:
         return ""
     if isinstance(v, float) and v.is_integer():
@@ -110,25 +112,6 @@ def parse_xlsx(file_bytes: bytes) -> str:
         rows, total = _rows_to_text(wb[sheet_name].iter_rows(values_only=True), total)
         if rows:
             parts.append(f"[Sheet: {sheet_name}]\n" + "\n".join(rows))
-    return "\n\n".join(parts)[:_MAX_CHARS]
-
-
-def parse_xls(file_bytes: bytes) -> str:
-    """Legacy Excel 97-2003 (.xls); openpyxl only reads .xlsx."""
-    import xlrd
-    book = xlrd.open_workbook(file_contents=file_bytes, on_demand=True)
-    parts: list[str] = []
-    total = 0
-    try:
-        for idx in range(min(book.nsheets, _MAX_SHEETS)):
-            if total >= _MAX_CHARS:
-                break
-            sh = book.sheet_by_index(idx)
-            rows, total = _rows_to_text((sh.row_values(r) for r in range(sh.nrows)), total)
-            if rows:
-                parts.append(f"[Sheet: {sh.name}]\n" + "\n".join(rows))
-    finally:
-        book.release_resources()
     return "\n\n".join(parts)[:_MAX_CHARS]
 
 
@@ -191,8 +174,6 @@ def parse_document(file_bytes: bytes, filename: str) -> str:
         return parse_csv(file_bytes)
     elif name.endswith(".xlsx"):
         return parse_xlsx(file_bytes)
-    elif name.endswith(".xls"):
-        return parse_xls(file_bytes)
     elif name.endswith(".docx"):
         return parse_docx(file_bytes)
     return ""

@@ -56,6 +56,8 @@ class UserConfig:
     gemini_analysis_model: str # model for analysis endpoints
     rate_limit_rpm: int        # AI requests per minute
     rate_limit_rph: int        # AI requests per hour
+    # Never cached: False on a cache hit. Gate admin-only actions on
+    # require_fresh_admin(), which asks GoTrue every time.
     is_admin: bool
 
 
@@ -602,7 +604,9 @@ def _resolve_rate_limits(app_meta: dict, tier: str) -> tuple[int, int]:
 # involved). If Redis errors, GoTrue is asked. Without Redis, this process keeps the
 # same shape, with a per-user generation counter in place of the version.
 _USER_CONFIG_CACHE_MAX = 10_000
-# Only what get_user_config reads is cached.
+# Only what get_user_config reads is cached. is_admin is deliberately left out: an admin
+# grant or revoke must take effect at once, and the cache (Redis, shared by every pod)
+# must not hold privilege. Admin checks go through require_fresh_admin().
 _USER_CONFIG_META_KEYS = (
     "tier",
     "trial_ends_at",
@@ -610,7 +614,6 @@ _USER_CONFIG_META_KEYS = (
     "gemini_analysis_model",
     "rate_limit_rpm",
     "rate_limit_rph",
-    "is_admin",
 )
 _user_config_cache: dict[str, dict[str, tuple[dict, Any, int, float]]] = {}
 # user id -> (generation, monotonic time of the last bump)
@@ -825,7 +828,8 @@ async def get_user_config(
             gemini_analysis_model=analysis_model,
             rate_limit_rpm=rpm,
             rate_limit_rph=rph,
-            is_admin=bool(app_meta.get("is_admin", False)),
+            # Only trusted when read from GoTrue just now (never from the cache).
+            is_admin=bool(cached is None and app_meta.get("is_admin", False)),
         )
     except HTTPException:
         raise
@@ -838,6 +842,35 @@ async def get_user_config(
         # with a spurious 403 "Premium membership required".
         logger.warning("get_user_config: auth lookup failed: %s", e, exc_info=True)
         raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.")
+
+
+ADMIN_REQUIRED_DETAIL = "Admin access required"
+
+
+async def require_fresh_admin(token: str, db: Client) -> str:
+    """
+    Raise 403 unless GoTrue says, right now, that the token's user has
+    app_metadata.is_admin. Never reads a cache, so a revoked admin loses access at once.
+    Third-party (MCP) OAuth tokens never pass, even for an admin user. Returns the user id.
+    """
+    try:
+        user_res = await _auth_get_user(db, token)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        # Same split as get_user_config: a bad token is 401, a GoTrue outage is a
+        # retryable 503 (a 401 would make clients drop a valid session).
+        err_str = str(e).lower()
+        if any(k in err_str for k in ("invalid", "expired", "unauthorized", "jwt", "token")):
+            raise HTTPException(status_code=401, detail="Invalid or expired token") from e
+        logger.warning("fresh admin check: auth lookup failed: %s", type(e).__name__)
+        raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.") from e
+    reject_third_party_oauth_token(token)
+    u = getattr(user_res, "user", None)
+    app_meta = (getattr(u, "app_metadata", None) or {}) if u is not None else {}
+    if u is None or not app_meta.get("is_admin"):
+        raise HTTPException(status_code=403, detail=ADMIN_REQUIRED_DETAIL)
+    return u.id
 
 
 # ---------------------------------------------------------------------------

@@ -31,7 +31,7 @@ from app.dependencies import (
     UserConfig,
 )
 
-_ALLOWED_DOC_EXTENSIONS = {".pdf", ".csv", ".xlsx", ".xls", ".docx"}
+_ALLOWED_DOC_EXTENSIONS = {".pdf", ".csv", ".xlsx", ".docx"}
 # Text kept per attached document (parsers stop at the same size), and documents per message.
 _MAX_DOC_CHARS = 30000
 _MAX_DOCS_PER_MESSAGE = 3
@@ -630,6 +630,9 @@ async def upload_document(
     if ext not in _ALLOWED_DOC_EXTENSIONS:
         if ext == ".doc":
             raise HTTPException(status_code=415, detail="Old Word (.doc) files aren't supported. Save it as .docx or PDF and try again.")
+        if ext == ".xls":
+            # The legacy binary format needed xlrd, an extra parser for untrusted files.
+            raise HTTPException(status_code=415, detail="Old Excel (.xls) files aren't supported. Save it as .xlsx or CSV and try again.")
         raise HTTPException(status_code=415, detail=f"Unsupported file type '{ext}'. Use a PDF, Word (.docx), Excel or CSV file.")
 
     # Reject oversized uploads before buffering them: check the declared length, then

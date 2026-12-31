@@ -8,8 +8,9 @@ import logging
 from typing import Any
 from html import escape
 from urllib.parse import urlparse
-from fastapi import APIRouter, Request, Response, HTTPException, Depends, BackgroundTasks, Query
+from fastapi import APIRouter, Request, Response, HTTPException, Depends, BackgroundTasks, Query, Security
 from fastapi.responses import RedirectResponse, HTMLResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from app.core.executors import run_long_blocking
@@ -17,7 +18,7 @@ from app.core.cache_invalidation import invalidate_athlete_caches
 from app.core.log_config import bind
 from app.core.redis import get_redis
 from app.services.background import spawn as spawn_background
-from app.dependencies import get_current_athlete, get_user_db, get_admin_db, action_rate_limit, get_user_config, UserConfig
+from app.dependencies import get_current_athlete, get_user_db, get_admin_db, action_rate_limit, get_user_config, UserConfig, require_fresh_admin, security, ADMIN_REQUIRED_DETAIL
 from app.services import whoop
 from app.services import strava as strava_service
 from app.services import intervals_icu as intervals_icu_service
@@ -1891,6 +1892,8 @@ async def reprocess_metrics_now(
     athlete_id: str = Depends(get_current_athlete),
     admin_db=Depends(get_admin_db),
     config: UserConfig = Depends(get_user_config),
+    credentials: HTTPAuthorizationCredentials = Security(security),
+    user_db=Depends(get_user_db),
 ):
     """
     Default (full=false): refresh daily biometrics.strain_score from workout zones — fast, safe from the app.
@@ -1905,8 +1908,13 @@ async def reprocess_metrics_now(
 
     # The full rebuild ties up the API and DB for a long time: admins only (the
     # script backend/scripts/reprocess_athlete_data.py is the normal path).
-    if not config.is_admin:
-        raise HTTPException(status_code=403, detail="Full reprocess is admin-only")
+    # Checked fresh with GoTrue, never from the user-config cache.
+    try:
+        await require_fresh_admin(credentials.credentials, user_db)
+    except HTTPException as e:
+        if e.status_code == 403 and e.detail == ADMIN_REQUIRED_DETAIL:
+            raise HTTPException(status_code=403, detail="Full reprocess is admin-only") from e
+        raise
     try:
         counts = await reprocess_athlete_metrics(athlete_id, admin_db)
     except Exception as e:

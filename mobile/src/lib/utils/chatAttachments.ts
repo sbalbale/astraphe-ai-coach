@@ -3,7 +3,7 @@
  * Word or Excel. The backend extracts the text (POST /v1/coach/upload-document); the
  * chat sends it back with the message.
  */
-export const DOCUMENT_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'xls', 'csv'] as const;
+export const DOCUMENT_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'csv'] as const;
 export type DocumentKind = (typeof DOCUMENT_EXTENSIONS)[number];
 
 /** `accept` for the chat's file picker: photos plus the document types. */
@@ -45,7 +45,8 @@ export function documentBadge(nameOrKind: string): string {
 export function documentProblem(file: { name: string; size: number }, alreadyAttached: number): string | null {
   const ext = fileExtension(file.name);
   if (ext === 'doc') return `${file.name}: old Word files (.doc) aren't supported. Save it as .docx or PDF.`;
-  if (!isDocumentFile(file)) return `${file.name}: use a PDF, Word (.docx), Excel or CSV file.`;
+  if (ext === 'xls') return `${file.name}: old Excel files (.xls) aren't supported. Save it as .xlsx or CSV.`;
+  if (!isDocumentFile(file)) return `${file.name}: use a PDF, Word (.docx), Excel (.xlsx) or CSV file.`;
   if (file.size > MAX_DOC_BYTES) return `${file.name} is over 10 MB.`;
   if (alreadyAttached >= MAX_DOCS_PER_MESSAGE) return `Up to ${MAX_DOCS_PER_MESSAGE} documents per message.`;
   return null;

@@ -267,6 +267,10 @@ class Settings(BaseSettings):
     # (astraphe_edge_header_total), so the Cloudflare rule can be checked first. True
     # trusts CF-Connecting-IP / X-Forwarded-For only on requests with a valid header.
     CLOUDFLARE_EDGE_ENFORCE: bool = False
+    # Production without CLOUDFLARE_EDGE_ENFORCE logs a loud ERROR at startup (main.py).
+    # Set this to true once production is confirmed to enforce, and startup refuses
+    # instead. Off by default so a deploy can't fail on a setting nobody has checked.
+    CLOUDFLARE_EDGE_ENFORCE_REQUIRED: bool = False
 
     # --- Push Notifications ---
     # Firebase service account JSON (full JSON string, not a file path).
