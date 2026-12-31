@@ -181,6 +181,31 @@ def reset_gemini_quota():
     gemini_quota._call_times.clear()
 
 
+def consented_adult_state():
+    """A 30-year-old with every required consent at its current version."""
+    from datetime import date
+    from app.models.consent import CONSENT_VERSIONS
+    from app.services.consents import ConsentState
+
+    return ConsentState(
+        date_of_birth=date(1995, 6, 1),
+        active={k: {"id": f"c-{k}", "kind": k, "version": v} for k, v in CONSENT_VERSIONS.items() if k != "parental_consent"},
+    )
+
+
+@pytest.fixture(autouse=True)
+def consents_granted(request, monkeypatch):
+    """Gated routes (require_consents) see a fully consented adult unless a test is
+    marked ``real_consents`` (test_consents.py), which reads its own fake db."""
+    if request.node.get_closest_marker("real_consents"):
+        yield
+        return
+    from app.services import consents as consent_service
+
+    monkeypatch.setattr(consent_service, "load_consent_state", lambda db, athlete_id: consented_adult_state())
+    yield
+
+
 @pytest.fixture
 def client():
     """Provides a test client with bypassed authentication."""

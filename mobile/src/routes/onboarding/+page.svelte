@@ -5,13 +5,16 @@
   import BrandMark from '$lib/components/ui/BrandMark.svelte';
   import Button from '$lib/components/ui/Button.svelte';
   import FormAlert from '$lib/components/ui/FormAlert.svelte';
+  import HealthAiAcknowledgement from '$lib/components/onboarding/HealthAiAcknowledgement.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { convertPace, isValidPace, normalizeUnits, kgToLbRoundedHalf, lbToKg, cmToFtIn, ftInToCm, formatPaceInput, type Units } from '$lib/utils/units';
-  import { localToday, roundBody, validatePersonalInfo, validateTrainingAnchors, type FieldErrors } from '$lib/utils/profileValidation';
+  import { ageBand, latestToday, localToday, roundBody, validatePersonalInfo, validateTrainingAnchors, type FieldErrors } from '$lib/utils/profileValidation';
+  import { confirm } from '$lib/confirm';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount } from 'svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
+  import { consentStore } from '$lib/stores/consentStore.svelte';
   import { previousEntryPath } from '$lib/nav';
 
   let initialized = $state(false);
@@ -177,6 +180,32 @@
 
   const DRAFT_KEY = $derived(`astraphe:onboarding-draft:${authStore.user?.id ?? 'anon'}`);
 
+  /**
+   * The health & AI disclaimer must be acknowledged before setup. Kept for the session with
+   * the draft, so a reload or Back doesn't ask again.
+   */
+  const ACK_KEY = $derived(`astraphe:health-ai-ack:${authStore.user?.id ?? 'anon'}`);
+  function readHealthAck(key: string): boolean {
+    try {
+      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(key) === '1';
+    } catch {
+      return false; // storage blocked: ask on this visit
+    }
+  }
+  // Read before the first render, so a reload doesn't flash the disclaimer over the form.
+  let healthAck = $state(readHealthAck(`astraphe:health-ai-ack:${authStore.user?.id ?? 'anon'}`));
+  $effect(() => {
+    if (!healthAck && readHealthAck(ACK_KEY)) healthAck = true;
+  });
+  function acceptHealthAck() {
+    healthAck = true;
+    try {
+      sessionStorage.setItem(ACK_KEY, '1');
+    } catch {
+      // storage blocked: the acknowledgement lasts for this page only
+    }
+  }
+
   function restoreDraft() {
     try {
       const raw = sessionStorage.getItem(DRAFT_KEY);
@@ -323,6 +352,20 @@
 
   async function handleSubmit() {
     saveError = null;
+    // An under-minimum-age date closes the account on the server: make sure it isn't a
+    // slip of the year picker first (neutral wording; the limit isn't shown).
+    if (ageBand(dob, latestToday()) === 'under_minimum') {
+      const ok = await confirm({
+        title: 'Check your date of birth',
+        message: `You entered ${dob}. Is that right?`,
+        confirmText: "Yes, that's right",
+        cancelText: 'Change it'
+      });
+      if (!ok) {
+        void goto(stepHref(1), { keepFocus: true, noScroll: true });
+        return;
+      }
+    }
     saving = true;
     try {
       const nextWeightKg = units === 'imperial' ? lbToKg(weightLb) : Number(weightKg);
@@ -350,6 +393,9 @@
 
       await athleteStore.updateProfile(payload);
       clearDraft();
+      // A changed date of birth can change what needs agreeing to (13-17: a parent or
+      // guardian's consent); the layout sends the user to /consent if so.
+      await consentStore.refresh(authStore.user?.id ?? null);
       goto('/dashboard', { replaceState: true });
     } catch (e) {
       saveError = errorMessage(e, "Couldn't save your setup. Try again.");
@@ -376,6 +422,12 @@
   class="min-h-full flex flex-col bg-bg0 px-6"
   style="padding-top: max(24px, env(safe-area-inset-top, 0px)); padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));"
 >
+  {#if !healthAck}
+  <div class="w-full max-w-md mx-auto flex-1 flex flex-col">
+    <BrandMark size={40} wordmark class="mt-6 mb-3" />
+    <HealthAiAcknowledgement onAccept={acceptHealthAck} />
+  </div>
+  {:else}
   <form onsubmit={handleFormSubmit} novalidate class="w-full max-w-md mx-auto flex-1 flex flex-col">
     <BrandMark size={40} wordmark class="mt-6 mb-8" />
 
@@ -509,4 +561,5 @@
       </Button>
     </div>
   </form>
+  {/if}
 </div>

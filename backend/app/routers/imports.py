@@ -14,7 +14,7 @@ from pathlib import Path as FsPath
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
 from app.config import settings
-from app.dependencies import action_rate_limit, get_admin_db, get_current_athlete
+from app.dependencies import action_rate_limit, get_admin_db, get_current_athlete, require_health_data_consent
 from app.services import history_import
 from app.services.background import spawn as spawn_background
 
@@ -64,7 +64,7 @@ def _is_unique_violation(exc: Exception) -> bool:
 @router.post(
     "",
     status_code=202,
-    dependencies=[Depends(action_rate_limit("history_import", 10, 3600, "Too many imports. Try again later."))],
+    dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("history_import", 10, 3600, "Too many imports. Try again later."))],
 )
 async def create_import(
     request: Request,
@@ -80,8 +80,6 @@ async def create_import(
     disk before any dependency runs, so anyone could make the server write ~95 MB per
     request without signing in. A raw body is read here, after auth, the rate limit, the
     feature flag and the one-job check have all passed."""
-    # TODO(U3, PR #159): gate on health-data consent with Depends(require_consents(...)) once
-    # that dependency is on main; it wasn't when this was written.
     _require_enabled()
     file_name = FsPath(filename.replace("\\", "/")).name[:200] or "upload"
     kind = history_import.kind_from_name(file_name)
