@@ -137,5 +137,5 @@
   </nav>
 
   <button type="button" class="h-12 rounded-[14px] border border-border bg-transparent text-red text-sm font-medium cursor-pointer" onclick={handleSignOut}>Sign out</button>
-  <span class="self-center font-mono text-[11px] text-text2/70">Astraphe · open source</span>
+  <span class="self-center font-mono text-[11px] text-text2/70">Astraphe · source-available</span>
 </div>

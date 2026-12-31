@@ -6,7 +6,7 @@ Self-hosted logs, traces, metrics, dashboards and alerts for the k3s cluster.
 - **Scope:** this stack covers Astraphe only, not the rest of the homelab. Logs, events and the workload and volume alerts are limited to the `astraphe`, `supabase` and `observability` namespaces. Node, disk and Longhorn-capacity alerts stay cluster-wide, because Astraphe runs on that hardware.
 - **Traces:** the backend's OpenTelemetry traces, kept for **7 days** in Tempo and linked both ways with the logs (see [Traces](#traces)).
 - **Metrics:** the existing `monitoring/prometheus-server` (Helm, 30-day retention, capped at 18 GB on a 20 Gi volume) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server, plus the backend and MCP pods once they are annotated (see [Service metrics](#service-metrics)), the Redis and Postgres exporters and Longhorn (see [Databases and storage](#databases-and-storage)).
-- **Dashboards:** the **Astraphe service** metrics dashboard (with slow and failed traces) and the **Astraphe backend** log dashboard, plus eight vendored cluster, node, database and storage dashboards in the **Infra** folder.
+- **Dashboards:** the **Astraphe service** metrics dashboard (with slow and failed traces) and the **Astraphe backend** log dashboard, plus seven vendored cluster, node and database dashboards in the **Infra** folder.
 - **Alerts:** three log-based rules on the backend and fourteen metric rules on the cluster, databases and storage, all emailed.
 
 | Component | What it does | Kind | Memory (request / limit) |
@@ -92,7 +92,7 @@ Don't expose Grafana publicly without Access in front of it.
 
 - **Astraphe → Astraphe service** (`grafana/astraphe-service.json`): Prometheus RED, slow and failed traces, background work, LLM, MCP and pod panels. See [Service metrics](#service-metrics).
 - **Astraphe → Astraphe backend** (`grafana/astraphe-backend.json`): Loki-based request, error and log panels.
-- **Infra** (`grafana/dashboards/`, sources and licenses in `NOTICE.md`): Node Exporter Full; Kubernetes Global / Namespaces / Nodes / Pods; Redis, PostgreSQL and Longhorn (see [Databases and storage](#databases-and-storage)). They use the `prometheus` datasource uid.
+- **Infra** (`grafana/dashboards/`, sources and licenses in `NOTICE.md`): Node Exporter Full; Kubernetes Global / Namespaces / Nodes / Pods; Redis and PostgreSQL (see [Databases and storage](#databases-and-storage)). They use the `prometheus` datasource uid.
 
 ### Alerts
 
@@ -200,11 +200,11 @@ kubectl -n observability rollout restart deploy/postgres-exporter
 
 ### Dashboards
 
-All three are in the **Infra** folder; sources and licenses are in `grafana/dashboards/NOTICE.md`.
+Both are in the **Infra** folder; sources and licenses are in `grafana/dashboards/NOTICE.md`.
 
 - **Infra / Redis** (`redis.json`, grafana.com 763 by the redis_exporter author): memory against maxmemory, clients, commands, hit ratio, evictions, network.
 - **Infra / PostgreSQL** (`postgres.json`, the postgres_exporter mixin dashboard): transactions, row activity, buffers, cache hit ratio, deadlocks, connections per database.
-- **Infra / Longhorn** (`longhorn.json`, grafana.com 17626, linked from the Longhorn docs): node and disk usage, volume health and capacity, volume IOPS, throughput and latency, manager and instance-manager resources.
+- **Longhorn** is not vendored: the dashboard linked from the Longhorn docs (grafana.com/dashboards/17626) has no license, so it can't be redistributed here. To use it, import it by ID in Grafana (**Dashboards → New → Import**, ID `17626`) and pick the `prometheus` datasource. The Longhorn alerts below don't depend on it.
 
 ### Alerts
 

@@ -2,6 +2,16 @@
 
 Thank you for your interest in contributing! This guide covers what you need to get started.
 
+## License and Contributor License Agreement
+
+ASTRAPHE is source-available under the [PolyForm Noncommercial License 1.0.0](./LICENSE). Versions up to the `apache-2.0-final` tag remain Apache-2.0. See [LICENSING.md](./LICENSING.md).
+
+Before your first pull request can be merged, you need to agree to the [Contributor License Agreement](./docs/CLA.md). It's short. You keep your copyright, but you give the project the right to license your contribution under any terms, including commercial ones. To agree, put this sentence in your pull request description (once is enough):
+
+> I have read the ASTRAPHE Individual Contributor License Agreement (docs/CLA.md, version 1.0) and I agree to it for this and all my future Contributions.
+
+Only submit work you wrote yourself or have the right to contribute. If you include third-party code, say where it came from and what license it has, and keep its license notice.
+
 ## Development Setup
 
 See [docs/SETUP.md](./docs/SETUP.md) for the complete local development setup guide. The TL;DR:
@@ -86,6 +96,7 @@ Every pull request runs these suites and builds the Docker images in CI; see [do
 ## Pull Requests
 
 - Ensure all tests pass.
+- Include the CLA sentence (see [above](#license-and-contributor-license-agreement)) if this is your first contribution.
 - Migrations must be backward-compatible with the previous release (additive changes), because production applies them before deploying the new API. See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md).
 - Update documentation if behavior changes.
 - Describe the what and why in the PR description.
