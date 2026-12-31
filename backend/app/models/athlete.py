@@ -27,6 +27,10 @@ class AthleteState(BaseModel):
     readiness_label: str
     readiness_recommendation: str
 
+# privacy_settings keys no longer used; dropped from profile updates.
+RETIRED_PRIVACY_KEYS = frozenset({"share_data"})
+
+
 class AthleteProfileUpdate(BaseModel):
     # Bounds keep nonsense out of zone/TSS maths and prompts (display_name is shown to
     # the coach), and stop a huge timezone offset from breaking webhook date maths.
@@ -86,6 +90,9 @@ class AthleteProfileUpdate(BaseModel):
     def _small_flat_settings(cls, v: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
         if v is None:
             return v
+        # share_data ("Anonymous AI training") was never read and is gone; older app builds
+        # still send it. Dropped so no saved record says the athlete opted into AI training.
+        v = {k: val for k, val in v.items() if k not in RETIRED_PRIVACY_KEYS}
         if len(v) > 30:
             raise ValueError("too many settings")
         for key, val in v.items():

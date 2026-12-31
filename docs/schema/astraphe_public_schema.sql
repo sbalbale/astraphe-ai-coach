@@ -32,7 +32,7 @@ CREATE TABLE public.athletes (
   hrv_baseline numeric(6,2),
   rhr_baseline smallint,
   notification_settings jsonb DEFAULT '{"coach": true, "insights": true, "workouts": false, "readiness": true}'::jsonb,
-  privacy_settings jsonb DEFAULT '{"marketing": false, "share_data": true}'::jsonb,
+  privacy_settings jsonb DEFAULT '{"marketing": false}'::jsonb,
   measurement_units text DEFAULT 'metric'::text NOT NULL,
   time_format text DEFAULT '12h'::text NOT NULL,
   gender text,
