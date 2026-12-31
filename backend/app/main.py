@@ -155,6 +155,21 @@ async def validate_production_config():
             "TEST_ATHLETE_ID must not be set when APP_ENV=production. "
             "Remove it from your environment before starting the server."
         )
+    # Local-only AI: a free-tier Gemini key must never be enabled in production (Google may use
+    # free-tier prompts to improve its products). services/llm_provider.py.
+    from app.services.llm_provider import ai_config_problems, llm_provider_name
+
+    _ai_problems = ai_config_problems()
+    if _ai_problems:
+        if settings.APP_ENV == "production":
+            raise RuntimeError("Refusing to start: " + " ".join(_ai_problems))
+        for _p in _ai_problems:
+            logger.warning("[startup] %s Gemini stays off.", _p)
+    logger.info("[startup] LLM provider: %s", llm_provider_name())
+    if llm_provider_name() == "openai" and not settings.OPENAI_API_BASE_URL:
+        # Not fatal (everything but AI still works), but every coach reply would be "busy".
+        log = logger.error if settings.APP_ENV == "production" else logger.warning
+        log("[startup] OPENAI_API_BASE_URL is unset: the local model endpoint is not configured, AI features are unavailable.")
     if settings.CLOUDFLARE_EDGE_ENFORCE and not (settings.CLOUDFLARE_EDGE_SECRET or "").strip():
         if settings.APP_ENV == "production":
             raise RuntimeError(
