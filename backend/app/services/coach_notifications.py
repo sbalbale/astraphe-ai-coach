@@ -272,7 +272,10 @@ def _lookup_workout_summary(db: Any, athlete_id: str, workout_id: str) -> Option
 
 async def _compose_debrief(db: Any, athlete_id: str, w: dict, context: dict) -> Optional[str]:
     from app.services.ai_coach import COACH_FAILURE_REPLIES, get_coach_response
+    from app.services.consents import ai_allowed
 
+    if not await asyncio.to_thread(ai_allowed, db, athlete_id):
+        return None  # health-data / AI consent missing or withdrawn
     summary = await asyncio.to_thread(_lookup_workout_summary, db, athlete_id, w["id"])
     planned = f" It completes the planned session '{context['planned_title']}'." if context.get("planned_title") else ""
     directive = (

@@ -14,10 +14,26 @@
     completeProviderConnect,
     parseConnectDeepLink,
     parseConnectReturn,
+    visibleConnectApps,
     type OAuthReturn
   } from '$lib/utils/providerConnect';
   import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
+  import GarminAttribution from '$lib/components/GarminAttribution.svelte';
+  import { LEGAL_URLS } from '$lib/legalLinks';
+  import {
+    GARMIN_AI_STATEMENT,
+    GARMIN_DATA_USED,
+    GARMIN_DISCONNECT_NOTE,
+    GARMIN_UNOFFICIAL_WARNING,
+    garminConnectMode,
+    garminPermissionLabels,
+    type GarminConnectionInfo
+  } from '$lib/utils/garminConnect';
   import { onMount } from 'svelte';
+  import { connectBadge, unlinkMessage, type ConnectableAppId } from '$lib/utils/connectionAvailability';
+  // The HealthKit plugin itself loads only when Apple Health is connected (iOS).
+  import { forgetHealthKitDevice, isHealthKitAvailable } from '$lib/integrations/healthSyncState';
+  import AppleHealthConsent from '$lib/components/AppleHealthConsent.svelte';
 
   const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
@@ -40,6 +56,87 @@
     garminUsername.trim().length > 0 && garminPassword.trim().length > 0
   );
   const garminMfaReady = $derived(garminMfaCode.trim().length > 0);
+
+  // Official Garmin (OAuth2 PKCE): consent first, then Garmin's own consent page.
+  // null until loaded. A failed load keeps the last value (or null) rather than reading as
+  // "not offered", so a network blip never shows "Soon" or the wrong unlink warning.
+  let garminInfo = $state<GarminConnectionInfo | null>(null);
+  const garminMode = $derived(garminConnectMode(garminInfo));
+  let showGarminConsent = $state(false);
+  let garminConsentChecked = $state(false);
+
+  async function loadGarminInfo(): Promise<GarminConnectionInfo | null> {
+    const info = await api.get<GarminConnectionInfo>('/v1/sync/garmin/connection');
+    if (info) garminInfo = info;
+    return info;
+  }
+
+  function openGarminConsent() {
+    garminConsentChecked = false;
+    showGarminConsent = true;
+  }
+
+  function closeGarminConsent() {
+    if (syncing === 'garmin') return;
+    showGarminConsent = false;
+  }
+
+  async function continueToGarmin() {
+    if (!garminConsentChecked || syncing) return;
+    syncing = 'garmin';
+    connectError = '';
+    try {
+      await openOAuthAuthorize('garmin', { consent: 'true' });
+      showGarminConsent = false;
+    } catch (e) {
+      connectError = e instanceof Error && e.message ? e.message : 'Something went wrong. Please try again.';
+      showGarminConsent = false;
+    } finally {
+      syncing = '';
+    }
+  }
+
+  // Apple Health (iOS only): ASTRAPHE's explainer first (guideline 5.1.3), then iOS's own
+  // permission sheet, then the backend records the link and the first sync runs.
+  const onIos = isHealthKitAvailable();
+  let showHealthConsent = $state(false);
+
+  function closeHealthConsent() {
+    if (syncing === 'apple') return;
+    showHealthConsent = false;
+  }
+
+  async function continueToAppleHealth() {
+    if (syncing) return;
+    syncing = 'apple';
+    connectError = '';
+    try {
+      const { connectAppleHealth } = await import('$lib/integrations/health');
+      const { syncError } = await connectAppleHealth();
+      showHealthConsent = false;
+      if (syncError) connectError = syncError;
+      athleteStore.applySyncStatus(await api.getSyncStatus(), { connected: true });
+    } catch (e) {
+      connectError = e instanceof Error && e.message ? e.message : 'Something went wrong. Please try again.';
+      showHealthConsent = false;
+    } finally {
+      syncing = '';
+    }
+  }
+
+  function useGarminPasswordInstead() {
+    showGarminConsent = false;
+    showGarminModal = true;
+    garminStep = 'credentials';
+    garminError = '';
+  }
+
+  /** Legal pages: the system browser on native, a new tab on the web. */
+  function openLegal(event: MouseEvent, url: string) {
+    if (!Capacitor.isNativePlatform()) return;
+    event.preventDefault();
+    void Browser.open({ url });
+  }
 
   const integrations = $derived({
     apple: athleteStore.syncStatus?.integrations?.healthkit || { connected: false },
@@ -67,6 +164,7 @@
       const outcome = await completeProviderConnect(API_URL, ret, await getAuthHeaders());
       if (!outcome.ok) connectError = outcome.message;
       await refreshSyncAfterOAuth();
+      if (ret.provider === 'garmin') await loadGarminInfo();
     } finally {
       syncing = '';
     }
@@ -87,6 +185,7 @@
   }
   onMount(() => {
     void loadStatus();
+    void loadGarminInfo();
   });
   /** Rows are shown when the status is known (fresh, or cached while a refresh runs). */
   const statusKnown = $derived(athleteStore.syncStatus != null);
@@ -113,9 +212,12 @@
     void finishOAuthConnect(ret);
   });
 
-  async function openOAuthAuthorize(providerPath: 'whoop' | 'strava') {
+  async function openOAuthAuthorize(
+    providerPath: 'whoop' | 'strava' | 'garmin',
+    extra: Record<string, string> = {}
+  ) {
     const isNative = Capacitor.isNativePlatform();
-    const params = new URLSearchParams({ json_url: 'true' });
+    const params = new URLSearchParams({ json_url: 'true', ...extra });
     if (!isNative) {
       params.set('web_return', `${window.location.origin}/profile/connections`);
     }
@@ -151,6 +253,7 @@
 
   async function refreshAfterConnect() {
     athleteStore.applySyncStatus(await api.getSyncStatus(), { connected: true });
+    await loadGarminInfo();
   }
 
   async function submitIntervalsIcu(event: SubmitEvent) {
@@ -251,8 +354,12 @@
 
   async function runToggle(id: string) {
     if (id === 'apple') {
-      // Unlink only: connecting is "Soon" (COMING_SOON) until there's a HealthKit ingest to send to.
-      if (integrations.apple.connected) await athleteStore.unlinkIntegration('healthkit');
+      if (integrations.apple.connected) {
+        await athleteStore.unlinkIntegration('healthkit');
+        forgetHealthKitDevice();
+      } else if (onIos) {
+        showHealthConsent = true;
+      }
     } else if (id === 'whoop') {
       if (integrations.whoop.connected) {
         await athleteStore.unlinkIntegration('whoop');
@@ -274,31 +381,58 @@
     } else if (id === 'garmin') {
       if (integrations.garmin.connected) {
         await athleteStore.unlinkIntegration('garmin');
-      } else {
+        await loadGarminInfo();
+        return;
+      }
+      const mode = garminInfo ? garminMode : garminConnectMode(await loadGarminInfo());
+      if (!garminInfo) {
+        throw new Error("Couldn't load Garmin connection options. Check your connection and try again.");
+      } else if (mode === 'official' || mode === 'choice') {
+        openGarminConsent();
+      } else if (mode === 'credential') {
         showGarminModal = true;
         garminStep = 'credentials';
         garminError = '';
+      } else {
+        throw new Error("Garmin isn't available on this server yet.");
       }
     }
   }
 
-  type AppId = 'strava' | 'whoop' | 'garmin' | 'apple';
+  type AppId = ConnectableAppId;
   const APPS: { id: AppId; name: string; mono: string; desc: string }[] = [
     { id: 'whoop', name: 'WHOOP', mono: 'WH', desc: 'Recovery & HRV · sleep' },
     { id: 'garmin', name: 'Garmin Connect', mono: 'GC', desc: 'Wearables & training log' },
     { id: 'strava', name: 'Strava', mono: 'ST', desc: 'Activities & routes' },
-    { id: 'apple', name: 'Apple Health', mono: 'AH', desc: 'Sleep & workouts' }
+    { id: 'apple', name: 'Apple Health', mono: 'AH', desc: 'Sleep, heart & workouts · read only' }
   ];
-  /** Not offered yet: Strava's API needs a paid plan. Someone already linked can still unlink. */
-  const COMING_SOON: ReadonlySet<AppId> = new Set(['strava', 'apple']);
+  // The iOS app hides rows that can't be connected there (App Store guideline 2.1): any
+  // row connectBadge() would badge ("Soon" / "Not available" / "iPhone app") unless linked.
+  const shownApps = $derived(
+    visibleConnectApps(
+      APPS,
+      new Set(
+        APPS.filter(
+          (a) => connectBadge(a.id, false, (integrations[a.id] as { available?: boolean }).available, onIos) !== null
+        ).map((a) => a.id)
+      ),
+      (id) => integrations[id].connected,
+      Capacitor.isNativePlatform()
+    )
+  );
 
   const field =
     'w-full h-12 px-3.5 bg-bg0 border border-border rounded-[14px] text-sm text-text0 outline-none focus:border-blue';
 
   async function unlinkApp(id: string, name: string) {
+    // Unless the connection is known to be the unofficial session, warn about the purge
+    // (the server deletes Garmin data for official connections).
+    const garminOfficial = id === 'garmin' && garminInfo?.auth_method !== 'credential';
     const ok = await confirm({
       title: `Unlink ${name}?`,
-      message: `Astraphe stops syncing from ${name}. Data already imported stays.`,
+      message: garminOfficial
+        ? 'Astraphe disconnects from Garmin and deletes the data it received from Garmin.'
+        : unlinkMessage(id, name),
       confirmText: 'Unlink',
       cancelText: 'Cancel',
       confirmTone: 'danger'
@@ -325,16 +459,27 @@
       <p class="m-0 px-1 py-3 text-[13px] text-text2" role="status">Loading your connected apps…</p>
     {/if}
   {:else}
-  {#each APPS as app (app.id)}
+  {#each shownApps as app (app.id)}
     {@const connected = integrations[app.id].connected}
+    {@const badge = connectBadge(app.id, connected, (integrations[app.id] as { available?: boolean }).available, onIos)}
     <div class="flex items-center gap-3 p-3.5 rounded-[20px] bg-bg2 border border-border">
       <span aria-hidden="true" class="shrink-0 w-11 h-11 rounded-xl bg-bg3 flex items-center justify-center font-mono text-[13px] text-text1">{app.mono}</span>
       <span class="flex-1 min-w-0 flex flex-col gap-0.5">
         <span class="text-base font-medium">{app.name}</span>
         <span class="text-[13px] text-text2 truncate">{app.desc}</span>
+        {#if app.id === 'garmin' && connected && garminInfo?.connected}
+          <span class="flex items-center gap-2 flex-wrap">
+            <GarminAttribution device={garminInfo.device_model} />
+            {#if garminInfo.auth_method === 'credential'}
+              <span class="text-[12px] text-amber">Unofficial sign-in</span>
+            {:else if garminInfo.permissions.length}
+              <span class="text-[12px] text-text2">{garminPermissionLabels(garminInfo.permissions).join(' · ')}</span>
+            {/if}
+          </span>
+        {/if}
       </span>
-      {#if COMING_SOON.has(app.id) && !connected}
-        <span class="shrink-0 h-10 px-3 rounded-xl border border-border text-[13px] text-text2 flex items-center">Soon</span>
+      {#if badge || (app.id === 'garmin' && garminInfo != null && garminMode === 'unavailable' && !connected)}
+        <span class="shrink-0 h-10 px-3 rounded-xl border border-border text-[13px] text-text2 flex items-center">{badge ?? 'Not available'}</span>
       {:else if connected}
         <button
           type="button"
@@ -398,6 +543,19 @@
     {/if}
   </div>
   {/if}
+
+  <!-- History import: the official Garmin connection only sends new activities. -->
+  <a
+    href="/profile/connections/import"
+    class="flex items-center gap-3 p-3.5 rounded-[20px] bg-bg2 border border-border no-underline text-text0"
+  >
+    <span aria-hidden="true" class="shrink-0 w-11 h-11 rounded-xl bg-bg3 flex items-center justify-center font-mono text-[13px] text-text1">↑</span>
+    <span class="flex-1 min-w-0 flex flex-col gap-0.5">
+      <span class="text-base font-medium">Import history</span>
+      <span class="text-[13px] text-text2 truncate">Garmin export (.zip), FIT or GPX files</span>
+    </span>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" class="shrink-0 text-text2"><path d="m9 6 6 6-6 6"></path></svg>
+  </a>
 </div>
 
 <Modal
@@ -407,6 +565,9 @@
 >
   {#if garminStep === 'credentials'}
     <form class="flex flex-col gap-4" onsubmit={submitGarminCredentials}>
+      <p role="note" class="m-0 px-3 py-2.5 rounded-[12px] bg-red-dim border border-red/30 text-[12px] text-red leading-relaxed">
+        {GARMIN_UNOFFICIAL_WARNING}
+      </p>
       <p class="m-0 text-[13px] text-text1 leading-relaxed">
         Sign in with your Garmin account. Your password isn't stored — only a session token is kept.
         Changing your Garmin password ends that session.
@@ -447,4 +608,54 @@
       </div>
     </form>
   {/if}
+</Modal>
+
+<Modal show={showGarminConsent} title="Connect Garmin" onClose={closeGarminConsent}>
+  <div class="flex flex-col gap-4" data-testid="garmin-consent">
+    <p class="m-0 text-[13px] text-text1 leading-relaxed">
+      ASTRAPHE uses the official Garmin Connect API. After you continue, Garmin asks you which data to share.
+      From then on, Garmin sends ASTRAPHE new data as you sync your device. Past history isn't imported.
+    </p>
+    <div class="flex flex-col gap-1.5">
+      <span class="text-xs text-text2">What ASTRAPHE receives from Garmin (only what you allow)</span>
+      <ul class="m-0 pl-5 text-[13px] text-text1 leading-relaxed">
+        {#each GARMIN_DATA_USED as item (item)}<li>{item}</li>{/each}
+      </ul>
+    </div>
+    <p class="m-0 text-[13px] text-text1 leading-relaxed">
+      {GARMIN_AI_STATEMENT}
+      <a
+        class="text-blue underline"
+        href={LEGAL_URLS.aiTransparency}
+        target="_blank"
+        rel="noopener noreferrer"
+        onclick={(e) => openLegal(e, LEGAL_URLS.aiTransparency)}
+      >How ASTRAPHE uses AI</a>
+    </p>
+    <p class="m-0 text-[12px] text-text2 leading-relaxed">{GARMIN_DISCONNECT_NOTE}</p>
+    <label class="flex items-start gap-2.5 text-[13px] text-text0 leading-relaxed cursor-pointer">
+      <input type="checkbox" class="mt-1" bind:checked={garminConsentChecked} />
+      <span>I agree that ASTRAPHE may receive this Garmin data and analyse it with its AI coach as described.</span>
+    </label>
+    <div class="flex gap-2">
+      <button type="button" class="flex-1 h-12 rounded-[14px] border border-border bg-transparent text-sm text-text0 cursor-pointer" onclick={closeGarminConsent}>Cancel</button>
+      <button
+        type="button"
+        disabled={!garminConsentChecked || syncing === 'garmin'}
+        class="flex-1 h-12 rounded-[14px] border-0 bg-blue text-[#0B1420] text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        onclick={continueToGarmin}
+      >{syncing === 'garmin' ? 'Opening Garmin…' : 'Continue to Garmin'}</button>
+    </div>
+    {#if garminMode === 'choice'}
+      <button
+        type="button"
+        class="self-start border-0 bg-transparent p-0 text-[12px] text-text2 underline cursor-pointer"
+        onclick={useGarminPasswordInstead}
+      >Sign in with Garmin password instead (unofficial)</button>
+    {/if}
+  </div>
+</Modal>
+
+<Modal show={showHealthConsent} title="Connect Apple Health" onClose={closeHealthConsent}>
+  <AppleHealthConsent busy={syncing === 'apple'} onCancel={closeHealthConsent} onContinue={continueToAppleHealth} />
 </Modal>

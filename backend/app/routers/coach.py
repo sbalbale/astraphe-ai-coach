@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, BackgroundTasks, Request, Path as PathParam
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, BackgroundTasks, Request, Path as PathParam, Query
 from fastapi.responses import StreamingResponse
 from pathlib import Path
 from pydantic import BaseModel, Field, field_validator
@@ -24,6 +24,8 @@ from app.services.memory import extract_and_save_memories
 from app.services import coach_guard, coach_progress
 from app.dependencies import (
     action_rate_limit,
+    require_ai_consents,
+    get_admin_db,
     get_current_athlete,
     get_user_config,
     get_user_db,
@@ -351,31 +353,53 @@ from app.services.tiers import has_premium_access
 router = APIRouter(prefix="/v1/coach", tags=["AI Coach"])
 
 def _require_premium(config: UserConfig):
+    """Creating chats, sending messages and editing memories need Premium (or a trial).
+    Reading and deleting what's already stored never does: that's the person's own data
+    (access and deletion rights), so a lapsed subscription or a withdrawn AI consent
+    doesn't lock them out of it."""
     if not has_premium_access(config.tier):
         raise HTTPException(status_code=403, detail="Premium membership required for AI Coach.")
-
-
-@router.get("/conversations")
-def list_conversations(
-    athlete_id: str = Depends(get_current_athlete),
-    config: UserConfig = Depends(get_user_config),
-    db = Depends(get_user_db),
-):
-    _require_premium(config)
-    res = (
-        db.table("coach_conversations")
-        .select("id,title,created_at,updated_at,started_by,trigger,context,unread,coach_messages(count)")
-        .eq("athlete_id", athlete_id)
-        .order("updated_at", desc=True)
-        .limit(_CONVERSATION_SCAN)
-        .execute()
-    )
-    return {"status": "success", "conversations": _with_messages(res.data or [])[:_CONVERSATION_LIST]}
 
 
 _CONVERSATION_LIST = 50
 # Read a few more than are listed: empty ones are dropped after the query.
 _CONVERSATION_SCAN = 80
+
+
+@router.get("/conversations")
+def list_conversations(
+    offset: int = Query(0, ge=0),
+    limit: int = Query(_CONVERSATION_LIST, ge=1, le=200),
+    athlete_id: str = Depends(get_current_athlete),
+    db = Depends(get_user_db),
+):
+    """
+    The athlete's chats, newest first. Not Premium-gated: reading your own data.
+    `next_offset` is where the next page starts (null on the last page); Privacy →
+    Coach chats pages through all of them with it.
+    """
+    scan = limit + (_CONVERSATION_SCAN - _CONVERSATION_LIST)
+    query = (
+        db.table("coach_conversations")
+        .select("id,title,created_at,updated_at,started_by,trigger,context,unread,coach_messages(count)")
+        .eq("athlete_id", athlete_id)
+        .order("updated_at", desc=True)
+        .order("id", desc=True)
+    )
+    query = query.range(offset, offset + scan - 1) if offset else query.limit(scan)
+    rows = query.execute().data or []
+    more = len(rows) == scan  # a full scan: there may be rows past it
+    kept: list[dict] = []
+    next_offset: Optional[int] = offset + len(rows) if more else None
+    for i, r in enumerate(rows):
+        kept.extend(_with_messages([r]))
+        if len(kept) == limit:
+            # The page is full here; whatever follows (in this scan or after it) is next.
+            next_offset = offset + i + 1 if (more or i + 1 < len(rows)) else None
+            break
+    return {"status": "success", "conversations": kept, "next_offset": next_offset}
+
+
 
 
 def _with_messages(rows: list[dict]) -> list[dict]:
@@ -399,8 +423,24 @@ def mark_conversation_read(
     athlete_id: str = Depends(get_current_athlete),
     db = Depends(get_user_db),
 ):
-    """Clear the unread dot on a coach-started thread (the chat calls this when it opens one)."""
-    db.table("coach_conversations").update({"unread": False}).eq("id", conversation_id).eq("athlete_id", athlete_id).execute()
+    """Clear the unread dot on a coach-started thread (the chat calls this when it opens one).
+
+    Only rows still unread are touched: a free account can read its old chats, but RLS
+    (premium_only's WITH CHECK) refuses its writes, so an already-read thread must not
+    turn into a failed update. A refused write is logged, not surfaced."""
+    try:
+        (
+            db.table("coach_conversations")
+            .update({"unread": False})
+            .eq("id", conversation_id)
+            .eq("athlete_id", athlete_id)
+            .eq("unread", True)
+            .execute()
+        )
+    except Exception as e:
+        if getattr(e, "code", None) != "42501":  # only RLS's "new row violates policy"
+            raise
+        logger.info("coach: mark-read refused by RLS (no Premium) conversation_id=%s", conversation_id)
     return {"status": "success"}
 
 
@@ -408,11 +448,11 @@ def mark_conversation_read(
 async def list_memories(
     memory_type: str | None = None,
     limit: int = 50,
+    offset: int = Query(0, ge=0),
     athlete_id: str = Depends(get_current_athlete),
-    config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),
 ):
-    _require_premium(config)
+    """The coach's saved memories (no embeddings). Not Premium-gated: your own data."""
     from app.services.memory import list_coach_memories
 
     rows = await asyncio.to_thread(
@@ -421,6 +461,8 @@ async def list_memories(
         db=db,
         memory_type=memory_type,
         limit=limit,
+        offset=offset,
+        raise_errors=True,
     )
     return {"status": "success", "memories": rows}
 
@@ -455,21 +497,28 @@ async def update_memory(
     config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),
 ):
-    _require_premium(config)
+    """
+    Correct a memory. Not Premium-gated (correction right). Without Premium the new text
+    is saved with its embedding cleared rather than re-embedded: the old vector must
+    not keep matching the old text, and no model runs for an account without the coach.
+    """
     update: dict = payload.model_dump(exclude_unset=True)
     if not update:
         raise HTTPException(status_code=400, detail="No fields provided")
     if update.get("event_date") is not None:
         update["event_date"] = update["event_date"].isoformat()
     if "content" in update:
-        # Retrieval searches by embedding: the old one would keep matching the old text.
-        from app.services.memory import _extract_embedding
+        # Retrieval searches by embedding: the old one would keep matching the old text. With
+        # the embedding endpoint unset or down the new text is saved with no embedding
+        # (scripts/reembed_memories.py fills it in later), never with the stale one.
+        from app.services.memory import _embedding_fields, _embedding_or_none
 
-        try:
-            update["embedding"] = await asyncio.to_thread(_extract_embedding, update["content"])
-        except Exception:  # noqa: BLE001
-            logger.warning("[coach.memories] re-embedding failed memory_id=%s", memory_id, exc_info=True)
-            raise HTTPException(status_code=503, detail="Couldn't update the memory right now. Try again.")
+        embedding = (
+            await asyncio.to_thread(_embedding_or_none, update["content"])
+            if has_premium_access(config.tier)
+            else None
+        )
+        update.update(_embedding_fields(embedding))
     update["updated_at"] = _now_iso()
     res = await asyncio.to_thread(
         db.table("coach_memories")
@@ -488,10 +537,9 @@ async def update_memory(
 async def delete_memory(
     memory_id: UUID,
     athlete_id: str = Depends(get_current_athlete),
-    config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),
 ):
-    _require_premium(config)
+    """Delete one memory. Not Premium- or consent-gated (deletion right)."""
     res = await asyncio.to_thread(
         db.table("coach_memories")
         .delete()
@@ -501,7 +549,7 @@ async def delete_memory(
     )
     return {"status": "success", "deleted": len(res.data or []) if res else 0}
 
-@router.post("/conversations")
+@router.post("/conversations", dependencies=[Depends(require_ai_consents)])
 async def create_conversation(
     payload: CreateConversation,
     athlete_id: str = Depends(get_current_athlete),
@@ -546,17 +594,15 @@ def get_conversation_messages(
     after: Optional[datetime] = None,
     after_id: Optional[UUID] = None,
     athlete_id: str = Depends(get_current_athlete),
-    config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),
 ):
     """
-    The conversation's messages, oldest first. `after` (a message's created_at, ISO 8601)
+    The conversation's messages, oldest first. Not Premium-gated (reading your own data). `after` (a message's created_at, ISO 8601)
     returns only rows created strictly later, so a client waiting on a reply fetches just
     the new rows instead of the whole thread. With `after_id` (that message's id) the
     cursor is inclusive of its timestamp, minus the message itself, so a row created in
     the same instant is never skipped.
     """
-    _require_premium(config)
     _require_own_conversation(db, athlete_id, conversation_id)
     query = (
         db.table("coach_messages")
@@ -606,12 +652,68 @@ def delete_conversation(
     athlete_id: str = Depends(get_current_athlete),
     config: UserConfig = Depends(get_user_config),
     db = Depends(get_user_db),
+    admin_db = Depends(get_admin_db),
 ):
-    _require_premium(config)
+    """
+    Delete a chat: its messages and their reports go with it (ON DELETE CASCADE), and its
+    photos are removed from storage (coach-uploads/coach/<uid>/<conversation>/ plus any
+    of the caller's own photos its messages link to). Not Premium-gated (deletion right).
+    Idempotent: an id that's already gone (or isn't the caller's) deletes nothing and
+    still succeeds; every query is scoped to the caller, and storage to their own folder.
+    """
+    photo_paths = _conversation_upload_paths(db, athlete_id, conversation_id, config.user_id)
     db.table("coach_conversations").delete().eq("id", conversation_id).eq("athlete_id", athlete_id).execute()
-    return {"status": "success"}
+    removed = _remove_conversation_uploads(admin_db, config.user_id, conversation_id, photo_paths)
+    return {"status": "success", "removed_files": removed}
 
-@router.post("/upload-document")
+
+def _conversation_upload_paths(db, athlete_id: str, conversation_id: str, user_id: str) -> set[str]:
+    """Object paths of the caller's own photos linked from this conversation's messages
+    (a photo can sit outside the conversation's folder, e.g. one uploaded before the chat
+    had an id). Best effort: an unreadable list returns what was found."""
+    from app.services.ai_coach import _coach_upload_path
+
+    paths: set[str] = set()
+    try:
+        res = (
+            db.table("coach_messages")
+            .select("image_urls")
+            .eq("athlete_id", athlete_id)
+            .eq("conversation_id", conversation_id)
+            .limit(2000)
+            .execute()
+        )
+        for row in res.data or []:
+            for url in row.get("image_urls") or []:
+                path = _coach_upload_path(url, owner_uid=user_id)
+                if path:
+                    paths.add(path)
+    except Exception:  # noqa: BLE001
+        logger.warning("coach: couldn't read photo links conversation_id=%s", conversation_id, exc_info=True)
+    return paths
+
+
+def _remove_conversation_uploads(admin_db, user_id: str, conversation_id: str, extra_paths: set[str]) -> int:
+    """Remove coach-uploads/coach/<user_id>/<conversation_id>/** and extra_paths (already
+    checked to be under coach/<user_id>/). Best effort; returns objects removed (-1 when
+    storage failed). The rows are already gone, so a failure here is logged, not raised."""
+    from app.services.account_deletion import UPLOADS_BUCKET, _REMOVE_CHUNK, _list_object_paths
+
+    if not user_id or "/" in user_id or "/" in conversation_id:
+        return 0
+    try:
+        bucket = admin_db.storage.from_(UPLOADS_BUCKET)
+        paths = set(_list_object_paths(bucket, f"coach/{user_id}/{conversation_id}"))
+        paths |= {p for p in extra_paths if p.startswith(f"coach/{user_id}/")}
+        ordered = sorted(paths)
+        for i in range(0, len(ordered), _REMOVE_CHUNK):
+            bucket.remove(ordered[i : i + _REMOVE_CHUNK])
+        return len(ordered)
+    except Exception:  # noqa: BLE001
+        logger.warning("coach: photo cleanup failed conversation_id=%s", conversation_id, exc_info=True)
+        return -1
+
+@router.post("/upload-document", dependencies=[Depends(require_ai_consents)])
 async def upload_document(
     request: Request,
     file: UploadFile,
@@ -668,7 +770,7 @@ async def upload_document(
     }
 
 
-@router.post("/initialize")
+@router.post("/initialize", dependencies=[Depends(require_ai_consents)])
 async def initialize_coach(
     payload: InitializeCoachRequest | None = None,
     athlete_id: str = Depends(get_current_athlete),
@@ -833,7 +935,7 @@ async def _run_coach_response_and_notify(
     await _run_conversation_title(db, athlete_id, conversation_id, model_name)
 
 
-@router.post("/message/async")
+@router.post("/message/async", dependencies=[Depends(require_ai_consents)])
 async def submit_coach_message(
     payload: ChatMessage,
     background_tasks: BackgroundTasks,
@@ -883,7 +985,7 @@ async def submit_coach_message(
     }
 
 
-@router.post("/message")
+@router.post("/message", dependencies=[Depends(require_ai_consents)])
 async def chat_with_coach(
     payload: ChatMessage,
     background_tasks: BackgroundTasks,
@@ -1043,7 +1145,7 @@ async def _stream_coach_agentic(
             await worker
 
 
-@router.post("/stream")
+@router.post("/stream", dependencies=[Depends(require_ai_consents)])
 async def stream_chat_with_coach(
     payload: ChatMessage,
     background_tasks: BackgroundTasks,

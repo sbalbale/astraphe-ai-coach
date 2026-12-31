@@ -84,7 +84,8 @@ async def test_call_handler_requires_authentication(monkeypatch):
 MINIMAL_VALID_ARGS: dict[str, dict] = {
     "list_workouts": {},
     "get_workout_summary": {},
-    "get_workout_streams_window": {},
+    # A workout_id, so the source check doesn't need to resolve one by date/sport.
+    "get_workout_streams_window": {"workout_id": "w1"},
     "list_planned_workouts": {},
     "get_training_load_series": {},
     "get_biometrics_for_dates": {"dates": ["2026-08-01"]},
@@ -105,6 +106,10 @@ async def test_every_v1_tool_reaches_its_handler(mcp, fake_authenticated_call, m
     actually wires up correctly for every tool, not that the underlying business logic is
     correct (that's backend/tests/test_coach_tools*.py's job)."""
     received = {}
+    # Opt this connection into coach memory so list_memories reaches its handler.
+    fake_authenticated_call._table_seeds["mcp_connection_settings"] = [
+        {"client_id": "test-client", "share_whoop": False, "share_garmin": False, "share_memories": True},
+    ]
 
     def fake_handler(call_args, athlete_id, db):
         received["args"] = call_args
@@ -207,3 +212,32 @@ async def test_none_args_are_dropped_before_reaching_handler(fake_authenticated_
     await call_handler("list_workouts", {"on_date": None, "limit": 5, "sport": None})
 
     assert captured == {"limit": 5}
+
+
+@pytest.mark.asyncio
+async def test_strava_workouts_never_leave_over_mcp(mcp, fake_authenticated_call):
+    """Strava API Agreement §5.16(b): Strava-only workouts are dropped before the client sees them."""
+    fake_authenticated_call._table_seeds["workouts"] = [
+        {"id": "w1", "sport": "run", "title": "Strava run", "started_at": "2026-08-01T06:00:00Z",
+         "duration_seconds": 1800, "tss": 40.0, "source": "strava", "primary_source": "strava",
+         "source_ids": {"strava": ["11"]}, "strava_activity_id": 11},
+        {"id": "w2", "sport": "run", "title": "Garmin run", "started_at": "2026-08-02T06:00:00Z",
+         "duration_seconds": 1800, "tss": 40.0, "source": "garmin", "primary_source": "garmin"},
+    ]
+    result = await mcp.call_tool("list_workouts", {"limit": 5})
+    assert result.is_error is not True
+    ids = [w["id"] for w in _result_dict(result).get("workouts", [])]
+    assert "w1" not in ids
+
+
+@pytest.mark.asyncio
+async def test_call_handler_scrubs_strava_from_any_result(fake_authenticated_call, monkeypatch):
+    from app.services import coach_tools
+
+    monkeypatch.setitem(
+        coach_tools.TOOL_HANDLERS,
+        "list_workouts",
+        lambda args, aid, db: {"workouts": [{"id": "a", "source": "strava"}, {"id": "b", "source": "manual"}]},
+    )
+    out = await call_handler("list_workouts", {})
+    assert out == {"workouts": [{"id": "b", "source": "manual"}]}

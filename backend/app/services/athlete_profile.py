@@ -78,12 +78,13 @@ def normalize_profile_update(update_data: dict[str, Any]) -> dict[str, Any]:
         else:
             raise ProfileValueError("time_format must be '12h' or '24h'")
 
-    # Used by Banister TRIMP constants; keep supported values narrow.
+    # Used by Banister TRIMP constants; keep supported values narrow (CHECK constraint on
+    # athletes). Optional: 'unspecified' or null uses a neutral constant (algorithms.banister_k).
     gender = data.get("gender")
     if gender is not None:
         gender_norm = str(gender).strip().lower()
-        if gender_norm not in ("male", "female"):
-            raise ProfileValueError("gender must be 'male' or 'female'")
+        if gender_norm not in ("male", "female", "unspecified"):
+            raise ProfileValueError("gender must be 'male', 'female' or 'unspecified'")
         data["gender"] = gender_norm
 
     # Must match the CHECK constraint on athletes (alias max_hr_percent -> max_hr).

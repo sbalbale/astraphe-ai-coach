@@ -89,7 +89,7 @@ def _resp(parsed):
     return r
 
 
-def test_daily_quota_falls_through_to_the_next_model_and_is_remembered():
+def test_daily_quota_falls_through_to_the_next_model_and_is_remembered(gemini_opt_in):
     calls = []
 
     def gen(*, model, contents, config):
@@ -214,7 +214,7 @@ def test_team_st_is_strength_even_when_the_reader_says_row():
     assert ok[0]["sport"] == "row"
 
 
-def test_a_busy_model_gets_one_retry_and_strong_models_think_low():
+def test_a_busy_model_gets_one_retry_and_strong_models_think_low(gemini_opt_in):
     calls = []
 
     def gen(*, model, contents, config):
@@ -233,7 +233,7 @@ def test_a_busy_model_gets_one_retry_and_strong_models_think_low():
     assert str(calls[0][1]).endswith("LOW")
 
 
-def test_the_chat_model_is_not_a_fallback_by_default():
+def test_the_chat_model_is_not_a_fallback_by_default(gemini_opt_in):
     with patch.object(pi.settings, "GEMINI_IMPORT_MODELS", "gemini-3.8-flash,gemini-3.6-flash"), \
             patch.object(pi.settings, "GEMINI_MODEL", "gemini-3.5-flash-lite"):
         assert pi.import_models() == ["gemini-3.8-flash", "gemini-3.6-flash"]
@@ -241,7 +241,7 @@ def test_the_chat_model_is_not_a_fallback_by_default():
             assert pi.import_models()[-1] == "gemini-3.5-flash-lite"
 
 
-def test_busy_models_get_three_tries_then_nothing_changes():
+def test_busy_models_get_three_tries_then_nothing_changes(gemini_opt_in):
     client = MagicMock()
     client.models.generate_content.side_effect = RuntimeError("503 UNAVAILABLE high demand")
     with patch.object(pi, "_import_client", return_value=client), patch.object(pi.gemini_quota, "wait_for_slot"), \

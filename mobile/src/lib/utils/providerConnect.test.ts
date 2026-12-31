@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { completeProviderConnect, parseConnectDeepLink, parseConnectReturn } from './providerConnect';
+import { completeProviderConnect, parseConnectDeepLink, parseConnectReturn, visibleConnectApps } from './providerConnect';
 
 const CODE = 'abcDEF123_-xyz0987654321';
 
@@ -10,11 +10,13 @@ describe('parseConnectDeepLink', () => {
       result: CODE
     });
     expect(parseConnectDeepLink(`astraphe://connected?provider=whoop&result=${CODE}`)?.provider).toBe('whoop');
+    // Official Garmin (OAuth2 PKCE) returns the same way.
+    expect(parseConnectDeepLink(`astraphe://connected?provider=garmin&result=${CODE}`)?.provider).toBe('garmin');
   });
 
   it('ignores other links, providers and malformed codes', () => {
     expect(parseConnectDeepLink(`astraphe://other?provider=strava&result=${CODE}`)).toBeNull();
-    expect(parseConnectDeepLink(`astraphe://connected?provider=garmin&result=${CODE}`)).toBeNull();
+    expect(parseConnectDeepLink(`astraphe://connected?provider=polar&result=${CODE}`)).toBeNull();
     expect(parseConnectDeepLink('astraphe://connected?provider=strava&status=success')).toBeNull();
     expect(parseConnectDeepLink('astraphe://connected?provider=strava&result=a<b>')).toBeNull();
     expect(parseConnectDeepLink('not a url')).toBeNull();
@@ -65,5 +67,22 @@ describe('completeProviderConnect', () => {
     });
     const out = await completeProviderConnect('https://api.example', { provider: 'whoop', result: CODE }, {}, fetchFn as unknown as typeof fetch);
     expect(out.ok).toBe(false);
+  });
+});
+
+describe('visibleConnectApps', () => {
+  const APPS = [{ id: 'whoop' }, { id: 'strava' }, { id: 'apple' }] as const;
+  const SOON: ReadonlySet<string> = new Set(['strava', 'apple']);
+
+  it('keeps every app on the web, Soon rows included', () => {
+    expect(visibleConnectApps(APPS, SOON, () => false, false).map((a) => a.id)).toEqual(['whoop', 'strava', 'apple']);
+  });
+
+  it('drops unlinked coming-soon apps in the native build', () => {
+    expect(visibleConnectApps(APPS, SOON, () => false, true).map((a) => a.id)).toEqual(['whoop']);
+  });
+
+  it('keeps a linked coming-soon app in the native build so it can be unlinked', () => {
+    expect(visibleConnectApps(APPS, SOON, (id) => id === 'strava', true).map((a) => a.id)).toEqual(['whoop', 'strava']);
   });
 });

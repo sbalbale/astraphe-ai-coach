@@ -55,7 +55,6 @@ configMapGenerator:
       - grafana/dashboards/k8s-pods.json
       - grafana/dashboards/redis.json
       - grafana/dashboards/postgres.json
-      - grafana/dashboards/longhorn.json
 
 generatorOptions:
   labels:
