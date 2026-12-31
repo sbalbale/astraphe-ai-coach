@@ -204,6 +204,9 @@ def _user_db_for_token(token: str) -> Client:
 
 
 async def get_user_db(credentials: HTTPAuthorizationCredentials = Security(security)) -> Client:
+    # Connected AI app (MCP) tokens never get a DB client from this API, whatever the
+    # route: they could otherwise read coach chats and memories through it.
+    reject_third_party_oauth_token(credentials.credentials)
     return _user_db_for_token(credentials.credentials)
 
 

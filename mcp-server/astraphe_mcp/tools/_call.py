@@ -18,6 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from astraphe_mcp.config import settings
 from astraphe_mcp.db import AthleteProfileNotFound, get_scoped_db, resolve_athlete_id
 from astraphe_mcp.metrics import TOOL_CALL_DURATION, TOOL_CALLS
+from astraphe_mcp.sources import guard_handler, is_verified_client, load_connection_policy
 
 # Reused unmodified from the backend (see backend/app/core/rate_limiter.py) — Redis
 # sorted-set sliding window when REDIS_URL is configured, in-process fallback
@@ -109,7 +110,15 @@ async def _call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         logger.info("[mcp] tool rate limit hit athlete_id=%s tool=%s", athlete_id, tool_name)
         raise _ToolFailure(str(e.detail), "rate_limited") from e
 
-    handler = TOOL_HANDLERS.get(tool_name)
+    if settings.MCP_REQUIRE_VERIFIED_CLIENT and not await is_verified_client(db, access_token_info.client_id):
+        raise _ToolFailure(
+            "This app isn't on Astraphe's verified list, so it can't read Astraphe data.", "forbidden"
+        )
+
+    # What this connection may read (Strava never; WHOOP, Garmin and coach memory only
+    # with the user's per-app opt-in). See astraphe_mcp/sources.py.
+    policy = await load_connection_policy(db, access_token_info.subject, access_token_info.client_id)
+    handler = guard_handler(tool_name, TOOL_HANDLERS.get(tool_name), policy)
     if handler is None:
         raise _ToolFailure(f"Unknown tool: {tool_name}", "error")
 
