@@ -195,6 +195,11 @@ class Settings(BaseSettings):
     OAUTH_RETURN_HOSTS: str = "astrapheai.com,app.astrapheai.com"
 
     # --- Strava API ---
+    # Off until Strava grants written permission: its API Agreement (2026-06-01) bans AI
+    # use of Strava data (§5.3, §5.10) and MCP exposure (§5.16(b)). While off, connect,
+    # backfill, refetch and ingest are refused; the webhook still honours deauthorization
+    # and activity deletes. See docs/STRAVA_INTEGRATION.md.
+    STRAVA_ENABLED: bool = False
     STRAVA_CLIENT_ID: str = ""
     STRAVA_CLIENT_SECRET: str = ""
     STRAVA_WEBHOOK_VERIFY_TOKEN: str = ""  # a static secret string you choose, used to verify Strava's hub challenge
