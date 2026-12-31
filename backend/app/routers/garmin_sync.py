@@ -52,7 +52,7 @@ def _schedule_backfill(
 def _persist_and_schedule(
     client, athlete_id: str, admin_db, background_tasks: BackgroundTasks, days: int
 ) -> dict:
-    # Garmin's login flow (via garminconnect/garth) doesn't hand back a
+    # Garmin's login flow (via garminconnect) doesn't hand back a
     # stable numeric account id the way Strava/WHOOP's OAuth token exchange
     # does; the account's display name is unique and stable, so use that for
     # the webhook-owner-lookup column other providers populate.
