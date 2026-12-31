@@ -41,6 +41,15 @@ importers:
       '@capacitor/push-notifications':
         specifier: 8.1.0
         version: 8.1.0(@capacitor/core@8.3.1)
+      '@fontsource/instrument-serif':
+        specifier: 6.0.1
+        version: 6.0.1
+      '@fontsource/inter':
+        specifier: 6.0.2
+        version: 6.0.2
+      '@fontsource/jetbrains-mono':
+        specifier: 6.0.2
+        version: 6.0.2
       '@interval-health/capacitor-health':
         specifier: 2.0.0
         version: 2.0.0(@capacitor/core@8.3.1)
@@ -974,6 +983,15 @@ packages:
     peerDependenciesMeta:
       '@noble/hashes':
         optional: true
+
+  '@fontsource/instrument-serif@6.0.1':
+    resolution: {integrity: sha512-cOXtS8K2nRXzTGoC5HCwDumAmkHs5jNpnuTx438hl/kAT02CV9JEc4TOq2iw20uMM/Td6SY8QbCjSbzbvSB0Rw==}
+
+  '@fontsource/inter@6.0.2':
+    resolution: {integrity: sha512-lQb2D94cYgDZBCXDv8N9LUyogl7BaUOoCsn1moNssfGnNXQ0tb237OOjIor8CbF4j6i0QGPwn1pLi501eKofog==}
+
+  '@fontsource/jetbrains-mono@6.0.2':
+    resolution: {integrity: sha512-aXZcShfPkEzCVVQ5qytl3U+IpYH70vXWp7Cw9BNW3fjpUG+6euNo+kmub1sE/wBV6iNXe07/1HbqFSXIzJYu2Q==}
 
   '@google-cloud/cloud-sql-connector@1.11.0':
     resolution: {integrity: sha512-kTdoz+MIeQ/v285rxH4N0Ze74jSsD86hTlnWKXDBi5S6lyi7Sh3uzBcZdxFK/Q8ttc0v1Ua6DEJQZNUbnRKV/w==}
@@ -6950,6 +6968,12 @@ snapshots:
     optional: true
 
   '@exodus/bytes@1.15.1': {}
+
+  '@fontsource/instrument-serif@6.0.1': {}
+
+  '@fontsource/inter@6.0.2': {}
+
+  '@fontsource/jetbrains-mono@6.0.2': {}
 
   '@google-cloud/cloud-sql-connector@1.11.0':
     dependencies:
