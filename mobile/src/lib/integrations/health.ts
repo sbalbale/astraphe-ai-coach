@@ -12,18 +12,28 @@
  * Workouts need `startDate` / `uuid`, which @interval-health/capacitor-health 2.0.0 adds only
  * with the patch in mobile/patches (it otherwise reports just the day).
  */
-import { Capacitor } from '@capacitor/core';
 import { Health, type HealthDataType } from '@interval-health/capacitor-health';
 import { api } from '$lib/api';
 import { reportError } from '$lib/clientLog';
-import { readHealthKitLastSync as readLastSync, writeHealthKitLastSync as writeLastSync } from './healthSyncState';
+import {
+  forgetHealthKitDevice,
+  isHealthKitAvailable,
+  isHealthKitDeviceAuthorized,
+  readHealthKitLastSync as readLastSync,
+  setHealthKitDeviceAuthorized,
+  writeHealthKitLastSync as writeLastSync
+} from './healthSyncState';
 
 /** What the permission sheet asks for. 'heart' covers resting heart rate, HRV and workout heart rate. */
 export const HEALTHKIT_READ_TYPES: HealthDataType[] = ['sleep', 'heart', 'workout', 'weight'];
 
 const FIRST_SYNC_DAYS = 14;
 const MAX_SYNC_DAYS = 30; // the server's window
-const OVERLAP_MS = 2 * 86_400_000; // re-read the last two days: late Watch uploads, sleep
+const OVERLAP_DAYS = 2; // re-read the last two days: late Watch uploads, sleep
+// What the server saves per sync (backend MAX_DAYS / MAX_WORKOUTS / MAX_WEIGH_INS).
+const MAX_DAYS = 31;
+const MAX_WORKOUTS = 200;
+const MAX_WEIGH_INS = 200;
 const DEFAULT_MIN_INTERVAL_MS = 60 * 60_000;
 const MILE_M = 1609.344;
 
@@ -107,35 +117,67 @@ export function localDay(d: Date): string {
 
 const hoursToMin = (h: number | undefined) => (h === undefined ? undefined : Math.round(h * 60));
 
-/** The night's main (longest) session from the plugin's per-day sleep record. */
+const STAGE_KEY: Record<string, 'deep' | 'rem' | 'core' | 'asleep' | 'awake'> = {
+  HKCategoryValueSleepAnalysisAsleepDeep: 'deep',
+  HKCategoryValueSleepAnalysisAsleepREM: 'rem',
+  HKCategoryValueSleepAnalysisAsleepCore: 'core',
+  HKCategoryValueSleepAnalysisAsleepUnspecified: 'asleep',
+  HKCategoryValueSleepAnalysisAsleep: 'asleep',
+  HKCategoryValueSleepAnalysisAwake: 'awake'
+};
+
+/**
+ * The night: the day's longest session, with time asleep and stages from that session's own
+ * segments (the plugin's day totals also count naps). Overlapping segments (Watch and a
+ * phone app both recording) count once.
+ */
 function sleepFor(rec: Raw): HealthKitSleepPayload | undefined {
   const sessions = Array.isArray(rec.mergedSessions) ? (rec.mergedSessions as Raw[]) : [];
-  let best: { start: string; end: string; ms: number } | undefined;
+  let best: { start: string; end: string; ms: number; segments: Raw[] } | undefined;
   for (const s of sessions) {
     const start = str(s.start);
     const end = str(s.end);
     if (!start || !end) continue;
     const ms = Date.parse(end) - Date.parse(start);
-    if (Number.isFinite(ms) && ms > 0 && (!best || ms > best.ms)) best = { start, end, ms };
+    if (Number.isFinite(ms) && ms > 0 && (!best || ms > best.ms)) {
+      best = { start, end, ms, segments: Array.isArray(s.segments) ? (s.segments as Raw[]) : [] };
+    }
   }
-  const asleep = hoursToMin(num(rec.totalSleepHours));
-  if (!best || !asleep) return undefined;
+  if (!best) return undefined;
+  const mins = { deep: 0, rem: 0, core: 0, asleep: 0, awake: 0 };
+  const segs = best.segments
+    .map((g) => ({ a: Date.parse(str(g.start) ?? ''), b: Date.parse(str(g.end) ?? ''), k: STAGE_KEY[str(g.stage) ?? ''] }))
+    .filter((g) => g.k && Number.isFinite(g.a) && Number.isFinite(g.b) && g.b > g.a)
+    .sort((x, y) => x.a - y.a);
+  let cursor = -Infinity;
+  for (const g of segs) {
+    const from = Math.max(g.a, cursor);
+    if (g.b <= from) continue;
+    mins[g.k!] += (g.b - from) / 60_000;
+    cursor = g.b;
+  }
+  const asleep = Math.round(mins.deep + mins.rem + mins.core + mins.asleep);
+  if (asleep <= 0) return undefined;
   const out: HealthKitSleepPayload = {
     start: best.start,
     end: best.end,
-    // Totals cover every session of the day; the night can't hold more than its own length.
     asleep_min: Math.min(asleep, Math.round(best.ms / 60_000))
   };
-  const deep = hoursToMin(num(rec.deepSleep));
-  const rem = hoursToMin(num(rec.remSleep));
-  const core = hoursToMin(num(rec.coreSleep));
-  if (deep || rem || core) Object.assign(out, { deep_min: deep ?? 0, rem_min: rem ?? 0, core_min: core ?? 0 });
+  if (mins.deep || mins.rem || mins.core) {
+    Object.assign(out, { deep_min: Math.round(mins.deep), rem_min: Math.round(mins.rem), core_min: Math.round(mins.core) });
+  }
   return out;
 }
 
-/** Plugin output -> the sync payload (units: minutes, kg, metres, bpm, ms). */
-export function buildSyncPayload(raw: HealthKitRaw): HealthKitSyncPayload {
+/**
+ * Plugin output -> the sync payload (units: minutes, kg, metres, bpm, ms). `fromDay`
+ * (YYYY-MM-DD): days before it are dropped. The plugin's sleep query reaches 12 h before the
+ * window, so an earlier day can come back with only part of its sleep, and it would replace
+ * the full one already stored.
+ */
+export function buildSyncPayload(raw: HealthKitRaw, fromDay?: string): HealthKitSyncPayload {
   const days = new Map<string, HealthKitDayPayload>();
+  const keep = (date: string | undefined): date is string => !!date && (!fromDay || date >= fromDay);
   const dayOf = (date: string) => {
     let d = days.get(date);
     if (!d) days.set(date, (d = { date }));
@@ -143,7 +185,7 @@ export function buildSyncPayload(raw: HealthKitRaw): HealthKitSyncPayload {
   };
   for (const rec of raw.heart) {
     const date = isoDay(rec.date);
-    if (!date) continue;
+    if (!keep(date)) continue;
     const resting = num(rec.restingBpm);
     const hrv = num(rec.hrv); // SDNN, ms
     if (resting === undefined && hrv === undefined) continue;
@@ -153,7 +195,7 @@ export function buildSyncPayload(raw: HealthKitRaw): HealthKitSyncPayload {
   }
   for (const rec of raw.sleep) {
     const date = isoDay(rec.date);
-    const sleep = date ? sleepFor(rec) : undefined;
+    const sleep = keep(date) ? sleepFor(rec) : undefined;
     if (date && sleep) dayOf(date).sleep = sleep;
   }
 
@@ -187,17 +229,34 @@ export function buildSyncPayload(raw: HealthKitRaw): HealthKitSyncPayload {
     weigh_ins.push({ date: localDay(t), measured_at: at, weight_kg: kg });
   }
 
-  return { days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)), workouts, weigh_ins };
+  // Newest first within the server's per-sync limits.
+  return {
+    days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-MAX_DAYS),
+    workouts: workouts.sort((a, b) => Date.parse(a.start) - Date.parse(b.start)).slice(-MAX_WORKOUTS),
+    weigh_ins: weigh_ins.sort((a, b) => Date.parse(a.measured_at) - Date.parse(b.measured_at)).slice(-MAX_WEIGH_INS)
+  };
 }
 
-/** Where the next sync starts reading: the last sync minus an overlap, at most 30 days back. */
+function localMidnight(ms: number): Date {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+/**
+ * Where the next sync starts reading: local midnight of the day of the last sync minus two
+ * days (14 days the first time), never more than 30 days back. Whole days, so each day's
+ * sleep is read in full.
+ */
 export function syncWindowStart(now: number, lastSync: number | null): Date {
-  const floor = now - MAX_SYNC_DAYS * 86_400_000 + 3_600_000;
-  const from = lastSync === null ? now - FIRST_SYNC_DAYS * 86_400_000 : lastSync - OVERLAP_MS;
-  return new Date(Math.max(floor, from));
+  const floor = localMidnight(now - (MAX_SYNC_DAYS - 1) * 86_400_000);
+  const from = localMidnight(
+    lastSync === null ? now - (FIRST_SYNC_DAYS - 1) * 86_400_000 : lastSync - OVERLAP_DAYS * 86_400_000
+  );
+  return from > floor ? from : floor;
 }
 
-async function read(dataType: HealthDataType, startDate: Date, endDate: Date): Promise<Raw[]> {
+async function read(dataType: HealthDataType, startDate: Date, endDate: Date): Promise<Raw[] | null> {
   try {
     const res = await Health.readSamples({
       dataType,
@@ -206,9 +265,9 @@ async function read(dataType: HealthDataType, startDate: Date, endDate: Date): P
     });
     return (res?.samples ?? []) as unknown as Raw[];
   } catch (e) {
-    // One type the user didn't allow (or no data) must not stop the others.
+    // One failed type must not stop the others; null keeps the window for the next sync.
     reportError(e, `health.read.${dataType}`);
-    return [];
+    return null;
   }
 }
 
@@ -217,7 +276,7 @@ let inFlight: Promise<HealthKitSyncResult | null> | null = null;
 export class HealthIntegration {
   /** Apple Health exists only in the iOS app. */
   static isAvailable(): boolean {
-    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios';
+    return isHealthKitAvailable();
   }
 
   /**
@@ -247,13 +306,17 @@ export class HealthIntegration {
         read('workout', start, now),
         read('weight', start, now)
       ]);
-      const payload = buildSyncPayload({ heart, sleep, workouts, weight });
+      const payload = buildSyncPayload(
+        { heart: heart ?? [], sleep: sleep ?? [], workouts: workouts ?? [], weight: weight ?? [] },
+        localDay(start)
+      );
       const res = (await api.post(
         '/v1/healthkit/sync',
         payload,
         "Couldn't sync Apple Health. Try again."
       )) as HealthKitSyncResult;
-      writeLastSync(now.getTime());
+      // Only a complete read moves the window on; otherwise the next sync re-reads it.
+      if (heart && sleep && workouts && weight) writeLastSync(now.getTime());
       return res;
     })();
     try {
@@ -263,9 +326,12 @@ export class HealthIntegration {
     }
   }
 
-  /** Sync when Apple Health is linked and the last sync is older than `minIntervalMs`. Never throws. */
+  /**
+   * Sync when Apple Health is linked, this iPhone went through the explainer and permission
+   * sheet, and the last sync is older than `minIntervalMs`. Never throws.
+   */
   static async syncIfDue(connected: boolean, minIntervalMs = DEFAULT_MIN_INTERVAL_MS): Promise<void> {
-    if (!connected || !this.isAvailable()) return;
+    if (!connected || !this.isAvailable() || !isHealthKitDeviceAuthorized()) return;
     const last = readLastSync();
     if (last !== null && Date.now() - last < minIntervalMs) return;
     try {
@@ -275,9 +341,9 @@ export class HealthIntegration {
     }
   }
 
-  /** After unlinking: the next link starts with a fresh window. */
+  /** After unlinking: the next link starts with a fresh window and asks again. */
   static forgetSync(): void {
-    writeLastSync(null);
+    forgetHealthKitDevice();
   }
 }
 
@@ -293,7 +359,8 @@ export async function connectAppleHealth(): Promise<{ result: HealthKitSyncResul
     throw new Error("Couldn't open Apple Health permissions. Please try again.");
   }
   await api.post('/v1/healthkit/connect', { consent: true }, "Couldn't connect Apple Health. Please try again.");
-  HealthIntegration.forgetSync();
+  writeLastSync(null);
+  setHealthKitDeviceAuthorized(true);
   try {
     return { result: await HealthIntegration.syncRecentData() };
   } catch (e) {

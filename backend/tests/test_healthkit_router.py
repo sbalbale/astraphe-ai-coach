@@ -263,12 +263,51 @@ def test_sync_saves_days_workouts_and_weigh_ins_with_healthkit_source():
     refresh_weight.assert_called_once_with(user_db, ATHLETE, d)
 
 
-def test_sync_rejects_oversized_or_duplicate_payloads():
-    _override(_connected())
+def test_parse_items_drops_bad_fields_and_items_instead_of_failing():
     d = _today().isoformat()
-    res = client.post("/v1/healthkit/sync", json={"days": [{"date": d}, {"date": d}]})
-    assert res.status_code == 422
-    res = client.post("/v1/healthkit/sync", json={"days": [{"date": d}] * (healthkit.MAX_DAYS + 1)})
+    days = healthkit.parse_items(
+        healthkit.HealthKitDay,
+        [
+            {"date": d, "resting_hr": 50, "sleep": {"start": "x", "end": "y", "asleep_min": 5000}},  # bad sleep dropped
+            {"date": "not-a-date", "resting_hr": 50},  # bad required field: item dropped
+            "junk",
+        ],
+    )
+    assert len(days) == 1 and days[0].resting_hr == 50 and days[0].sleep is None
+    workouts = healthkit.parse_items(
+        healthkit.HealthKitWorkout,
+        [{"uuid": "U", "start": "2026-12-30T07:00:00Z", "duration_s": 60, "avg_hr": 400}],
+    )
+    assert workouts[0].avg_hr is None and workouts[0].duration_s == 60
+
+
+def test_sync_keeps_going_with_duplicates_and_bad_items():
+    """A 422 would leave the app resending the same window forever: bad items are dropped."""
+    d = _today()
+    _override(_connected())
+    saved: list = []
+    with patch("app.services.processing.process_and_save_biometrics", side_effect=lambda bio, aid, db, **kw: saved.append(bio)), \
+         patch("app.routers.healthkit.invalidate_athlete_caches", new=AsyncMock()):
+        res = client.post(
+            "/v1/healthkit/sync",
+            json={
+                "days": [
+                    {"date": d.isoformat(), "resting_hr": 50},
+                    {"date": d.isoformat(), "resting_hr": 49},  # same date again: last wins
+                    {"date": "garbage"},
+                ]
+                + [{"date": (d - timedelta(days=i)).isoformat(), "resting_hr": 55} for i in range(1, 40)],
+                "workouts": [{"uuid": "U", "start": "nope", "duration_s": 60}],
+                "weigh_ins": [{"date": d.isoformat(), "measured_at": "nope", "weight_kg": 70}],
+            },
+        )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["workouts"] == 0 and body["weigh_ins"] == 0
+    assert body["days"] == healthkit.MAX_DAYS  # newest 31 of the in-window days
+    assert saved[-1].date == d and saved[-1].resting_hr == 49
+    # Request-size cap only for absurd payloads.
+    res = client.post("/v1/healthkit/sync", json={"days": [{"date": d.isoformat()}] * 1001})
     assert res.status_code == 422
 
 

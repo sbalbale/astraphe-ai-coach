@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError
 
 from app.core.cache_invalidation import invalidate_athlete_caches
 from app.dependencies import (
@@ -47,10 +47,14 @@ HEALTHKIT_CONSENT_VERSION = "2026-12-31"
 # No credential exists; access_token is NOT NULL, so the row holds a fixed marker.
 _MARKER_TOKEN = "healthkit-on-device"
 
-MAX_DAYS_BACK = 30  # the app sends at most the last 30 days
+MAX_DAYS_BACK = 30  # the app reads at most the last 30 days
+# What one sync saves (newest first). The request may carry more (a buggy or long-offline
+# client): the rest is ignored rather than failing the whole sync, which would leave the
+# app retrying the same window. The hard caps below only bound the request size.
 MAX_DAYS = 31
 MAX_WORKOUTS = 200
 MAX_WEIGH_INS = 200
+_REQUEST_CAP = 1000
 
 # HKWorkoutActivityType names (as the Capacitor plugin reports them) -> workouts.sport.
 _HK_SPORT = {
@@ -126,16 +130,32 @@ class HealthKitWeighIn(BaseModel):
 
 
 class HealthKitSyncPayload(BaseModel):
-    days: list[HealthKitDay] = Field(default_factory=list, max_length=MAX_DAYS)
-    workouts: list[HealthKitWorkout] = Field(default_factory=list, max_length=MAX_WORKOUTS)
-    weigh_ins: list[HealthKitWeighIn] = Field(default_factory=list, max_length=MAX_WEIGH_INS)
+    # Items are parsed one by one (parse_items): one bad reading is dropped, not a 422.
+    days: list[dict[str, Any]] = Field(default_factory=list, max_length=_REQUEST_CAP)
+    workouts: list[dict[str, Any]] = Field(default_factory=list, max_length=_REQUEST_CAP)
+    weigh_ins: list[dict[str, Any]] = Field(default_factory=list, max_length=_REQUEST_CAP)
 
-    @field_validator("days")
-    @classmethod
-    def _unique_days(cls, v: list[HealthKitDay]) -> list[HealthKitDay]:
-        if len({d.date for d in v}) != len(v):
-            raise ValueError("each date may appear once")
-        return v
+
+def _lenient(model: type[BaseModel], item: Any) -> Optional[BaseModel]:
+    """Validate one item. Invalid optional fields (an implausible heart rate, a bad sleep
+    block) are dropped and the rest kept; an item whose required fields are invalid is None."""
+    if not isinstance(item, dict):
+        return None
+    try:
+        return model.model_validate(item)
+    except ValidationError as e:
+        bad = {err["loc"][0] for err in e.errors() if err.get("loc")}
+        fields = model.model_fields
+        if not bad or any(b not in fields or fields[b].is_required() for b in bad):
+            return None
+        try:
+            return model.model_validate({k: v for k, v in item.items() if k not in bad})
+        except ValidationError:
+            return None
+
+
+def parse_items(model: type[BaseModel], items: list[Any]) -> list[Any]:
+    return [m for m in (_lenient(model, i) for i in items) if m is not None]
 
 
 # ---------------------------------------------------------------------------
@@ -148,8 +168,8 @@ def _aware(dt: datetime) -> datetime:
 
 
 def _in_window(day: date, today: date) -> bool:
-    # One day of slack past "today" (UTC) for athletes ahead of UTC.
-    return today - timedelta(days=MAX_DAYS_BACK) <= day <= today + timedelta(days=1)
+    # A day of slack each way: "today" is UTC, the app's days are local.
+    return today - timedelta(days=MAX_DAYS_BACK + 1) <= day <= today + timedelta(days=1)
 
 
 def _pct(part: Optional[float], whole: float) -> Optional[float]:
@@ -325,11 +345,20 @@ async def sync_healthkit(
     from app.services.processing import process_and_save_workout, recalculate_tss_history
 
     today = datetime.now(timezone.utc).date()
-    bios = [b for b in (day_to_biometrics(d) for d in payload.days if _in_window(d.date, today)) if b is not None]
-    workouts = [
-        w for w in payload.workouts
-        if w.duration_s > 0 and _in_window(_aware(w.start).date(), today)
-    ]
+    # One entry per date (the last one sent wins), newest MAX_DAYS kept.
+    by_date = {d.date: d for d in parse_items(HealthKitDay, payload.days) if _in_window(d.date, today)}
+    days = sorted(by_date.values(), key=lambda d: d.date)[-MAX_DAYS:]
+    bios = [b for b in (day_to_biometrics(d) for d in days) if b is not None]
+    workouts = sorted(
+        (
+            w for w in parse_items(HealthKitWorkout, payload.workouts)
+            if w.duration_s > 0 and _in_window(_aware(w.start).date(), today)
+        ),
+        key=lambda w: _aware(w.start),
+    )[-MAX_WORKOUTS:]
+    weigh_ins = sorted(
+        parse_items(HealthKitWeighIn, payload.weigh_ins), key=lambda w: _aware(w.measured_at)
+    )[-MAX_WEIGH_INS:]
 
     saved_workouts = 0
     earliest: Optional[datetime] = None
@@ -345,7 +374,7 @@ async def sync_healthkit(
 
             since = pmc_since_for_instants(earliest, margin=PMC_INGEST_MARGIN)
             await asyncio.to_thread(recalculate_tss_history, athlete_id, db, since=since)
-        saved_weigh_ins = await asyncio.to_thread(_save_weigh_ins_sync, db, athlete_id, payload.weigh_ins, today)
+        saved_weigh_ins = await asyncio.to_thread(_save_weigh_ins_sync, db, athlete_id, weigh_ins, today)
         saved_days = await run_long_blocking(_save_days_sync, db, athlete_id, bios) if bios else 0
     except Exception:  # noqa: BLE001
         logger.exception("[healthkit] sync failed")

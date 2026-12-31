@@ -32,7 +32,7 @@ import {
   connectAppleHealth,
   syncWindowStart
 } from './health';
-import { HEALTHKIT_LAST_SYNC_KEY } from './healthSyncState';
+import { HEALTHKIT_DEVICE_KEY, HEALTHKIT_LAST_SYNC_KEY } from './healthSyncState';
 
 const DAY = 86_400_000;
 
@@ -44,13 +44,28 @@ const RAW = {
   sleep: [
     {
       date: '2026-12-30',
-      totalSleepHours: 7.5,
-      deepSleep: 1.2,
-      remSleep: 1.8,
-      coreSleep: 4.5,
+      // Day totals include the nap; the night is built from its own segments.
+      totalSleepHours: 8,
+      deepSleep: 1.5,
+      remSleep: 1.5,
+      coreSleep: 5,
       mergedSessions: [
-        { start: '2026-12-29T13:00:00Z', end: '2026-12-29T13:30:00Z' }, // a nap
-        { start: '2026-12-29T22:30:00Z', end: '2026-12-30T06:30:00Z' }
+        {
+          start: '2026-12-29T13:00:00Z', end: '2026-12-29T13:30:00Z', // a nap
+          segments: [{ start: '2026-12-29T13:00:00Z', end: '2026-12-29T13:30:00Z', stage: 'HKCategoryValueSleepAnalysisAsleepCore' }]
+        },
+        {
+          start: '2026-12-29T22:30:00Z', end: '2026-12-30T06:30:00Z',
+          segments: [
+            { start: '2026-12-29T22:30:00Z', end: '2026-12-29T23:30:00Z', stage: 'HKCategoryValueSleepAnalysisAsleepCore' },
+            { start: '2026-12-29T23:30:00Z', end: '2026-12-30T00:42:00Z', stage: 'HKCategoryValueSleepAnalysisAsleepDeep' },
+            // A second recorder overlapping the first: counted once.
+            { start: '2026-12-29T23:30:00Z', end: '2026-12-30T00:00:00Z', stage: 'HKCategoryValueSleepAnalysisAsleepCore' },
+            { start: '2026-12-30T00:42:00Z', end: '2026-12-30T01:12:00Z', stage: 'HKCategoryValueSleepAnalysisAwake' },
+            { start: '2026-12-30T01:12:00Z', end: '2026-12-30T03:00:00Z', stage: 'HKCategoryValueSleepAnalysisAsleepREM' },
+            { start: '2026-12-30T03:00:00Z', end: '2026-12-30T06:30:00Z', stage: 'HKCategoryValueSleepAnalysisAsleepCore' }
+          ]
+        }
       ]
     }
   ],
@@ -139,12 +154,31 @@ describe('buildSyncPayload', () => {
     expect(p.weigh_ins[0].date).toMatch(/^2026-12-(29|30|31)$/); // local day of the reading
   });
 
-  it("caps a night's time asleep at its own length (day totals include naps)", () => {
+  it('handles unstaged sleep (third-party apps)', () => {
     const p = buildSyncPayload({
       heart: [], workouts: [], weight: [],
-      sleep: [{ date: '2026-12-30', totalSleepHours: 9, mergedSessions: [{ start: '2026-12-29T23:00:00Z', end: '2026-12-30T07:00:00Z' }] }]
+      sleep: [{
+        date: '2026-12-30',
+        mergedSessions: [{
+          start: '2026-12-29T23:00:00Z', end: '2026-12-30T07:00:00Z',
+          segments: [{ start: '2026-12-29T23:00:00Z', end: '2026-12-30T06:00:00Z', stage: 'HKCategoryValueSleepAnalysisAsleepUnspecified' }]
+        }]
+      }]
     });
-    expect(p.days[0].sleep).toEqual({ start: '2026-12-29T23:00:00Z', end: '2026-12-30T07:00:00Z', asleep_min: 480 });
+    expect(p.days[0].sleep).toEqual({ start: '2026-12-29T23:00:00Z', end: '2026-12-30T07:00:00Z', asleep_min: 420 });
+  });
+
+  it('drops days before the window (their sleep may be only partly read)', () => {
+    const p = buildSyncPayload(RAW, '2026-12-31');
+    expect(p.days).toEqual([]);
+    expect(p.workouts).toHaveLength(1); // workouts and weigh-ins carry exact times
+  });
+
+  it('caps each list at what the server saves per sync, newest kept', () => {
+    const weight = Array.from({ length: 250 }, (_, i) => ({ value: 70, startDate: new Date(Date.UTC(2026, 11, 1) + i * 3_600_000).toISOString() }));
+    const p = buildSyncPayload({ heart: [], sleep: [], workouts: [], weight });
+    expect(p.weigh_ins).toHaveLength(200);
+    expect(p.weigh_ins.at(-1)!.measured_at).toBe(weight[249].startDate);
   });
 
   it('skips sleep with no sessions and malformed records', () => {
@@ -160,10 +194,16 @@ describe('buildSyncPayload', () => {
 
 describe('syncWindowStart', () => {
   const now = Date.parse('2026-12-31T12:00:00Z');
-  it('reads 14 days the first time, then since the last sync minus two days, at most ~30 days', () => {
-    expect(syncWindowStart(now, null).getTime()).toBe(now - 14 * DAY);
-    expect(syncWindowStart(now, now - DAY).getTime()).toBe(now - 3 * DAY);
-    expect(syncWindowStart(now, now - 90 * DAY).getTime()).toBeGreaterThan(now - 30 * DAY);
+  const midnight = (ms: number) => {
+    const d = new Date(ms);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  };
+  it('reads whole local days: 14 the first time, then from two days before the last sync, at most 30', () => {
+    expect(syncWindowStart(now, null).getTime()).toBe(midnight(now - 13 * DAY));
+    expect(syncWindowStart(now, now - DAY).getTime()).toBe(midnight(now - 3 * DAY));
+    expect(syncWindowStart(now, now - 90 * DAY).getTime()).toBe(midnight(now - 29 * DAY));
+    expect(new Date(syncWindowStart(now, now - DAY)).getHours()).toBe(0);
   });
 });
 
@@ -177,7 +217,9 @@ describe('HealthIntegration.syncRecentData', () => {
     const res = await HealthIntegration.syncRecentData(now);
     expect(res).toMatchObject({ days: 1, workouts: 1, weigh_ins: 1 });
     expect(readSamplesMock.mock.calls.map((c) => c[0].dataType).sort()).toEqual(['heart', 'sleep', 'weight', 'workout']);
-    expect(readSamplesMock.mock.calls[0][0].startDate).toBe(new Date(now.getTime() - 14 * DAY).toISOString());
+    const start = new Date(now.getTime() - 13 * DAY);
+    start.setHours(0, 0, 0, 0);
+    expect(readSamplesMock.mock.calls[0][0].startDate).toBe(start.toISOString());
     const [path, payload] = apiPostMock.mock.calls[0];
     expect(path).toBe('/v1/healthkit/sync');
     expect(payload.days).toHaveLength(1);
@@ -186,14 +228,21 @@ describe('HealthIntegration.syncRecentData', () => {
     expect(saveSampleMock).not.toHaveBeenCalled(); // read only
   });
 
-  it('keeps going when one type fails to read, and leaves the sync time on a failed post', async () => {
+  it('sends what it could read when one type fails, but keeps the window for next time', async () => {
     readSamplesMock.mockImplementation(async ({ dataType }: { dataType: string }) => {
-      if (dataType === 'heart') throw new Error('not authorized');
+      if (dataType === 'heart') throw new Error('query failed');
       return { samples: dataType === 'weight' ? RAW.weight : [] };
     });
+    apiPostMock.mockResolvedValue({});
+    await HealthIntegration.syncRecentData(new Date('2026-12-31T12:00:00Z'));
+    expect(apiPostMock.mock.calls[0][1].weigh_ins).toHaveLength(1);
+    expect(localStorage.getItem(HEALTHKIT_LAST_SYNC_KEY)).toBeNull();
+  });
+
+  it('leaves the sync time on a failed post', async () => {
+    readSamplesMock.mockResolvedValue({ samples: [] });
     apiPostMock.mockRejectedValue(new Error('offline'));
     await expect(HealthIntegration.syncRecentData()).rejects.toThrow('offline');
-    expect(apiPostMock.mock.calls[0][1].weigh_ins).toHaveLength(1);
     expect(localStorage.getItem(HEALTHKIT_LAST_SYNC_KEY)).toBeNull();
   });
 
@@ -206,9 +255,14 @@ describe('HealthIntegration.syncRecentData', () => {
 });
 
 describe('HealthIntegration.syncIfDue', () => {
-  it('syncs only when linked and the last sync is over an hour old', async () => {
+  it('syncs only when linked, allowed on this iPhone and the last sync is over an hour old', async () => {
     readSamplesMock.mockResolvedValue({ samples: [] });
     apiPostMock.mockResolvedValue({});
+    // Linked from another iPhone: this one never showed the explainer / permission sheet.
+    await HealthIntegration.syncIfDue(true);
+    expect(apiPostMock).not.toHaveBeenCalled();
+    expect(requestAuthorizationMock).not.toHaveBeenCalled();
+    localStorage.setItem(HEALTHKIT_DEVICE_KEY, '1');
     await HealthIntegration.syncIfDue(false);
     expect(apiPostMock).not.toHaveBeenCalled();
     localStorage.setItem(HEALTHKIT_LAST_SYNC_KEY, String(Date.now() - 10 * 60_000));
@@ -220,6 +274,7 @@ describe('HealthIntegration.syncIfDue', () => {
   });
 
   it('never throws', async () => {
+    localStorage.setItem(HEALTHKIT_DEVICE_KEY, '1');
     readSamplesMock.mockResolvedValue({ samples: [] });
     apiPostMock.mockRejectedValue(new Error('500'));
     await expect(HealthIntegration.syncIfDue(true)).resolves.toBeUndefined();
@@ -238,12 +293,17 @@ describe('connectAppleHealth', () => {
     await connectAppleHealth();
     expect(order).toEqual(['prompt', '/v1/healthkit/connect', '/v1/healthkit/sync']);
     expect(apiPostMock.mock.calls[0][1]).toEqual({ consent: true });
+    expect(localStorage.getItem(HEALTHKIT_DEVICE_KEY)).toBe('1');
+    HealthIntegration.forgetSync();
+    expect(localStorage.getItem(HEALTHKIT_DEVICE_KEY)).toBeNull();
+    expect(localStorage.getItem(HEALTHKIT_LAST_SYNC_KEY)).toBeNull();
   });
 
   it("doesn't link when the permission sheet failed", async () => {
     requestAuthorizationMock.mockRejectedValue(new Error('no'));
     await expect(connectAppleHealth()).rejects.toThrow(/permissions/);
     expect(apiPostMock).not.toHaveBeenCalled();
+    expect(localStorage.getItem(HEALTHKIT_DEVICE_KEY)).toBeNull();
   });
 
   it('reports a failed first sync without undoing the link', async () => {

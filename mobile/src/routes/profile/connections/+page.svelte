@@ -30,7 +30,8 @@
   } from '$lib/utils/garminConnect';
   import { onMount } from 'svelte';
   import { connectBadge, unlinkMessage, type ConnectableAppId } from '$lib/utils/connectionAvailability';
-  import { HealthIntegration, connectAppleHealth } from '$lib/integrations/health';
+  // The HealthKit plugin itself loads only when Apple Health is connected (iOS).
+  import { forgetHealthKitDevice, isHealthKitAvailable } from '$lib/integrations/healthSyncState';
   import AppleHealthConsent from '$lib/components/AppleHealthConsent.svelte';
 
   const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
@@ -96,7 +97,7 @@
 
   // Apple Health (iOS only): ASTRAPHE's explainer first (guideline 5.1.3), then iOS's own
   // permission sheet, then the backend records the link and the first sync runs.
-  const onIos = HealthIntegration.isAvailable();
+  const onIos = isHealthKitAvailable();
   let showHealthConsent = $state(false);
 
   function closeHealthConsent() {
@@ -109,6 +110,7 @@
     syncing = 'apple';
     connectError = '';
     try {
+      const { connectAppleHealth } = await import('$lib/integrations/health');
       const { syncError } = await connectAppleHealth();
       showHealthConsent = false;
       if (syncError) connectError = syncError;
@@ -353,7 +355,7 @@
     if (id === 'apple') {
       if (integrations.apple.connected) {
         await athleteStore.unlinkIntegration('healthkit');
-        HealthIntegration.forgetSync();
+        forgetHealthKitDevice();
       } else if (onIos) {
         showHealthConsent = true;
       }
