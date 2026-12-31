@@ -11,7 +11,7 @@ app (Profile > Connected AI apps), stored in `public.mcp_connection_settings`:
 - Coach memory: only if the user opted in for this app. Coach chats are never exposed.
 
 The database enforces the same rules for these tokens with restrictive RLS policies
-(supabase/migrations/20261231140000_mcp_data_source_controls.sql), so a client calling
+(supabase/migrations/20261231223605_mcp_data_source_controls.sql), so a client calling
 PostgREST directly with its token gets no more than the tools return. This module is the
 application-level half: it filters tool results and refuses tool calls that would touch
 blocked data, and it fails closed (everything optional off) if the settings can't be read.

@@ -52,7 +52,7 @@ What each connected app may read is set per connection in **Profile > Connected 
 
 It's enforced twice:
 
-- **Database.** `supabase/migrations/20261231140000_mcp_data_source_controls.sql` adds
+- **Database.** `supabase/migrations/20261231223605_mcp_data_source_controls.sql` adds
   restrictive SELECT policies that apply only to tokens with a `client_id` claim. Chats
   and the rest of the "never" rows are closed; `coach_memories` needs the per-app opt-in;
   `workouts` (and their streams and laps), `biometrics`, `sleep_periods`,

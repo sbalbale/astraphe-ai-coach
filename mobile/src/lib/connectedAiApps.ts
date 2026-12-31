@@ -7,7 +7,7 @@
  *   only). No row means WHOOP, Garmin and coach memory are off. Strava is never shared
  *   and coach chats never are: there's no setting for either. The MCP server and the
  *   database both enforce these (mcp-server/astraphe_mcp/sources.py and
- *   supabase/migrations/20261231140000_mcp_data_source_controls.sql).
+ *   supabase/migrations/20261231223605_mcp_data_source_controls.sql).
  * - Garmin can only be turned on once `public.mcp_policy.garmin_mcp_approved` is true
  *   (set by the operator after Garmin approves MCP sharing).
  * - Verified apps come from the admin-curated `public.mcp_verified_clients` table plus the

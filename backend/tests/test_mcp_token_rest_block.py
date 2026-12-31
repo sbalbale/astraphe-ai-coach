@@ -4,7 +4,7 @@ Tokens Supabase's OAuth server issues to MCP clients carry a `client_id` claim.
 get_user_db refuses them before any DB client exists, so every route that touches the
 database is closed to them, not only the ones that also resolve the athlete. The
 database side (restrictive RLS on coach chats/memories for client_id tokens) is in
-supabase/migrations/20261231140000_mcp_data_source_controls.sql.
+supabase/migrations/20261231223605_mcp_data_source_controls.sql.
 """
 from __future__ import annotations
 

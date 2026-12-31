@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 SQL = (
-    Path(__file__).resolve().parents[2] / "supabase" / "migrations" / "20261231140000_mcp_data_source_controls.sql"
+    Path(__file__).resolve().parents[2] / "supabase" / "migrations" / "20261231223605_mcp_data_source_controls.sql"
 ).read_text(encoding="utf-8")
 CODE = re.sub(r"--[^\n]*", "", SQL)
 
