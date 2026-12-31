@@ -30,6 +30,8 @@
   } from '$lib/utils/garminConnect';
   import { onMount } from 'svelte';
   import { connectBadge, unlinkMessage, type ConnectableAppId } from '$lib/utils/connectionAvailability';
+  import { HealthIntegration, connectAppleHealth } from '$lib/integrations/health';
+  import AppleHealthConsent from '$lib/components/AppleHealthConsent.svelte';
 
   const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
@@ -87,6 +89,33 @@
     } catch (e) {
       connectError = e instanceof Error && e.message ? e.message : 'Something went wrong. Please try again.';
       showGarminConsent = false;
+    } finally {
+      syncing = '';
+    }
+  }
+
+  // Apple Health (iOS only): ASTRAPHE's explainer first (guideline 5.1.3), then iOS's own
+  // permission sheet, then the backend records the link and the first sync runs.
+  const onIos = HealthIntegration.isAvailable();
+  let showHealthConsent = $state(false);
+
+  function closeHealthConsent() {
+    if (syncing === 'apple') return;
+    showHealthConsent = false;
+  }
+
+  async function continueToAppleHealth() {
+    if (syncing) return;
+    syncing = 'apple';
+    connectError = '';
+    try {
+      const { syncError } = await connectAppleHealth();
+      showHealthConsent = false;
+      if (syncError) connectError = syncError;
+      athleteStore.applySyncStatus(await api.getSyncStatus(), { connected: true });
+    } catch (e) {
+      connectError = e instanceof Error && e.message ? e.message : 'Something went wrong. Please try again.';
+      showHealthConsent = false;
     } finally {
       syncing = '';
     }
@@ -322,8 +351,12 @@
 
   async function runToggle(id: string) {
     if (id === 'apple') {
-      // Unlink only: connecting is "Soon" (COMING_SOON) until there's a HealthKit ingest to send to.
-      if (integrations.apple.connected) await athleteStore.unlinkIntegration('healthkit');
+      if (integrations.apple.connected) {
+        await athleteStore.unlinkIntegration('healthkit');
+        HealthIntegration.forgetSync();
+      } else if (onIos) {
+        showHealthConsent = true;
+      }
     } else if (id === 'whoop') {
       if (integrations.whoop.connected) {
         await athleteStore.unlinkIntegration('whoop');
@@ -368,7 +401,7 @@
     { id: 'whoop', name: 'WHOOP', mono: 'WH', desc: 'Recovery & HRV · sleep' },
     { id: 'garmin', name: 'Garmin Connect', mono: 'GC', desc: 'Wearables & training log' },
     { id: 'strava', name: 'Strava', mono: 'ST', desc: 'Activities & routes' },
-    { id: 'apple', name: 'Apple Health', mono: 'AH', desc: 'Sleep & workouts' }
+    { id: 'apple', name: 'Apple Health', mono: 'AH', desc: 'Sleep, heart & workouts · read only' }
   ];
 
   const field =
@@ -411,7 +444,7 @@
   {:else}
   {#each APPS as app (app.id)}
     {@const connected = integrations[app.id].connected}
-    {@const badge = connectBadge(app.id, connected, (integrations[app.id] as { available?: boolean }).available)}
+    {@const badge = connectBadge(app.id, connected, (integrations[app.id] as { available?: boolean }).available, onIos)}
     <div class="flex items-center gap-3 p-3.5 rounded-[20px] bg-bg2 border border-border">
       <span aria-hidden="true" class="shrink-0 w-11 h-11 rounded-xl bg-bg3 flex items-center justify-center font-mono text-[13px] text-text1">{app.mono}</span>
       <span class="flex-1 min-w-0 flex flex-col gap-0.5">
@@ -591,4 +624,8 @@
       >Sign in with Garmin password instead (unofficial)</button>
     {/if}
   </div>
+</Modal>
+
+<Modal show={showHealthConsent} title="Connect Apple Health" onClose={closeHealthConsent}>
+  <AppleHealthConsent busy={syncing === 'apple'} onCancel={closeHealthConsent} onContinue={continueToAppleHealth} />
 </Modal>

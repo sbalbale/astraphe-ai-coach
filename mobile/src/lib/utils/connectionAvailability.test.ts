@@ -15,16 +15,26 @@ describe('connectBadge', () => {
     expect(connectBadge('strava', true)).toBeNull();
   });
 
-  it('keeps Apple Health as coming soon and WHOOP/Garmin connectable', () => {
-    expect(connectBadge('apple', false)).toBe('Soon');
+  it('makes Apple Health connectable only in the iOS app, and WHOOP/Garmin everywhere', () => {
+    expect(connectBadge('apple', false)).toBe('iPhone app');
+    expect(connectBadge('apple', false, undefined, false)).toBe('iPhone app');
+    expect(connectBadge('apple', false, undefined, true)).toBeNull();
     expect(connectBadge('whoop', false)).toBeNull();
     expect(connectBadge('garmin', false)).toBeNull();
+  });
+
+  it('lets a linked Apple Health unlink anywhere', () => {
+    expect(connectBadge('apple', true)).toBeNull();
   });
 });
 
 describe('unlinkMessage', () => {
   it('says Strava data is deleted on unlink', () => {
     expect(unlinkMessage('strava', 'Strava')).toMatch(/deletes the activities/);
+  });
+
+  it('tells Apple Health users how to stop iOS sharing too', () => {
+    expect(unlinkMessage('apple', 'Apple Health')).toMatch(/Health app/);
   });
 
   it('keeps the old copy for other providers', () => {

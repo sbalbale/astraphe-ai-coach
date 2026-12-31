@@ -8,6 +8,7 @@ import { clearDashboardSummaryCache } from '$lib/stores/dashboardSummaryCache';
 import { resetBodyDate } from '$lib/stores/bodyDate.svelte';
 import { getStoredCacheOwner, setCacheOwner } from '$lib/stores/cacheOwner';
 import { clearAllRpeDismissals } from '$lib/utils/rpePrompt';
+import { writeHealthKitLastSync } from '$lib/integrations/healthSyncState';
 
 /**
  * Forget everything that belongs to the signed-in user: stores, in-memory and
@@ -24,6 +25,7 @@ export function clearUserScopedState(): void {
   clearDashboardSummaryCache();
   clearAllRpeDismissals();
   resetBodyDate();
+  writeHealthKitLastSync(null); // the next account's first Apple Health sync reads a full window
 }
 
 /**

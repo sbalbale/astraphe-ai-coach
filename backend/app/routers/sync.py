@@ -1865,9 +1865,9 @@ async def get_sync_status(athlete_id: str = Depends(get_current_athlete), db=Dep
                 "last_sync": None,
             },
             "intervals_icu": {"connected": "intervals_icu" in providers, "last_sync": None},
-            # HealthKit does not use OAuth tokens. Until the mobile client sends a verifiable
-            # handshake/sync marker, report it as disconnected.
-            "healthkit": {"connected": False, "last_sync": None}
+            # HealthKit has no tokens: POST /v1/healthkit/connect stores a marker row (no
+            # credential) once the user accepts the Apple Health explainer in the iOS app.
+            "healthkit": {"connected": "healthkit" in providers, "last_sync": None}
         }
     }
 
