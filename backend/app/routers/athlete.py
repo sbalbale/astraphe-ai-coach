@@ -680,6 +680,16 @@ async def delete_athlete_account(
 
     _athlete_ids.pop(user_id, None)  # this process's user -> athlete cache
 
+    # A web (Stripe) subscription ends with the account (Subscription Terms Section 5):
+    # renewals stop before the user is deleted (or the deletion stops), and the
+    # subscriptions are cancelled once it is. Apple subscriptions can't be cancelled by us.
+    from app.services import stripe_billing
+
+    try:
+        web_subscriptions = await stripe_billing.stop_renewals_for_deletion(admin_db, user_id)
+    except stripe_billing.BillingError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+
     revoked = await revoke_provider_grants(admin_db, athlete_id)
     if revoked:
         logger.info("[athlete.delete] provider revocation athlete_id=%s: %s", athlete_id, revoked)
@@ -690,6 +700,9 @@ async def delete_athlete_account(
         logger.exception("[athlete.delete] auth delete failed user_id=%s: %r", user_id, e)
         raise HTTPException(status_code=500, detail="Couldn't delete the account. Please try again.")
     await invalidate_user_config(user_id)  # before the slower cleanup below
+    if web_subscriptions:
+        cancelled = await stripe_billing.finish_cancellations_after_deletion(web_subscriptions)
+        logger.info("[athlete.delete] cancelled %s web subscription(s) user_id=%s", cancelled, user_id)
 
     # Normally already gone via ON DELETE CASCADE; make sure.
     try:

@@ -283,6 +283,30 @@ class Settings(BaseSettings):
     EMAIL_DELIVERY: Optional[str] = None
     MAILPIT_URL: str = "http://127.0.0.1:55324"
 
+    # --- Stripe (web subscriptions; routers/billing.py, services/entitlements.py) ---
+    # Billing is off unless STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET and at least one
+    # price id are set: /upgrade then keeps the free trial / premium request flow.
+    STRIPE_SECRET_KEY: Optional[str] = None
+    # Signing secret of the webhook endpoint ({APP_BASE_URL}/v1/billing/stripe/webhook).
+    STRIPE_WEBHOOK_SECRET: Optional[str] = None
+    # Per-IP bucket for that endpoint (Stripe sends from a few IPs; Stripe retries a 429).
+    STRIPE_WEBHOOK_RATE_LIMIT_RPM: int = 600
+    # Recurring Price ids (price_...) for Premium Monthly and Premium Annual. Either may be
+    # unset to sell only the other plan.
+    STRIPE_PRICE_MONTHLY: Optional[str] = None
+    STRIPE_PRICE_ANNUAL: Optional[str] = None
+    # Free trial before the first charge, for accounts that never had the app's own trial.
+    # 0 = none (the default: every new account already gets the no-card 14-day trial).
+    # Values from 1 to 7 are refused (treated as 0): the trial reminder goes out 5-7 days
+    # before the trial converts, as the Subscription Terms promise, and never on day 0.
+    STRIPE_TRIAL_DAYS: int = 0
+    # Where Checkout and the Customer Portal send the user back to (the web app).
+    BILLING_RETURN_URL: str = "https://app.astrapheai.com/upgrade"
+    # Version tag of the auto-renewal terms the user ticks; stored with each subscription.
+    BILLING_TERMS_VERSION: str = "2026-12"
+    # Reminder sweep (trial ending, annual renewal, yearly notice) interval.
+    BILLING_REMINDER_INTERVAL_SECONDS: int = 3600
+
     # --- Redis ---
     # Local dev:  redis://localhost:6379
     # Upstash:    rediss://default:<token>@<host>.upstash.io:6380

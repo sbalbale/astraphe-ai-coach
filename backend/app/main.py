@@ -11,7 +11,7 @@ from app.core.request_context import RequestContextMiddleware
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.security_headers import SECURITY_HEADERS
 from app.services.background import spawn
-from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account, coach_reports
+from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account, coach_reports, billing
 from app.config import settings
 from app.core.log_config import configure_logging
 from app.core.tracing import configure_tracing
@@ -115,6 +115,19 @@ async def start_notification_loop():
     from app.services.notification_scheduler import notification_loop
 
     _spawn(notification_loop(), loop=True)
+
+
+@app.on_event("startup")
+async def start_billing_reminder_loop():
+    # Trial-ending, annual-renewal and yearly subscription reminders (auto-renewal law).
+    # Only with Stripe configured; each email is claimed once, so every replica may run it.
+    from app.services.stripe_client import billing_enabled
+
+    if not (settings.BACKGROUND_LOOPS_ENABLED and billing_enabled()):
+        return
+    from app.services.stripe_billing import reminder_loop
+
+    _spawn(reminder_loop(), loop=True)
 
 
 @app.on_event("shutdown")
@@ -383,6 +396,16 @@ class IPRateLimitMiddleware(BaseHTTPMiddleware):
 
         if path.startswith(f"{settings.API_PREFIX}/sync/") and path.endswith("/webhook"):
             return await call_next(request)
+        # Stripe's webhook: signed, from a few Stripe IPs, so its own generous bucket.
+        if path == f"{billing.router.prefix}{billing.WEBHOOK_PATH}":
+            if not await _ip_rate_limiter.check(f"stripe_webhook:{ip}", settings.STRIPE_WEBHOOK_RATE_LIMIT_RPM, 60):
+                logger.info("[ratelimit] stripe webhook limit hit ip=%s", ip)
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many requests."},
+                    headers={"Retry-After": "60"},
+                )
+            return await call_next(request)
 
         allowed = await _ip_rate_limiter.check(ip, settings.IP_RATE_LIMIT_RPM, 60)
         if not allowed:
@@ -437,7 +460,8 @@ app.add_middleware(
 app.add_middleware(
     BodySizeLimitMiddleware,
     max_bytes=settings.WEBHOOK_MAX_BODY_BYTES,
-    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("garmin", "whoop", "strava")),
+    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("garmin", "whoop", "strava"))
+    + (f"{billing.router.prefix}{billing.WEBHOOK_PATH}",),
 )
 app.add_middleware(IPRateLimitMiddleware)        # middle
 app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s
@@ -479,6 +503,7 @@ if settings.APP_ENV != "production":
 app.include_router(analysis.router)
 app.include_router(admin.router)
 app.include_router(account.router)
+app.include_router(billing.router)
 app.include_router(notifications.router)
 app.include_router(client_log.router)
 
