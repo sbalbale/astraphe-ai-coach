@@ -4,26 +4,48 @@
 
 The ASTRAPHE coach is implemented in `backend/app/services/ai_coach.py`, `backend/app/services/coach_tools.py`, `backend/app/services/memory.py`, `backend/app/services/plan_import.py`, `backend/app/services/llm_provider.py`, and `backend/app/routers/coach.py`.
 
-It uses the `google-genai` SDK, prompt-file instructions, structured athlete context, tool calls, web search, image/document inputs, and pgvector-backed long-term memory. The coach is open to `premium` and active `trial` accounts (`tiers.has_premium_access`).
+All model calls go to a self-hosted, OpenAI-compatible endpoint (local-only AI; see below). The code builds its requests with the `google-genai` SDK's types, which `llm_provider.py` translates to OpenAI chat-completions requests, plus prompt-file instructions, structured athlete context, tool calls, web search, image/document inputs, and pgvector-backed long-term memory. The coach is open to `premium` and active `trial` accounts (`tiers.has_premium_access`).
 
 ## Model Configuration
+
+### Local-only AI (default)
+
+Every LLM call goes to the self-hosted OpenAI-compatible endpoint at `OPENAI_API_BASE_URL`. That covers the coach chat, analysis blurbs, memory extraction, conversation titles, post-workout and weekly debriefs, and plan import (including photos). Production runs a Qwen 3.5 35B-family model with vision; see `docs/legal/MODEL_LICENSES.md`. No LLM path (generate/chat calls) calls Gemini, and Google Search grounding is never used. The one exception still present is memory embeddings (`memory.py`, `GEMINI_EMBEDDING_MODEL`); unit U1b moves them to a local endpoint.
+
+- `llm_provider.llm_provider_name()` returns `"gemini"` only when `LLM_PROVIDER=gemini`, `ALLOW_GEMINI=true` and `GEMINI_FREE_TIER=false`. In every other case the provider is the local endpoint, and no `genai.Client` is built for any LLM path.
+- When the local model fails or isn't configured, the coach replies "The coach is busy right now. Please try again in a minute." (`ai_coach.COACH_BUSY_REPLY`). Nothing is passed to another provider. Analysis falls back to the deterministic text, titles to the heuristic title, and memory extraction skips that pass.
+- If `OPENAI_API_BASE_URL` is unset, the app still starts (logging an error in production), but every model call fails as above (`llm_provider.LocalLLMUnavailableError`).
+- A coach turn stays within `CHAT_TURN_DEADLINE_SEC`: with no fallback model, a turn that runs out of time ends with the busy reply rather than another full request timeout.
+- Startup guard: with `APP_ENV=production`, the API refuses to start when `ALLOW_GEMINI=true` and `GEMINI_FREE_TIER=true` (`main.validate_production_config`, `llm_provider.ai_config_problems`). Outside production it logs a warning and keeps Gemini off.
 
 Defaults are loaded from `backend/app/config.py`:
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Main coach chat model |
-| `GEMINI_FALLBACK_MODEL` | `gemini-3.1-flash-lite` | Takes over when the chat model fails, is overloaded or times out |
-| `GEMINI_ANALYSIS_MODEL` | `gemini-3.1-flash-lite` | Screen-level analysis model |
-| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-2` | Coach memory embeddings (always Gemini) |
-| `GEMINI_IMPORT_MODELS` | `gemini-3-flash-preview,gemini-3.8-flash,gemini-3.6-flash` | Plan import models, tried in order (then `GEMINI_MODEL`) |
-| `GEMINI_REQUEST_TIMEOUT_SEC` | `45` | Per-request timeout before failing over |
-| `GEMINI_FREE_TIER` | `true` | Enables the proactive RPM guardrail and the free-tier search rules |
-| `LLM_PROVIDER` | `gemini` | `openai` sends chat, analysis and memory extraction to an OpenAI-compatible endpoint (`OPENAI_API_BASE_URL`, `OPENAI_API_KEY`) |
-| `CHAT_LLM_PROVIDER` / `CHAT_MODEL` | unset | `openai` plus a model id runs only the coach chat on the OpenAI-compatible endpoint (e.g. self-hosted); `GEMINI_FALLBACK_MODEL` still covers failures |
-| `CHAT_REQUEST_TIMEOUT_SEC` / `CHAT_TURN_DEADLINE_SEC` | `120` / `240` | Per-request and whole-turn budgets for `CHAT_MODEL`; past the deadline the turn finishes on the fallback model |
+| `LLM_PROVIDER` | `openai` | `openai` means the OpenAI-compatible endpoint. `gemini` is honoured only with the opt-in below. |
+| `OPENAI_API_BASE_URL` / `OPENAI_API_KEY` | unset | The local endpoint (llama.cpp/llama-swap, vLLM, LM Studio, ...). Required for any AI feature. |
+| `LLM_MODEL` | unset | Model id for analysis, memory extraction, titles and plan import. Empty means `CHAT_MODEL`. |
+| `CHAT_MODEL` | unset | Model id for the coach chat. Empty means `LLM_MODEL`. |
+| `CHAT_REQUEST_TIMEOUT_SEC` / `CHAT_TURN_DEADLINE_SEC` | `120` / `240` | Per-request and whole-turn time budgets for the chat model |
+| `ALLOW_GEMINI` | `false` | Self-hoster opt-in to Gemini. Also needs `GEMINI_FREE_TIER=false` (a paid key). |
+| `GEMINI_FREE_TIER` | `true` | `true` keeps Gemini off even with `ALLOW_GEMINI`. It is also the RPM guardrail switch for the opt-in path. |
+| `GEMINI_MODEL` / `GEMINI_FALLBACK_MODEL` / `GEMINI_ANALYSIS_MODEL` / `GEMINI_IMPORT_MODELS` / `GEMINI_REQUEST_TIMEOUT_SEC` | see `config.py` | Opt-in Gemini only. With the local provider and no `LLM_MODEL`/`CHAT_MODEL`, `GEMINI_MODEL`/`GEMINI_ANALYSIS_MODEL` are sent to the local endpoint as model ids (older self-hosted setups). |
+| `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `openai` / `Qwen3-Embedding-0.6B` / `1024` | Coach memory embeddings on a self-hosted OpenAI-compatible endpoint (see [Embeddings](#embeddings)) |
+| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-2` | Only with `EMBEDDING_PROVIDER=gemini` (opt-in) |
 
-Per-user overrides for coach/analysis models live in `auth.users.app_metadata` as `gemini_model` and `gemini_analysis_model` (`dependencies.get_user_config`). The backend never reads user-editable `user_metadata` for model, tier, admin, or rate-limit decisions.
+When `LLM_MODEL` or `CHAT_MODEL` is set, the local provider ignores the per-user model overrides in `auth.users.app_metadata` (`gemini_model`, `gemini_analysis_model`; `dependencies.get_user_config`), so a Gemini model name is never sent anywhere. The backend never reads user-editable `user_metadata` for model, tier, admin, or rate-limit decisions.
+
+### Opt-in Gemini (self-hosters only)
+
+To use Gemini, set `ALLOW_GEMINI=true`, `GEMINI_FREE_TIER=false` (a paid key) and `LLM_PROVIDER=gemini`. Then analysis, memory and titles use Gemini. `CHAT_LLM_PROVIDER=openai` with `CHAT_MODEL` keeps the chat on the local endpoint, and `GEMINI_FALLBACK_MODEL` covers its failures, with a reserve of the turn deadline kept for it. Plan import tries `GEMINI_IMPORT_MODELS`. Google Search grounding stays off even then.
+
+### Plan import
+
+`plan_import.py` sends one structured request (`response_schema`, which becomes an OpenAI `json_schema` `response_format`) to `LLM_MODEL`. Photos go to the vision model as `image_url` data URIs. Word, Excel, PDF and CSV documents reach it as text, extracted on upload by `services/file_parser.py`. If the request with photos fails and the conversation also has a plan document, the import is retried once from the document text alone.
+
+### Data minimization
+
+The model's profile context has no name, email or exact date of birth. It gets `age_band` (`"13-17"` or `"18+"`, from `date_of_birth` on the athlete's local date), gender and the physiology anchors (`ai_coach._summarize_athlete_profile`). `schedule_workout` no longer reads `display_name`.
 
 ## Prompt Source
 
@@ -58,7 +80,7 @@ The mobile chat screen sends with `POST /v1/coach/message/async` and polls the m
 
 Before inference, the service builds a compact context from current athlete data:
 
-- Profile: name, gender, units, timezone offset, HR/FTP/pace anchors.
+- Profile: age band (13-17 / 18+), gender, units, timezone offset, HR/FTP/pace anchors. No name, email or date of birth.
 - Biometrics: latest HRV, resting HR, sleep, recovery, readiness, strain, SpO2, skin temperature, and 7-day averages.
 - Training load: latest `tss_history` row with CTL, ATL, TSB, and daily TSS.
 - Conversation history: recent `coach_messages` in the active conversation.
@@ -76,7 +98,7 @@ The coach exposes custom Python tools through Gemini function declarations:
 | `simulate_training_impact` | Project CTL, ATL, and TSB after a hypothetical TSS load. |
 | `schedule_workout` | Create a structured planned workout in `training_plans`. |
 | `schedule_workouts` | Schedule several planned sessions in one call. |
-| `import_plan` | Read a plan the athlete shared (Word, Excel, PDF or photo) with the import models and save it, replacing planned sessions on the dates it covers (up to 62 days). Limited to `PLAN_IMPORTS_PER_DAY` (default 5) per athlete per day. |
+| `import_plan` | Read a plan the athlete shared (Word, Excel, PDF or photo) with the local model (vision for photos) and save it, replacing planned sessions on the dates it covers (up to 62 days). Limited to `PLAN_IMPORTS_PER_DAY` (default 5) per athlete per day. |
 | `calculate_nutrition` | Estimate kJ, carb, fluid, and sodium targets for a planned effort. |
 | `clear_training_plans` | Replace planned workouts in a date range; unless the athlete asked to clear, only days that then get new sessions are cleared. |
 | `list_workouts` | List completed activities by athlete-local date range or sport. |
@@ -99,9 +121,9 @@ The coach exposes custom Python tools through Gemini function declarations:
 | `update_memory` | Correct a saved memory by id. |
 | `list_memories` | List recent memories (e.g. to pick the right race). |
 | `internal_scratchpad` | Sink private model reasoning so it is never shown to the athlete. Dropped when every candidate model reasons natively (Gemini 3+ or `CHAT_MODEL`). |
-| `web_search` | SearXNG search; added only when Google Search grounding is unavailable and `SEARXNG_URL` is set. |
+| `web_search` | SearXNG search, the coach's only web search; added when `SEARXNG_URL` is set. Email addresses and the athlete's display name are stripped from the query before it leaves (`coach_tools.scrub_search_query`); a query that is only personal details is refused. |
 
-The tool list also enables Google Search grounding through `types.Tool(google_search=types.GoogleSearch())`. Models that can't use it (the self-hosted chat model on the OpenAI-compatible endpoint, and Gemini 3+ while `GEMINI_FREE_TIER` is on) get `web_search` instead (`coach_tools.tools_for_models`).
+Google Search grounding is never offered, on any model or key (`coach_tools.TOOLS` has no `google_search` tool, and `search_grounding_available` always returns `False`).
 
 ### Reading before answering
 
@@ -126,10 +148,43 @@ Long-term memory is stored in `coach_memories`:
 - `memory_type` (`note` or `race`)
 - `entity_key` (for upserts, e.g. one row per race)
 - `event_date`
-- `embedding vector(3072)`
+- `embedding vector(EMBEDDING_DIM)` (1024 by default; NULL until embedded)
+- `embedding_model` (the `EMBEDDING_MODEL` that produced `embedding`)
 - `created_at`, `updated_at`
 
-The service embeds user queries and important facts with `GEMINI_EMBEDDING_MODEL`, retrieves the most relevant memories (top 5) through the `match_coach_memories` RPC, and stores new memories after replies (a separate extraction call) or through the `save_memory` / `update_memory` tools.
+The service embeds user queries and important facts with the configured embedding endpoint, retrieves the most relevant memories (top 5, cosine similarity above `EMBEDDING_MATCH_THRESHOLD`) through the `match_coach_memories` RPC, and stores new memories after replies (a separate extraction call) or through the `save_memory` / `update_memory` tools.
+
+### Embeddings
+
+Embeddings come from a self-hosted, OpenAI-compatible `POST {EMBEDDING_API_BASE_URL}/embeddings` endpoint (`services/memory.py`, `embed_texts`). Memory text is not sent to Google: Gemini embeddings are only used if a self-hoster explicitly sets `EMBEDDING_PROVIDER=gemini`.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `EMBEDDING_PROVIDER` | `openai` | `openai` (any OpenAI-compatible `/v1/embeddings`), `gemini` (opt-in, uses `GEMINI_EMBEDDING_MODEL`), or `none` |
+| `EMBEDDING_API_BASE_URL` | unset | Base URL including `/v1`, e.g. the cluster's QMD daemon container or a `llama-server --embedding` box |
+| `EMBEDDING_API_KEY` | unset | Sent as `Authorization: Bearer ...` when set |
+| `EMBEDDING_MODEL` | `Qwen3-Embedding-0.6B` | Model id the endpoint expects; also stored per row in `embedding_model` |
+| `EMBEDDING_DIM` | `1024` | Vector length; must equal the `coach_memories.embedding` column |
+| `EMBEDDING_REQUEST_TIMEOUT_SEC` | `10` | Per-request timeout |
+| `EMBEDDING_QUERY_PREFIX` / `EMBEDDING_DOCUMENT_PREFIX` | empty | Optional text put in front of search queries / stored facts |
+| `EMBEDDING_MATCH_THRESHOLD` | `0.50` | Minimum cosine similarity for retrieval |
+
+**When the endpoint is unavailable** (unset, down, timing out, or returning vectors of the wrong length), nothing crashes and nothing falls back to another provider. Retrieval returns no memories, so the coach answers without them. New memories are still saved with `embedding` NULL, and `reembed_memories.py` fills them in later. After a connection error, timeout, 5xx/429 or wrong-length vector, the endpoint is skipped for 30 seconds, so an outage costs one timeout and not one per chat turn (a 4xx for one input doesn't start the pause). Editing a memory's text, in the app (`PATCH /v1/coach/memories/{id}`) or through the coach's `update_memory` tool, re-embeds it; if that fails, the new text is saved with no embedding rather than keeping the old vector.
+
+**Model choice and licensing.** Pick one and record it in `MODEL_LICENSES.md`:
+
+- **Qwen3-Embedding-0.6B** (recommended default): Apache-2.0, 1024 dimensions (it supports smaller sizes via MRL if the server truncates). Qwen recommends an instruction on queries only, e.g. `EMBEDDING_QUERY_PREFIX="Instruct: Given a question from an athlete, retrieve facts about the athlete that help answer it\nQuery: "` with no document prefix.
+- **EmbeddingGemma-300M** (QMD's default model): 768 dimensions. It's under the Gemma Terms of Use: commercial use is allowed, but the Gemma Prohibited Use Policy has to be passed on to users (for example in the Terms of Service), and the Terms' notice has to ship with the model. Its recommended prefixes are `EMBEDDING_QUERY_PREFIX="task: search result | query: "` and `EMBEDDING_DOCUMENT_PREFIX="title: none | text: "`.
+
+**Changing the model or dimension.** Vectors from different models can't be compared. Migration `20261231180000_local_embedding_dimension.sql` sets the column and the `match_coach_memories` RPC to 1024 dimensions, clears every existing (Gemini, 3072-dim) embedding and adds `embedding_model`. For another dimension, run it with `SET astraphe.embedding_dim = '768';` first, and set `EMBEDDING_DIM` to the same value. There's no vector index on purpose: the RPC always filters to one athlete, and an HNSW index would be searched before that filter, so it could return too few rows. Then rebuild the vectors:
+
+```sh
+cd backend
+.venv/bin/python scripts/reembed_memories.py --dry-run   # counts pending rows, probes the endpoint
+.venv/bin/python scripts/reembed_memories.py             # re-embeds in batches
+```
+
+The script re-embeds every row whose `embedding` is NULL or whose `embedding_model` differs from `EMBEDDING_MODEL`. It's idempotent and resumable: it stops when the endpoint fails, and running it again picks up where it left off. Changing `EMBEDDING_MODEL` at the same dimension needs only the script, not the migration. Retrieval passes `EMBEDDING_MODEL` to the RPC (`query_model`), which skips rows embedded by any other model, so until the script finishes those memories aren't retrieved rather than being compared with the wrong vectors.
 
 ## Message Persistence
 
@@ -154,7 +209,7 @@ AI rate limits are enforced per athlete with Redis-backed sliding windows when R
 
 Tier gating uses `auth.users.app_metadata.tier`. A `trial` past `trial_ends_at` (default 14 days after signup) is treated as `free`, and the downgrade is written back to app metadata and `athletes.tier`.
 
-Separately, `gemini_quota.py` spaces model calls to stay under Google's free-tier requests-per-minute per model (about 90% of the stated limit, e.g. 13 for the flash-lite models, 4 for the import models). The count is shared across API replicas through Redis (in process without it) and is skipped when `GEMINI_FREE_TIER=false` or on the OpenAI-compatible provider. Plan import's per-athlete daily count and its "model exhausted until Pacific midnight" flags are also shared through Redis.
+Separately, `gemini_quota.py` has a requests-per-minute guardrail for Google's free tier. It only runs when Gemini is the provider. Gemini now needs a paid key (`GEMINI_FREE_TIER=false`), where the guardrail is also skipped, so with any allowed configuration it does nothing. Plan import's per-athlete daily count and its "model exhausted until Pacific midnight" flags are also shared through Redis.
 
 ## Screen-Level Analysis
 
@@ -170,4 +225,5 @@ Free users receive deterministic fallback summaries; premium and trial users get
 - The backend stores only the athlete-facing response in normal chat output.
 - AI-generated training plan rows are normalized/sanitized before insertion.
 - Garmin device push from generated workouts is stubbed in the `schedule_workout` tool response (`garmin_push.status = "stubbed"`).
-- Google Search grounding sources may be returned alongside replies.
+- Google Search grounding is not used, so replies carry no grounding sources (`_extract_grounding_sources` returns `[]` for local responses).
+- The billing kill switch (`infrastructure/billing-killswitch/`) disables the Generative Language API rather than unlinking billing, since unlinking would drop the project onto the free tier. With Gemini unused it has nothing to stop. It is no longer a hard stop for other Google Cloud spend, so keep the budget's email alerts on.

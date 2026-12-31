@@ -282,7 +282,7 @@ def test_build_initialization_message_retries_transient_error_then_succeeds():
     assert "ready when you are" in text
 
 
-def test_build_initialization_message_falls_back_to_second_model_candidate():
+def test_build_initialization_message_falls_back_to_second_model_candidate(gemini_opt_in):
     db = MagicMock()
     call_models = []
 

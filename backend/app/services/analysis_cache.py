@@ -11,7 +11,7 @@ from supabase import Client
 
 from app.config import settings
 from app.services import gemini_quota
-from app.services.llm_provider import get_llm_client
+from app.services.llm_provider import get_llm_client, resolve_model
 
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ def format_analysis_failure_model(
     Persist failure kind + error text in the `model` column, e.g.
     gemini-flash-lite-latest:error_fallback:429 Resource exhausted
     """
-    base = (requested_model or settings.GEMINI_ANALYSIS_MODEL or "gemini").strip()
+    base = (resolve_model(requested_model, settings.GEMINI_ANALYSIS_MODEL) or "llm").strip()
     if error is not None:
         return f"{base}:{failure}:{sanitize_error_for_model(error)}"
     return f"{base}:{failure}"
@@ -171,8 +171,10 @@ def upsert_analysis(
 
 
 def generate_gemini_analysis(prompt: str, model_name: str) -> Tuple[str, str]:
-    requested = (model_name or settings.GEMINI_ANALYSIS_MODEL).strip()
-    fallback = (settings.GEMINI_ANALYSIS_MODEL or "gemini-3.1-flash-lite").strip()
+    """Analysis blurb from the configured LLM (the local endpoint unless Gemini is opted into).
+    Name kept for the existing call sites."""
+    requested = resolve_model(model_name, settings.GEMINI_ANALYSIS_MODEL)
+    fallback = resolve_model(None, settings.GEMINI_ANALYSIS_MODEL or "gemini-3.1-flash-lite")
     candidates = [requested]
     if fallback and fallback not in candidates:
         candidates.append(fallback)

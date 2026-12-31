@@ -309,13 +309,25 @@
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 </svelte:head>
 
+<!-- Keyboard / screen-reader users jump past the navigation to the page content. -->
+<a
+  href="#main-content"
+  class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-bg3 focus:text-text0 focus:border focus:border-blue"
+  onclick={(e) => {
+    const target = document.getElementById('main-content');
+    if (!target) return;
+    e.preventDefault();
+    target.focus();
+  }}
+>Skip to content</a>
+
 <!-- Show loading state briefly while checking auth -->
 {#if authStore.loading}
   <div class="h-full flex items-center justify-center bg-bg0 text-text2 font-mono text-xs">
     Astraphe
   </div>
 {:else if isNoShellRoute}
-  <div bind:this={scroller} class="h-full bg-bg0 text-text0 font-sans overflow-y-auto">
+  <div bind:this={scroller} id="main-content" tabindex="-1" class="h-full bg-bg0 text-text0 font-sans overflow-y-auto outline-none">
     {@render props.children()}
   </div>
 {:else}
@@ -397,7 +409,9 @@
 
     <div
       bind:this={scroller}
-      class="flex-1 flex flex-col relative min-h-0 {$page.url.pathname === '/chat'
+      id="main-content"
+      tabindex="-1"
+      class="flex-1 flex flex-col relative min-h-0 outline-none {$page.url.pathname === '/chat'
         ? 'overflow-hidden p-0'
         : wide
           ? showWideHeader

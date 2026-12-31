@@ -509,19 +509,25 @@ def test_strava_webhook_create_schedules_ingest():
         _teardown()
 
 
-def test_strava_webhook_delete_clears_activity_id():
+def test_strava_webhook_delete_purges_the_activity():
     admin_db = MagicMock()
     admin_db.table.return_value.select.return_value.eq.return_value.eq.return_value.maybe_single.return_value.execute.return_value = SimpleNamespace(
         data={"athlete_id": "ath-1"}
     )
     app.dependency_overrides[get_admin_db] = lambda: admin_db
+    from app.services import strava_purge
+
     try:
-        res = client.post(
-            "/v1/sync/strava/webhook",
-            json={"subscription_id": 4242, "aspect_type": "delete", "object_type": "activity", "object_id": 111, "owner_id": 999},
-        )
+        with patch.object(
+            strava_purge, "delete_strava_activity", return_value=strava_purge.PurgeReport()
+        ) as purge:
+            res = client.post(
+                "/v1/sync/strava/webhook",
+                json={"subscription_id": 4242, "aspect_type": "delete", "object_type": "activity", "object_id": 111, "owner_id": 999},
+            )
         assert res.status_code == 200
-        admin_db.table.return_value.update.assert_called_once_with({"strava_activity_id": None})
+        # Scoped to the athlete the owner id resolved to (see test_strava_disable_purge.py).
+        purge.assert_called_once_with(admin_db, "ath-1", 111)
     finally:
         _teardown()
 
@@ -1351,3 +1357,11 @@ def test_garmin_webhook_body_comp_processing_exception_is_swallowed():
         assert res.status_code == 200
     finally:
         _teardown()
+
+
+@pytest.fixture(autouse=True)
+def _strava_enabled(monkeypatch):
+    """These tests cover the integration itself; it is off by default (STRAVA_ENABLED)."""
+    from app.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "STRAVA_ENABLED", True)

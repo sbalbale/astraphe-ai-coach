@@ -111,6 +111,20 @@ def test_link_token_failure_restores_the_previous_strava_id():
     assert updates == [{"strava_athlete_id": 777}, {"strava_athlete_id": 555}]
 
 
+def _no_purge():
+    """The data purge on unlink is covered in test_strava_disable_purge.py."""
+    from contextlib import ExitStack
+
+    from app.services import strava_purge
+
+    stack = ExitStack()
+    stack.enter_context(
+        patch.object(strava_purge, "purge_strava_for_athlete", return_value=strava_purge.PurgeReport())
+    )
+    stack.enter_context(patch.object(strava_purge, "recompute_after_purge"))
+    return stack
+
+
 def test_unlink_strava_revokes_the_grant_and_clears_strava_athlete_id():
     db = _Db(lists={"oauth_tokens": [{"provider": "strava", "access_token": "tok"}]})
     db.lists_after_delete = []
@@ -135,7 +149,7 @@ def test_unlink_strava_revokes_the_grant_and_clears_strava_athlete_id():
         # The token is refreshed first when expired (get_valid_token).
         with patch("httpx.AsyncClient", _Client), patch(
             "app.services.strava.get_valid_token", AsyncMock(return_value="tok")
-        ), patch.object(sync_router, "invalidate_athlete_caches", AsyncMock()):
+        ), patch.object(sync_router, "invalidate_athlete_caches", AsyncMock()), _no_purge():
             with TestClient(app) as client:
                 db.lists["oauth_tokens"] = [{"provider": "strava", "access_token": "tok"}]
                 res = client.delete("/v1/sync/strava")
@@ -152,10 +166,18 @@ def test_unlink_strava_still_unlinks_when_revoke_fails():
     app.dependency_overrides[get_current_athlete] = lambda: "ath-1"
     app.dependency_overrides[get_admin_db] = lambda: db
     try:
-        with patch.object(sync_router, "invalidate_athlete_caches", AsyncMock()):
+        with patch.object(sync_router, "invalidate_athlete_caches", AsyncMock()), _no_purge():
             with TestClient(app) as client:
                 res = client.delete("/v1/sync/strava")
     finally:
         app.dependency_overrides = {}
     assert res.status_code == 200
     assert ("oauth_tokens", "delete", None) in db.log
+
+
+@pytest.fixture(autouse=True)
+def _strava_enabled(monkeypatch):
+    """These tests cover the integration itself; it is off by default (STRAVA_ENABLED)."""
+    from app.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "STRAVA_ENABLED", True)

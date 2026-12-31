@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+  import HealthEstimateNote from '$lib/components/HealthEstimateNote.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import BaselineBar from '$lib/components/BaselineBar.svelte';
   import DashedNote from '$lib/components/ui/DashedNote.svelte';
@@ -373,7 +374,7 @@
         <p class="m-0 text-sm leading-[1.45] text-text1">
           {score >= 67 ? 'Your nervous system is well-rested and primed for quality effort.'
             : score >= 34 ? 'Moderate physiological state. Listen to your body during training.'
-            : 'Significant fatigue detected. Prioritize sleep and active recovery today.'}
+            : 'Recovery is low today. Consider extra sleep and an easy day.'}
         </p>
         {#if spo2Pct !== null || bodyTempDeltaDisplay !== null}
           <span class="font-mono text-[11px] text-text2">
@@ -427,5 +428,6 @@
     </section>
     <AnalysisTip kind="recovery" day={d?.date} />
   {/if}
+  <HealthEstimateNote />
 </div>
 {/if}

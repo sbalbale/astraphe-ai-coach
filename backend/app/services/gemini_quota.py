@@ -1,4 +1,8 @@
 """
+Only active when a self-hoster opts into Gemini (ALLOW_GEMINI=true); with the default local
+provider wait_for_slot() is a no-op. (A free-tier key never enables Gemini, so in practice
+only the paid-key path below applies, where it is also a no-op; kept for that opt-in.)
+
 Request-per-minute guardrail for Gemini's free-tier quotas, shared by every API
 replica through Redis (in-process when Redis is unavailable).
 
@@ -97,12 +101,15 @@ def wait_for_slot(model: str, max_wait_sec: float = 20.0) -> None:
     if not model:
         return
     # This tracker only knows Google AI Studio's free-tier RPM numbers — a
-    # self-hosted OpenAI-compatible endpoint (LLM_PROVIDER=openai) has no
-    # such constraint, so don't throttle it against a Gemini-derived default.
-    if (settings.LLM_PROVIDER or "gemini").strip().lower() != "gemini":
+    # self-hosted OpenAI-compatible endpoint (the default) has no such
+    # constraint, so don't throttle it against a Gemini-derived default.
+    # Gemini is off unless opted into (llm_provider.llm_provider_name()); the local endpoint
+    # is the default and is never throttled here.
+    from app.services.llm_provider import is_chat_openai_model, llm_provider_name
+
+    if llm_provider_name() != "gemini":
         return
     # Nor the coach chat's self-hosted model (CHAT_LLM_PROVIDER=openai).
-    from app.services.llm_provider import is_chat_openai_model
 
     if is_chat_openai_model(model):
         return

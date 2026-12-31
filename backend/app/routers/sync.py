@@ -20,6 +20,7 @@ from app.services.background import spawn as spawn_background
 from app.dependencies import get_current_athlete, get_user_db, get_admin_db, action_rate_limit, get_user_config, UserConfig, require_health_data_consent
 from app.services import whoop
 from app.services import strava as strava_service
+from app.services import strava_purge
 from app.services import intervals_icu as intervals_icu_service
 from app.services.strava import backfill_historical_data as strava_backfill
 from app.services.whoop_backfill import backfill_biometrics_only, backfill_historical_data, map_whoop_sport
@@ -1452,15 +1453,64 @@ async def _handle_strava_webhook(request: Request, background_tasks: BackgroundT
         return Response(status_code=200)
 
     try:
-        return await _process_strava_event(db, background_tasks, owner_strava_id, activity_id, aspect, obj_type)
+        return await _process_strava_event(
+            db, background_tasks, owner_strava_id, activity_id, aspect, obj_type, payload.get("updates")
+        )
     except Exception:
         # Strava retries on non-2xx; don't let the dedupe marker swallow that retry.
         await _strava_forget_event(dedupe_key)
         raise
 
 
-async def _process_strava_event(db, background_tasks, owner_strava_id, activity_id, aspect, obj_type):
-    """Owner lookup + dispatch for an event that passed the subscription and dedupe checks."""
+def _is_deauthorization(obj_type, aspect, updates) -> bool:
+    """Strava's athlete deauthorization event: object_type=athlete, updates.authorized="false"."""
+    if obj_type != "athlete" or aspect != "update" or not isinstance(updates, dict):
+        return False
+    authorized = updates.get("authorized")
+    return authorized is False or str(authorized).strip().lower() == "false"
+
+
+async def _lookup_strava_athlete_by_link(db, owner_strava_id: int) -> str | None:
+    """athletes.strava_athlete_id fallback for a deauthorization after the token row is gone."""
+    res = await asyncio.to_thread(
+        db.table("athletes").select("id").eq("strava_athlete_id", owner_strava_id).maybe_single().execute
+    )
+    row = getattr(res, "data", None) if res else None
+    return row.get("id") if isinstance(row, dict) else None
+
+
+async def _after_strava_purge(db, athlete_id: str) -> None:
+    """Rebuild PMC / day strain and drop caches once Strava rows are gone."""
+    await asyncio.to_thread(strava_purge.recompute_after_purge, db, athlete_id)
+    invalidate_context_cache(athlete_id)
+    await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
+
+
+async def _purge_strava_athlete_background(db, athlete_id: str) -> None:
+    try:
+        report = await asyncio.to_thread(strava_purge.purge_strava_for_athlete, db, athlete_id)
+        logger.info("[strava.webhook] deauthorization purge done %s", report.as_dict())
+    except Exception:
+        logger.exception("[strava.webhook] deauthorization purge failed athlete_id=%s", athlete_id)
+        return
+    await _after_strava_purge(db, athlete_id)
+
+
+async def _process_strava_event(
+    db, background_tasks, owner_strava_id, activity_id, aspect, obj_type, updates=None
+):
+    """Owner lookup + dispatch for an event that passed the subscription and dedupe checks.
+
+    Deauthorization and activity deletes are honoured even while STRAVA_ENABLED is off
+    (Strava API Agreement §7.4 and §6.3); create/update events are ingested only when on.
+    """
+    deauth = _is_deauthorization(obj_type, aspect, updates)
+    if not deauth and not strava_service.strava_enabled() and not (
+        obj_type == "activity" and aspect == "delete"
+    ):
+        logger.info("[strava.webhook] Strava disabled; ignoring %s %s", obj_type, aspect)
+        return Response(status_code=200)
+
     try:
         owner_token = await _lookup_strava_owner_token(db, owner_strava_id)
     except Exception:
@@ -1469,16 +1519,30 @@ async def _process_strava_event(db, background_tasks, owner_strava_id, activity_
 
     # maybe_single() returns None (not a response with data=None) when no row matches: an
     # unknown or disconnected owner was an AttributeError -> 500, and Strava kept retrying.
-    if not owner_token or not owner_token.data:
+    athlete_id = owner_token.data["athlete_id"] if owner_token and owner_token.data else None
+    if athlete_id is None and deauth:
+        try:
+            athlete_id = await _lookup_strava_athlete_by_link(db, owner_strava_id)
+        except Exception:
+            logger.exception("[strava.webhook] athletes lookup failed strava_id=%s", owner_strava_id)
+            raise HTTPException(status_code=500, detail="Database lookup failed")
+    if athlete_id is None:
         logger.info("[strava.webhook] unknown owner strava_id=%s — dropping", owner_strava_id)
         return Response(status_code=200)
 
-    athlete_id = owner_token.data["athlete_id"]
     bind(athlete_id=athlete_id)
 
+    if deauth:
+        # The athlete revoked Astraphe in Strava: tokens go now (no further API access),
+        # the Strava-sourced data right after the 200 (Strava wants an answer in 2 s).
+        logger.info("[strava.webhook] deauthorization; purging Strava data")
+        await asyncio.to_thread(
+            db.table("oauth_tokens").delete().eq("athlete_id", athlete_id).eq("provider", "strava").execute
+        )
+        background_tasks.add_task(_purge_strava_athlete_background, db, athlete_id)
     # Strava sends ``create`` on first upload and ``update`` when metadata/streams change.
     # WHOOP often creates the canonical row first; Strava enrichment usually arrives as ``update``.
-    if obj_type == "activity" and aspect in ("create", "update") and activity_id is not None:
+    elif obj_type == "activity" and aspect in ("create", "update") and activity_id is not None:
         background_tasks.add_task(
             strava_service.ingest_strava_activity,
             owner_strava_id,
@@ -1487,13 +1551,13 @@ async def _process_strava_event(db, background_tasks, owner_strava_id, activity_
             athlete_id=athlete_id,
         )
     elif obj_type == "activity" and aspect == "delete" and activity_id is not None:
-        # Scope the delete to the verified athlete so a spoofed event cannot
-        # null out strava_activity_id on another user's workout.
-        await asyncio.to_thread(
-            db.table("workouts").update({"strava_activity_id": None}).eq(
-                "athlete_id", athlete_id
-            ).eq("strava_activity_id", activity_id).execute
-        )
+        # Scoped to the verified athlete so a spoofed event can't touch another user's
+        # workouts. A Strava-only workout is deleted with its streams and laps; a workout
+        # another provider also recorded loses only Strava's part.
+        report = await asyncio.to_thread(strava_purge.delete_strava_activity, db, athlete_id, activity_id)
+        logger.info("[strava.webhook] activity delete %s", report.as_dict())
+        if report.workouts_deleted or report.workouts_stripped:
+            background_tasks.add_task(_after_strava_purge, db, athlete_id)
 
     return Response(status_code=200)
 
@@ -1553,7 +1617,12 @@ async def whoop_oauth_callback(
         return {"status": "error", "message": "WHOOP connection failed. Please try again."}
 
 
-@router.get("/oauth/strava/authorize", dependencies=[Depends(require_health_data_consent)])
+def _require_strava_enabled() -> None:
+    """Route dependency: connect / backfill routes 404 while STRAVA_ENABLED is off."""
+    strava_service.require_strava_enabled()
+
+
+@router.get("/oauth/strava/authorize", dependencies=[Depends(_require_strava_enabled), Depends(require_health_data_consent)])
 async def strava_oauth_authorize(
     web_return: str = None,
     json_url: bool = Query(False, description="Return authorize URL as JSON (for SPA/native clients)"),
@@ -1568,7 +1637,7 @@ async def strava_oauth_authorize(
     return RedirectResponse(url=auth_url)
 
 
-@router.get("/oauth/strava/callback")
+@router.get("/oauth/strava/callback", dependencies=[Depends(_require_strava_enabled)])
 async def strava_oauth_callback(
     code: str,
     state: str | None = None,
@@ -1707,6 +1776,8 @@ async def oauth_complete(
     """
     if provider not in ("whoop", "strava"):
         raise HTTPException(status_code=404, detail="Not found")
+    if provider == "strava":
+        strava_service.require_strava_enabled()
     try:
         pending = await take_pending_link(payload.result, provider)
     except OAuthStateError as exc:
@@ -1791,7 +1862,12 @@ async def get_sync_status(athlete_id: str = Depends(get_current_athlete), db=Dep
         "integrations": {
             "garmin": {"connected": "garmin" in providers, "last_sync": None},
             "whoop": {"connected": "whoop" in providers, "last_sync": None},
-            "strava": {"connected": "strava" in providers, "last_sync": None},
+            # available=false: Strava is switched off (STRAVA_ENABLED); the app hides Connect.
+            "strava": {
+                "connected": "strava" in providers,
+                "available": bool(settings.STRAVA_ENABLED),
+                "last_sync": None,
+            },
             "intervals_icu": {"connected": "intervals_icu" in providers, "last_sync": None},
             # HealthKit does not use OAuth tokens. Until the mobile client sends a verifiable
             # handshake/sync marker, report it as disconnected.
@@ -1824,6 +1900,7 @@ async def _deauthorize_strava(db, athlete_id: str) -> bool:
 @router.delete("/{provider}")
 async def unlink_integration(
     provider: str,
+    background_tasks: BackgroundTasks,
     athlete_id: str = Depends(get_current_athlete),
     # Service role, scoped to the JWT's athlete below: users can no longer read token
     # columns through RLS, and a PostgREST delete returns the deleted rows.
@@ -1837,6 +1914,15 @@ async def unlink_integration(
     if prov == "strava":
         # Tell Strava to drop the grant too (else it keeps sending this athlete's webhooks).
         await _deauthorize_strava(db, athlete_id)
+        # Strava API Agreement §7.4: nothing Strava-sourced is kept after disconnecting.
+        # Workouts go before the token and link, so a failure (500) leaves Strava shown as
+        # linked and Unlink can simply be retried; the purge is idempotent.
+        try:
+            report = await asyncio.to_thread(strava_purge.purge_strava_for_athlete, db, athlete_id)
+        except Exception:
+            logger.exception("[strava.unlink] purge failed")
+            raise HTTPException(status_code=500, detail="Couldn't delete your Strava data. Please try again.")
+        logger.info("[strava.unlink] purged %s", report.as_dict())
 
     # Delete tokens owned by this athlete for the provider, then verify in parallel
     # whether any remain (helps clients update UI deterministically).
@@ -1848,7 +1934,9 @@ async def unlink_integration(
         await asyncio.to_thread(
             db.table("athletes").update({"strava_athlete_id": None}).eq("id", athlete_id).execute
         )
-        await invalidate_athlete_caches(athlete_id, profile=True)
+        invalidate_context_cache(athlete_id)
+        await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
+        background_tasks.add_task(_after_strava_purge, db, athlete_id)
     remaining = await asyncio.to_thread(
         db.table("oauth_tokens")
         .select("id")
@@ -1979,7 +2067,7 @@ async def whoop_backfill_now(
     return {"status": "success", "scheduled": True, "days": d}
 
 
-@router.post("/strava/backfill", dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("backfill:strava", 3, 3600, "Backfill already requested recently. Try again later."))])
+@router.post("/strava/backfill", dependencies=[Depends(_require_strava_enabled), Depends(require_health_data_consent), Depends(action_rate_limit("backfill:strava", 3, 3600, "Backfill already requested recently. Try again later."))])
 async def strava_backfill_now(
     days: int = 90,
     athlete_id: str = Depends(get_current_athlete),

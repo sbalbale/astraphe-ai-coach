@@ -804,22 +804,12 @@ def _has_search(tools) -> bool:
     return any(getattr(t, "google_search", None) is not None for t in tools)
 
 
-def test_tools_keep_search_on_gemma_models(monkeypatch):
-    monkeypatch.setattr(coach_tools.settings, "GEMINI_FREE_TIER", True)
-    assert _has_search(coach_tools.tools_for_models(["gemma-4-31b-it", "gemma-4-26b-a4b-it"]))
-
-
 def test_tools_drop_search_when_any_model_is_gemini3_on_free_tier(monkeypatch):
     monkeypatch.setattr(coach_tools.settings, "GEMINI_FREE_TIER", True)
     assert not _has_search(coach_tools.tools_for_models(["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]))
     assert not _has_search(coach_tools.tools_for_models(["gemma-4-31b-it", "gemini-3.1-flash-lite"]))
     # the function declarations are still there
     assert any(getattr(t, "function_declarations", None) for t in coach_tools.tools_for_models(["gemini-3.5-flash-lite"]))
-
-
-def test_tools_keep_search_on_gemini3_when_paid(monkeypatch):
-    monkeypatch.setattr(coach_tools.settings, "GEMINI_FREE_TIER", False)
-    assert _has_search(coach_tools.tools_for_models(["gemini-3.5-flash-lite"]))
 
 
 # ---------------------------------------------------------------------------
@@ -902,13 +892,6 @@ def test_tools_without_searxng_have_no_search_at_all(monkeypatch):
     assert not _has_search(tools) and "web_search" not in _fn_names(tools)
 
 
-def test_tools_keep_native_search_and_skip_web_search_on_gemma(monkeypatch):
-    monkeypatch.setattr(coach_tools.settings, "GEMINI_FREE_TIER", True)
-    monkeypatch.setattr(coach_tools.settings, "SEARXNG_URL", "http://searx:8888")
-    tools = coach_tools.tools_for_models(["gemma-4-31b-it"])
-    assert _has_search(tools) and "web_search" not in _fn_names(tools)
-
-
 def test_tools_drop_scratchpad_only_when_every_model_reasons_natively(monkeypatch):
     monkeypatch.setattr(coach_tools.settings, "GEMINI_FREE_TIER", True)
     monkeypatch.setattr(coach_tools.settings, "SEARXNG_URL", None)
@@ -918,11 +901,49 @@ def test_tools_drop_scratchpad_only_when_every_model_reasons_natively(monkeypatc
     assert coach_tools.scratchpad_dropped(["gemini-3.5-flash-lite"]) and not coach_tools.scratchpad_dropped([])
 
 
-def test_tools_on_a_paid_key_keep_native_search_but_still_drop_scratchpad(monkeypatch):
+def test_tools_never_offer_google_search_on_any_model_or_key(monkeypatch):
+    """Google Search grounding sends the conversation to Google: never offered, free or paid
+    key, Gemini or local model. SearXNG web_search is the only search."""
+    monkeypatch.setattr(coach_tools.settings, "SEARXNG_URL", "http://searx:8888")
+    for free in (True, False):
+        monkeypatch.setattr(coach_tools.settings, "GEMINI_FREE_TIER", free)
+        for models in (["gemma-4-31b-it"], ["gemini-3.5-flash-lite"], ["qwen3.5-35b"]):
+            tools = coach_tools.tools_for_models(models)
+            assert not _has_search(tools)
+            assert "web_search" in _fn_names(tools)
+            assert not _has_search(coach_tools.tools_for_models(models, read_only=True))
+    assert not any(getattr(t, "google_search", None) is not None for t in coach_tools.TOOLS)
+
+
+def test_tools_on_a_paid_key_still_drop_scratchpad(monkeypatch):
     monkeypatch.setattr(coach_tools.settings, "GEMINI_FREE_TIER", False)
     tools = coach_tools.tools_for_models(["gemini-3.5-flash-lite"])
-    assert _has_search(tools)
     assert "internal_scratchpad" not in _fn_names(tools) and "list_workouts" in _fn_names(tools)
+
+
+def _name_db(name):
+    db = MagicMock()
+    db.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = (
+        SimpleNamespace(data=[{"display_name": name}])
+    )
+    return db
+
+
+def test_web_search_never_sends_the_athletes_name_or_an_email(monkeypatch):
+    monkeypatch.setattr(coach_tools.settings, "SEARXNG_URL", "http://searx:8888")
+    with patch.object(coach_tools.httpx, "get", return_value=_searx_response([])) as get:
+        coach_tools.handle_web_search(
+            {"query": "Jane Doe marathon pacing jane.doe@example.com"}, athlete_id="a", db=_name_db("Jane Doe")
+        )
+        q = get.call_args.kwargs["params"]["q"]
+        assert q == "marathon pacing"
+        out = coach_tools.handle_web_search({"query": "jane doe"}, athlete_id="a", db=_name_db("Jane Doe"))
+    assert "personal details" in out["error"] and get.call_count == 1
+
+
+def test_scrub_search_query_keeps_words_that_only_contain_the_name():
+    assert coach_tools.scrub_search_query("Annapurna trek with Ann", ["Ann"]) == "Annapurna trek with"
+
 
 
 def test_require_own_conversation_404s_for_foreign_ids():
