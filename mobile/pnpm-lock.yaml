@@ -43,6 +43,9 @@ importers:
       '@capacitor/push-notifications':
         specifier: 8.1.0
         version: 8.1.0(@capacitor/core@8.3.1)
+      '@capgo/native-purchases':
+        specifier: 8.11.2
+        version: 8.11.2(@capacitor/core@8.3.1)
       '@fontsource/instrument-serif':
         specifier: 6.0.1
         version: 6.0.1
@@ -755,6 +758,11 @@ packages:
 
   '@capacitor/push-notifications@8.1.0':
     resolution: {integrity: sha512-c9mwKzImos48KbaN5XgpHk2qQUL853tyZpYlsN9djJ+buPzn5ChkWwHRsQmQczodr7WM+cL64ZN+tHz6ND1xTg==}
+    peerDependencies:
+      '@capacitor/core': '>=8.0.0'
+
+  '@capgo/native-purchases@8.11.2':
+    resolution: {integrity: sha512-rvJILtVgoFwD3YzJI6bnWX8TZwOuBFhYUviYFuo4Z4Ht2vKhqskROvA+tMqh1GCwwAdmwTuaU4nZ8JEVEPciQA==}
     peerDependencies:
       '@capacitor/core': '>=8.0.0'
 
@@ -6836,6 +6844,10 @@ snapshots:
       '@capacitor/core': 8.3.1
 
   '@capacitor/push-notifications@8.1.0(@capacitor/core@8.3.1)':
+    dependencies:
+      '@capacitor/core': 8.3.1
+
+  '@capgo/native-purchases@8.11.2(@capacitor/core@8.3.1)':
     dependencies:
       '@capacitor/core': 8.3.1
 

@@ -29,6 +29,7 @@
   import { authErrorMessage, hasPassword, isWrongPassword, resendWaitSeconds, retryAfterSeconds, RESEND_COOLDOWN_S } from '$lib/utils/accountAuth';
   import { initialProof, isReauthRequired } from './reauth';
   import { WHAT_GOES } from './whatGoes';
+  import { APPLE_CANCEL_PATH, APPLE_MANAGE_URL } from '$lib/utils/appleBilling';
 
   const CONFIRM_WORD = 'DELETE';
 
@@ -140,6 +141,17 @@
     <p class="m-0 text-[13px] leading-[1.45] text-text2">
       It can't be undone, and we can't restore it for you. Data already on Garmin, WHOOP, Strava or Intervals.icu stays there.
     </p>
+  </section>
+
+  <section aria-labelledby="subscriptions-note" class="flex flex-col gap-2 p-5 rounded-[24px] bg-bg2 border border-border" data-testid="apple-subscription-note">
+    <h2 id="subscriptions-note" class="m-0 text-[15px] font-medium text-text0">Paid subscriptions</h2>
+    <p class="m-0 text-[14px] leading-[1.45] text-text1">
+      <strong class="font-medium text-text0">Deleting your account doesn't cancel an App Store subscription.</strong>
+      If you subscribed in the iPhone app, Apple keeps billing you until you cancel it in {APPLE_CANCEL_PATH}, or
+      <a href={APPLE_MANAGE_URL} target="_blank" rel="noopener noreferrer" class="text-blue underline underline-offset-2">manage your App Store subscriptions</a>.
+      Cancel it before or after deleting.
+    </p>
+    <p class="m-0 text-[13px] leading-[1.45] text-text2">A subscription you bought on astrapheai.com (Stripe) is cancelled for you when the account is deleted.</p>
   </section>
 
   <div class="flex flex-col gap-2">

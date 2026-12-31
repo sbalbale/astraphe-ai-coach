@@ -6,7 +6,8 @@ Premium can be bought on the web through Stripe. Billing is **off** unless the s
 every other billing route returns 404, no reminder loop runs, and `/upgrade` keeps the
 no-card 14-day trial and "Request Premium" flow.
 
-The iOS app never shows Stripe Checkout (Apple in-app purchase comes separately).
+The iOS app never shows Stripe Checkout. It sells Premium through Apple in-app purchase
+instead; see [Apple in-app purchase (iOS)](#apple-in-app-purchase-ios).
 
 ## Code
 
@@ -121,3 +122,176 @@ retries, several API replicas and the sweep never send the same email twice. If 
 fails to send, its claim is released. A webhook then returns 500, so Stripe redelivers the
 event, and a reminder is sent by the next sweep. If email delivery is off
 (`EMAIL_DELIVERY`), nothing is retried.
+
+## Apple in-app purchase (iOS)
+
+The iOS app sells the same Premium through StoreKit 2 auto-renewable subscriptions. It is
+**off** unless the server has `APPLE_IAP_BUNDLE_ID` and at least one of
+`APPLE_IAP_PRODUCT_MONTHLY` / `APPLE_IAP_PRODUCT_ANNUAL`. With it off,
+`/v1/billing/apple/status` returns `{"enabled": false}`, every other Apple route returns 404,
+no sweep runs, and the iOS app keeps the trial and "Request Premium" flow.
+
+| Piece | File |
+| --- | --- |
+| Routes: status, transactions (purchase / restore), App Store Server Notifications v2 | `backend/app/routers/billing_apple.py` |
+| Verification, linking, storage, expiry sweep | `backend/app/services/apple_iap.py` |
+| JWS + `x5c` chain check against Apple Root CA - G3 | `backend/app/services/apple_jws.py`, `backend/app/services/apple_certs/AppleRootCA-G3.cer` |
+| `subscriptions.environment` column, sweep index | `supabase/migrations/20261231232856_subscriptions_apple.sql` |
+| StoreKit wrapper (`@capgo/native-purchases`) | `mobile/src/lib/iap/appleIap.ts` |
+| Purchase UI, disclosures, consent box, Restore Purchases, US web link | `mobile/src/routes/upgrade/AppleSubscribe.svelte`, `mobile/src/lib/utils/appleBilling.ts` |
+| Delete-account note | `mobile/src/routes/profile/delete-account/+page.svelte` |
+
+**Plugin.** [`@capgo/native-purchases`](https://github.com/Cap-go/capacitor-native-purchases)
+8.11.2 (MPL-2.0). Its 8.x line targets Capacitor 8 (the app's version; 9.x needs Capacitor
+9), it's actively maintained, ships Swift Package Manager support, and uses StoreKit 2: it
+returns `jwsRepresentation`, takes an `appAccountToken`, and exposes `Storefront.current`,
+Restore Purchases and the system subscription-management sheet. `cordova-plugin-purchase`
+was ruled out because its iOS adapter is built on the original StoreKit and an app receipt,
+not StoreKit 2's signed transactions. RevenueCat's plugin needs a third-party service that
+would receive purchase data. After `pnpm install`, run `npx cap sync ios` on a Mac; the
+package is already listed in `ios/App/CapApp-SPM/Package.swift`.
+
+### How a purchase reaches the account
+
+1. `GET /v1/billing/apple/status` gives the app the product ids and
+   `app_account_token`, which is the user's id (a UUID).
+2. The app buys with `appAccountToken` set to that id. StoreKit returns a signed transaction
+   (JWS), which the app posts to `POST /v1/billing/apple/transactions`.
+3. The server verifies the JWS (below), checks the bundle id, the environment and that the
+   product is one of the configured ids, then stores the row (`provider = 'apple'`,
+   `provider_subscription_id` = `originalTransactionId`) and runs
+   `entitlements.sync_user_entitlement`. The tier becomes `premium` with
+   `premium_source = 'apple'`.
+4. App Store Server Notifications v2 keep the row current: renewals, auto-renew turned off,
+   billing retry and grace period, expiry, refunds and revocations.
+
+**Who owns a subscription.** The owner is the account already linked to the
+`originalTransactionId`. If none is linked yet, it's the purchase's `appAccountToken`. If the
+purchase has no token (an offer code redeemed in the App Store, for example), it's the
+signed-in account that posts it. Anyone else posting it gets a 409. One Apple subscription
+unlocks one Astraphe account, and a restore while signed in to a different account doesn't
+move it. The exception: Apple keeps the `originalTransactionId` when an Apple ID subscribes
+again in the same group. So once the linked account's subscription has lapsed, a new purchase
+tagged with another account's token moves the row to that account. The old account's tier
+is recomputed, and it loses Premium. A notification for a purchase with no token and no linked account is acknowledged
+but not stored. The row is created when the user taps Restore Purchases.
+
+**Statuses.** `active`, `trialing` (introductory free trial), `past_due` (Apple's billing
+grace period: keeps Premium, and `current_period_end` is the grace end), `billing_retry` (no
+grace period: no Premium), `expired`, `revoked` (refund or Family Sharing removal). The
+notification's `data.status` wins; without it the status comes from the transaction's dates.
+
+**Prices.** `amount_cents` is the regular renewal price. It comes from the renewal info's
+`renewalPrice`, or from the transaction's `price` when it wasn't bought with an offer. A
+free-trial transaction reports a price of 0, so that price is never stored.
+
+**Order and duplicates.** Each notification is claimed in `billing_events` as
+`apple:<notificationUUID>`. A repeat delivery is answered 200 with `duplicate: true`. If
+processing fails, the claim is released and the route returns 500, so Apple retries. Every
+write stores the payload's `signedDate` as `synced_at`, and a payload older than what's
+stored is skipped, so a late or retried notification can't bring back an old status.
+
+**Lost notifications.** A paid Apple row whose period ended more than
+`APPLE_IAP_EXPIRY_GRACE_HOURS` (48) ago with nothing newer is marked `expired` by an hourly
+sweep, and the tier drops. The sweep doesn't change `synced_at`, so a renewal that arrives
+later still applies. The app also re-sends the Apple ID's current subscriptions whenever
+`/upgrade` opens.
+
+### Signature verification
+
+Every transaction, renewal info and notification is a compact JWS (ES256) with an `x5c`
+chain. `apple_jws.verify_jws` does what Apple's App Store Server Library does, without the
+optional OCSP check:
+
+- the chain has exactly three certificates and the last is byte-for-byte the bundled
+  **Apple Root CA - G3**, whose SHA-256 fingerprint is checked when it's loaded;
+- the intermediate is signed by the root, is a CA and has Apple's WWDR marker OID
+  `1.2.840.113635.100.6.2.1`;
+- the leaf is signed by the intermediate and has the App Store signing OID
+  `1.2.840.113635.100.6.11.1`;
+- every certificate is valid at the payload's `signedDate`;
+- the ES256 signature over `header.payload` verifies with the leaf's P-256 key.
+
+On top of that, the bundle id must equal `APPLE_IAP_BUNDLE_ID`. The environment must be
+`Production`, or `Sandbox` while `APPLE_IAP_ALLOW_SANDBOX` is on. Xcode's local StoreKit
+testing is always refused. For production notifications, `appAppleId` must equal
+`APPLE_IAP_APP_APPLE_ID` when that's set. A notification that is signed by Apple but fails
+these checks gets a 200 and a warning in the log, and nothing is stored, because Apple would
+otherwise retry it for days. A bad signature gets a 400. Tests sign their fixtures with a throwaway test CA
+(`backend/tests/test_billing_apple.py`).
+
+**Sandbox.** App Review and TestFlight buy in the sandbox even when the app talks to the
+production server, so `APPLE_IAP_ALLOW_SANDBOX` defaults to on. Sandbox rows have
+`environment = 'Sandbox'`, so you can list or remove them.
+
+### App Store Connect setup
+
+1. **Agreements**: accept the Paid Apps agreement and fill in banking and tax. Enroll in the
+   **App Store Small Business Program** (15% commission).
+2. **Subscription group**: create one group, "Astraphe Premium", with two auto-renewable
+   subscriptions, for example `com.astraphe.premium.monthly` (1 month) and
+   `com.astraphe.premium.annual` (1 year). Put their ids in `APPLE_IAP_PRODUCT_MONTHLY` and
+   `APPLE_IAP_PRODUCT_ANNUAL`. Give each a display name, a description and a review
+   screenshot of the purchase screen. Availability: **United States only**, which matches the
+   US-only Terms. Pick the prices. Apple adds US sales tax itself.
+3. **Introductory offer**: none by default, because every account already gets the no-card
+   14-day trial. If you add a free-trial offer, also add its length and the price after the
+   trial to `appleRenewalTerms` in `mobile/src/lib/utils/appleBilling.ts`, because Guideline
+   3.1.2 and CA B&P 17602 need them next to the button.
+4. **App Store Server Notifications**: App Information → App Store Server Notifications. Set
+   both the **Production** and the **Sandbox** URL to
+   `https://<api host>/v1/billing/apple/notifications`, **Version 2**. Then use "Request a
+   Test Notification" (App Store Server API), or check the server log for a `TEST`
+   notification.
+5. **Server settings**: set `APPLE_IAP_BUNDLE_ID` to the app's bundle id
+   (`com.astraphe.coach`) and `APPLE_IAP_APP_APPLE_ID` to the numeric Apple ID from App
+   Information.
+6. **No shared secret and no API key are needed.** StoreKit 2 transactions and v2
+   notifications are self-signed JWS checked against Apple's root certificate. The
+   app-specific shared secret is only for the old `verifyReceipt` endpoint, which isn't used.
+   An App Store Server API key (.p8) is only needed if you later want to look up history or
+   send consumption data. Nothing here uses it.
+7. **Xcode**: add the *In-App Purchase* capability to the App target. It has no entitlement
+   key. Then run `npx cap sync ios` and build on a Mac.
+8. **EULA and privacy**: set the custom EULA to the Terms of Service. Put the Terms and
+   Privacy links in the App Store description too (Guideline 3.1.2).
+
+### What the app shows (Guideline 3.1.2, auto-renewal laws)
+
+| Requirement | Where |
+| --- | --- |
+| Title, length and price of the subscription next to the button (3.1.2; CA B&P 17602, NY GBL 527-a, ROSCA) | `AppleSubscribe.svelte`, using StoreKit's localized `priceString` |
+| Renews automatically unless turned off 24 hours before the period ends; charged to the Apple ID | `appleRenewalTerms` |
+| How to cancel: Settings › [your name] › Subscriptions; "Manage in the App Store" opens Apple's sheet | `appleRenewalTerms`, `/upgrade` subscription card |
+| Links to the Terms of Use (EULA), Privacy Policy and Subscription Terms (3.1.2) | `AppleSubscribe.svelte` |
+| Separate unticked consent box (CA B&P 17602) | `AppleSubscribe.svelte`. After a purchase, the app sends `consent` with the terms version, and the server stores `consent_at` and the version on that subscription row, even if Apple's notification created the row first. A restore never sends consent |
+| Restore Purchases (3.1.1) | `AppleSubscribe.svelte` |
+| Acknowledgment, receipts, renewal and price-increase notices, one-click cancellation | **Apple**, as merchant of record. Astraphe sends no billing email for Apple subscriptions |
+| Deleting the account doesn't cancel the App Store subscription, with a link to manage it | `profile/delete-account/+page.svelte` |
+
+**"Subscribe on the web" link (US storefront only).** Since the *Epic v. Apple* injunction,
+App Review Guidelines 3.1.1(a) and 3.1.3 let apps on the **United States** storefront link
+to a web purchase without an entitlement. The app shows the link only when all of these hold:
+
+- StoreKit's `Storefront.current` is `USA`;
+- web billing (Stripe) is configured;
+- `APPLE_IAP_WEB_LINK_ENABLED` is on (the default). The link goes to
+  `APPLE_IAP_WEB_SUBSCRIBE_URL`.
+
+The link always sits next to the in-app purchase, never in place of it. It opens the web
+page, and Stripe Checkout never opens inside the app. If Apple's US rules change, set
+`APPLE_IAP_WEB_LINK_ENABLED=false`, and the link disappears without a new build.
+
+**One subscription at a time.** Web checkout refuses an account that is already Premium,
+including through Apple. The iOS purchase button is hidden while the account is Premium or
+has an active subscription. If someone still ends up with both, Premium stays on while
+either is active, and each is cancelled where it was bought.
+
+**Account deletion.** Apple subscriptions can't be cancelled or refunded by Astraphe. The
+delete-account screen says so and links to `https://apps.apple.com/account/subscriptions`.
+The account's `subscriptions` rows are deleted with it (cascade). Later notifications for
+that purchase find no account and are acknowledged without storing anything.
+
+**Data export.** `recipients.json` lists Apple (App Store) when the account has an Apple
+subscription (`backend/app/services/account_export.py`).
+

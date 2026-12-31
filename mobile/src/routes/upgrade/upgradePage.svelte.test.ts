@@ -20,6 +20,18 @@ const account = vi.hoisted(() => ({
 vi.mock('$lib/api/account', () => account);
 const billingApi = vi.hoisted(() => ({ getBillingStatus: vi.fn(), openBillingPortal: vi.fn(), startCheckout: vi.fn() }));
 vi.mock('$lib/api/billing', async (orig) => ({ ...(await orig<object>()), ...billingApi }));
+const appleApi = vi.hoisted(() => ({ getAppleStatus: vi.fn(), syncAppleTransactions: vi.fn() }));
+vi.mock('$lib/api/billingApple', async (orig) => ({ ...(await orig<object>()), ...appleApi }));
+const iap = vi.hoisted(() => ({
+  PurchaseCancelled: class extends Error {},
+  loadProducts: vi.fn(),
+  purchase: vi.fn(),
+  restore: vi.fn(),
+  isUSStorefront: vi.fn(),
+  currentEntitlements: vi.fn(),
+  manageSubscriptions: vi.fn()
+}));
+vi.mock('$lib/iap/appleIap', () => iap);
 
 import Page from './+page.svelte';
 
@@ -47,8 +59,25 @@ async function render() {
   return target;
 }
 
+const APPLE_ON = {
+  enabled: true,
+  products: [{ plan: 'monthly', product_id: 'com.astraphe.premium.monthly' }],
+  app_account_token: 'u1',
+  subscription: null,
+  manage_url: 'https://apps.apple.com/account/subscriptions',
+  terms_url: '',
+  terms_version: '2026-12',
+  web_subscribe_url: 'https://app.astrapheai.com/upgrade'
+};
+
 beforeEach(() => {
   native.mockReturnValue(false);
+  appleApi.getAppleStatus.mockResolvedValue({ ...APPLE_ON, enabled: false, products: [] });
+  iap.currentEntitlements.mockResolvedValue([]);
+  iap.loadProducts.mockResolvedValue([
+    { identifier: 'com.astraphe.premium.monthly', title: 'Premium', priceString: '$9.99', price: 9.99, currencyCode: 'USD' }
+  ]);
+  iap.isUSStorefront.mockResolvedValue(true);
   account.getUpgradeStatus.mockResolvedValue(USED_TRIAL);
 });
 
@@ -113,5 +142,83 @@ describe('/upgrade with and without web billing', () => {
     expect(authStore.refreshUser).toHaveBeenCalledWith({ token: true });
     expect(goto).toHaveBeenCalledWith('/upgrade', expect.objectContaining({ replaceState: true }));
     window.history.pushState({}, '', '/');
+  });
+
+  it('offers the App Store purchase in the iOS app when Apple IAP is on, and never calls it on the web', async () => {
+    billingApi.getBillingStatus.mockResolvedValue(ON);
+    appleApi.getAppleStatus.mockResolvedValue(APPLE_ON);
+    const web = await render();
+    expect(iap.currentEntitlements).not.toHaveBeenCalled();
+    expect(web.querySelector('[data-testid="apple-subscribe"]')).toBeNull();
+    mounted.forEach((m) => unmount(m));
+    mounted = [];
+
+    native.mockReturnValue(true);
+    const el = await render();
+    expect(el.querySelector('[data-testid="apple-subscribe"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="web-subscribe"]')).toBeNull();
+    expect(el.querySelector('form[aria-label="Request Premium"]')).toBeNull();
+    expect(iap.currentEntitlements).toHaveBeenCalled();
+  });
+
+  it('keeps Request Premium in the iOS app when Apple IAP is off', async () => {
+    native.mockReturnValue(true);
+    billingApi.getBillingStatus.mockResolvedValue(OFF);
+    const el = await render();
+    expect(el.querySelector('[data-testid="apple-subscribe"]')).toBeNull();
+    expect(el.querySelector('form[aria-label="Request Premium"]')).not.toBeNull();
+  });
+
+  it('shows an App Store subscription with how to manage it at Apple', async () => {
+    native.mockReturnValue(true);
+    account.getUpgradeStatus.mockResolvedValue({ ...USED_TRIAL, tier: 'premium' });
+    billingApi.getBillingStatus.mockResolvedValue(OFF);
+    appleApi.getAppleStatus.mockResolvedValue({
+      ...APPLE_ON,
+      subscription: {
+        provider: 'apple', status: 'active', plan: 'monthly', interval: 'month', amount_cents: 999,
+        currency: 'usd', cancel_at_period_end: false, current_period_end: '2027-02-01T12:00:00Z', trial_end: null
+      }
+    });
+    const el = await render();
+    const card = el.querySelector('[data-testid="subscription-card"]')!;
+    expect(card.textContent).toContain('Premium Monthly');
+    expect(card.querySelector('[data-testid="apple-manage-note"]')?.textContent).toContain('Subscriptions');
+    const manage = [...card.querySelectorAll('button')].find((b) => b.textContent?.includes('Manage in the App Store'))!;
+    manage.click();
+    expect(iap.manageSubscriptions).toHaveBeenCalled();
+    expect(el.querySelector('[data-testid="apple-subscribe"]')).toBeNull();
+  });
+
+  it('shows an App Store subscription on the web too, with where to manage it', async () => {
+    account.getUpgradeStatus.mockResolvedValue({ ...USED_TRIAL, tier: 'premium' });
+    billingApi.getBillingStatus.mockResolvedValue(ON);
+    appleApi.getAppleStatus.mockResolvedValue({
+      ...APPLE_ON,
+      subscription: {
+        provider: 'apple', status: 'active', plan: 'annual', interval: 'year', amount_cents: 9999,
+        currency: 'usd', cancel_at_period_end: false, current_period_end: '2027-12-01T12:00:00Z', trial_end: null
+      }
+    });
+    const el = await render();
+    const card = el.querySelector('[data-testid="subscription-card"]')!;
+    expect(card.textContent).toContain('Premium Annual');
+    expect(card.querySelector('[data-testid="apple-manage-note"] a')?.getAttribute('href')).toBe(APPLE_ON.manage_url);
+    expect(iap.currentEntitlements).not.toHaveBeenCalled();
+  });
+
+  it('in Apple billing retry, explains how to fix payment instead of offering a new purchase', async () => {
+    native.mockReturnValue(true);
+    billingApi.getBillingStatus.mockResolvedValue(OFF);
+    appleApi.getAppleStatus.mockResolvedValue({
+      ...APPLE_ON,
+      subscription: {
+        provider: 'apple', status: 'billing_retry', plan: 'monthly', interval: 'month', amount_cents: 999,
+        currency: 'usd', cancel_at_period_end: false, current_period_end: '2027-01-01T12:00:00Z', trial_end: null
+      }
+    });
+    const el = await render();
+    expect(el.querySelector('[data-testid="subscription-card"]')?.textContent).toContain("Apple couldn't renew it");
+    expect(el.querySelector('[data-testid="apple-subscribe"]')).toBeNull();
   });
 });
