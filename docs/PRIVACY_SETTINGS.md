@@ -40,7 +40,7 @@ Memories already saved stay (and the coach still reads them) until the athlete d
 
 ### Anonymous AI training (`share_data`), removed
 
-The old "Anonymous AI training" toggle was removed: nothing ever read it, and no training export exists. Its database default was `true` (`supabase/migrations/20260428000000_profile_settings.sql`). Migration `20261231223421_honest_privacy_settings.sql` changes the column default to `{"marketing": false}` and removes `share_data` from every row. The page no longer saves the key, and `PATCH /v1/athlete/profile` drops it if an older app build sends it (`RETIRED_PRIVACY_KEYS` in `backend/app/models/athlete.py`).
+The old "Anonymous AI training" toggle was removed: nothing ever read it, and no training export exists. Its database default was `true` (`supabase/migrations/20260428000000_profile_settings.sql`). Migration `20261231224710_honest_privacy_settings.sql` changes the column default to `{"marketing": false}` and removes `share_data` from every row. The page no longer saves the key, and `PATCH /v1/athlete/profile` drops it if an older app build sends it (`RETIRED_PRIVACY_KEYS` in `backend/app/models/athlete.py`).
 
 ### Product updates (`marketing`)
 
