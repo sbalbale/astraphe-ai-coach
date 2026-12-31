@@ -7,7 +7,7 @@ describe('generate-notices (against installed node_modules)', () => {
   const byName = (n: string) => packages.find((p) => p.name === n);
 
   it('covers production deps, bundled runtimes and fonts', () => {
-    for (const n of ['katex', '@supabase/supabase-js', '@capacitor/core', 'maplibre-gl', 'svelte', '@sveltejs/kit', 'workbox-window', '@fontsource/inter', '@fontsource/instrument-serif', '@fontsource/jetbrains-mono']) {
+    for (const n of ['katex', '@supabase/supabase-js', '@capacitor/core', 'maplibre-gl', 'svelte', '@sveltejs/kit', 'clsx', 'esm-env', 'devalue', '@fontsource/inter', '@fontsource/instrument-serif', '@fontsource/jetbrains-mono']) {
       expect(byName(n), n).toBeDefined();
     }
     expect(byName('@fontsource/inter')!.license).toBe('OFL-1.1');
@@ -15,6 +15,11 @@ describe('generate-notices (against installed node_modules)', () => {
     // Build tooling is not shipped.
     expect(byName('vite')).toBeUndefined();
     expect(byName('typescript')).toBeUndefined();
+    expect(packages.filter((p) => p.name.startsWith('@types/'))).toEqual([]);
+  });
+
+  it('only links http(s) homepages', () => {
+    for (const p of packages) if (p.homepage) expect(p.homepage).toMatch(/^https?:\/\//);
   });
 
   it('adds the Apache Cordova notice and license to @capacitor/ios', () => {

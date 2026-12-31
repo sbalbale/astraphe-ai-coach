@@ -11,7 +11,7 @@
  *   - every package reachable from package.json "dependencies" (plus installed optional and
  *     peer dependencies), with the LICENSE/NOTICE/COPYING files each package ships;
  *   - dev-dependency packages whose code is compiled into the shipped bundle (the Svelte and
- *     SvelteKit client runtimes, the Workbox service-worker runtime, Tailwind's preflight CSS);
+ *     SvelteKit client runtimes and their small runtime deps, Tailwind's preflight CSS);
  *   - supplements for things a package's own files don't cover: Apache Cordova code inside
  *     @capacitor/ios (Apache-2.0, whose NOTICE file isn't in the npm package), MPL-2.0
  *     source-code locations, and a license note for a package that declares none.
@@ -30,11 +30,9 @@ const MOBILE_ROOT = resolve(HERE, '..');
 export const BUNDLED_DEV_DEPENDENCIES = [
 	{ name: 'svelte', deep: false },
 	{ name: '@sveltejs/kit', deep: false },
+	{ name: 'clsx', from: 'svelte', deep: false },
+	{ name: 'esm-env', from: 'svelte', deep: false },
 	{ name: 'devalue', from: '@sveltejs/kit', deep: false },
-	{ name: 'workbox-core', deep: true },
-	{ name: 'workbox-precaching', deep: true },
-	{ name: 'workbox-routing', deep: true },
-	{ name: 'workbox-window', deep: true },
 	{ name: 'tailwindcss', deep: false },
 ];
 
@@ -156,8 +154,9 @@ function resolvePackageDir(name, fromDir) {
 
 /** @param {string} dir @returns {NoticeText[]} */
 function licenseTexts(dir) {
-	return readdirSync(dir)
-		.filter((f) => LICENSE_FILE.test(f))
+	return readdirSync(dir, { withFileTypes: true })
+		.filter((e) => e.isFile() && LICENSE_FILE.test(e.name))
+		.map((e) => e.name)
 		.sort()
 		.map((file) => ({ file, text: readFileSync(join(dir, file), 'utf8').replace(/\r\n/g, '\n').trim() }))
 		.filter((t) => t.text.length > 0);
@@ -187,7 +186,7 @@ export function collectPackages(rootDir = MOBILE_ROOT, bundledDev = BUNDLED_DEV_
 				version: pkg.version,
 				license: licenseOf(pkg) === 'UNKNOWN' && supp.license ? supp.license : licenseOf(pkg),
 				repository: repoUrl(pkg.repository),
-				homepage: typeof pkg.homepage === 'string' ? pkg.homepage : null,
+				homepage: typeof pkg.homepage === 'string' && /^https?:\/\//.test(pkg.homepage) ? pkg.homepage : null,
 				texts: licenseTexts(dir),
 				notes: [...(supp.notes ?? [])],
 			};
@@ -211,6 +210,8 @@ export function collectPackages(rootDir = MOBILE_ROOT, bundledDev = BUNDLED_DEV_
 			...Object.keys(pkg.peerDependencies ?? {}),
 		]);
 		for (const name of names) {
+			// Type declarations never reach the bundle.
+			if (name.startsWith('@types/') || name === 'undici-types') continue;
 			const child = resolvePackageDir(name, dir);
 			// Optional and peer deps may legitimately be absent.
 			if (child) visit(child, true);

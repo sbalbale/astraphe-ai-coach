@@ -4,7 +4,7 @@
    * (from the build-time static/third-party-notices.json).
    */
   import { onMount } from 'svelte';
-  import { filterNotices, loadNotices, NOTICES_TEXT_PATH, type NoticePackage } from '$lib/thirdPartyNotices';
+  import { filterNotices, loadNotices, type NoticePackage } from '$lib/thirdPartyNotices';
 
   let { load = () => loadNotices() }: { load?: () => Promise<NoticePackage[]> } = $props();
 
@@ -31,8 +31,7 @@
 {:else}
   <div class="flex flex-col gap-3">
     <p class="m-0 text-[13px] leading-[1.5] text-text2">
-      Astraphe is built with {packages.length} open-source packages. Each is used under its own license, reproduced below.
-      <a href={NOTICES_TEXT_PATH} target="_blank" rel="noopener" class="text-blue">Plain-text version</a>
+      Astraphe includes software from the {packages.length} open-source packages below. Each is used under its own license, reproduced here.
     </p>
     <label class="flex flex-col gap-1">
       <span class="font-mono text-[11px] text-text2">Search</span>

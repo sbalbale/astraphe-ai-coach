@@ -3,8 +3,9 @@
  * served from our own origin, so no request goes to Google Fonts (which would reveal the
  * user's IP address to Google) and the CSP doesn't need a third-party font host.
  *
- * Latin + Latin Extended only, matching what the UI renders; the PWA precaches every
- * emitted woff2, so pulling in Cyrillic/Greek/Vietnamese subsets would bloat installs.
+ * Latin + Latin Extended only, which covers the UI's text; other scripts fall back to the
+ * system font. Each subset is a separate woff2 file in the bundle (and in the iOS app), so
+ * Cyrillic/Greek/Vietnamese would add size for no visible benefit.
  */
 import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-ext-400.css';

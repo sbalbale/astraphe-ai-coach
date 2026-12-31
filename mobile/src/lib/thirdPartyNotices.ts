@@ -15,7 +15,6 @@ export interface NoticePackage {
 }
 
 export const NOTICES_JSON_PATH = '/third-party-notices.json';
-export const NOTICES_TEXT_PATH = '/THIRD_PARTY_NOTICES.txt';
 
 /** Fetch the generated notices. Throws if the file is missing (e.g. a dev build that skipped generation). */
 export async function loadNotices(fetchFn: typeof fetch = fetch): Promise<NoticePackage[]> {

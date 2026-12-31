@@ -35,6 +35,8 @@ describe('ThirdPartyNotices', () => {
     await settle();
     const text = el.textContent ?? '';
     expect(text).toContain('3 open-source packages');
+    // No same-origin link to the .txt: the in-app link interceptor would navigate the WebView to it.
+    expect(el.querySelector('a[href="/THIRD_PARTY_NOTICES.txt"]')).toBeNull();
     expect(text).toContain('katex');
     expect(text).toContain('Khan Academy');
     expect(text).toContain('SIL Open Font License');
@@ -42,7 +44,6 @@ describe('ThirdPartyNotices', () => {
     expect(text).toContain('No license file is included in this package (license: MPL-2.0)');
     expect(el.querySelector('a[href="https://github.com/KaTeX/KaTeX"]')).not.toBeNull();
     expect(el.querySelector('a[href="https://fontsource.org"]')).not.toBeNull();
-    expect(el.querySelector('a[href="/THIRD_PARTY_NOTICES.txt"]')).not.toBeNull();
   });
 
   it('filters by package name or license', async () => {
