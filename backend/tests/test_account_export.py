@@ -654,7 +654,7 @@ def test_delete_biometrics_day_bad_date_is_422(bio_client):
 
 
 def test_rls_migration_relaxes_read_and_delete_only():
-    sql = (MIGRATIONS / "20261231212500_user_rights_read_delete_chats.sql").read_text().lower()
+    sql = (MIGRATIONS / "20261231224421_user_rights_read_delete_chats.sql").read_text().lower()
     assert "'coach_conversations'" in sql and "'coach_messages'" in sql
     assert "training_plans'" not in sql
     assert re.search(r"alter policy premium_only on public\.%i to authenticated\s+using \(true\)\s+with check \(\(select public\.has_premium_access\(\)\)\)", sql)
