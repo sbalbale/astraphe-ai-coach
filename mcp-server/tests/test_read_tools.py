@@ -237,7 +237,7 @@ async def test_call_handler_scrubs_strava_from_any_result(fake_authenticated_cal
     monkeypatch.setitem(
         coach_tools.TOOL_HANDLERS,
         "list_workouts",
-        lambda args, aid, db: {"workouts": [{"id": "a", "source": "strava"}, {"id": "b", "source": "whoop"}]},
+        lambda args, aid, db: {"workouts": [{"id": "a", "source": "strava"}, {"id": "b", "source": "manual"}]},
     )
     out = await call_handler("list_workouts", {})
-    assert out == {"workouts": [{"id": "b", "source": "whoop"}]}
+    assert out == {"workouts": [{"id": "b", "source": "manual"}]}
