@@ -269,7 +269,7 @@ error class) and lost. Known gaps:
   and their legs keep the streams from `activityDetails`.
 
 **Attribution.** `workouts.device_name` (migration
-`20261231200000_garmin_workout_device_name.sql`) holds the device model from the
+`20261231221200_garmin_workout_device_name.sql`) holds the device model from the
 activity summary, so the app can show "Garmin [device]". Daily and sleep
 summaries don't name a device.
 
@@ -303,7 +303,7 @@ Garmin contributes to:
 - `oauth_tokens` (official): `provider='garmin'`, `auth_method='oauth2'`,
   `external_user_id` = Garmin API user id, `access_token`/`refresh_token` (Fernet),
   `expires_at`, `refresh_expires_at`, `granted_permissions`, `consented_at`,
-  `consent_version`, `device_model` (migration `20261231190000_garmin_official_oauth2.sql`).
+  `consent_version`, `device_model` (migration `20261231221100_garmin_official_oauth2.sql`).
 - `oauth_tokens` (unofficial): `provider='garmin'`, `auth_method='credential'`, `access_token` = the serialized client
   session (`garminconnect`'s own internal token store — see Auth Flow — not
   `garth`, despite that being a common auth dependency for similar libraries;
