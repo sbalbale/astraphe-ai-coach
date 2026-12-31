@@ -202,7 +202,12 @@ def _invalidate_profile_caches_sync(athlete_id: str) -> None:
             return
         from redis import Redis
 
-        r = Redis.from_url(settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2)
+        from app.core.redis import redis_client_kwargs
+
+        r = Redis.from_url(
+            settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2,
+            **redis_client_kwargs(settings.REDIS_URL),
+        )
         try:
             r.delete(f"profile:{athlete_id}", f"zones:{athlete_id}", f"state:{athlete_id}")
             r.incr(f"zones_version:{athlete_id}")

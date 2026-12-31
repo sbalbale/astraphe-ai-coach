@@ -185,14 +185,14 @@ def test_parse_document_dispatches_by_extension():
     assert file_parser.parse_document(b"anything", "notes.txt") == ""
 
 
-def test_parse_document_dispatches_xlsx_xls_and_docx(monkeypatch):
+def test_parse_document_dispatches_xlsx_and_docx_but_not_legacy_xls(monkeypatch):
     monkeypatch.setattr(file_parser, "parse_xlsx", lambda b: "xlsx")
-    monkeypatch.setattr(file_parser, "parse_xls", lambda b: "xls")
     monkeypatch.setattr(file_parser, "parse_docx", lambda b: "docx")
 
     assert file_parser.parse_document(b"x", "sheet.xlsx") == "xlsx"
-    # Legacy .xls needs xlrd; openpyxl only reads .xlsx.
-    assert file_parser.parse_document(b"x", "sheet.xls") == "xls"
+    # Legacy .xls is no longer parsed (xlrd removed); the router answers 415.
+    assert file_parser.parse_document(b"x", "sheet.xls") == ""
+    assert not hasattr(file_parser, "parse_xls")
     assert file_parser.parse_document(b"x", "Plan.DOCX") == "docx"
 
 

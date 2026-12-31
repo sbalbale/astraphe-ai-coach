@@ -157,6 +157,16 @@ def test_upload_document_rejects_unsupported_extension(coach_client, fake_db, te
     assert res.status_code == 415
 
 
+def test_upload_document_rejects_legacy_xls_with_a_hint(coach_client, fake_db, test_athlete_id):
+    # xlrd was removed (one fewer binary parser for untrusted uploads).
+    res = coach_client.post(
+        "/v1/coach/upload-document",
+        files={"file": ("plan.xls", b"\xd0\xcf\x11\xe0", "application/vnd.ms-excel")},
+    )
+    assert res.status_code == 415
+    assert ".xlsx" in res.json()["detail"]
+
+
 def test_upload_document_rejects_oversized_file(coach_client, fake_db, test_athlete_id):
     big = b"x" * (coach_router._MAX_DOC_BYTES + 1)
     res = coach_client.post(

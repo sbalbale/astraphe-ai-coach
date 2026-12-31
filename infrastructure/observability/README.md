@@ -198,6 +198,27 @@ kubectl -n observability create secret generic postgres-exporter \
 kubectl -n observability rollout restart deploy/postgres-exporter
 ```
 
+### TLS to Postgres
+
+The exporter connects with `sslmode=require` (encrypted, server certificate not verified). Postgres must have SSL on, or the exporter can't connect and **Postgres down** fires. Check before applying `exporters.yaml`:
+
+```sh
+kubectl -n supabase exec supabase-db-0 -- psql -U supabase_admin -d postgres -Atc 'SHOW ssl'   # must print "on"
+```
+
+If it prints `off`, turn SSL on first, or apply the rest of this kustomization and hold `exporters.yaml` at the previous revision until it is on. A self-signed certificate is enough for `require`. Postgres needs `ssl_cert_file` and `ssl_key_file` (`SHOW ssl_cert_file;`) to exist, be readable by the `postgres` user, and the key to be mode 0600; then `ALTER SYSTEM SET ssl = on; SELECT pg_reload_conf();`. Check `SHOW ssl` again before applying. Turning SSL on doesn't affect clients that don't ask for it (Supabase's own services connect without TLS inside the cluster).
+
+Afterwards, `pg_stat_ssl` shows the exporter's connections with `ssl = t`:
+
+```sh
+kubectl -n supabase exec supabase-db-0 -- psql -U supabase_admin -d postgres -Atc \
+  "select a.usename, s.ssl, s.version from pg_stat_ssl s join pg_stat_activity a using (pid) where a.usename = 'prometheus_exporter'"
+```
+
+### Redis password
+
+The Redis exporter authenticates as `default` with the `password` key of the `redis-exporter` Secret in `observability`. The Secret is optional: without it the exporter connects without a password, so the manifest can be applied before the Redis password rollout. Create it as part of that rollout ([`../redis/README.md`](../redis/README.md)), then `kubectl -n observability rollout restart deploy/redis-exporter`.
+
 ### Dashboards
 
 Both are in the **Infra** folder; sources and licenses are in `grafana/dashboards/NOTICE.md`.

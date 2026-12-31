@@ -3,6 +3,11 @@ Async Redis client singleton.
 
 Returns None (and logs a warning) when REDIS_URL is not configured, so all
 callers can degrade gracefully rather than crashing.
+
+REDIS_URL may carry a password (redis://:<password>@host:6379 or
+redis://default:<password>@host:6379); in production it comes from the astraphe-env
+Secret. See redis_client_kwargs() for why a password without a username is sent as
+the "default" user.
 """
 
 import logging
@@ -15,7 +20,17 @@ logger = logging.getLogger(__name__)
 _client = None
 
 
+def redis_url_has_password(url: str | None) -> bool:
+    if not url:
+        return False
+    try:
+        return bool(urlsplit(url).password)
+    except ValueError:  # expected: malformed URL
+        return False
+
+
 def describe_redis_url(url: str | None) -> str:
+    """The URL without credentials, safe to log."""
     if not url:
         return "unset"
     parsed = urlsplit(url)
@@ -23,6 +38,29 @@ def describe_redis_url(url: str | None) -> str:
     port = f":{parsed.port}" if parsed.port else ""
     netloc = f"{host}{port}" if host else parsed.netloc.split("@")[-1]
     return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+
+
+def redis_client_kwargs(url: str | None) -> dict:
+    """
+    Extra from_url() kwargs for REDIS_URL. A URL with a password but no username
+    authenticates as the "default" user (AUTH default <password>) rather than the legacy
+    AUTH <password>. On Redis 6+ the two-argument form succeeds even while the server
+    still has no password (nopass accepts any password), whereas AUTH <password> is an
+    error there. That lets the password go into REDIS_URL *before* Redis starts
+    requiring it, so the rollout has no window where the app can't connect. On a Redis
+    older than 6, redis-py retries with AUTH <password> by itself.
+    """
+    if not url:
+        return {}
+    try:
+        parsed = urlsplit(url)
+        has_password = parsed.password is not None and parsed.password != ""
+        has_username = bool(parsed.username)
+    except ValueError:  # expected: malformed URL; let from_url report it
+        return {}
+    if has_password and not has_username:
+        return {"username": "default"}
+    return {}
 
 
 def get_redis():
@@ -45,6 +83,7 @@ def get_redis():
                 decode_responses=True,
                 socket_connect_timeout=2,
                 socket_timeout=2,
+                **redis_client_kwargs(settings.REDIS_URL),
             )
             logger.info("Redis client initialised (%s)", describe_redis_url(settings.REDIS_URL))
         except Exception as exc:
@@ -82,6 +121,7 @@ def get_sync_redis():
                 decode_responses=True,
                 socket_connect_timeout=2,
                 socket_timeout=2,
+                **redis_client_kwargs(settings.REDIS_URL),
             )
         except Exception as exc:
             logger.warning("Sync Redis client init failed: %s", exc)

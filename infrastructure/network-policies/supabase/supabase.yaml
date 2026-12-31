@@ -1,0 +1,81 @@
+# Ingress policies for namespace supabase (self-hosted Supabase: Kong, GoTrue, PostgREST,
+# Realtime, Storage, Meta, Studio, Postgres supabase-db-0, ...). None of those manifests
+# are in this repo, so these policies select by port, not by label:
+#
+#   - Kong's proxy ports (8000 HTTP, 8443 HTTPS) are open to anyone. Kong is the public
+#     entry point (api clients, the app, astraphe-api, astraphe-mcp) and does its own
+#     key-auth / ACL.
+#   - Postgres (5432) is open to Supabase's own pods and to observability/postgres-exporter,
+#     nothing else. Not to astraphe: the API and MCP server use Kong (PostgREST), never
+#     Postgres directly.
+#   - Every other port (GoTrue 9999, PostgREST 3000, Meta 8080, Storage 5000, Studio
+#     3000, ...) is reachable only from inside the namespace, i.e. through Kong.
+#
+# CI migrations reach Postgres with `kubectl port-forward` (infrastructure/deploy), which
+# enters the pod's network namespace and isn't subject to NetworkPolicy. Kubelet probes
+# come from the pod's own node, which kube-router always allows.
+#
+# Ingress only: Supabase's egress (SMTP for auth mail, OAuth providers, webhooks) is left
+# open.
+
+# 1. Deny all ingress unless a policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: supabase
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# 2. Supabase's components talk to each other freely (Kong -> GoTrue/PostgREST/...,
+#    everything -> Postgres).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+  namespace: supabase
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+---
+# 3. Kong's proxy, from anywhere. Selects by port because the Kong pod's labels aren't in
+#    the repo; only Kong listens on 8000/8443 in a standard self-hosted Supabase (check
+#    with the container-port listing in ../README.md, "Supabase").
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kong-proxy
+  namespace: supabase
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8000 }
+        - { protocol: TCP, port: 8443 }
+---
+# 4. Postgres metrics: observability/postgres-exporter on 5432.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-exporter
+  namespace: supabase
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: observability }
+          podSelector:
+            matchLabels: { app: postgres-exporter }
+      ports:
+        - { protocol: TCP, port: 5432 }

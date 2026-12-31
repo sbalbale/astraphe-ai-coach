@@ -19,7 +19,7 @@ from app.core.tracing import configure_tracing
 configure_logging()
 
 from app.core.rate_limiter import RateLimiter
-from app.core.redis import close_redis, describe_redis_url, ping_redis
+from app.core.redis import close_redis, describe_redis_url, ping_redis, redis_url_has_password
 from app.core.supabase_health import ping_supabase
 from app.services.token_refresh import token_refresh_loop
 from app.services.garmin import poll_loop as garmin_poll_loop
@@ -204,6 +204,18 @@ async def validate_production_config():
         logger.warning("[startup] CLOUDFLARE_EDGE_ENFORCE is on but CLOUDFLARE_EDGE_SECRET is unset; no edge check runs")
     elif (settings.CLOUDFLARE_EDGE_SECRET or "").strip():
         logger.info("[startup] Cloudflare edge header check on, enforce=%s", settings.CLOUDFLARE_EDGE_ENFORCE)
+    if settings.APP_ENV == "production" and not settings.CLOUDFLARE_EDGE_ENFORCE:
+        # Without enforcement, any LAN or in-cluster caller can pick its own client IP
+        # (CF-Connecting-IP) and so its rate-limit bucket. Refuse only when the operator
+        # has said production is meant to enforce; otherwise shout.
+        msg = (
+            "CLOUDFLARE_EDGE_ENFORCE is off in production: client IPs from CF-Connecting-IP / "
+            "X-Forwarded-For are trusted without proof the request came through Cloudflare. "
+            "Follow docs/DEPLOYMENT.md#cloudflare-edge-header-client-ip and set it to true."
+        )
+        if settings.CLOUDFLARE_EDGE_ENFORCE_REQUIRED:
+            raise RuntimeError(msg + " Refusing to start (CLOUDFLARE_EDGE_ENFORCE_REQUIRED=true).")
+        logger.error("[startup] SECURITY: %s", msg)
     if settings.APP_ENV == "production" and settings.WHOOP_WEBHOOK_SKIP_SIG_CHECK:
         raise RuntimeError(
             "WHOOP_WEBHOOK_SKIP_SIG_CHECK must not be set when APP_ENV=production "
@@ -224,6 +236,13 @@ async def validate_production_config():
             # without Redis for the single-use state check (services/oauth_state.py).
             logger.error(
                 "[startup] REDIS_URL is unset in production: WHOOP/Strava connect callbacks will return 503."
+            )
+        elif not redis_url_has_password(settings.REDIS_URL):
+            # Redis holds cached health data and session-scoped auth fields. Warn until
+            # the password rollout (infrastructure/redis/README.md) is done.
+            logger.error(
+                "[startup] SECURITY: REDIS_URL has no password in production. Put the Redis "
+                "password in REDIS_URL (astraphe-env Secret); see infrastructure/redis/README.md."
             )
     if not settings.STRAVA_WEBHOOK_PATH_SECRET:
         logger.warning(
