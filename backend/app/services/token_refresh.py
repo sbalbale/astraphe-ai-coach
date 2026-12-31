@@ -146,12 +146,27 @@ async def claim_and_refresh_whoop_token(db, athlete_id: str, refresh_token: str)
     return token_data
 
 
+async def _refresh_expiring_garmin_tokens() -> None:
+    """Official Garmin (OAuth2) tokens: see garmin_official.refresh_expiring_tokens."""
+    from app.services import garmin_official
+
+    if not garmin_official.is_configured():
+        return
+    try:
+        refreshed = await garmin_official.refresh_expiring_tokens(get_admin_db())
+        if refreshed:
+            logger.info("[token_refresh] refreshed %d Garmin token(s)", refreshed)
+    except Exception:
+        logger.warning("[token_refresh] Garmin sweep failed", exc_info=True)
+
+
 async def token_refresh_loop() -> None:
     """Long-running asyncio task started at FastAPI startup."""
     while True:
         try:
             with loop_iteration("token_refresh"):
                 await _refresh_expiring_whoop_tokens()
+                await _refresh_expiring_garmin_tokens()
         except Exception:
             logger.exception("[token_refresh] unexpected error in refresh loop")
         await asyncio.sleep(_REFRESH_INTERVAL_SEC)

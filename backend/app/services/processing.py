@@ -114,7 +114,12 @@ _SPORT_CANONICAL_LOOKUP: dict[str, str] = {k.lower(): v for k, v in SPORT_CANONI
 
 # hr_detected (sessions found in all-day heart rate, see hr_activity_detection) is last:
 # built from 2-minute averages, it yields to anything actually recorded, even manual.
-SOURCE_PRIORITY = ["garmin", "whoop", "intervals_icu", "strava", "healthkit", "manual", "hr_detected"]
+# file_import (FIT / GPX files and Garmin data exports, services/history_import.py) ranks
+# below every connected provider and below manual entries, so an import never overwrites a
+# synced or hand-logged workout it merges into.
+SOURCE_PRIORITY = [
+    "garmin", "whoop", "intervals_icu", "strava", "healthkit", "manual", "file_import", "hr_detected",
+]
 HR_DETECTED_SOURCE = "hr_detected"
 
 _DB_SPORTS = frozenset({"run", "bike", "swim", "strength", "row", "mobility", "other"})
@@ -1714,7 +1719,7 @@ async def process_and_save_workout(
     anchor_resting_hr = athlete.get("resting_hr")
     anchor_threshold_hr = athlete.get("threshold_hr")
     anchor_threshold_hr_source = athlete.get("threshold_hr_source")
-    anchor_gender = athlete.get("gender") or "male"
+    anchor_gender = athlete.get("gender")
     # FTP / threshold pace in effect on the workout's date (anchor history, else the profile).
     from app.services.anchor_history import anchors_on, load_history, local_day
 
@@ -1758,7 +1763,7 @@ async def process_and_save_workout(
             resting_hr=int(anchor_resting_hr or 0),
             threshold_hr=int(anchor_threshold_hr or 0),
             sport=mapped_sport,
-            gender=str(anchor_gender),
+            gender=anchor_gender,
             threshold_hr_source=anchor_threshold_hr_source,
             hr_zone_method=athlete.get("hr_zone_method"),
         )

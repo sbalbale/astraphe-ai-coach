@@ -4,6 +4,7 @@
  * wait recovers most of those loads instead of the page quietly showing nothing. Writes are
  * never retried (they may have side effects), and a second 429 is returned to the caller.
  */
+import { checkResponseForConsentSignal } from './consent';
 
 /** Longest wait before the retry: a page shouldn't hang on a load for a minute. */
 export const RETRY_MAX_MS = 8000;
@@ -33,6 +34,8 @@ export async function fetchWithRetry(
   sleep: (ms: number) => Promise<void> = defaultSleep
 ): Promise<Response> {
   const res = await globalThis.fetch(input, init);
+  // A 403 with code consent_required / not_eligible: tell the layout (routes to /consent).
+  if (res?.status === 403) void checkResponseForConsentSignal(res);
   const method = (init?.method ?? 'GET').toUpperCase();
   if (res?.status !== 429 || method !== 'GET') return res;
   await sleep(retryDelayMs(res.headers?.get?.('Retry-After')));

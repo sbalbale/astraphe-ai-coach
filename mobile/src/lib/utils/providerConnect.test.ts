@@ -10,11 +10,13 @@ describe('parseConnectDeepLink', () => {
       result: CODE
     });
     expect(parseConnectDeepLink(`astraphe://connected?provider=whoop&result=${CODE}`)?.provider).toBe('whoop');
+    // Official Garmin (OAuth2 PKCE) returns the same way.
+    expect(parseConnectDeepLink(`astraphe://connected?provider=garmin&result=${CODE}`)?.provider).toBe('garmin');
   });
 
   it('ignores other links, providers and malformed codes', () => {
     expect(parseConnectDeepLink(`astraphe://other?provider=strava&result=${CODE}`)).toBeNull();
-    expect(parseConnectDeepLink(`astraphe://connected?provider=garmin&result=${CODE}`)).toBeNull();
+    expect(parseConnectDeepLink(`astraphe://connected?provider=polar&result=${CODE}`)).toBeNull();
     expect(parseConnectDeepLink('astraphe://connected?provider=strava&status=success')).toBeNull();
     expect(parseConnectDeepLink('astraphe://connected?provider=strava&result=a<b>')).toBeNull();
     expect(parseConnectDeepLink('not a url')).toBeNull();

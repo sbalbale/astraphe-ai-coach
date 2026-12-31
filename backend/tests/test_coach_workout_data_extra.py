@@ -256,7 +256,9 @@ def test_slice_stream_window_unavailable_when_no_streams():
 def test_slice_stream_window_returns_metrics():
     row = {"time_series": {"heartrate": [140.0] * 600}, "resolution_seconds": 1}
     db = _Db()
-    with patch.object(cwd, "fetch_stream_row_columns", return_value=row):
+    with patch.object(cwd, "fetch_stream_row_columns", return_value=row), patch.object(
+        cwd, "fetch_workout_by_id", return_value={"id": "w1", "source": "garmin"}
+    ):
         result = cwd.slice_stream_window(
             db, "athlete-1", "w1", start_offset_min=0, end_offset_min=5, metrics=["hr", "unknown_metric"]
         )

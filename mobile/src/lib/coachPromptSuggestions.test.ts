@@ -18,7 +18,7 @@ describe('buildCoachPromptSuggestions', () => {
     expect(out.some((s) => s.includes('TSB is +20'))).toBe(true);
   });
 
-  it('very low HRV z-score flags overtraining risk', () => {
+  it('very low HRV z-score suggests backing off', () => {
     const out = buildCoachPromptSuggestions({ ctl: 50, tsb: 0, sleepScore: 80, hrvZScore: -2 });
     expect(out.some((s) => s.includes('deeply suppressed'))).toBe(true);
   });

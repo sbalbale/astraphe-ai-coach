@@ -6,7 +6,11 @@
 	     "production" when the archive is exported for App Store / TestFlight. -->
 	<key>aps-environment</key>
 	<string>development</string>
-	<!-- No HealthKit entitlement yet: Apple Health is not offered (connect is hidden).
-	     U14 adds com.apple.developer.healthkit when it ships the HealthKit read. -->
+	<!-- Apple Health, read only (src/lib/integrations/health.ts). No clinical health
+	     records and no background delivery, so the access list stays empty. -->
+	<key>com.apple.developer.healthkit</key>
+	<true/>
+	<key>com.apple.developer.healthkit.access</key>
+	<array/>
 </dict>
 </plist>

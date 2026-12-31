@@ -164,6 +164,124 @@ groups:
               expression: B
               conditions:
                 - evaluator: { type: gt, params: [2] }
+  # Security alerts (docs/INCIDENT_RESPONSE.md). Each one is a possible incident start:
+  # note the time you were alerted, it starts the breach-notification clocks once a breach
+  # is confirmed. The durable record is the security_events table; these read the
+  # app.security log (kept 1 year), the access metrics and the Supabase auth logs.
+  - orgId: 1
+    name: astraphe-security
+    folder: Astraphe
+    interval: 1m
+    rules:
+      - uid: security-auth-failure-spike
+        title: API 401/403 spike
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "{{ $values.B.Value }} API requests were refused with 401/403 in 10 minutes (alerts above 50). Possible credential stuffing, token theft or scanning."
+          description: "Find the sources in Grafana Explore, Loki: {namespace=\"astraphe\", logger=\"app.access\"} | json | status=~\"401|403\" (client_ip, path). A burst after a deploy or a Supabase key rotation is usually expired sessions. Otherwise follow docs/INCIDENT_RESPONSE.md, Triage."
+        labels:
+          team: astraphe
+          kind: security
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "sum(increase(astraphe_http_requests_total{namespace=\"astraphe\", status=~\"401|403\"}[10m]))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: { mode: replaceNN, replaceWithValue: 0 }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [50] }
+      - uid: security-admin-route-used
+        title: Admin route used
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "{{ $values.B.Value }} admin events in 5 minutes: admin routes used, or the admin account refused (no MFA, or a third-party token). Expected only when you are doing admin work yourself."
+          description: "Read the events in Grafana Explore, Loki: {namespace=\"astraphe\", logger=\"app.security\"} | json | event_type=~\"admin\\\\..*\" (actor_user_id, event_type), or select * from security_events where event_type like 'admin.%' order by occurred_at desc. If it wasn't you: rotate the admin password, remove unknown MFA factors and follow docs/INCIDENT_RESPONSE.md."
+        labels:
+          team: astraphe
+          kind: security
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 300, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              expr: "sum(count_over_time({namespace=\"astraphe\", logger=\"app.security\"} | json | __error__=\"\" | event_type=~\"admin\\\\..*\" | event_type!=\"admin.access_denied\" or details_account_is_admin=\"true\" [5m]))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: { mode: replaceNN, replaceWithValue: 0 }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+      - uid: security-mcp-client-registered
+        title: MCP client registered
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: KeepLast
+        annotations:
+          summary: "{{ $values.B.Value }} OAuth (MCP) client registration requests reached Supabase Auth in 15 minutes."
+          description: "Dynamic client registration is open, so anyone can register a client, including one named like a trusted app. Check it: select * from security_events where event_type like 'mcp.%' order by occurred_at desc, or GET /auth/v1/admin/oauth/clients. Delete clients you don't recognise (docs/MCP_SERVER.md)."
+        labels:
+          team: astraphe
+          kind: security
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: { from: 900, to: 0 }
+            model:
+              refId: A
+              queryType: instant
+              expr: "sum(count_over_time({namespace=\"supabase\"} |= \"oauth/clients/register\" |~ \"POST\" [15m]))"
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: { mode: replaceNN, replaceWithValue: 0 }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
   # Metric alerts on monitoring/prometheus-server. Thresholds are evaluated in Grafana
   # (reduce + threshold) so each series resolves cleanly, one notification per node/pod.
   - orgId: 1

@@ -11,7 +11,7 @@ from app.core.request_context import RequestContextMiddleware
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.security_headers import SECURITY_HEADERS
 from app.services.background import spawn
-from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account
+from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, healthkit, plan, debug, analysis, training_plans, admin, notifications, weight, account, account_export, consents, coach_reports, imports
 from app.config import settings
 from app.core.log_config import configure_logging
 from app.core.tracing import configure_tracing
@@ -78,7 +78,9 @@ async def start_token_refresh_loop():
 
 @app.on_event("startup")
 async def start_strava_startup_backfill():
-    if not (settings.BACKGROUND_LOOPS_ENABLED and settings.STRAVA_STARTUP_BACKFILL_ENABLED):
+    if not (
+        settings.BACKGROUND_LOOPS_ENABLED and settings.STRAVA_ENABLED and settings.STRAVA_STARTUP_BACKFILL_ENABLED
+    ):
         return
     from app.services.strava import backfill_recent
 
@@ -96,10 +98,11 @@ async def start_whoop_startup_backfill():
 
 @app.on_event("startup")
 async def start_garmin_poll_loop():
-    # Garmin has no webhook (see docs/GARMIN_INTEGRATION.md), so this loop is
-    # the only sync path — it also self-heals on restart since its first
-    # tick runs immediately, before the first sleep.
-    if not settings.BACKGROUND_LOOPS_ENABLED:
+    # Polls the unofficial garminconnect sessions (self-hosters only). The official
+    # Garmin API pushes data to /garmin/webhook instead, so with
+    # GARMIN_CREDENTIAL_LOGIN_ENABLED off (the default) nothing polls Garmin. The first
+    # tick runs immediately, so it self-heals on restart.
+    if not (settings.BACKGROUND_LOOPS_ENABLED and settings.GARMIN_CREDENTIAL_LOGIN_ENABLED):
         return
     _spawn(garmin_poll_loop(), loop=True)
 
@@ -113,6 +116,28 @@ async def start_notification_loop():
     from app.services.notification_scheduler import notification_loop
 
     _spawn(notification_loop(), loop=True)
+
+
+@app.on_event("startup")
+async def start_retention_loop():
+    # Daily: prune dead push tokens and old auth audit entries, strip raw-payload GPS.
+    # One replica per day runs it (Redis claim); every step is idempotent anyway.
+    if not (settings.BACKGROUND_LOOPS_ENABLED and settings.RETENTION_JOB_ENABLED):
+        return
+    from app.services.retention import retention_loop
+
+    _spawn(retention_loop(), loop=True)
+
+
+@app.on_event("startup")
+async def start_account_cleanup_loop():
+    # Retries account clean-up a third party blocked (Storage, Resend, provider revokes):
+    # services/cleanup_queue.py. Jobs are claimed with SKIP LOCKED, so every replica can run it.
+    if not settings.BACKGROUND_LOOPS_ENABLED:
+        return
+    from app.services.cleanup_queue import cleanup_loop
+
+    _spawn(cleanup_loop(), loop=True)
 
 
 @app.on_event("shutdown")
@@ -155,6 +180,21 @@ async def validate_production_config():
             "TEST_ATHLETE_ID must not be set when APP_ENV=production. "
             "Remove it from your environment before starting the server."
         )
+    # Local-only AI: a free-tier Gemini key must never be enabled in production (Google may use
+    # free-tier prompts to improve its products). services/llm_provider.py.
+    from app.services.llm_provider import ai_config_problems, llm_provider_name
+
+    _ai_problems = ai_config_problems()
+    if _ai_problems:
+        if settings.APP_ENV == "production":
+            raise RuntimeError("Refusing to start: " + " ".join(_ai_problems))
+        for _p in _ai_problems:
+            logger.warning("[startup] %s Gemini stays off.", _p)
+    logger.info("[startup] LLM provider: %s", llm_provider_name())
+    if llm_provider_name() == "openai" and not settings.OPENAI_API_BASE_URL:
+        # Not fatal (everything but AI still works), but every coach reply would be "busy".
+        log = logger.error if settings.APP_ENV == "production" else logger.warning
+        log("[startup] OPENAI_API_BASE_URL is unset: the local model endpoint is not configured, AI features are unavailable.")
     if settings.CLOUDFLARE_EDGE_ENFORCE and not (settings.CLOUDFLARE_EDGE_SECRET or "").strip():
         if settings.APP_ENV == "production":
             raise RuntimeError(
@@ -414,13 +454,26 @@ app.add_middleware(
     # or the cap silently stops applying.
     path_prefixes=(f"{coach.router.prefix}/upload-document",),
 )
+# History import (Garmin export ZIP / FIT / GPX): its own, larger cap, plus room for the
+# multipart framing. Same root_path caveat as above.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.HISTORY_IMPORT_MAX_UPLOAD_BYTES + 1024 * 1024,
+    path_prefixes=(imports.router.prefix,),
+)
 # Same cap for the provider webhooks: unauthenticated until the signature check, which
 # needs the whole body, and exempt from the per-IP limit below (vendor bursts come from
 # a few shared IPs). Same root_path caveat as above.
 app.add_middleware(
     BodySizeLimitMiddleware,
     max_bytes=settings.WEBHOOK_MAX_BODY_BYTES,
-    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("garmin", "whoop", "strava")),
+    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("whoop", "strava")),
+)
+# Garmin pushes activity details (per-second samples) inline, so its cap is larger.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.GARMIN_WEBHOOK_MAX_BODY_BYTES,
+    path_prefixes=(f"{sync.router.prefix}/garmin/webhook",),
 )
 app.add_middleware(IPRateLimitMiddleware)        # middle
 app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s
@@ -452,8 +505,12 @@ app.include_router(activity_detail.router)
 app.include_router(biometrics.router)
 app.include_router(weight.router)
 app.include_router(coach.router)
-app.include_router(sync.router)
+app.include_router(coach_reports.router)
+# garmin_sync first: its /oauth/garmin/complete and DELETE /garmin must win over sync.py's
+# generic /oauth/{provider}/complete and DELETE /{provider}.
 app.include_router(garmin_sync.router)
+app.include_router(healthkit.router)
+app.include_router(sync.router)
 app.include_router(plan.router)
 app.include_router(training_plans.router)
 if settings.APP_ENV != "production":
@@ -461,8 +518,11 @@ if settings.APP_ENV != "production":
 app.include_router(analysis.router)
 app.include_router(admin.router)
 app.include_router(account.router)
+app.include_router(account_export.router)
+app.include_router(consents.router)
 app.include_router(notifications.router)
 app.include_router(client_log.router)
+app.include_router(imports.router)
 
 @app.get("/health")
 async def health_check():

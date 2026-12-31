@@ -217,12 +217,20 @@ def test_both_kinds_of_413_get_the_same_route_label(monkeypatch):
 _WEBHOOKS = ("/v1/sync/garmin/webhook", "/v1/sync/whoop/webhook", "/v1/sync/strava/webhook")
 
 
+def _cap(path):
+    from app.config import settings
+
+    if path.startswith("/v1/sync/garmin/"):
+        return settings.GARMIN_WEBHOOK_MAX_BODY_BYTES
+    return settings.WEBHOOK_MAX_BODY_BYTES
+
+
 @pytest.mark.parametrize("path", _WEBHOOKS)
 def test_oversized_webhook_by_content_length_is_rejected_unread(path):
     from app.config import settings
     from app.main import app as real_app
 
-    declared = str(settings.WEBHOOK_MAX_BODY_BYTES + 1).encode()
+    declared = str(_cap(path) + 1).encode()
     sent, consumed = _drive(real_app, path, [b"{}"],
                             headers=[(b"content-length", declared), (b"content-type", b"application/json")])
     assert sent[0]["status"] == 413
@@ -235,10 +243,10 @@ def test_oversized_chunked_webhook_is_stopped_at_the_cap(path):
     from app.main import app as real_app
 
     chunk = b" " * (64 * 1024)
-    chunks = [b"{"] + [chunk] * ((settings.WEBHOOK_MAX_BODY_BYTES // len(chunk)) * 4)
+    chunks = [b"{"] + [chunk] * ((_cap(path) // len(chunk)) * 4)
     sent, consumed = _drive(real_app, path, chunks, headers=[(b"content-type", b"application/json")])
     assert next(m for m in sent if m["type"] == "http.response.start")["status"] == 413
-    assert consumed <= settings.WEBHOOK_MAX_BODY_BYTES // len(chunk) + 2
+    assert consumed <= _cap(path) // len(chunk) + 2
 
 
 def test_normal_webhook_payload_reaches_the_handler():
@@ -246,7 +254,7 @@ def test_normal_webhook_payload_reaches_the_handler():
     import hashlib
     import hmac
     import json
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import AsyncMock, MagicMock, patch
 
     from app.dependencies import get_admin_db
     from app.main import app as real_app
@@ -257,10 +265,10 @@ def test_normal_webhook_payload_reaches_the_handler():
     real_app.dependency_overrides[get_admin_db] = lambda: MagicMock()
     try:
         with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"), \
-                patch.object(sync_router, "get_athlete_by_garmin_id", return_value=None) as lookup:
+                patch.object(sync_router.garmin_official_ingest, "process_notification", AsyncMock()) as ingest:
             r = TestClient(real_app).post("/v1/sync/garmin/webhook", content=body,
                        headers={"content-type": "application/json", "X-Garmin-Signature": sig})
     finally:
         real_app.dependency_overrides = {}
     assert r.status_code == 200
-    assert lookup.call_count == 200  # the whole body was parsed
+    assert len(ingest.await_args.args[0]["activities"]) == 200  # the whole body was parsed

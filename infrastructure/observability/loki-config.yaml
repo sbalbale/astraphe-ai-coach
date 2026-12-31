@@ -1,4 +1,5 @@
 # Loki single binary, filesystem storage on one PVC. Sized for one small app's logs.
+# Default retention 30 days; security streams 1 year (limits_config.retention_stream).
 auth_enabled: false
 
 server:
@@ -29,6 +30,18 @@ schema_config:
 
 limits_config:
   retention_period: 720h   # 30 days
+  # Security logs are kept for a year (docs/INCIDENT_RESPONSE.md): breach investigations
+  # and notices (FTC Health Breach Notification Rule, state laws) look back further than
+  # 30 days. app.security is the backend's audit logger (app/services/security_events.py);
+  # the Supabase auth (GoTrue) lines cover sign-ins, MFA and OAuth client registration.
+  # Both are low volume. Highest priority wins when a stream matches more than one rule.
+  retention_stream:
+    - selector: '{namespace="astraphe", logger="app.security"}'
+      priority: 2
+      period: 8760h   # 365 days
+    - selector: '{namespace="supabase", container=~".*auth.*"}'
+      priority: 1
+      period: 8760h   # 365 days
   ingestion_rate_mb: 8
   ingestion_burst_size_mb: 16
   max_query_series: 2000

@@ -1,10 +1,52 @@
 import logging
 from email.utils import parseaddr
+from urllib.parse import quote
 
 import httpx
 from app.config import settings
 
 _logger = logging.getLogger(__name__)
+
+
+def _contacts_configured() -> bool:
+    return bool(settings.RESEND_API_KEY and settings.RESEND_AUDIENCE_ID)
+
+
+def _contacts_url() -> str:
+    return f"https://api.resend.com/audiences/{settings.RESEND_AUDIENCE_ID}/contacts"
+
+
+def _contacts_headers() -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {settings.RESEND_API_KEY}",
+        "Content-Type": "application/json",
+    }
+
+
+def _domain(email: str | None) -> str:
+    return (email or "").rpartition("@")[2]
+
+
+async def upsert_marketing_contact(email: str, subscribed: bool) -> bool:
+    """Add or update a contact in the Resend audience. True when Resend accepted it or
+    contacts aren't configured (nothing to do); False on failure. Never raises."""
+    if not _contacts_configured() or not email:
+        return True
+    body = {"email": email, "unsubscribed": not subscribed}
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            r = await client.post(_contacts_url(), json=body, headers=_contacts_headers())
+            r.raise_for_status()
+        return True
+    except Exception as exc:  # noqa: BLE001 - a Resend outage must not break the caller
+        _logger.warning(
+            "[resend] Failed to sync contact @%s (subscribed=%s): %s",
+            _domain(email),
+            subscribed,
+            exc,
+            exc_info=True,
+        )
+        return False
 
 
 async def sync_marketing_contact(email: str, subscribed: bool) -> None:
@@ -14,28 +56,37 @@ async def sync_marketing_contact(email: str, subscribed: bool) -> None:
     Failures are logged but never surfaced to the caller so a Resend outage
     cannot block a profile save.
     """
-    if not settings.RESEND_API_KEY or not settings.RESEND_AUDIENCE_ID:
-        return
+    await upsert_marketing_contact(email, subscribed)
 
-    url = f"https://api.resend.com/audiences/{settings.RESEND_AUDIENCE_ID}/contacts"
-    headers = {
-        "Authorization": f"Bearer {settings.RESEND_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    body = {"email": email, "unsubscribed": not subscribed}
 
+async def delete_marketing_contact(email: str) -> bool:
+    """Remove the contact from the Resend audience (account deleted, or the address changed).
+
+    True when it's gone: deleted, never there (404), or contacts aren't configured.
+    False when Resend failed, so the caller can queue a retry. Never raises."""
+    if not _contacts_configured() or not email:
+        return True
+    url = f"{_contacts_url()}/{quote(email, safe='@')}"
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            r = await client.post(url, json=body, headers=headers)
-            r.raise_for_status()
-    except Exception as exc:
-        _logger.warning(
-            "[resend] Failed to sync contact @%s (subscribed=%s): %s",
-            (email or "").rpartition("@")[2],
-            subscribed,
-            exc,
-            exc_info=True,
-        )
+            r = await client.delete(url, headers=_contacts_headers())
+        if r.status_code == 404:
+            return True
+        r.raise_for_status()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _logger.warning("[resend] Failed to delete contact @%s: %s", _domain(email), exc, exc_info=True)
+        return False
+
+
+async def change_marketing_contact_email(old_email: str, new_email: str | None, subscribed: bool) -> bool:
+    """Email changed: drop the old address from the audience and, when the user has opted
+    in, add the new one. True when both steps are done. Never raises."""
+    if not await delete_marketing_contact(old_email):
+        return False
+    if subscribed and new_email:
+        return await upsert_marketing_contact(new_email, True)
+    return True
 
 
 # ---------------------------------------------------------------------------

@@ -59,8 +59,13 @@ except ImportError:  # pragma: no cover
 _RESERVED = set(vars(logging.LogRecord("", 0, "", 0, "", (), None))) | {"message", "asctime", "taskName"}
 
 
-# URL path prefixes whose next segment is a secret (the Strava webhook callback secret).
-SECRET_PATH_MARKERS = ("/sync/strava/webhook/",)
+# URL path prefixes whose next segment is a secret (the Strava webhook callback secret,
+# GARMIN_WEBHOOK_SECRET on the Garmin lifecycle webhooks).
+SECRET_PATH_MARKERS = (
+    "/sync/strava/webhook/",
+    "/sync/garmin/webhook/deregistrations/",
+    "/sync/garmin/webhook/user-permissions/",
+)
 
 
 def redact_secret_path(path: str) -> str:

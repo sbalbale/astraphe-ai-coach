@@ -86,7 +86,7 @@ def compute_workout_tss(
             resting_hr=int(athlete.get("resting_hr") or 0),
             threshold_hr=int(athlete.get("threshold_hr") or 0),
             sport=sport,
-            gender=str(athlete.get("gender") or "male"),
+            gender=athlete.get("gender"),
             threshold_hr_source=athlete.get("threshold_hr_source"),
             hr_zone_method=athlete.get("hr_zone_method"),
         )
