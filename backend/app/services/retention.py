@@ -11,7 +11,7 @@
   Routes shown in the app come from ``activity_streams`` and are not touched.
 
 The SQL work is done by service-role-only functions from migration
-20261231170000_retention_minimization.sql. ``retention_loop`` checks once an hour; a Redis
+20261231221855_retention_minimization.sql. ``retention_loop`` checks once an hour; a Redis
 key claimed per UTC day lets one replica run the day's pass (without Redis every replica
 runs it, which is harmless: every step is idempotent). Each step is independent, so one
 failing step doesn't stop the rest.

@@ -58,7 +58,7 @@ Important fields:
 - `user_id`
 - `display_name`
 - `date_of_birth`
-- `gender` — nullable, no default; `male`, `female` or `unspecified` ("Prefer not to say"). Picks Banister's TRIMP constant; null or `unspecified` uses the midpoint of the two (`20261231170000_retention_minimization.sql`)
+- `gender` — nullable, no default; `male`, `female` or `unspecified` ("Prefer not to say"). Picks Banister's TRIMP constant; null or `unspecified` uses the midpoint of the two (`20261231221855_retention_minimization.sql`)
 - `city`
 - `country_code`
 - `weight_kg`
@@ -434,7 +434,7 @@ When migrations change tables, update this document manually and optionally rege
 
 ## Retention
 
-`backend/app/services/retention.py` runs once a day (one replica, Redis claim) and calls service-role-only functions from `20261231170000_retention_minimization.sql`:
+`backend/app/services/retention.py` runs once a day (one replica, Redis claim) and calls service-role-only functions from `20261231221855_retention_minimization.sql`:
 
 - deletes `push_tokens` rows marked `invalid_at`, and rows not re-registered for `RETENTION_PUSH_TOKEN_STALE_DAYS` (270);
 - deletes GoTrue `auth.audit_log_entries` older than `RETENTION_AUTH_AUDIT_DAYS` (90) (`retention_prune_auth_audit_log`);

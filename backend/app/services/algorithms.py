@@ -104,7 +104,7 @@ def calculate_cycling_tss(duration_sec: int, np_watts: float, ftp: int) -> float
 # ==========================================
 
 # Banister's lactate-curve constant by sex. Gender is optional (null or 'unspecified'
-# since migration 20261231170000); without it the midpoint of the two published values
+# since migration 20261231221855); without it the midpoint of the two published values
 # is used rather than assuming either.
 BANISTER_K_MALE = 1.92
 BANISTER_K_FEMALE = 1.67
