@@ -180,7 +180,7 @@ export function buildCoachPromptSuggestions(input: Omit<CoachSuggestionInputs, '
   // 2. Autonomic Strain (HRV)
   if (hrvZScore !== null && Number.isFinite(hrvZScore)) {
     if (hrvZScore < -1.5) {
-      out.push(`My HRV is deeply suppressed (${hrvZScore.toFixed(1)} SD). Am I at risk of overtraining?`);
+      out.push(`My HRV is deeply suppressed (${hrvZScore.toFixed(1)} SD). Should I back off this week?`);
     } else if (hrvZScore > 1.0) {
       out.push(`My HRV is up today. Should I take advantage of this recovery window for extra intensity?`);
     }

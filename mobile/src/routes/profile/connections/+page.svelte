@@ -29,6 +29,7 @@
     type GarminConnectionInfo
   } from '$lib/utils/garminConnect';
   import { onMount } from 'svelte';
+  import { connectBadge, unlinkMessage, type ConnectableAppId } from '$lib/utils/connectionAvailability';
 
   const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
@@ -362,15 +363,13 @@
     }
   }
 
-  type AppId = 'strava' | 'whoop' | 'garmin' | 'apple';
+  type AppId = ConnectableAppId;
   const APPS: { id: AppId; name: string; mono: string; desc: string }[] = [
     { id: 'whoop', name: 'WHOOP', mono: 'WH', desc: 'Recovery & HRV · sleep' },
     { id: 'garmin', name: 'Garmin Connect', mono: 'GC', desc: 'Wearables & training log' },
     { id: 'strava', name: 'Strava', mono: 'ST', desc: 'Activities & routes' },
     { id: 'apple', name: 'Apple Health', mono: 'AH', desc: 'Sleep & workouts' }
   ];
-  /** Not offered yet: Strava's API needs a paid plan. Someone already linked can still unlink. */
-  const COMING_SOON: ReadonlySet<AppId> = new Set(['strava', 'apple']);
 
   const field =
     'w-full h-12 px-3.5 bg-bg0 border border-border rounded-[14px] text-sm text-text0 outline-none focus:border-blue';
@@ -383,7 +382,7 @@
       title: `Unlink ${name}?`,
       message: garminOfficial
         ? 'Astraphe disconnects from Garmin and deletes the data it received from Garmin.'
-        : `Astraphe stops syncing from ${name}. Data already imported stays.`,
+        : unlinkMessage(id, name),
       confirmText: 'Unlink',
       cancelText: 'Cancel',
       confirmTone: 'danger'
@@ -412,6 +411,7 @@
   {:else}
   {#each APPS as app (app.id)}
     {@const connected = integrations[app.id].connected}
+    {@const badge = connectBadge(app.id, connected, (integrations[app.id] as { available?: boolean }).available)}
     <div class="flex items-center gap-3 p-3.5 rounded-[20px] bg-bg2 border border-border">
       <span aria-hidden="true" class="shrink-0 w-11 h-11 rounded-xl bg-bg3 flex items-center justify-center font-mono text-[13px] text-text1">{app.mono}</span>
       <span class="flex-1 min-w-0 flex flex-col gap-0.5">
@@ -428,8 +428,8 @@
           </span>
         {/if}
       </span>
-      {#if (COMING_SOON.has(app.id) || (app.id === 'garmin' && garminInfo != null && garminMode === 'unavailable')) && !connected}
-        <span class="shrink-0 h-10 px-3 rounded-xl border border-border text-[13px] text-text2 flex items-center">Soon</span>
+      {#if badge || (app.id === 'garmin' && garminInfo != null && garminMode === 'unavailable' && !connected)}
+        <span class="shrink-0 h-10 px-3 rounded-xl border border-border text-[13px] text-text2 flex items-center">{badge ?? 'Not available'}</span>
       {:else if connected}
         <button
           type="button"

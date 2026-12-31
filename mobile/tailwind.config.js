@@ -26,7 +26,7 @@ export default {
         /** Selected / highlighted surfaces tinted with the accent. */
         'accent-surface': { DEFAULT: '#15212F', border: '#2E3B4C', avatar: '#1F2A38' },
         /** Quietest text: shortcut hints, placeholders. */
-        text3: '#6A6A72',
+        text3: '#86868F', // ≥4.5:1 on bg0–bg3 (WCAG AA), a shade darker than text2
         blue: {
           DEFAULT: '#7FB4FF',
           dim: 'rgba(127,180,255,0.14)',

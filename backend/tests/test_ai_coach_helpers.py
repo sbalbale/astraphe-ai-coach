@@ -166,6 +166,7 @@ def test_summarize_athlete_profile_with_data():
     db.table.return_value.select.return_value.eq.return_value.maybe_single.return_value.execute.return_value = SimpleNamespace(
         data={
             "display_name": "Sean",
+            "date_of_birth": "1990-01-01",
             "gender": "m",
             "timezone_offset_min": -300,
             "resting_hr": 48,
@@ -180,7 +181,11 @@ def test_summarize_athlete_profile_with_data():
         }
     )
     result = ai_coach._summarize_athlete_profile(db, "ath-1")
-    assert result["display_name"] == "Sean"
+    # Data minimization: no name or exact date of birth for the model, only an age band.
+    assert "display_name" not in result and "Sean" not in str(result)
+    assert "1990" not in str(result) and result["age_band"] == "18+"
+    select_cols = db.table.return_value.select.call_args.args[0]
+    assert "display_name" not in select_cols and "email" not in select_cols
     assert result["anchors"]["max_hr"] == 190
     # The coach quoted a stale 275 W memory because the profile FTP wasn't in its context.
     assert result["anchors"]["ftp_watts"] == 280

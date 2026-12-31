@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 
 from app.services.background import spawn as spawn_background
 from app.config import settings
-from app.dependencies import get_current_athlete, get_admin_db, action_rate_limit
+from app.dependencies import get_current_athlete, get_admin_db, action_rate_limit, require_health_data_consent
 from app.services import garmin as garmin_service
 from app.services import garmin_official
 from app.services.oauth_state import OAuthStateError, stash_pending_link, take_pending_link
@@ -89,7 +89,7 @@ def _persist_and_schedule(
     }
 
 
-@router.post("/garmin/connect", dependencies=[Depends(_require_credential_login), Depends(action_rate_limit("garmin_login", 5, 3600, "Too many Garmin login attempts. Try again in an hour."))])
+@router.post("/garmin/connect", dependencies=[Depends(_require_credential_login), Depends(require_health_data_consent), Depends(action_rate_limit("garmin_login", 5, 3600, "Too many Garmin login attempts. Try again in an hour."))])
 async def garmin_connect(
     payload: GarminConnectPayload,
     background_tasks: BackgroundTasks,
@@ -130,7 +130,7 @@ async def garmin_connect(
     return _persist_and_schedule(client, athlete_id, admin_db, background_tasks, payload.days)
 
 
-@router.post("/garmin/connect/mfa", dependencies=[Depends(_require_credential_login), Depends(action_rate_limit("garmin_mfa", 10, 3600, "Too many verification attempts. Try again later."))])
+@router.post("/garmin/connect/mfa", dependencies=[Depends(_require_credential_login), Depends(require_health_data_consent), Depends(action_rate_limit("garmin_mfa", 10, 3600, "Too many verification attempts. Try again later."))])
 async def garmin_connect_mfa(
     payload: GarminMfaPayload,
     background_tasks: BackgroundTasks,
@@ -165,7 +165,7 @@ async def garmin_connect_mfa(
     return _persist_and_schedule(client, athlete_id, admin_db, background_tasks, payload.days)
 
 
-@router.post("/garmin/backfill", dependencies=[Depends(_require_credential_login), Depends(action_rate_limit("backfill:garmin", 3, 3600, "Backfill already requested recently. Try again later."))])
+@router.post("/garmin/backfill", dependencies=[Depends(_require_credential_login), Depends(require_health_data_consent), Depends(action_rate_limit("backfill:garmin", 3, 3600, "Backfill already requested recently. Try again later."))])
 async def garmin_backfill_now(
     days: int = 90,
     athlete_id: str = Depends(get_current_athlete),
