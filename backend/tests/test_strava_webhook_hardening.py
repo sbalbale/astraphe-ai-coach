@@ -542,3 +542,11 @@ def test_startup_warns_when_path_secret_short(monkeypatch, caplog):
     msgs = [r.getMessage() for r in caplog.records]
     assert any("STRAVA_WEBHOOK_PATH_SECRET is short (12 chars)" in m for m in msgs)
     assert not any("short-secret" in m for m in msgs)
+
+
+@pytest.fixture(autouse=True)
+def _strava_enabled(monkeypatch):
+    """These tests cover the integration itself; it is off by default (STRAVA_ENABLED)."""
+    from app.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "STRAVA_ENABLED", True)

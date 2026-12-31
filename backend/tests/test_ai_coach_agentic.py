@@ -296,7 +296,7 @@ def test_agentic_hop_error_after_readonly_tool_reports_generic_error():
     assert "ran into an error" in text
 
 
-def test_agentic_hop_error_with_no_prior_tool_reraises():
+def test_agentic_hop_error_with_no_prior_tool_reraises(gemini_opt_in):
     db = MagicMock()
     with _db_patches(), patch.object(
         ai_coach._client.models, "generate_content", side_effect=RuntimeError("total failure")
@@ -321,7 +321,7 @@ def test_agentic_transient_error_retries_then_succeeds():
     assert text == "Recovered after retry."
 
 
-def test_agentic_falls_back_to_second_model_on_overload():
+def test_agentic_falls_back_to_second_model_on_overload(gemini_opt_in):
     db = MagicMock()
     seen_models = []
 
@@ -382,7 +382,7 @@ def test_agentic_tools_disabled_is_one_model_call_with_no_tools():
     assert seen[0]["config"].system_instruction
 
 
-def test_agentic_fails_over_to_the_fallback_model_after_one_transient_error():
+def test_agentic_fails_over_to_the_fallback_model_after_one_transient_error(gemini_opt_in):
     """A failing call can itself take 10+ s, so the primary is not retried when a fallback exists."""
     db = MagicMock()
     calls: list[str] = []
@@ -404,7 +404,7 @@ def test_agentic_fails_over_to_the_fallback_model_after_one_transient_error():
     mock_sleep.assert_not_called()
 
 
-def test_agentic_fails_over_when_the_primary_request_times_out():
+def test_agentic_fails_over_when_the_primary_request_times_out(gemini_opt_in):
     """Production: gemini-3.5-flash-lite hung for the 45 s request timeout and httpx raised
     ReadTimeout("The read operation timed out"), which was not matched as transient."""
     import httpx
@@ -483,7 +483,8 @@ def test_agentic_keeps_scratchpad_on_gemma():
     assert ai_coach.SCRATCHPAD_UNAVAILABLE_NOTE not in seen["config"].system_instruction
 
 
-# --- CHAT_LLM_PROVIDER=openai: chat on a self-hosted model, Gemini fallback -----------------------
+# --- Opt-in Gemini (ALLOW_GEMINI, paid key) + CHAT_LLM_PROVIDER=openai: chat on a self-hosted
+# model, Gemini fallback. The default (local-only) has no fallback: test_local_only_ai.py. ----------
 
 
 def _strata_settings():
@@ -491,6 +492,9 @@ def _strata_settings():
 
     stack = ExitStack()
     for name, value in {
+        "ALLOW_GEMINI": True,
+        "GEMINI_FREE_TIER": False,
+        "LLM_PROVIDER": "gemini",
         "CHAT_LLM_PROVIDER": "openai",
         "CHAT_MODEL": "strata-model",
         "OPENAI_API_BASE_URL": "https://llm.example/v1",

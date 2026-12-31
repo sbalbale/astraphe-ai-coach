@@ -13,6 +13,7 @@ from supabase import Client
 
 from app.models.biometrics import DailyBiometrics
 from app.models.workout import WorkoutPayload
+from app.services.data_sources import exclude_strava_sourced, is_strava_sourced
 from app.services.day_strain import workout_row_strain_fields
 from app.services.hr_zones import get_athlete_zones
 from app.services.processing import (
@@ -269,7 +270,8 @@ def query_workouts(
     res = q.order("started_at", desc=True).limit(limit).execute()
     # A piece of another source's recording (duplicate_of set) is already inside that workout:
     # listing or summing it would count the same effort twice.
-    return [r for r in (res.data or []) if not r.get("duplicate_of")]
+    # Strava-only workouts never reach the coach or MCP (Strava API Agreement §5.3, §5.16).
+    return [r for r in exclude_strava_sourced(res.data) if not r.get("duplicate_of")]
 
 
 def fetch_workout_by_id(db: Client, athlete_id: str, workout_id: str) -> dict[str, Any] | None:
@@ -281,7 +283,8 @@ def fetch_workout_by_id(db: Client, athlete_id: str, workout_id: str) -> dict[st
         .maybe_single()
         .execute()
     )
-    return res.data if res and res.data else None
+    row = res.data if res and res.data else None
+    return None if is_strava_sourced(row) else row
 
 
 def resolve_workout_row(
@@ -373,6 +376,8 @@ def slice_stream_window(
             "message": f"Window max {STREAM_WINDOW_MAX_MIN} minutes",
         }
 
+    if fetch_workout_by_id(db, athlete_id, workout_id) is None:  # missing or Strava-only
+        return {"error": "streams_unavailable", "workout_id": workout_id}
     row = fetch_stream_row_columns(db, workout_id, athlete_id)
     if not row or not row.get("time_series"):
         return {"error": "streams_unavailable", "workout_id": workout_id}

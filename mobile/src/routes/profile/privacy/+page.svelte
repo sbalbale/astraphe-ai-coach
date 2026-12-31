@@ -5,6 +5,50 @@
   import { navTo } from '$lib/nav';
 
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
+  import { authStore } from '$lib/stores/authStore.svelte';
+  import { consentStore } from '$lib/stores/consentStore.svelte';
+  import { grantConsents, withdrawConsent } from '$lib/api/consents';
+  import { errorMessage } from '$lib/apiError';
+  import { confirm } from '$lib/confirm';
+  import { LEGAL_URLS } from '$lib/legalLinks';
+  import { WITHDRAW_CONSEQUENCES, type WithdrawableKind } from '$lib/consent';
+
+  // Consents (athlete_consents): health data and AI processing can be withdrawn here.
+  let consentBusy = $state<WithdrawableKind | null>(null);
+  let consentError = $state<string | null>(null);
+  const consentStatus = $derived(consentStore.status);
+  const grantedAt = (kind: string) => consentStatus?.granted.find((g) => g.kind === kind && g.current)?.granted_at ?? null;
+  const consentRows: { kind: WithdrawableKind; title: string }[] = [
+    { kind: 'health_data', title: 'Health and fitness data' },
+    { kind: 'ai_processing', title: 'AI coach processing' }
+  ];
+
+  async function withdraw(kind: WithdrawableKind) {
+    const c = WITHDRAW_CONSEQUENCES[kind];
+    const ok = await confirm({ title: c.title, message: c.message, confirmText: 'Withdraw', confirmTone: 'danger' });
+    if (!ok) return;
+    consentBusy = kind;
+    consentError = null;
+    try {
+      consentStore.set(await withdrawConsent(kind));
+    } catch (e) {
+      consentError = errorMessage(e, "Couldn't save that change. Try again.");
+    } finally {
+      consentBusy = null;
+    }
+  }
+
+  async function giveAgain(kind: WithdrawableKind) {
+    consentBusy = kind;
+    consentError = null;
+    try {
+      consentStore.set(await grantConsents({ kinds: [kind], source: 'settings' }));
+    } catch (e) {
+      consentError = errorMessage(e, "Couldn't save that change. Try again.");
+    } finally {
+      consentBusy = null;
+    }
+  }
 
   const defaultSettings = {
     share_data: false,
@@ -18,6 +62,7 @@
   let saveError = $state<string | null>(null);
 
   onMount(async () => {
+    void consentStore.refresh(authStore.user?.id ?? null);
     try {
       await athleteStore.fetchAll();
     } catch {
@@ -76,6 +121,42 @@
           />
         </div>
       {/each}
+    </section>
+  </div>
+
+  <div class="flex flex-col gap-2">
+    <span class="font-mono text-[11px] text-text2">Your consents</span>
+    {#if consentError}
+      <p role="alert" class="m-0 px-4 py-3 rounded-[14px] bg-red-dim border border-red/30 text-[13px] text-red">{consentError}</p>
+    {/if}
+    <section aria-label="Your consents" class="bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col">
+      {#each consentRows as row, i (row.kind)}
+        {@const on = !!grantedAt(row.kind)}
+        <div class="flex items-center gap-4 py-3.5 {i ? 'border-t border-border' : ''}">
+          <div class="flex-1 min-w-0 flex flex-col gap-0.5">
+            <span class="text-base font-medium">{row.title}</span>
+            <span class="text-[13px] leading-[1.4] text-text2">
+              {#if !consentStatus}Loading…{:else if on}Given {new Date(grantedAt(row.kind) ?? '').toLocaleDateString()}{:else}Withdrawn: {WITHDRAW_CONSEQUENCES[row.kind].off}{/if}
+            </span>
+          </div>
+          {#if consentStatus}
+            <button
+              type="button"
+              class="h-10 px-4 rounded-[12px] border text-sm font-medium cursor-pointer bg-transparent {on ? 'border-red/70 text-red' : 'border-border text-text0'}"
+              disabled={consentBusy !== null}
+              onclick={() => (on ? withdraw(row.kind) : giveAgain(row.kind))}
+            >
+              {consentBusy === row.kind ? 'Saving…' : on ? 'Withdraw' : 'Give consent'}
+            </button>
+          {/if}
+        </div>
+      {/each}
+      <p class="m-0 py-3.5 border-t border-border text-[13px] leading-[1.45] text-text2">
+        You agreed to the <a href={LEGAL_URLS.terms} target="_blank" rel="noopener noreferrer" class="text-text0 underline">Terms of Service</a>
+        and <a href={LEGAL_URLS.privacy} target="_blank" rel="noopener noreferrer" class="text-text0 underline">Privacy Policy</a>{#if grantedAt('terms')} on {new Date(grantedAt('terms') ?? '').toLocaleDateString()}{/if}.
+        See the <a href={LEGAL_URLS.healthData} target="_blank" rel="noopener noreferrer" class="text-text0 underline">Consumer Health Data Privacy Policy</a>.
+        To withdraw from these, delete your account below.
+      </p>
     </section>
   </div>
 

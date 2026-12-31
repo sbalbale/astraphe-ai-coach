@@ -492,6 +492,30 @@ def last_sign_in_timestamp(claims: dict) -> int | None:
     return max(stamps) if stamps else None
 
 
+def token_recently_signed_in(token: str | None) -> bool:
+    """Whether a token the request has already verified (get_current_athlete) comes from
+    a sign-in within REAUTH_MAX_AGE_SECONDS. False for a missing or unreadable token."""
+    import time
+
+    if not token:
+        return False
+    try:
+        signed_in_at = last_sign_in_timestamp(unverified_jwt_claims(token))
+    except Exception:  # noqa: BLE001
+        return False
+    now = time.time()
+    return (
+        signed_in_at is not None
+        and now - signed_in_at <= REAUTH_MAX_AGE_SECONDS
+        and signed_in_at - now <= _REAUTH_CLOCK_SKEW_SECONDS
+    )
+
+
+def bearer_token(request: Any) -> str | None:
+    header = (getattr(request, "headers", None) or {}).get("authorization") or ""
+    return header[7:].strip() if header.lower().startswith("bearer ") else None
+
+
 async def get_recently_authenticated_user(
     credentials: HTTPAuthorizationCredentials = Security(security),
     db: Client = Depends(get_user_db),
@@ -906,3 +930,64 @@ async def get_current_gemini_analysis_model(
     config: UserConfig = Depends(get_user_config),
 ) -> str:
     return config.gemini_analysis_model
+
+
+# ---------------------------------------------------------------------------
+# Consents (athlete_consents; app/models/consent.py has the current versions)
+# ---------------------------------------------------------------------------
+
+async def get_consent_state(
+    athlete_id: str = Depends(get_current_athlete),
+    db: Client = Depends(get_admin_db),
+):
+    """The caller's date of birth and active consents. Read with the service role,
+    scoped to the athlete id from the verified token (the gated routes don't all have a
+    user client). Fails closed: if they can't be read, the request is refused (503)."""
+    from app.services import consents as consent_service
+
+    try:
+        return await run_supabase_call(lambda: consent_service.load_consent_state(db, athlete_id))
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("consents: state read failed athlete_id=%s", athlete_id, exc_info=True)
+        raise HTTPException(status_code=503, detail="Couldn't check your account. Try again.")
+
+
+def require_consents(kinds: tuple[str, ...] | None = None):
+    """
+    Refuse the request with 403 ``{"code": "consent_required", "missing": [...]}`` unless
+    the caller has a date of birth (13+), the account consents (Terms, Privacy Policy, US
+    residency), parental consent when aged 13-17, and every kind in ``kinds`` (all the
+    required ones when None) at its current version. The app routes to its consent
+    screen on that code. Use as ``Depends(require_consents(("health_data",)))``.
+    """
+
+    async def _dep(state=Depends(get_consent_state)) -> None:
+        from app.services.consents import CONSENT_REQUIRED_CODE
+
+        missing = state.missing(kinds)
+        if missing:
+            withdrawn_only = all(state.deliberately_withdrawn(k) for k in missing)
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": CONSENT_REQUIRED_CODE,
+                    "missing": missing,
+                    # Withdrawn in Privacy settings: the app doesn't block, it explains.
+                    "withdrawn": withdrawn_only,
+                    "message": (
+                        "You turned this off in Privacy settings. Turn it back on there to use it."
+                        if withdrawn_only
+                        else "Review and accept the latest terms and permissions to continue."
+                    ),
+                },
+            )
+
+    return _dep
+
+
+# Shared gates for the routers: the AI coach / AI analysis need both health-data and
+# AI-processing consent; provider connect, sync and backfill need health-data consent.
+require_ai_consents = require_consents(("health_data", "ai_processing"))
+require_health_data_consent = require_consents(("health_data",))

@@ -1,0 +1,575 @@
+"""Official Garmin (Connect Developer Program) push/ping ingestion.
+
+Sample payloads follow the Health API / Activity API notification formats: a JSON object
+keyed by summary type, each entry either the summary itself (PUSH) or
+``{userId, callbackURL}`` (PING).
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+from datetime import date, datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.dependencies import get_admin_db
+from app.main import app
+from app.routers import sync as sync_router
+from app.services import garmin_official_ingest as ing
+
+T0 = 1_767_000_000  # 2025-12-29T09:20:00Z
+
+ACTIVITY = {
+    "userId": "g-user-1",
+    "summaryId": "21047282990",
+    "activityId": 21047282990,
+    "activityName": "Morning Run",
+    "durationInSeconds": 1800,
+    "startTimeInSeconds": T0,
+    "startTimeOffsetInSeconds": -18000,
+    "activityType": "RUNNING",
+    "averageHeartRateInBeatsPerMinute": 151,
+    "maxHeartRateInBeatsPerMinute": 172,
+    "averageSpeedInMetersPerSecond": 3.2,
+    "activeKilocalories": 410,
+    "deviceName": "Forerunner 965",
+    "distanceInMeters": 5760.0,
+    "totalElevationGainInMeters": 42.0,
+    "manual": False,
+}
+
+ACTIVITY_DETAIL = {
+    "userId": "g-user-1",
+    "summaryId": "21047282990-detail",
+    "activityId": 21047282990,
+    "summary": {k: v for k, v in ACTIVITY.items() if k not in ("userId", "summaryId")},
+    "samples": [
+        {"startTimeInSeconds": T0, "heartRate": 120, "speedMetersPerSecond": 3.0, "stepsPerMinute": 170,
+         "elevationInMeters": 10.0, "totalDistanceInMeters": 0.0, "latitudeInDegree": 42.36, "longitudeInDegree": -71.06},
+        {"startTimeInSeconds": T0 + 1, "heartRate": 122, "speedMetersPerSecond": 3.1, "stepsPerMinute": 172,
+         "elevationInMeters": 10.2, "totalDistanceInMeters": 3.1},
+        {"startTimeInSeconds": T0 + 2, "heartRate": 125, "speedMetersPerSecond": 3.2, "stepsPerMinute": 174,
+         "elevationInMeters": 10.4, "totalDistanceInMeters": 6.3, "latitudeInDegree": 42.3601, "longitudeInDegree": -71.0601},
+    ],
+}
+
+DAILY = {
+    "userId": "g-user-1",
+    "summaryId": "x3a4f-6773a580",
+    "calendarDate": "2025-12-29",
+    "startTimeInSeconds": T0 - 33600,
+    "durationInSeconds": 86400,
+    "restingHeartRateInBeatsPerMinute": 48,
+    "timeOffsetHeartRateSamples": {"0": 60, "15": 62, "30": 64, "120": 70, "135": 72},
+}
+
+SLEEP = {
+    "userId": "g-user-1",
+    "summaryId": "x3a4f-6772e9c0",
+    "calendarDate": "2025-12-29",
+    "durationInSeconds": 25200,
+    "startTimeInSeconds": T0 - 30000,
+    "startTimeOffsetInSeconds": -18000,
+    "deepSleepDurationInSeconds": 5400,
+    "lightSleepDurationInSeconds": 14400,
+    "remSleepInSeconds": 5400,
+    "awakeDurationInSeconds": 1200,
+    "sleepLevelsMap": {
+        "deep": [{"startTimeInSeconds": T0 - 30000, "endTimeInSeconds": T0 - 24600}],
+        "light": [{"startTimeInSeconds": T0 - 24600, "endTimeInSeconds": T0 - 10200}],
+        "rem": [{"startTimeInSeconds": T0 - 10200, "endTimeInSeconds": T0 - 4800}],
+        "awake": [{"startTimeInSeconds": T0 - 4800, "endTimeInSeconds": T0 - 3600}],
+    },
+    "validation": "ENHANCED_TENTATIVE",
+    "timeOffsetSleepSpo2": {"0": 95, "60": 97},
+    "naps": [{"napDurationInSeconds": 1800, "napStartTimeInSeconds": T0 + 20000, "napOffsetInSeconds": -18000}],
+}
+
+HRV = {
+    "userId": "g-user-1",
+    "summaryId": "x3a4f-hrv",
+    "calendarDate": "2025-12-29",
+    "lastNightAvg": 62,
+    "lastNight5MinHigh": 88,
+    "startTimeOffsetInSeconds": -18000,
+    "durationInSeconds": 25200,
+    "startTimeInSeconds": T0 - 30000,
+    "hrvValues": {"300": 58, "600": 64},
+}
+
+BODY_COMP = {
+    "userId": "g-user-1",
+    "summaryId": "x3a4f-bc-1",
+    "measurementTimeInSeconds": T0,
+    "measurementTimeOffsetInSeconds": -18000,
+    "muscleMassInGrams": 33000,
+    "boneMassInGrams": 3000,
+    "bodyWaterInPercent": 58.0,
+    "bodyFatInPercent": 15.2,
+    "bodyMassIndex": 22.1,
+    "weightInGrams": 70300,
+}
+
+CALLBACK = "https://apis.garmin.com/wellness-api/rest/dailies?uploadStartTimeInSeconds=1&uploadEndTimeInSeconds=2&token=pull"
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _db_with_user(athlete_id="ath-1", token="tok-abc"):
+    db = MagicMock()
+    db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+        data=[{"athlete_id": athlete_id, "access_token": token}]
+    )
+    return db
+
+
+@pytest.fixture
+def stubs(monkeypatch):
+    """Replace every save path with a recorder."""
+    s = SimpleNamespace(
+        workout=AsyncMock(return_value="w-1"),
+        bio=MagicMock(),
+        hr=AsyncMock(return_value=0),
+        stages=MagicMock(return_value=4),
+        naps=MagicMock(return_value=["2025-12-29"]),
+        streams=MagicMock(return_value=True),
+        zones=MagicMock(),
+        laps=MagicMock(),
+        weigh=MagicMock(return_value=1),
+        pmc=AsyncMock(),
+        debrief=MagicMock(),
+        strain=MagicMock(return_value=0),
+        stored=MagicMock(return_value=False),
+        order=[],
+    )
+    s.pmc.side_effect = lambda *a: s.order.append("pmc")
+    monkeypatch.setattr(ing, "CALLBACK_RETRY_DELAYS_S", (0, 0))
+    monkeypatch.setattr(ing, "FILE_WAIT_FOR_SUMMARY_DELAYS_S", (0,))
+    monkeypatch.setattr(ing.garmin_svc, "_streams_already_stored", s.stored)
+    import app.services.processing as processing
+
+    monkeypatch.setattr(processing, "_refresh_daily_strain_for_instant_sync", s.strain)
+    monkeypatch.setattr(ing, "process_and_save_workout", s.workout)
+    monkeypatch.setattr(ing, "process_and_save_biometrics", s.bio)
+    monkeypatch.setattr(ing.garmin_svc, "store_heart_rate_series_and_detect", s.hr)
+    monkeypatch.setattr(ing.garmin_svc, "save_sleep_stage_segments", s.stages)
+    monkeypatch.setattr(ing.garmin_svc, "save_garmin_naps", s.naps)
+    monkeypatch.setattr(ing.garmin_svc, "_athlete_offset_min", lambda db, a: -300)
+    monkeypatch.setattr(ing.garmin_svc, "_upsert_activity_streams", s.streams)
+    monkeypatch.setattr(ing.garmin_svc, "_update_workout_hr_zones_from_streams", s.zones)
+    monkeypatch.setattr(ing.garmin_svc, "_persist_activity_laps", s.laps)
+    monkeypatch.setattr(ing.garmin_svc, "_recompute_tss_and_pmc", s.pmc)
+    import app.services.weight as weight
+    import app.services.background as background
+    import app.core.cache_invalidation as ci
+
+    monkeypatch.setattr(weight, "save_garmin_weigh_ins", s.weigh)
+    monkeypatch.setattr(ci, "invalidate_athlete_caches", AsyncMock())
+
+    def _spawn(coro):
+        coro.close()
+        s.order.append("debrief")
+        s.debrief()
+
+    monkeypatch.setattr(background, "spawn", _spawn)
+    return s
+
+
+# ---------------------------------------------------------------------------
+# Mapping
+
+
+def test_activity_maps_to_workout_payload():
+    p = ing.build_activity_payload(ACTIVITY)
+    assert p.source == "garmin"
+    assert p.external_id == "21047282990"
+    assert p.garmin_activity_id == 21047282990
+    assert p.workout_type == "run"
+    assert p.start_time == datetime.fromtimestamp(T0, tz=timezone.utc)
+    assert p.duration_seconds == 1800
+    assert p.distance_m == 5760.0
+    assert p.average_hr == 151 and p.max_hr == 172
+    assert p.avg_pace_sec_km == 312
+    assert p.title == "Morning Run"
+    assert ing.device_name_of(ACTIVITY) == "Forerunner 965"
+
+
+def test_multisport_parent_and_unusable_activity_are_skipped():
+    assert ing.build_activity_payload({**ACTIVITY, "isParent": True}) is None
+    assert ing.build_activity_payload({"userId": "x", "activityId": 1}) is None
+
+
+def test_activity_type_maps_like_garmin_connect():
+    assert ing.build_activity_payload({**ACTIVITY, "activityType": "ROAD_BIKING"}).workout_type == "bike"
+    assert ing.build_activity_payload({**ACTIVITY, "activityType": "LAP_SWIMMING"}).workout_type == "swim"
+
+
+def test_detail_samples_become_strava_shaped_streams():
+    streams = ing.streams_from_samples(ACTIVITY_DETAIL["samples"])
+    assert streams["time"] == [0, 1, 2]
+    assert streams["heartrate"] == [120, 122, 125]
+    assert streams["cadence"] == [85, 86, 87]  # steps -> strides per minute
+    assert streams["distance"] == [0.0, 3.1, 6.3]
+    assert streams["latlng"] == [[42.36, -71.06], [42.3601, -71.0601]]
+    assert "watts" not in streams
+
+
+def test_sleep_summary_maps_to_biometrics_and_stages():
+    segs = ing.sleep_stage_segments(SLEEP)
+    assert [s["stage"] for s in segs] == ["deep", "light", "rem", "awake"]
+    bio = ing.garmin_svc._daily_biometrics_from_garmin(date(2025, 12, 29), ing.shape_sleep(SLEEP), None, None)
+    assert bio.source == "garmin" and bio.external_id == "garmin:2025-12-29"
+    assert bio.sleep_duration_min == 420
+    assert bio.sleep_deep_pct == round(5400 / 25200 * 100, 1)
+    assert bio.sleep_bedtime == datetime.fromtimestamp(T0 - 30000, tz=timezone.utc)
+    assert bio.sleep_wakeup == datetime.fromtimestamp(T0 - 3600, tz=timezone.utc)
+    assert bio.spo2_pct == 96.0
+    naps = ing.naps_from_sleep(SLEEP)
+    assert naps[0]["duration_min"] == 30
+
+
+def test_daily_heart_rate_is_bucketed_to_two_minutes():
+    hr = ing.heart_rates_from_daily(DAILY)
+    start = DAILY["startTimeInSeconds"]
+    b0 = start - start % 120
+    assert hr["restingHeartRate"] == 48
+    ms = [v[0] for v in hr["heartRateValues"]]
+    assert ms == sorted(ms) and all(m % 120_000 == 0 for m in ms)
+    assert hr["heartRateValues"][0][0] == b0 * 1000
+
+
+def test_body_comp_maps_to_weigh_in_with_local_date():
+    row = ing.weigh_in_from_body_comp(BODY_COMP)
+    assert row["weight_kg"] == 70.3
+    assert row["body_fat_pct"] == 15.2
+    assert row["date"] == "2025-12-29"  # 09:20Z - 5h
+    assert row["source"] == "garmin" and row["external_id"] == "official:x3a4f-bc-1"
+    assert ing.weigh_in_from_body_comp({**BODY_COMP, "weightInGrams": None}) is None
+
+
+# ---------------------------------------------------------------------------
+# PUSH processing
+
+
+def test_push_of_every_type_goes_through_existing_save_paths(stubs):
+    db = _db_with_user()
+    payload = {
+        "activities": [ACTIVITY],
+        "activityDetails": [ACTIVITY_DETAIL],
+        "dailies": [DAILY],
+        "sleeps": [SLEEP],
+        "hrv": [HRV],
+        "bodyComps": [BODY_COMP],
+        "epochs": [{"userId": "g-user-1"}],
+    }
+    stats = _run(ing.process_notification(payload, db))
+    assert stats == {"saved": 6, "skipped": 0, "failed": 0}
+
+    # Activities: same payload, deferred TSS like the poll path, device stored for attribution.
+    assert stubs.workout.await_count == 2
+    wp = stubs.workout.await_args_list[0].args[0]
+    assert wp.source == "garmin" and wp.garmin_activity_id == 21047282990
+    assert stubs.workout.await_args_list[0].kwargs == {"skip_tss_recalc": True, "skip_daily_strain_refresh": True}
+    db.table.return_value.update.assert_any_call({"device_name": "Forerunner 965"})
+    # Only labels a row whose own source is Garmin.
+    db.table.return_value.update.return_value.eq.return_value.eq.assert_any_call("source", "garmin")
+    stubs.streams.assert_called_once()
+    assert stubs.streams.call_args.args[1:3] == ("w-1", "ath-1")
+    stubs.zones.assert_called_once()
+    # Day strain for the workout day, then TSS/PMC, then one debrief on the scored workout.
+    stubs.strain.assert_called_once()
+    assert stubs.strain.call_args.args[1:] == ("ath-1", datetime.fromtimestamp(T0, tz=timezone.utc))
+    assert stubs.order == ["pmc", "debrief"]
+
+    # Health summaries.
+    stubs.hr.assert_awaited_once()
+    stubs.stages.assert_called_once()
+    stubs.naps.assert_called_once()
+    bios = [c.args[0] for c in stubs.bio.call_args_list]
+    assert {b.source for b in bios} == {"garmin"}
+    assert any(b.resting_hr == 48 for b in bios)
+    assert any(b.hrv_rmssd == 62 for b in bios)
+    assert any(b.sleep_duration_min == 420 for b in bios)
+    assert all(c.kwargs == {"skip_pmc_recalc": True} for c in stubs.bio.call_args_list)
+    stubs.weigh.assert_called_once()
+    assert stubs.weigh.call_args.args[2][0]["weight_kg"] == 70.3
+
+    # One PMC rebuild per athlete per notification.
+    stubs.pmc.assert_awaited_once_with("ath-1", db)
+
+
+def test_details_do_not_replace_stored_fit_streams(stubs):
+    stubs.stored.return_value = True
+    stats = _run(ing.process_notification({"activityDetails": [ACTIVITY_DETAIL]}, _db_with_user()))
+    assert stats["saved"] == 1
+    stubs.workout.assert_awaited_once()
+    stubs.streams.assert_not_called()
+    stubs.zones.assert_not_called()
+
+
+def test_unique_race_on_save_is_retried_once(stubs, monkeypatch):
+    monkeypatch.setattr(ing.asyncio, "sleep", AsyncMock())
+    stubs.workout.side_effect = [RuntimeError("duplicate key value violates unique constraint"), "w-1"]
+    stats = _run(ing.process_notification({"activities": [ACTIVITY]}, _db_with_user()))
+    assert stats == {"saved": 1, "skipped": 0, "failed": 0}
+    assert stubs.workout.await_count == 2
+
+
+def test_unlinked_user_is_skipped(stubs):
+    db = MagicMock()
+    db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(data=[])
+    stats = _run(ing.process_notification({"activities": [ACTIVITY], "dailies": [DAILY]}, db))
+    assert stats == {"saved": 0, "skipped": 2, "failed": 0}
+    stubs.workout.assert_not_awaited()
+    stubs.pmc.assert_not_awaited()
+
+
+def test_redelivered_push_is_idempotent_upserts(stubs):
+    """The same summary twice goes to the same keyed upserts (no new ids)."""
+    db = _db_with_user()
+    _run(ing.process_notification({"activities": [ACTIVITY], "bodyComps": [BODY_COMP]}, db))
+    _run(ing.process_notification({"activities": [ACTIVITY], "bodyComps": [BODY_COMP]}, db))
+    a, b = (c.args[0] for c in stubs.workout.await_args_list)
+    assert (a.source, a.external_id, a.garmin_activity_id) == (b.source, b.external_id, b.garmin_activity_id)
+    r1, r2 = (c.args[2][0]["external_id"] for c in stubs.weigh.call_args_list)
+    assert r1 == r2
+
+
+def test_failing_entry_is_logged_without_health_values(stubs, caplog, monkeypatch):
+    monkeypatch.setattr(ing.asyncio, "sleep", AsyncMock())
+    stubs.bio.side_effect = RuntimeError("value 48 bpm rejected")
+    db = _db_with_user()
+    with caplog.at_level(logging.DEBUG):
+        stats = _run(ing.process_notification({"hrv": [HRV], "bodyComps": [BODY_COMP]}, db))
+    assert stats["failed"] == 1 and stats["saved"] == 1
+    text = caplog.text
+    for secret in ("62", "48 bpm", "70300", "70.3", "15.2", "tok-abc"):
+        assert secret not in text
+    assert "x3a4f-hrv" in text  # ids are fine
+
+
+# ---------------------------------------------------------------------------
+# PING processing
+
+
+@pytest.fixture
+def mock_http(monkeypatch):
+    calls: list[httpx.Request] = []
+    routes: dict[str, httpx.Response] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        for prefix, resp in routes.items():
+            if str(request.url).startswith(prefix):
+                return resp if resp is not None else ns.dynamic(prefix)
+        return httpx.Response(404)
+
+    real = httpx.AsyncClient
+
+    def factory(*a, **kw):
+        kw["transport"] = httpx.MockTransport(handler)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(ing.httpx, "AsyncClient", factory)
+    ns = SimpleNamespace(calls=calls, routes=routes, dynamic=None)
+    return ns
+
+
+def test_ping_fetches_callback_with_bearer_and_saves(stubs, mock_http):
+    mock_http.routes["https://apis.garmin.com/wellness-api/rest/dailies"] = httpx.Response(200, json=[DAILY])
+    db = _db_with_user()
+    stats = _run(ing.process_notification(
+        {"dailies": [{"userId": "g-user-1", "callbackURL": CALLBACK, "uploadStartTimeInSeconds": 1}]}, db
+    ))
+    assert stats["saved"] == 1
+    assert len(mock_http.calls) == 1
+    assert mock_http.calls[0].headers["Authorization"] == "Bearer tok-abc"
+    assert str(mock_http.calls[0].url) == CALLBACK
+    assert any(c.args[0].resting_hr == 48 for c in stubs.bio.call_args_list)
+
+
+@pytest.mark.parametrize("url", [
+    "http://apis.garmin.com/wellness-api/rest/dailies",
+    "https://evil.example.com/wellness-api/rest/dailies",
+    "https://apis.garmin.com.evil.example/x",
+    "https://user:pw@apis.garmin.com/x",
+    "https://apis.garmin.com:8443/x",
+    None,
+])
+def test_ping_callback_off_garmin_host_is_refused(stubs, mock_http, url):
+    db = _db_with_user()
+    stats = _run(ing.process_notification({"sleeps": [{"userId": "g-user-1", "callbackURL": url}]}, db))
+    assert stats["failed"] == 1
+    assert mock_http.calls == []  # the token never left
+
+
+def test_ping_callback_transient_error_is_retried(stubs, mock_http):
+    responses = iter([httpx.Response(503), httpx.Response(200, json=[DAILY])])
+    mock_http.routes["https://apis.garmin.com/"] = None
+
+    def handler_override(prefix):
+        return next(responses)
+
+    mock_http.dynamic = handler_override
+    stats = _run(ing.process_notification({"dailies": [{"userId": "g-user-1", "callbackURL": CALLBACK}]}, _db_with_user()))
+    assert stats["saved"] == 1
+    assert len(mock_http.calls) == 2
+
+
+def test_ping_callback_error_is_contained(stubs, mock_http):
+    mock_http.routes["https://apis.garmin.com/"] = httpx.Response(401)
+    db = _db_with_user()
+    stats = _run(ing.process_notification({"dailies": [{"userId": "g-user-1", "callbackURL": CALLBACK}]}, db))
+    assert stats == {"saved": 0, "skipped": 0, "failed": 1}
+
+
+def test_activity_file_ping_downloads_fit_and_stores_streams_and_laps(stubs, mock_http, monkeypatch):
+    fit = b"\x0e\x10\x00\x00\x00\x00\x00\x00.FIT" + b"\x00" * 16
+    url = "https://apis.garmin.com/wellness-api/rest/activityFile?id=21047282990&token=pull"
+    mock_http.routes[url] = httpx.Response(200, content=fit)
+    ts = [datetime.fromtimestamp(T0 + i, tz=timezone.utc) for i in range(3)]
+    parsed = {
+        "timestamps": ts, "heartrate": [120, 121, 122], "watts": [None] * 3, "cadence": [80] * 3,
+        "velocity_smooth": [3.0] * 3, "altitude": [None] * 3, "distance": [0.0, 3.0, 6.0], "latlng": [],
+        "laps": [{"lap_index": 0, "start_index": 0, "end_index": 2}], "sessions": [],
+    }
+    seen = {}
+
+    def fake_parse(data, aid):
+        seen["bytes"] = data
+        return parsed
+
+    monkeypatch.setattr(ing.garmin_svc, "_parse_fit", fake_parse)
+    db = _db_with_user()
+    db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = (
+        SimpleNamespace(data=[{"id": "w-9"}])
+    )
+    entry = {"userId": "g-user-1", "summaryId": "21047282990", "activityId": 21047282990,
+             "fileType": "FIT", "callbackURL": url, "startTimeInSeconds": T0}
+    stats = _run(ing.process_notification({"activityFiles": [entry]}, db))
+    assert stats["saved"] == 1
+    assert seen["bytes"] == fit
+    assert mock_http.calls[0].headers["Authorization"] == "Bearer tok-abc"
+    assert stubs.streams.call_args.args[1] == "w-9"
+    assert stubs.streams.call_args.args[3]["heartrate"] == [120, 121, 122]
+    stubs.laps.assert_called_once()
+
+
+def test_activity_file_before_summary_is_skipped_without_download(stubs, mock_http):
+    db = _db_with_user()
+    db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = (
+        SimpleNamespace(data=[])
+    )
+    entry = {"userId": "g-user-1", "activityId": 5, "fileType": "FIT",
+             "callbackURL": "https://apis.garmin.com/wellness-api/rest/activityFile?id=5"}
+    stats = _run(ing.process_notification({"activityFiles": [entry]}, db))
+    assert stats == {"saved": 0, "skipped": 1, "failed": 0}
+    assert mock_http.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Backfill
+
+
+def test_backfill_is_off_by_default():
+    assert ing.settings.GARMIN_BACKFILL_ENABLED is False
+    with pytest.raises(ing.GarminBackfillDisabled):
+        _run(ing.request_backfill(MagicMock(), "ath-1", "dailies",
+                                  datetime(2025, 1, 1, tzinfo=timezone.utc), datetime(2025, 2, 1, tzinfo=timezone.utc)))
+
+
+def test_backfill_splits_into_90_day_windows(monkeypatch, mock_http):
+    monkeypatch.setattr(ing.settings, "GARMIN_BACKFILL_ENABLED", True)
+    mock_http.routes["https://apis.garmin.com/wellness-api/rest/backfill/sleeps"] = httpx.Response(202)
+    db = MagicMock()
+    db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = (
+        SimpleNamespace(data=[{"access_token": "tok-abc"}])
+    )
+    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    end = datetime(2025, 7, 1, tzinfo=timezone.utc)  # 181 days -> 3 windows
+    statuses = _run(ing.request_backfill(db, "ath-1", "sleeps", start, end))
+    assert statuses == [202, 202, 202]
+    params = [dict(c.url.params) for c in mock_http.calls]
+    assert params[0]["summaryStartTimeInSeconds"] == str(int(start.timestamp()))
+    assert params[-1]["summaryEndTimeInSeconds"] == str(int(end.timestamp()))
+    assert all(int(p["summaryEndTimeInSeconds"]) - int(p["summaryStartTimeInSeconds"]) <= 90 * 86400 for p in params)
+    assert all(c.headers["Authorization"] == "Bearer tok-abc" for c in mock_http.calls)
+
+
+def test_backfill_rejects_unknown_type(monkeypatch):
+    monkeypatch.setattr(ing.settings, "GARMIN_BACKFILL_ENABLED", True)
+    with pytest.raises(ValueError):
+        _run(ing.request_backfill(MagicMock(), "ath-1", "everything",
+                                  datetime(2025, 1, 1, tzinfo=timezone.utc), datetime(2025, 1, 2, tzinfo=timezone.utc)))
+
+
+# ---------------------------------------------------------------------------
+# Webhook end to end: HMAC + dedupe still enforced, ingest runs after the 200
+
+
+class _FakeRedis:
+    def __init__(self):
+        self.store: dict[str, str] = {}
+
+    async def delete(self, key):
+        self.store.pop(key, None)
+
+    async def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.store:
+            return None
+        self.store[key] = value
+        return True
+
+
+def _signed(body: bytes, secret: bytes = b"shh") -> dict:
+    return {"content-type": "application/json",
+            "X-Garmin-Signature": hmac.new(secret, body, hashlib.sha256).hexdigest()}
+
+
+def test_webhook_push_end_to_end_with_dedupe(monkeypatch, stubs):
+    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh")
+    redis = _FakeRedis()
+    monkeypatch.setattr(sync_router, "get_redis", lambda: redis)
+    db = _db_with_user()
+    app.dependency_overrides[get_admin_db] = lambda: db
+    body = json.dumps({"activities": [ACTIVITY], "bodyComps": [BODY_COMP]}).encode()
+    try:
+        client = TestClient(app)
+        bad = client.post("/v1/sync/garmin/webhook", content=body, headers=_signed(body, b"wrong"))
+        first = client.post("/v1/sync/garmin/webhook", content=body, headers=_signed(body))
+        again = client.post("/v1/sync/garmin/webhook", content=body, headers=_signed(body))
+    finally:
+        app.dependency_overrides.clear()
+    assert bad.status_code == 401
+    assert first.status_code == 200 and again.status_code == 200
+    assert stubs.workout.await_count == 1  # the duplicate body was not processed again
+    stubs.weigh.assert_called_once()
+
+
+def test_path_token_route_gates_on_the_configured_token(monkeypatch, stubs):
+    monkeypatch.setattr(sync_router, "get_redis", lambda: None)
+    db = _db_with_user()
+    app.dependency_overrides[get_admin_db] = lambda: db
+    body = json.dumps({"hrv": [HRV]}).encode()
+    hdr = {"content-type": "application/json"}
+    try:
+        client = TestClient(app)
+        monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_PATH_TOKEN", None)
+        unset = client.post("/v1/sync/garmin/webhook/anything", content=body, headers=hdr)
+        monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_PATH_TOKEN", "s3cret-path-token")
+        wrong = client.post("/v1/sync/garmin/webhook/nope", content=body, headers=hdr)
+        right = client.post("/v1/sync/garmin/webhook/s3cret-path-token", content=body, headers=hdr)
+    finally:
+        app.dependency_overrides.clear()
+    assert unset.status_code == 404 and wrong.status_code == 404
+    assert right.status_code == 200
+    assert any(c.args[0].hrv_rmssd == 62 for c in stubs.bio.call_args_list)

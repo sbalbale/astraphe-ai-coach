@@ -34,6 +34,9 @@ LLM calls (generate_content / generate_content_stream, app/services/llm_provider
 Cloudflare edge header (only while CLOUDFLARE_EDGE_SECRET is set, app/core/edge.py)
   astraphe_edge_header_total{result}                         Counter  result: valid|missing|invalid
 
+Coach safety guard (app/services/safety_guard.py; counts only, never message text or ids)
+  astraphe_coach_safety_events_total{kind}                   Counter  kind: self_harm|medical_emergency|minor_reminder
+
 Event loop (start_loop_lag_monitor(), started from main.py when /metrics is served)
   astraphe_event_loop_lag_seconds                            Gauge    last sample
   astraphe_event_loop_lag_max_seconds                        Gauge    worst sample over the last 60 s (one 1 m scrape)
@@ -193,6 +196,14 @@ async def stop_loop_lag_monitor() -> None:
         pass
 
 
+# --- Coach safety guard ---------------------------------------------------------------------
+
+COACH_SAFETY_EVENTS = Counter(
+    "astraphe_coach_safety_events_total",
+    "Coach safety guard events by kind (self_harm, medical_emergency, minor_reminder); no content or ids.",
+    ["kind"],
+)
+
 # --- Series initialisation ---------------------------------------------------------------
 
 # The long-running loops started from main.py (each calls loop_iteration with one of these).
@@ -213,6 +224,8 @@ def init_known_series(llm_models: Iterable[tuple[str, str | None]] = ()) -> None
             LOOP_ITERATIONS.labels(loop=loop, outcome=outcome)
     for result in ("valid", "missing", "invalid"):
         EDGE_HEADER.labels(result=result)
+    for kind in ("self_harm", "medical_emergency", "minor_reminder"):
+        COACH_SAFETY_EVENTS.labels(kind=kind)
     for provider, model in llm_models:
         if not model:
             continue
