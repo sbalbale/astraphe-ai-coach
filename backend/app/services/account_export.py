@@ -107,6 +107,8 @@ _TABLES: tuple[TableSpec, ...] = (
         select="id,athlete_id,provider,external_user_id,expires_at,created_at,updated_at,last_synced_on",
     ),
     TableSpec("premium_requests", key="user_id"),
+    TableSpec("history_import_jobs"),
+    TableSpec("mcp_connection_settings", key="user_id"),
 )
 
 EXPORTED_TABLES = tuple(t.name for t in _TABLES)
