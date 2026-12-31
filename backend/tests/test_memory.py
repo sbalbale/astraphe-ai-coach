@@ -22,6 +22,8 @@ def test_get_embedding_model_name_keeps_existing_prefix(monkeypatch):
 
 def _use_gemini_embeddings(monkeypatch, client, dim):
     monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "ALLOW_GEMINI", True)
+    monkeypatch.setattr(settings, "GEMINI_FREE_TIER", False)
     monkeypatch.setattr(settings, "EMBEDDING_DIM", dim)
     monkeypatch.setattr(memory, "_gemini_client", client)
     monkeypatch.setattr(memory, "_embed_down_until", 0.0)
@@ -502,3 +504,9 @@ def test_profile_setting_memories_are_left_out_of_context():
         "2026-11-04",
     )
     assert [m["content"] for m in out] == ["Prefers long rides on Saturdays"]
+
+
+def test_gemini_embeddings_off_without_opt_in(monkeypatch):
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "ALLOW_GEMINI", False)
+    assert memory.embeddings_enabled() is False
