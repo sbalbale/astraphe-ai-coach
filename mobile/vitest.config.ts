@@ -1,8 +1,13 @@
 import { sveltekit } from '@sveltejs/kit/vite';
+import { defaultClientConditions } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   plugins: [sveltekit()],
+  // Vite's client conditions (module, browser, development|production), so component tests
+  // get Svelte's client build and can mount() into jsdom; the default SSR resolution picks
+  // the server build, where mount() throws.
+  resolve: { conditions: [...defaultClientConditions] },
   test: {
     include: ['src/**/*.{test,spec}.{js,ts}'],
     environment: 'jsdom',
