@@ -84,7 +84,8 @@ async def test_call_handler_requires_authentication(monkeypatch):
 MINIMAL_VALID_ARGS: dict[str, dict] = {
     "list_workouts": {},
     "get_workout_summary": {},
-    "get_workout_streams_window": {},
+    # A workout_id, so the source check doesn't need to resolve one by date/sport.
+    "get_workout_streams_window": {"workout_id": "w1"},
     "list_planned_workouts": {},
     "get_training_load_series": {},
     "get_biometrics_for_dates": {"dates": ["2026-08-01"]},
@@ -105,6 +106,10 @@ async def test_every_v1_tool_reaches_its_handler(mcp, fake_authenticated_call, m
     actually wires up correctly for every tool, not that the underlying business logic is
     correct (that's backend/tests/test_coach_tools*.py's job)."""
     received = {}
+    # Opt this connection into coach memory so list_memories reaches its handler.
+    fake_authenticated_call._table_seeds["mcp_connection_settings"] = [
+        {"client_id": "test-client", "share_whoop": False, "share_garmin": False, "share_memories": True},
+    ]
 
     def fake_handler(call_args, athlete_id, db):
         received["args"] = call_args
@@ -232,7 +237,7 @@ async def test_call_handler_scrubs_strava_from_any_result(fake_authenticated_cal
     monkeypatch.setitem(
         coach_tools.TOOL_HANDLERS,
         "list_workouts",
-        lambda args, aid, db: {"workouts": [{"id": "a", "source": "strava"}, {"id": "b", "source": "whoop"}]},
+        lambda args, aid, db: {"workouts": [{"id": "a", "source": "strava"}, {"id": "b", "source": "manual"}]},
     )
     out = await call_handler("list_workouts", {})
-    assert out == {"workouts": [{"id": "b", "source": "whoop"}]}
+    assert out == {"workouts": [{"id": "b", "source": "manual"}]}

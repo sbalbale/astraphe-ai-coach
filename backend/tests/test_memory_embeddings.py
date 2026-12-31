@@ -12,6 +12,13 @@ from app.config import settings
 from app.services import memory
 
 
+@pytest.fixture(autouse=True)
+def _coach_memory_on(monkeypatch):
+    """These fakes only model coach_memories; the athlete's coach-memory setting (an
+    athletes read) is covered in test_privacy_settings_gates.py."""
+    monkeypatch.setattr(memory, "memory_saving_enabled", lambda *_a, **_k: True)
+
+
 @pytest.fixture
 def embed_server(monkeypatch):
     """An in-process /v1/embeddings endpoint. Returns the list of requests it got; set

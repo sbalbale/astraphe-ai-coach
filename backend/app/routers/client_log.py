@@ -3,12 +3,15 @@
 Auth is optional: errors on the sign-in screen matter too. A valid token only adds the
 user to the log line. Payloads are capped and rate limited per IP, and every entry is
 logged at WARNING on the "client" logger so Loki can filter them with logger="client".
+Email-like strings are replaced with "[email]" before logging (the app scrubs them too,
+mobile/src/lib/clientLog.ts): error messages can quote form input or API responses.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, HTTPException, Request, Security
@@ -57,6 +60,19 @@ class ClientLogBatch(BaseModel):
 
 _LEVELS = {"error": logging.WARNING, "warning": logging.WARNING, "info": logging.INFO}
 
+# local@domain.tld, also URL-encoded (%40). Keep in sync with EMAIL_RE in clientLog.ts.
+# A JS stack frame ("fn@https://host/x.js:1:2") doesn't match: the scheme's ":" ends the
+# domain before a ".tld".
+# Bounded repeats (local part <= 64, labels <= 63) keep a long run of letters linear.
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]{1,64}(?:@|%40)[A-Za-z0-9\-]{1,63}(?:\.[A-Za-z0-9\-]{1,63}){0,8}\.[A-Za-z]{2,24}")
+EMAIL_PLACEHOLDER = "[email]"
+
+
+def scrub_emails(value: Optional[str]) -> Optional[str]:
+    if not value or ("@" not in value and "%40" not in value):
+        return value
+    return _EMAIL_RE.sub(EMAIL_PLACEHOLDER, value)
+
 
 @router.post("", status_code=204)
 async def client_log(
@@ -84,17 +100,17 @@ async def client_log(
         client_logger.log(
             _LEVELS[entry.level],
             "%s",
-            entry.message,
+            scrub_emails(entry.message),
             extra={
-                "client_source": entry.source,
-                "client_route": entry.route,
-                "client_request_id": entry.request_id,
+                "client_source": scrub_emails(entry.source),
+                "client_route": scrub_emails(entry.route),
+                "client_request_id": scrub_emails(entry.request_id),
                 "client_status": entry.status,
                 "client_count": entry.count,
-                "client_ts": entry.ts,
-                "client_stack": entry.stack,
-                "app_version": batch.app_version,
-                "platform": batch.platform,
-                "user_agent": batch.user_agent,
+                "client_ts": scrub_emails(entry.ts),
+                "client_stack": scrub_emails(entry.stack),
+                "app_version": scrub_emails(batch.app_version),
+                "platform": scrub_emails(batch.platform),
+                "user_agent": scrub_emails(batch.user_agent),
             },
         )

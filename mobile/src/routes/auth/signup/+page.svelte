@@ -4,6 +4,12 @@
    * address and when the last code went out are kept in sessionStorage, so a reload or the
    * phone dropping the tab comes back to the code step, and Back returns to the form.
    * Sign-in sends unconfirmed accounts here too ("Send a new code").
+   *
+   * Age and consent: the form asks for a date of birth (no default, no hint of an age limit)
+   * and the agreements, all unticked. An under-minimum-age date shows the generic
+   * not-eligible screen without creating an account, and this device keeps showing it for
+   * a day. The answers are kept on the device until there is a session; the consent screen
+   * (/consent) then sends them to the server.
    */
   import { onMount } from 'svelte';
   import { MIN_PASSWORD_LENGTH } from '$lib/utils/passwordStrength';
@@ -34,6 +40,21 @@
   import FormAlert from '$lib/components/ui/FormAlert.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import PasswordStrengthMeter from '$lib/components/ui/PasswordStrengthMeter.svelte';
+  import DatePicker from '$lib/components/DatePicker.svelte';
+  import ConsentFields from '$lib/components/ConsentFields.svelte';
+  import {
+    CONSENT_FIELD_IDS,
+    CONSENT_TEXT,
+    EMPTY_CHECKS,
+    consentFormProblems,
+    isIneligibleLocked,
+    kindsFromChecks,
+    markIneligible,
+    savePendingConsent,
+    type ConsentChecks,
+    type ConsentFormErrors
+  } from '$lib/consent';
+  import { ageBand, latestToday, localToday } from '$lib/utils/profileValidation';
 
   const VERIFY_HREF = '/auth/signup?step=verify';
 
@@ -45,6 +66,12 @@
   /** The address already has an account: offer sign-in and reset instead of a bare error. */
   let duplicate = $state(false);
   let fieldErrors = $state<{ name?: string; email?: string; password?: string }>({});
+  let dob = $state('');
+  let checks = $state<ConsentChecks>({ ...EMPTY_CHECKS });
+  let consentErrors = $state<ConsentFormErrors>({});
+  /** Under the minimum age (now or recently on this device): the generic screen only. */
+  let ineligible = $state(false);
+  const band = $derived(dob ? ageBand(dob, latestToday()) : null);
 
   /** The address waiting for its code (from this tab's sessionStorage). */
   let pendingEmail = $state('');
@@ -61,6 +88,7 @@
   const wait = $derived(resendWaitSeconds(sentAt, now));
 
   onMount(() => {
+    if (isIneligibleLocked()) ineligible = true;
     const pending = readPendingSignup();
     if (pending) {
       pendingEmail = pending.email;
@@ -82,10 +110,21 @@
     if (!looksLikeEmail(email)) found.email = "That email address doesn't look right";
     const pw = newPasswordProblem(password);
     if (pw) found.password = pw;
+    const consent = consentFormProblems({ dob, checks });
+    if (consent.ineligible) {
+      // Nothing has been sent or stored for this person.
+      markIneligible();
+      ineligible = true;
+      password = '';
+      return false;
+    }
     fieldErrors = found;
+    consentErrors = consent.errors;
     const first = Object.keys(found)[0];
+    const firstConsent = Object.keys(consent.errors)[0] as keyof ConsentFormErrors | undefined;
     if (first) document.getElementById(first)?.focus();
-    return !first;
+    else if (firstConsent) document.getElementById(CONSENT_FIELD_IDS[firstConsent])?.focus();
+    return !first && !firstConsent;
   }
 
   async function handleSignUp(e: Event) {
@@ -121,10 +160,12 @@
       return;
     }
 
+    savePendingConsent({ email: address, dob, kinds: kindsFromChecks(checks, band) });
+
     if (data.session) {
       clearPendingSignup();
       authStore.applySession(data.session);
-      await goto('/onboarding', { replaceState: true });
+      await goto('/consent', { replaceState: true });
       return;
     }
 
@@ -200,7 +241,11 @@
 
 <svelte:head><title>{step === 'verify' ? 'Check your email' : 'Create account'} · Astraphe</title></svelte:head>
 
-{#if step === 'form'}
+{#if ineligible}
+  <AuthShell brand title="Sorry">
+    <p class="text-[17px] text-text1 leading-relaxed" role="status">{CONSENT_TEXT.notEligible}</p>
+  </AuthShell>
+{:else if step === 'form'}
   <AuthShell brand title="Create your account" subtitle="Astraphe builds your training plan and a daily readiness score from your heart rate and sleep.">
     {#if duplicate}
       <FormAlert class="mb-6">
@@ -257,10 +302,32 @@
         {#if fieldErrors.password}<p id="password-error" role="alert" class="m-0 text-[13px] text-red">{fieldErrors.password}</p>{/if}
       </div>
 
+      <div class="flex flex-col gap-2">
+        <label for="dob" class="text-[14px] text-text2">Date of birth</label>
+        <DatePicker
+          id="dob"
+          bind:value={dob}
+          ariaLabel="Date of birth"
+          max={localToday()}
+          placeholder="YYYY-MM-DD"
+          buttonClass="w-full h-14 px-5 bg-bg2 border rounded-[18px] text-[16px] text-text0 outline-none focus:border-blue transition-colors {consentErrors.dob ? 'border-red' : 'border-border'}"
+        />
+        {#if consentErrors.dob}<p id="dob-error" role="alert" class="m-0 text-[13px] text-red">{consentErrors.dob}</p>{/if}
+      </div>
+
+      <ConsentFields
+        bind:checks
+        errors={consentErrors}
+        show={{ termsPrivacy: true, healthData: true, aiProcessing: true, usResident: true, parental: band === 'minor' }}
+        disabled={loading}
+      />
+
       <Button type="submit" disabled={loading} class="mt-2">
         {loading ? 'Creating account…' : 'Create account'}
       </Button>
     </form>
+
+    <p class="mt-6 mb-0 text-[13px] leading-[1.5] text-text2">{CONSENT_TEXT.medicalDisclaimer}</p>
 
     {#snippet footer()}
       <p class="text-[16px] text-text2">

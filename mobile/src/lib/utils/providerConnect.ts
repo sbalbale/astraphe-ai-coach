@@ -1,5 +1,5 @@
 /**
- * Strava / WHOOP connect return.
+ * Strava / WHOOP / Garmin connect return.
  *
  * The backend's OAuth callback doesn't link the provider account itself: it sends the
  * browser back here with `?provider=<p>&result=<one-time code>` (web: the connections
@@ -9,7 +9,7 @@
  * provider account to their athlete.
  */
 
-export type OAuthProvider = 'strava' | 'whoop';
+export type OAuthProvider = 'strava' | 'whoop' | 'garmin';
 
 export interface OAuthReturn {
   provider: OAuthProvider;
@@ -21,7 +21,7 @@ const RESULT_RE = /^[A-Za-z0-9_-]{8,128}$/;
 function fromParams(params: URLSearchParams): OAuthReturn | null {
   const provider = params.get('provider');
   const result = params.get('result');
-  if (provider !== 'strava' && provider !== 'whoop') return null;
+  if (provider !== 'strava' && provider !== 'whoop' && provider !== 'garmin') return null;
   if (!result || !RESULT_RE.test(result)) return null;
   return { provider, result };
 }
@@ -42,6 +42,8 @@ export function parseConnectReturn(params: URLSearchParams): OAuthReturn | null 
   return fromParams(params);
 }
 
+const PROVIDER_NAMES: Record<OAuthProvider, string> = { strava: 'Strava', whoop: 'WHOOP', garmin: 'Garmin' };
+
 export type CompleteOutcome = { ok: true } | { ok: false; message: string };
 
 /** Finish linking: the backend checks that this account started the connect. */
@@ -51,7 +53,7 @@ export async function completeProviderConnect(
   headers: Record<string, string>,
   fetchFn: typeof fetch = fetch
 ): Promise<CompleteOutcome> {
-  const name = ret.provider === 'strava' ? 'Strava' : 'WHOOP';
+  const name = PROVIDER_NAMES[ret.provider];
   try {
     const res = await fetchFn(`${apiUrl}/v1/sync/oauth/${ret.provider}/complete`, {
       method: 'POST',
@@ -65,4 +67,20 @@ export async function completeProviderConnect(
   } catch {
     return { ok: false, message: `Couldn't finish connecting ${name}. Check your connection and try again.` };
   }
+}
+
+/**
+ * Apps to list on Connected apps. A "Soon" placeholder row is a coming-soon feature, which App
+ * Store review rejects (guideline 2.1, "app completeness"; 2.3.1, "hidden or undocumented
+ * features"), so the native build drops coming-soon apps the user hasn't linked. The web keeps
+ * them. A linked coming-soon app always stays so the user can still unlink it.
+ */
+export function visibleConnectApps<T extends { id: string }>(
+  apps: readonly T[],
+  comingSoon: ReadonlySet<string>,
+  isConnected: (id: T['id']) => boolean,
+  isNative: boolean
+): T[] {
+  if (!isNative) return [...apps];
+  return apps.filter((a) => !comingSoon.has(a.id) || isConnected(a.id));
 }

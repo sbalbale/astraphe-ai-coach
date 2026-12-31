@@ -116,7 +116,7 @@ def test_register_token_moves_token_with_service_role_for_session_athlete():
         "platform": "ios",
         "provider": "fcm",
         "updated_at": "now()",
-        "invalid_at": None,
+        "invalid_at": None,  # re-registering clears a 404/410 mark
     }
     assert admin_db.recorder["upsert_kwargs"] == {"on_conflict": "token"}
 

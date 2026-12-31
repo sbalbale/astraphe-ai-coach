@@ -76,6 +76,23 @@ class RateLimiter:
         if not await self.check(key, limit, window_seconds):
             raise HTTPException(status_code=429, detail=detail)
 
+    async def refund(self, key: str) -> None:
+        """Give back the newest hit on ``key`` (an action that was counted but then failed,
+        e.g. a data export that couldn't be built). Best effort; never raises."""
+        from app.core.redis import get_redis
+
+        redis = get_redis()
+        if redis is not None:
+            try:
+                await redis.zpopmax(f"rl:{key}", 1)
+                return
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Redis rate-limit refund failed, using memory: %s", exc)
+        async with self._lock:
+            hits = self._memory.get(key)
+            if hits:
+                hits.pop()
+
     async def _redis_check(self, redis, key: str, limit: int, window_seconds: int) -> bool:
         now = time()
         member = f"{now:.6f}:{os.urandom(3).hex()}"

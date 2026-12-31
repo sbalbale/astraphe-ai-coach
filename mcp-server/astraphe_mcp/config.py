@@ -61,6 +61,20 @@ class Settings(BaseSettings):
     # Anthropic IPs, so every Astraphe user connected through Claude shares one bucket.
     MCP_IP_RATE_LIMIT_RPM: int = 600
 
+    # --- Data-source controls (astraphe_mcp/sources.py). Garmin data goes to AI apps only
+    # once Garmin has approved MCP sharing in writing: set this true then (and flip
+    # public.mcp_policy.garmin_mcp_approved, which the database's RLS checks). Even then
+    # each user opts in per app. Strava is never shared; WHOOP only with the user's opt-in. ---
+    GARMIN_MCP_APPROVED: bool = False
+
+    # Only clients whose client_id is on public.mcp_verified_clients may call tools.
+    # Matches client_id only: rows listed by redirect_uri (the seeded Claude row is one)
+    # don't count, so add each hand-registered client's client_id before turning this on.
+    # Useful with dynamic client registration off. With DCR on, each install gets its own
+    # client_id, so leave this off and rely on the consent screen's verified/unverified
+    # warning (which also matches by redirect URI).
+    MCP_REQUIRE_VERIFIED_CLIENT: bool = False
+
     # --- Client IP (astraphe_mcp/edge.py), same rules and names as the backend's
     # (backend/app/config.py). CF-Connecting-IP / X-Forwarded-For are read only from a
     # peer in TRUSTED_PROXY_CIDRS (loopback + k3s pod CIDR: the astraphe-mcp svclb path)

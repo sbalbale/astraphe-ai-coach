@@ -336,3 +336,70 @@ def test_apns_unconfigured_sends_nothing_and_does_not_raise(monkeypatch):
     db = _PushDb(tokens=[{"token": APNS_TOKEN, "platform": "ios", "provider": "apns"}])
     assert push_module.send_push_to_athlete("athlete-1", "T", "B", db) == 0
     assert db._q.updates == []
+
+# --- 404/410: tokens a push service says are gone (retention, U22) ---
+
+def test_send_fcm_returns_gone_on_unregistered():
+    from firebase_admin import messaging
+
+    with patch.object(push_module, "_init_firebase", return_value=True), patch(
+        "firebase_admin.messaging.send", side_effect=messaging.UnregisteredError("Requested entity was not found.")
+    ):
+        assert push_module._send_fcm("token123456", "title", "body", {}) == push_module.TOKEN_GONE
+
+
+def test_send_web_push_returns_gone_on_410(monkeypatch):
+    from pywebpush import WebPushException
+
+    monkeypatch.setattr(settings, "VAPID_PRIVATE_KEY", "priv")
+    monkeypatch.setattr(settings, "VAPID_PUBLIC_KEY", "pub")
+    sub = json.dumps(_sub("https://fcm.googleapis.com/fcm/send/abc"))
+    for status, expected in ((410, push_module.TOKEN_GONE), (404, push_module.TOKEN_GONE), (500, False), (429, False)):
+        err = WebPushException("push failed", response=SimpleNamespace(status_code=status))
+        with patch("pywebpush.webpush", side_effect=err):
+            assert push_module._send_web_push(sub, "t", "b", {}) == expected, status
+
+
+def test_send_push_marks_gone_token_invalid_and_does_not_count_it():
+    tokens = [{"token": "dead-token", "platform": "ios"}, {"token": "live-token", "platform": "android"}]
+    db = _PushDb(tokens=tokens)
+
+    def fake_fcm(token, *_a):
+        return push_module.TOKEN_GONE if token == "dead-token" else True
+
+    with patch.object(push_module, "_send_fcm", side_effect=fake_fcm):
+        assert push_module.send_push_to_athlete("athlete-1", "T", "B", db) == 1
+    assert len(db._q.updates) == 1
+    assert db._q.updates[0]["invalid_at"]
+    assert db._q.deleted is False
+
+
+def test_send_push_skips_tokens_already_marked_invalid():
+    tokens = [{"token": "dead-token", "platform": "ios", "invalid_at": "2026-12-30T00:00:00+00:00"}]
+    db = _PushDb(tokens=tokens)
+    with patch.object(push_module, "_send_fcm", return_value=True) as mock_fcm:
+        assert push_module.send_push_to_athlete("athlete-1", "T", "B", db) == 0
+    mock_fcm.assert_not_called()
+
+
+def test_web_push_token_gone_only_for_404_and_410():
+    def http_error(status):
+        err = RuntimeError("x")
+        err.response = SimpleNamespace(status_code=status)
+        return err
+
+    assert push_module.web_push_token_gone(RuntimeError("no status")) is False
+    assert push_module.web_push_token_gone(http_error(410)) is True
+    assert push_module.web_push_token_gone(http_error(404)) is True
+    assert push_module.web_push_token_gone(http_error(403)) is False
+    assert push_module.web_push_token_gone(http_error(503)) is False
+
+
+def test_fcm_project_not_found_is_not_treated_as_a_dead_token():
+    # A wrong project_id also comes back as NOT_FOUND; only UNREGISTERED means the token is gone.
+    from firebase_admin import exceptions as fb_exceptions
+
+    with patch.object(push_module, "_init_firebase", return_value=True), patch(
+        "firebase_admin.messaging.send", side_effect=fb_exceptions.NotFoundError("project not found")
+    ):
+        assert push_module._send_fcm("token123456", "title", "body", {}) is False

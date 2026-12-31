@@ -124,6 +124,8 @@ Shape (v2):
 
 All local times use `athletes.timezone_offset_min`.
 
+The texts below are what the athlete sees only after turning on **Profile -> Privacy -> Show details on lock screen** (`athletes.privacy_settings.lock_screen_details`). By default `send_push_to_athlete` replaces them with generic text for the push's `data["type"]` ("Your readiness is ready", "Your coach replied", ...); see `docs/PRIVACY_SETTINGS.md`.
+
 - **Coach reply** (`reply`): `backend/app/routers/coach.py` pushes "ASTRAPHE Coach" with a preview of the reply when the athlete is not watching the conversation (`coach_progress.is_watching`). Tapping opens `/chat?conversation=<id>`.
 - **Post-workout debrief** (`debrief`): `coach_notifications.post_workout_debrief()` runs after a workout is processed (`services/processing.py`, and `services/garmin.py` after Garmin enrichment). It only fires for recent workouts (at least `DEBRIEF_MIN_WORKOUT_MINUTES` long, ended within `DEBRIEF_WORKOUT_MAX_AGE_HOURS`), claims the workout once, asks the coach for a short debrief, creates a coach-started thread with quick replies ("Felt good", "Legs were heavy", "Cut it short") and pushes it. If the push is held (evening digest or quiet hours), the thread still appears unread and the scheduler pushes it later.
 - **Scheduler** (`backend/app/services/notification_scheduler.py`): `notification_loop` starts from `app/main.py` and ticks every 5 minutes in every replica, over athletes that have a push token. A tick does nothing for an athlete in quiet hours. Otherwise:
@@ -147,7 +149,7 @@ send_push_to_athlete(
 )
 ```
 
-For coach-started threads use `coach_notifications.claim()`, `create_coach_thread()` and `push_thread()`. `send_push_to_athlete` never raises; still wrap calls on critical paths.
+Always set `data["type"]`: it picks the generic lock-screen text (a new type needs an entry in `GENERIC_PUSH_TEXT`, else the fallback "You have a new update" is sent). For coach-started threads use `coach_notifications.claim()`, `create_coach_thread()` and `push_thread()`. `send_push_to_athlete` never raises; still wrap calls on critical paths.
 
 ## Relevant Files
 
