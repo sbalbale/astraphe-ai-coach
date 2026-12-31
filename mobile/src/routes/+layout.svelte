@@ -30,6 +30,10 @@
   import { authLinkForwardPath, authLinkTarget, sessionFromAuthLink } from '$lib/authDeepLink';
   import { NOTIFICATION_OPEN_MESSAGE } from '$lib/utils/coachThreads';
   import { safeNotificationPath } from '$lib/services/pushNotifications';
+  import PushPrimer from '$lib/components/notifications/PushPrimer.svelte';
+  import { enablePushFromPrimer, shouldShowPushPrimer, snoozePushPrimer } from '$lib/pushPrimer';
+  import { enablePushMessage } from '$lib/utils/notificationUi';
+  import { notice } from '$lib/notice.svelte';
   import { consentStore } from '$lib/stores/consentStore.svelte';
   import { clearPendingConsent, markIneligible, onConsentSignal } from '$lib/consent';
 
@@ -72,6 +76,27 @@
     if (!wide) commandPalette.hide();
   });
   let pushInitialized = false;
+  // Push permission hasn't been asked on this device yet: explain before the OS prompt.
+  let pushPrimerOpen = $state(false);
+  let pushPrimerBusy = $state(false);
+
+  function dismissPushPrimer() {
+    snoozePushPrimer();
+    pushPrimerOpen = false;
+  }
+
+  async function enablePushPrimer() {
+    pushPrimerBusy = true;
+    try {
+      const message = enablePushMessage(await enablePushFromPrimer());
+      if (message) notice.error(message);
+    } catch {
+      notice.error(enablePushMessage('failed') ?? "Couldn't turn on push.");
+    } finally {
+      pushPrimerBusy = false;
+      pushPrimerOpen = false;
+    }
+  }
   // Plain (non-reactive) so writing it never re-runs the effect that reads it.
   let lastUserId: string | null = null;
   
@@ -267,6 +292,7 @@
       consentStore.reset();
       lastUserId = uid;
       pushInitialized = false;
+      pushPrimerOpen = false;
     }
 
     if (!authStore.user) {
@@ -284,8 +310,13 @@
     // Register push token once per session — dynamic import keeps Capacitor out of the main bundle
     if (!pushInitialized) {
       pushInitialized = true;
+      const forUser = uid;
       import('$lib/services/pushNotifications')
         .then(({ initPushNotifications }) => initPushNotifications())
+        .then((result) => {
+          // Never the OS prompt on its own: offer the explainer when it hasn't been asked.
+          if (forUser === lastUserId && shouldShowPushPrimer(result)) pushPrimerOpen = true;
+        })
         .catch(() => {});
     }
 
@@ -505,3 +536,9 @@
 
 <ConfirmHost />
 <NoticeHost />
+<PushPrimer
+  show={pushPrimerOpen && !!authStore.user && !isNoShellRoute}
+  busy={pushPrimerBusy}
+  onenable={enablePushPrimer}
+  ondismiss={dismissPushPrimer}
+/>

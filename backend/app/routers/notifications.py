@@ -3,7 +3,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-from typing import Literal
+from typing import Literal, Optional
 
 from app.dependencies import get_admin_db, get_current_athlete, get_user_db
 from app.config import settings
@@ -18,6 +18,13 @@ VALID_PLATFORMS = {"ios", "android", "web"}
 class TokenPayload(BaseModel):
     token: str
     platform: Literal["ios", "android", "web"]
+    # Which push service the token belongs to. Optional: older app builds don't send it,
+    # and it is then worked out from the platform and token (app.services.push.token_provider).
+    provider: Optional[Literal["apns", "fcm", "webpush"]] = None
+
+
+# The providers each platform's tokens can come from.
+_PLATFORM_PROVIDERS = {"ios": {"apns", "fcm"}, "android": {"fcm"}, "web": {"webpush"}}
 
 
 @router.post("/token")
@@ -42,6 +49,15 @@ def register_token(
         # push services (https, allowlisted host) are accepted.
         if parse_web_subscription(payload.token) is None:
             raise HTTPException(status_code=422, detail="Invalid web push subscription")
+    if payload.provider is not None and payload.provider not in _PLATFORM_PROVIDERS[payload.platform]:
+        raise HTTPException(status_code=422, detail="Provider doesn't match platform")
+    from app.services.apns import is_apns_token
+    from app.services.push import token_provider
+
+    provider = token_provider(payload.platform, payload.token, payload.provider)
+    if provider == "apns" and not is_apns_token(payload.token):
+        # The token goes into the APNs request path: hex only.
+        raise HTTPException(status_code=422, detail="Invalid APNs device token")
 
     previous = (
         admin_db.table("push_tokens").select("athlete_id").eq("token", payload.token).execute().data or []
@@ -56,6 +72,7 @@ def register_token(
             "athlete_id": athlete_id,
             "token": payload.token,
             "platform": payload.platform,
+            "provider": provider,
             "updated_at": "now()",
             # A device that registers a token again has it back: clear any earlier
             # 404/410 mark (app.services.push) so pushes resume.
