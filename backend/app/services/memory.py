@@ -434,14 +434,23 @@ def list_coach_memories(
     db: Client,
     memory_type: str | None = None,
     limit: int = 50,
+    offset: int = 0,
+    raise_errors: bool = False,
 ) -> list[dict[str, Any]]:
+    """The athlete's memories, newest first (no embeddings). A read error returns []
+    (the coach carries on without them) unless raise_errors, as the user-facing list
+    needs: an empty list there would wrongly say nothing is stored."""
     try:
         q = db.table("coach_memories").select("id,content,memory_type,entity_key,event_date,created_at,updated_at").eq("athlete_id", athlete_id)
         if memory_type:
             q = q.eq("memory_type", memory_type)
-        res = q.order("updated_at", desc=True).limit(max(1, min(int(limit), 200))).execute()
+        n = max(1, min(int(limit), 200))
+        q = q.order("updated_at", desc=True).order("id", desc=True)
+        res = (q.range(offset, offset + n - 1) if offset > 0 else q.limit(n)).execute()
         return res.data or []
     except Exception:
+        if raise_errors:
+            raise
         logger.warning("[memory] list memories failed", exc_info=True)
         return []
 

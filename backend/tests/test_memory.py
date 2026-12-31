@@ -207,7 +207,7 @@ def test_upsert_race_memory_returns_error_on_exception():
 
 def test_list_coach_memories_returns_rows():
     fake_db = MagicMock()
-    fake_db.table.return_value.select.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value = SimpleNamespace(
+    fake_db.table.return_value.select.return_value.eq.return_value.order.return_value.order.return_value.limit.return_value.execute.return_value = SimpleNamespace(
         data=[{"id": "1"}]
     )
 
@@ -218,12 +218,21 @@ def test_list_coach_memories_returns_rows():
 def test_list_coach_memories_filters_by_type():
     fake_db = MagicMock()
     chain = fake_db.table.return_value.select.return_value.eq.return_value
-    chain.eq.return_value.order.return_value.limit.return_value.execute.return_value = SimpleNamespace(
+    chain.eq.return_value.order.return_value.order.return_value.limit.return_value.execute.return_value = SimpleNamespace(
         data=[{"id": "1", "memory_type": "race"}]
     )
 
     result = memory.list_coach_memories("athlete-1", db=fake_db, memory_type="race")
     assert result == [{"id": "1", "memory_type": "race"}]
+
+
+def test_list_coach_memories_pages_with_offset():
+    fake_db = MagicMock()
+    ordered = fake_db.table.return_value.select.return_value.eq.return_value.order.return_value.order.return_value
+    ordered.range.return_value.execute.return_value = SimpleNamespace(data=[{"id": "201"}])
+
+    assert memory.list_coach_memories("athlete-1", db=fake_db, limit=200, offset=200) == [{"id": "201"}]
+    ordered.range.assert_called_once_with(200, 399)
 
 
 def test_list_coach_memories_returns_empty_on_exception():
