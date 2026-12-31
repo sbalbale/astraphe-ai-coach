@@ -73,8 +73,8 @@ describe('Privacy settings page', () => {
 
   it('explains coach memories and links to where they can be seen', async () => {
     const el = await render();
-    const link = Array.from(el.querySelectorAll('a')).find((a) => a.textContent?.includes('ask the coach'));
-    expect(link?.getAttribute('href')).toBe('/chat');
+    const link = Array.from(el.querySelectorAll('a')).find((a) => a.textContent?.includes('Coach memories'));
+    expect(link?.getAttribute('href')).toBe('/profile/privacy/memories');
     expect(el.textContent).toContain('Deleting your account deletes all of them');
   });
 
