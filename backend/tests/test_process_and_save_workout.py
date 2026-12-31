@@ -275,7 +275,8 @@ def test_without_any_ftp_power_is_not_scored_and_heart_rate_is():
         _run_async(processing.process_and_save_workout(payload, "a", MagicMock(), skip_tss_recalc=True, skip_daily_strain_refresh=True))
     hr_only = processing.compute_hrss_from_zones(
         zone_minutes={1: 0.17 * 3610 / 60, 2: 0.80 * 3610 / 60, 3: 0.03 * 3610 / 60, 4: 0.0, 5: 0.0},
-        max_hr=204, resting_hr=52, threshold_hr=185, sport="bike", gender="male",
+        # No gender on the profile: the neutral Banister constant, not a 'male' default.
+        max_hr=204, resting_hr=52, threshold_hr=185, sport="bike", gender=None,
         threshold_hr_source="manual", hr_zone_method=None,
     )
     assert mock_update.call_args[0][2]["tss"] == pytest.approx(hr_only)

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { NOTIFICATION_DEFAULTS } from '$lib/notificationSettings';
 import {
   deviceLabel,
+  notificationChannelNote,
+  showEmailComingSoon,
   enablePushMessage,
   permissionNotGrantedMessage,
   devicesLine,
@@ -102,5 +104,23 @@ describe('turn on notifications feedback', () => {
     expect(enablePushMessage('not-configured')).toMatch(/isn't set up/);
     expect(enablePushMessage('no-service-worker')).toMatch(/Reload/);
     expect(enablePushMessage('failed')).toMatch(/try again/);
+  });
+});
+
+describe('no coming-soon email UI in the iOS app', () => {
+  it('shows the email chip on the web for email-capable types only', () => {
+    expect(showEmailComingSoon('weekly', false)).toBe(true);
+    expect(showEmailComingSoon('reply', false)).toBe(false);
+  });
+
+  it('hides the email chip in the native build', () => {
+    expect(showEmailComingSoon('weekly', true)).toBe(false);
+    expect(showEmailComingSoon('sync', true)).toBe(false);
+  });
+
+  it('drops "Email is coming soon" from the footnote in the native build', () => {
+    expect(notificationChannelNote(false)).toMatch(/^Email is coming soon\./);
+    expect(notificationChannelNote(true)).not.toMatch(/coming soon/i);
+    expect(notificationChannelNote(true)).toMatch(/^Every notification arrives as push/);
   });
 });

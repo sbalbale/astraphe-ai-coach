@@ -13,6 +13,11 @@ overrides:
   vite@>=7.0.0 <7.3.8: ^7.3.8
   postcss@<8.5.23: ^8.5.23
 
+patchedDependencies:
+  '@interval-health/capacitor-health@2.0.0':
+    hash: a53e9e653d2cf65c70fa8087ee8ed6d6ea384cde877182fe1a3af1b01535995a
+    path: patches/@interval-health__capacitor-health@2.0.0.patch
+
 importers:
 
   .:
@@ -23,9 +28,6 @@ importers:
       '@capacitor/app':
         specifier: 8.1.0
         version: 8.1.0(@capacitor/core@8.3.1)
-      '@capacitor/background-runner':
-        specifier: 3.0.0
-        version: 3.0.0(@capacitor/core@8.3.1)
       '@capacitor/browser':
         specifier: 8.0.3
         version: 8.0.3(@capacitor/core@8.3.1)
@@ -52,7 +54,7 @@ importers:
         version: 6.0.2
       '@interval-health/capacitor-health':
         specifier: 2.0.0
-        version: 2.0.0(@capacitor/core@8.3.1)
+        version: 2.0.0(patch_hash=a53e9e653d2cf65c70fa8087ee8ed6d6ea384cde877182fe1a3af1b01535995a)(@capacitor/core@8.3.1)
       '@supabase/supabase-js':
         specifier: 2.105.0
         version: 2.105.0
@@ -720,11 +722,6 @@ packages:
 
   '@capacitor/app@8.1.0':
     resolution: {integrity: sha512-MlmttTOWHDedr/G4SrhNRxsXMqY+R75S4MM4eIgzsgCzOYhb/MpCkA5Q3nuOCfL1oHm26xjUzqZ5aupbOwdfYg==}
-    peerDependencies:
-      '@capacitor/core': '>=8.0.0'
-
-  '@capacitor/background-runner@3.0.0':
-    resolution: {integrity: sha512-BSUypHc9P7p8A8O7a686ifzUWq6W03n384C+WVpUrXHvwZdtpvm7gJO3NIXACb9mvYuKv+bh4CYv7YfB4rBIcg==}
     peerDependencies:
       '@capacitor/core': '>=8.0.0'
 
@@ -6795,10 +6792,6 @@ snapshots:
     dependencies:
       '@capacitor/core': 8.3.1
 
-  '@capacitor/background-runner@3.0.0(@capacitor/core@8.3.1)':
-    dependencies:
-      '@capacitor/core': 8.3.1
-
   '@capacitor/browser@8.0.3(@capacitor/core@8.3.1)':
     dependencies:
       '@capacitor/core': 8.3.1
@@ -7161,7 +7154,7 @@ snapshots:
     optionalDependencies:
       '@types/node': 22.19.19
 
-  '@interval-health/capacitor-health@2.0.0(@capacitor/core@8.3.1)':
+  '@interval-health/capacitor-health@2.0.0(patch_hash=a53e9e653d2cf65c70fa8087ee8ed6d6ea384cde877182fe1a3af1b01535995a)(@capacitor/core@8.3.1)':
     dependencies:
       '@capacitor/core': 8.3.1
 

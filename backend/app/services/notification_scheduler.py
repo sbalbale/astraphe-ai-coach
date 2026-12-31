@@ -531,7 +531,11 @@ def send_readiness(db: Any, aid: str, local_now: datetime, bio_row: Optional[dic
 
 async def _compose(aid: str, directive: str) -> Optional[str]:
     from app.services.ai_coach import COACH_FAILURE_REPLIES, get_coach_response
+    from app.services.consents import ai_allowed
 
+    if not await asyncio.to_thread(ai_allowed, cn.admin_db(), aid):
+        logger.info("[notify] skipped: health-data / AI consent missing or withdrawn")
+        return None
     try:
         reply, _ = await run_llm_blocking(
             get_coach_response,

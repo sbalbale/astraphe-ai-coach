@@ -8,7 +8,8 @@
  * Reports carry the last X-Request-ID the app got from the API, so a client error can be
  * joined with the backend request that caused it. Errors are de-duplicated (repeats only
  * bump a count), capped per session, batched, and never throw: reporting must not be able
- * to break the app.
+ * to break the app. Email-like strings are replaced with "[email]" before anything is
+ * queued (the backend scrubs again, backend/app/routers/client_log.py).
  */
 import { getAuthHeaders } from './apiAuth';
 
@@ -68,6 +69,17 @@ export function noteRequestId(id: string | null | undefined): void {
   if (id) state.lastRequestId = id;
 }
 
+/** local@domain.tld, also URL-encoded (%40). Keep in sync with _EMAIL_RE in client_log.py.
+ *  A stack frame ("fn@https://host/x.js:1:2") doesn't match. Bounded repeats keep it linear. */
+const EMAIL_RE = /[A-Za-z0-9._%+-]{1,64}(?:@|%40)[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g;
+
+export function scrubEmails(s: string): string;
+export function scrubEmails(s: string | undefined): string | undefined;
+export function scrubEmails(s: string | undefined): string | undefined {
+  if (!s || (!s.includes('@') && !s.includes('%40'))) return s;
+  return s.replace(EMAIL_RE, '[email]');
+}
+
 function clip(s: string | undefined, n: number): string | undefined {
   if (s == null) return undefined;
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
@@ -109,8 +121,9 @@ export function reportError(err: unknown, source?: string, level: ClientLogLevel
     const d = describe(err);
     // An offline/aborted request isn't a bug and would flood the log.
     if (d.status === 0) return;
-    const message = clip(d.message, 1000) ?? 'unknown error';
-    const stack = clip(d.stack, 8000);
+    // Scrub before clipping, so a cut can't leave half an address that no longer matches.
+    const message = clip(scrubEmails(d.message), 1000) ?? 'unknown error';
+    const stack = clip(scrubEmails(d.stack), 8000);
     const key = `${source ?? ''}|${message}|${(stack ?? '').slice(0, 300)}`;
 
     const queued = state.queue.get(key);
@@ -126,8 +139,8 @@ export function reportError(err: unknown, source?: string, level: ClientLogLevel
       level,
       message,
       stack,
-      source: clip(source, 200),
-      route: clip(currentRoute(), 200),
+      source: clip(scrubEmails(source), 200),
+      route: clip(scrubEmails(currentRoute()), 200),
       request_id: d.requestId ?? state.lastRequestId,
       status: d.status,
       count: 1,
