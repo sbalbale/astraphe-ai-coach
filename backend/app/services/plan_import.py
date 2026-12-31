@@ -21,13 +21,12 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from google import genai
 from google.genai import types
 
 from app.config import settings
 from app.services import gemini_quota
 from app.services.coach_tools import FOCUS_ZONES, handle_schedule_workout
-from app.services.llm_provider import meter_gemini_client
+from app.services.llm_provider import get_plan_import_client, llm_provider_name, resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -59,18 +58,20 @@ _state_lock = threading.Lock()
 
 
 def _import_client() -> Any:
-    """Own client: a full plan can take minutes to write, past the chat client's timeout."""
+    """Own client: a full plan can take minutes to write, past the chat client's timeout. The
+    local OpenAI-compatible endpoint (a vision model reads photos) unless Gemini is opted into."""
     global _client
     with _client_lock:
         if _client is None:
-            _client = meter_gemini_client(genai.Client(
-                api_key=settings.GEMINI_API_KEY,
-                http_options=types.HttpOptions(timeout=int(settings.PLAN_IMPORT_TIMEOUT_SEC) * 1000),
-            ))
+            _client = get_plan_import_client()
         return _client
 
 
 def import_models() -> list[str]:
+    if llm_provider_name() != "gemini":
+        # Local provider: one model, the configured local one (never a Gemini id when set).
+        m = resolve_model(None, settings.GEMINI_MODEL)
+        return [m] if m else []
     models = [m.strip() for m in (settings.GEMINI_IMPORT_MODELS or "").split(",") if m.strip()]
     chat = (settings.GEMINI_MODEL or "").strip()
     if settings.PLAN_IMPORT_CHAT_FALLBACK and chat and chat not in models:
@@ -306,6 +307,9 @@ Instructions:
   lift and gym sessions are strength.
 - notes: one or two plain sentences, no tables or markdown.
 - Put anything you could not place, or had to guess, in "unclear".
+- Answer with one JSON object only: {{"sessions": [...], "unclear": [...]}}. Each session has date,
+  weekday, title, sport, duration_minutes, focus_zone, notes and blocks; each block has name,
+  minutes, zone, repeat, recovery_minutes, recovery_zone and target.
 
 The plan:
 {plan_text}
@@ -345,7 +349,10 @@ def call_import_model(contents: list[Any], now: datetime | None = None) -> tuple
             response_mime_type="application/json",
             response_schema=RESPONSE_SCHEMA,
             # Full thinking on a two-month plan ran past the deadline (504); low is ~1 min.
-            thinking_config=types.ThinkingConfig(thinking_level=level) if (level and model in strong) else None,
+            thinking_config=(
+                types.ThinkingConfig(thinking_level=level)
+                if (level and model in strong and llm_provider_name() == "gemini") else None
+            ),
         )
         resp = None
         for attempt in range(len(_BUSY_RETRY_SEC) + 1):
@@ -367,14 +374,37 @@ def call_import_model(contents: list[Any], now: datetime | None = None) -> tuple
             continue
         parsed = getattr(resp, "parsed", None)
         if not isinstance(parsed, dict):
-            try:
-                parsed = json.loads(resp.text or "")
-            except (ValueError, TypeError):  # expected: model returned non-JSON text
-                parsed = None
+            parsed = _parse_json_object(getattr(resp, "text", None) or "")
         if isinstance(parsed, dict) and isinstance(parsed.get("sessions"), list):
             return parsed, model, errors
         errors.append(f"{model}: unreadable response")
     return None, None, errors
+
+
+def _photo_request_rejected(errors: list[str]) -> bool:
+    """The request with photos failed in a way the text-only request could avoid (the model
+    refused the images or sent back something unreadable), not because the endpoint is down,
+    busy, timing out or out of quota: retrying those would only double the wait."""
+    if not errors:
+        return False
+    transient = ("timed out", "timeout", "503", "unavailable", "high demand", "429", "quota",
+                 "resource_exhausted", "daily limit", "connection", "not configured")
+    return not all(any(k in e.lower() for k in transient) for e in errors)
+
+
+def _parse_json_object(text: str) -> dict | None:
+    """The JSON object in a model's text: the whole text, else the outermost {...} (local models
+    sometimes wrap it in a code fence or a sentence)."""
+    for candidate in (text, text[text.find("{"): text.rfind("}") + 1] if "{" in text else ""):
+        if not candidate.strip():
+            continue
+        try:
+            obj = json.loads(candidate)
+        except (ValueError, TypeError):  # expected: model returned non-JSON text
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
 
 
 # --- checks ------------------------------------------------------------------------------
@@ -627,6 +657,13 @@ def run_import(
 
     try:
         parsed, model, errors = call_import_model(contents, now=now)
+        if parsed is None and images and plan_text.strip() and _photo_request_rejected(errors):
+            # The vision request failed (e.g. a text-only model behind the endpoint): read the
+            # plan from the document text alone (extracted by services/file_parser.py on upload).
+            logger.info("[plan_import] retrying without photos, from the document text")
+            text_only = [types.Content(role="user", parts=[types.Part.from_text(text=prompt)])]
+            parsed, model, more = call_import_model(text_only, now=now)
+            errors += more
     except BaseException:
         _release_athlete_import(athlete_id, today, shared)
         raise

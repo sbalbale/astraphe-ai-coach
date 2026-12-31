@@ -1,0 +1,1 @@
+export const LEGAL_URLS = { terms: 'https://astrapheai.com/terms', privacy: 'https://astrapheai.com/privacy', healthData: 'https://astrapheai.com/consumer-health-data', subscription: 'https://astrapheai.com/subscription-terms', aiTransparency: 'https://astrapheai.com/ai' } as const;

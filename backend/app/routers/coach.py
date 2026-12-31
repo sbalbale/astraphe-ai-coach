@@ -24,6 +24,7 @@ from app.services.memory import extract_and_save_memories
 from app.services import coach_guard, coach_progress
 from app.dependencies import (
     action_rate_limit,
+    require_ai_consents,
     get_current_athlete,
     get_user_config,
     get_user_db,
@@ -462,14 +463,12 @@ async def update_memory(
     if update.get("event_date") is not None:
         update["event_date"] = update["event_date"].isoformat()
     if "content" in update:
-        # Retrieval searches by embedding: the old one would keep matching the old text.
-        from app.services.memory import _extract_embedding
+        # Retrieval searches by embedding: the old one would keep matching the old text. With
+        # the embedding endpoint unset or down the new text is saved with no embedding
+        # (scripts/reembed_memories.py fills it in later), never with the stale one.
+        from app.services.memory import _embedding_fields, _embedding_or_none
 
-        try:
-            update["embedding"] = await asyncio.to_thread(_extract_embedding, update["content"])
-        except Exception:  # noqa: BLE001
-            logger.warning("[coach.memories] re-embedding failed memory_id=%s", memory_id, exc_info=True)
-            raise HTTPException(status_code=503, detail="Couldn't update the memory right now. Try again.")
+        update.update(_embedding_fields(await asyncio.to_thread(_embedding_or_none, update["content"])))
     update["updated_at"] = _now_iso()
     res = await asyncio.to_thread(
         db.table("coach_memories")
@@ -501,7 +500,7 @@ async def delete_memory(
     )
     return {"status": "success", "deleted": len(res.data or []) if res else 0}
 
-@router.post("/conversations")
+@router.post("/conversations", dependencies=[Depends(require_ai_consents)])
 async def create_conversation(
     payload: CreateConversation,
     athlete_id: str = Depends(get_current_athlete),
@@ -611,7 +610,7 @@ def delete_conversation(
     db.table("coach_conversations").delete().eq("id", conversation_id).eq("athlete_id", athlete_id).execute()
     return {"status": "success"}
 
-@router.post("/upload-document")
+@router.post("/upload-document", dependencies=[Depends(require_ai_consents)])
 async def upload_document(
     request: Request,
     file: UploadFile,
@@ -665,7 +664,7 @@ async def upload_document(
     }
 
 
-@router.post("/initialize")
+@router.post("/initialize", dependencies=[Depends(require_ai_consents)])
 async def initialize_coach(
     payload: InitializeCoachRequest | None = None,
     athlete_id: str = Depends(get_current_athlete),
@@ -830,7 +829,7 @@ async def _run_coach_response_and_notify(
     await _run_conversation_title(db, athlete_id, conversation_id, model_name)
 
 
-@router.post("/message/async")
+@router.post("/message/async", dependencies=[Depends(require_ai_consents)])
 async def submit_coach_message(
     payload: ChatMessage,
     background_tasks: BackgroundTasks,
@@ -880,7 +879,7 @@ async def submit_coach_message(
     }
 
 
-@router.post("/message")
+@router.post("/message", dependencies=[Depends(require_ai_consents)])
 async def chat_with_coach(
     payload: ChatMessage,
     background_tasks: BackgroundTasks,
@@ -1040,7 +1039,7 @@ async def _stream_coach_agentic(
             await worker
 
 
-@router.post("/stream")
+@router.post("/stream", dependencies=[Depends(require_ai_consents)])
 async def stream_chat_with_coach(
     payload: ChatMessage,
     background_tasks: BackgroundTasks,

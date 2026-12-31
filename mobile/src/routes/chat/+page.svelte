@@ -32,6 +32,9 @@
   import { CHAT_FILE_ACCEPT, documentBadge, documentProblem, fileExtension, isDocumentFile, isImageFile } from '$lib/utils/chatAttachments';
   import CoachThreadHeader from '$lib/components/coach/CoachThreadHeader.svelte';
   import QuickReplies from '$lib/components/coach/QuickReplies.svelte';
+  import AiDisclaimer from '$lib/components/coach/AiDisclaimer.svelte';
+  import ReportReplyButton from '$lib/components/coach/ReportReplyButton.svelte';
+  import { isReportableMessageId } from '$lib/api/coachReports';
   import {
     coachThreadUrl,
     isCoachThread,
@@ -65,7 +68,7 @@
 
   let greetingMessage = $state<string>('');
   
-  const initialText = $derived(greetingMessage || `${athleteStore.ctl > 0 ? `I can see your workouts, plan, recovery and sleep. Your fitness (CTL) is ${Math.round(athleteStore.ctl)}.` : 'Connect a device or log a workout so I have training data to work with.'} Ask about today's session or your plan.`);
+  const initialText = $derived(greetingMessage || `I'm your AI coach. ${athleteStore.ctl > 0 ? `I can see your workouts, plan, recovery and sleep. Your fitness (CTL) is ${Math.round(athleteStore.ctl)}.` : 'Connect a device or log a workout so I have training data to work with.'} Ask about today's session or your plan.`);
   
   let conversations = $state<Conversation[]>([]);
   /** The conversation list request failed (shown as an error with Retry, not as empty). */
@@ -1108,7 +1111,7 @@
         {/if}
         <h2 id="coach-intro-title" class="m-0 font-display font-normal text-[34px] leading-[1.1] text-text0">Ask about your workouts, plan, recovery or sleep</h2>
         <p class="m-0 mt-3 text-[16px] leading-relaxed text-text1">
-          I can see your workouts, plan, recovery and sleep, so you don't need to paste numbers in. I'll show you what I checked before I answer.
+          I'm an AI coach, not a person. I can see your workouts, plan, recovery and sleep, so you don't need to paste numbers in. I'll show you what I checked before I answer.
         </p>
         <div aria-label="Suggested questions" class="flex flex-col gap-2.5 mt-6">
           {#each STARTER_PROMPTS as s (s)}
@@ -1165,6 +1168,9 @@
             <div class="chat-md">{@html renderCoachMarkdownToSafeHtml(msg.text)}</div>
           {/if}
         </div>
+        {#if !msg.streaming && isReportableMessageId(msg.id)}
+          <ReportReplyButton messageId={msg.id} />
+        {/if}
       {:else}
         <div data-msg-start={msg.id} class="self-end max-w-[78%] min-w-0 rounded-[18px_18px_6px_18px] bg-border text-text0 break-words {wide ? 'px-4 py-3 text-[15px] leading-normal' : 'px-3.5 py-3 text-sm leading-[1.45]'}">
           {#if msg.attachments && msg.attachments.length > 0}
@@ -1323,6 +1329,7 @@
       <p class="m-0 px-2 text-[11px] text-text3">Enter to send · Shift + Enter for a new line</p>
     {/if}
     {/if}
+    <AiDisclaimer class={wide ? '' : 'pt-1.5'} />
   </div>
 </div>
 {/snippet}

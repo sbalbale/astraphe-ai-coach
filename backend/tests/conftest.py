@@ -181,6 +181,31 @@ def reset_gemini_quota():
     gemini_quota._call_times.clear()
 
 
+def consented_adult_state():
+    """A 30-year-old with every required consent at its current version."""
+    from datetime import date
+    from app.models.consent import CONSENT_VERSIONS
+    from app.services.consents import ConsentState
+
+    return ConsentState(
+        date_of_birth=date(1995, 6, 1),
+        active={k: {"id": f"c-{k}", "kind": k, "version": v} for k, v in CONSENT_VERSIONS.items() if k != "parental_consent"},
+    )
+
+
+@pytest.fixture(autouse=True)
+def consents_granted(request, monkeypatch):
+    """Gated routes (require_consents) see a fully consented adult unless a test is
+    marked ``real_consents`` (test_consents.py), which reads its own fake db."""
+    if request.node.get_closest_marker("real_consents"):
+        yield
+        return
+    from app.services import consents as consent_service
+
+    monkeypatch.setattr(consent_service, "load_consent_state", lambda db, athlete_id: consented_adult_state())
+    yield
+
+
 @pytest.fixture
 def client():
     """Provides a test client with bypassed authentication."""
@@ -360,3 +385,14 @@ def fresh_coach_context_cache():
     yield
     ai_coach._context_parts_cache.clear()
     ai_coach._coach_instructions_cache = None
+
+
+@pytest.fixture
+def gemini_opt_in(monkeypatch):
+    """The self-hoster opt-in that is the only way any code path reaches Gemini:
+    ALLOW_GEMINI=true, a paid key (GEMINI_FREE_TIER=false) and LLM_PROVIDER=gemini.
+    Default config is local-only (see test_local_only_ai.py)."""
+    monkeypatch.setattr(settings, "ALLOW_GEMINI", True)
+    monkeypatch.setattr(settings, "GEMINI_FREE_TIER", False)
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+    return settings

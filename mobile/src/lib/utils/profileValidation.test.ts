@@ -140,3 +140,12 @@ describe('trainingSettingsPatch', () => {
     expect(trainingSettingsPatch(manual, { ...manual, restingHR: 50 })).toEqual({ resting_hr: 50 });
   });
 });
+
+describe('isGender', () => {
+  it("accepts the stored values, including 'unspecified' (Prefer not to say)", async () => {
+    const { isGender, GENDERS } = await import('./profileValidation');
+    expect(GENDERS).toEqual(['male', 'female', 'unspecified']);
+    for (const g of GENDERS) expect(isGender(g)).toBe(true);
+    for (const g of ['', null, undefined, 'Male', 'other', 1]) expect(isGender(g)).toBe(false);
+  });
+});

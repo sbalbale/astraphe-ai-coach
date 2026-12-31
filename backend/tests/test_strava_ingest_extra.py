@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -317,3 +319,11 @@ def test_ingest_strava_activity_refuses_another_athletes_activity():
             )
         assert result is None
         create.assert_not_awaited()
+
+
+@pytest.fixture(autouse=True)
+def _strava_enabled(monkeypatch):
+    """These tests cover the integration itself; it is off by default (STRAVA_ENABLED)."""
+    from app.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "STRAVA_ENABLED", True)

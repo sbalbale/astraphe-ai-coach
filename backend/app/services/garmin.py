@@ -1,8 +1,11 @@
-"""Garmin Connect integration via the community ``garminconnect`` library.
+"""UNOFFICIAL Garmin Connect integration via the community ``garminconnect`` library.
 
-Garmin has no self-serve OAuth for individual/small-business developers — the
-official Connect Developer Program is partner-approval-only and, as of 2026,
-is reportedly not accepting new signups. This service authenticates with the
+Only active with ``GARMIN_CREDENTIAL_LOGIN_ENABLED`` (off by default; self-hosters
+only). It is not affiliated with or endorsed by Garmin, can break whenever Garmin
+changes its login, and may violate Garmin's terms. The hosted service uses the
+official Connect Developer Program instead (``app/services/garmin_official.py``).
+
+This service authenticates with the
 athlete's own Garmin username/password via ``garminconnect`` (which wraps
 Garmin's mobile-app SSO login, including MFA), then persists only the
 resulting session tokens — never the password — for reuse on every
@@ -260,21 +263,25 @@ def get_client_for_athlete(athlete_id: str, db: Any) -> Garmin | None:
     """Load and restore the persisted Garmin session for an athlete, or None."""
     res = (
         db.table("oauth_tokens")
-        .select("access_token")
+        .select("access_token,auth_method")
         .eq("athlete_id", athlete_id)
         .eq("provider", PROVIDER)
         .maybe_single()
         .execute()
     )
     row = getattr(res, "data", None) if res else None
+    if row and row.get("auth_method") == "oauth2":
+        # An official (OAuth2) connection: a bearer token, not a garminconnect session.
+        return None
     blob = row.get("access_token") if row else None
     if not blob:
         return None
     try:
         return restore_session(blob)
     except Exception as exc:
+        # Type only: garminconnect/garth messages can include the account's username.
         logger.warning(
-            "garmin.restore_session failed athlete_id=%s: %s", athlete_id, exc, exc_info=True
+            "garmin.restore_session failed athlete_id=%s error_type=%s", athlete_id, type(exc).__name__
         )
         return None
 
@@ -331,6 +338,7 @@ def persist_session(
         "provider": PROVIDER,
         "access_token": serialize_session(client),
         "refresh_token": None,
+        "auth_method": "credential",
     }
     if external_user_id:
         payload["external_user_id"] = external_user_id
@@ -718,6 +726,7 @@ def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | No
     sessions: list[dict[str, Any]] = []
     first_ts: datetime | None = None
     last_lap_end_index = -1
+    file_type: Any = None
 
     try:
         with fitdecode.FitReader(io.BytesIO(fit_bytes)) as fit:
@@ -725,7 +734,10 @@ def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | No
                 if frame.frame_type != fitdecode.FIT_FRAME_DATA:
                     continue
 
-                if frame.name == "record":
+                if frame.name == "file_id":
+                    file_type = frame.get_value("type", fallback=None)
+
+                elif frame.name == "record":
                     ts = frame.get_value("timestamp", fallback=None)
                     if ts is None:
                         continue
@@ -761,11 +773,24 @@ def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | No
 
                 elif frame.name == "session":
                     # A multisport file has one session per leg (and per transition).
+                    # The summary fields past "sport" are read by the file import
+                    # (services/history_import.py), which has no Garmin activity summary.
                     sessions.append(
                         {
                             "start": frame.get_value("start_time", fallback=None),
                             "elapsed": frame.get_value("total_elapsed_time", fallback=None),
                             "sport": frame.get_value("sport", fallback=None),
+                            "sub_sport": frame.get_value("sub_sport", fallback=None),
+                            "timer": frame.get_value("total_timer_time", fallback=None),
+                            "distance": frame.get_value("total_distance", fallback=None),
+                            "calories": frame.get_value("total_calories", fallback=None),
+                            "avg_hr": frame.get_value("avg_heart_rate", fallback=None),
+                            "max_hr": frame.get_value("max_heart_rate", fallback=None),
+                            "avg_power": frame.get_value("avg_power", fallback=None),
+                            "norm_power": frame.get_value("normalized_power", fallback=None),
+                            "ascent": frame.get_value("total_ascent", fallback=None),
+                            "avg_speed": frame.get_value("enhanced_avg_speed", fallback=None)
+                            or frame.get_value("avg_speed", fallback=None),
                         }
                     )
 
@@ -837,6 +862,9 @@ def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | No
         "latlng": latlng,
         "laps": laps,
         "sessions": sessions,
+        # file_id.type: "activity" for a recorded workout (a Garmin export also holds
+        # course, settings and monitoring FIT files).
+        "file_type": file_type,
     }
 
 
@@ -1085,7 +1113,7 @@ def _update_workout_hr_zones_from_streams(
                 resting_hr=int(athlete.get("resting_hr") or 0),
                 threshold_hr=int(athlete.get("threshold_hr") or 0),
                 sport=sport or "other",
-                gender=str(athlete.get("gender") or "male"),
+                gender=athlete.get("gender"),
                 threshold_hr_source=athlete.get("threshold_hr_source"),
                 hr_zone_method=athlete.get("hr_zone_method"),
             )
@@ -2004,6 +2032,8 @@ async def poll_tick(db: Any) -> int:
         db.table("oauth_tokens")
         .select("athlete_id")
         .eq("provider", PROVIDER)
+        # Only unofficial sessions: official (oauth2) connections are push-only.
+        .eq("auth_method", "credential")
         .execute
     )
     athlete_ids = [row["athlete_id"] for row in (getattr(res, "data", None) or [])]

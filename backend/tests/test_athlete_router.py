@@ -479,7 +479,7 @@ def test_update_athlete_profile_rejects_invalid_gender():
     _override(db, email="a@example.com")
     try:
         with TestClient(app) as client:
-            res = client.patch("/v1/athlete/profile", json={"gender": "unspecified"})
+            res = client.patch("/v1/athlete/profile", json={"gender": "other"})
     finally:
         _teardown()
 
