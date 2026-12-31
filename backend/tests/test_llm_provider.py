@@ -156,20 +156,28 @@ def test_wrap_chat_completion_malformed_tool_call_arguments_falls_back_to_empty_
 # Client factory
 # ---------------------------------------------------------------------------
 
-def test_get_llm_client_defaults_to_gemini(monkeypatch):
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+def test_get_llm_client_defaults_to_local(monkeypatch):
+    monkeypatch.setattr(settings, "OPENAI_API_BASE_URL", "http://localhost:8080/v1")
+    llm_provider.get_llm_client.cache_clear()
+    client = llm_provider.get_llm_client()
+    assert isinstance(client, llm_provider._OpenAICompatClient)
+    llm_provider.get_llm_client.cache_clear()
+
+
+def test_get_llm_client_gemini_only_with_opt_in(gemini_opt_in):
     llm_provider.get_llm_client.cache_clear()
     client = llm_provider.get_llm_client()
     assert type(client).__module__.startswith("google.genai")
     llm_provider.get_llm_client.cache_clear()
 
 
-def test_get_llm_client_openai_requires_base_url(monkeypatch):
+def test_get_llm_client_without_base_url_fails_on_call_not_at_import(monkeypatch):
     monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
     monkeypatch.setattr(settings, "OPENAI_API_BASE_URL", None)
     llm_provider.get_llm_client.cache_clear()
-    with pytest.raises(RuntimeError, match="OPENAI_API_BASE_URL"):
-        llm_provider.get_llm_client()
+    client = llm_provider.get_llm_client()
+    with pytest.raises(llm_provider.LocalLLMUnavailableError, match="OPENAI_API_BASE_URL"):
+        client.models.generate_content(model="m", contents="hi")
     llm_provider.get_llm_client.cache_clear()
 
 
@@ -182,9 +190,8 @@ def test_get_llm_client_openai_returns_shim(monkeypatch):
     llm_provider.get_llm_client.cache_clear()
 
 
-def test_get_llm_client_sets_a_request_timeout(monkeypatch):
+def test_get_llm_client_sets_a_request_timeout(monkeypatch, gemini_opt_in):
     """Without a cap a single overloaded Gemini request can hang for minutes."""
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
     monkeypatch.setattr(settings, "GEMINI_REQUEST_TIMEOUT_SEC", 30)
     llm_provider.get_llm_client.cache_clear()
     client = llm_provider.get_llm_client()

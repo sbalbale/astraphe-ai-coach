@@ -1,39 +1,34 @@
 """
-Chat/insights LLM provider abstraction: Gemini or any OpenAI-compatible
-endpoint (local llama.cpp/llama-swap, vLLM, LM Studio, etc.), switched via
-LLM_PROVIDER in .env — without touching any of the call sites that already
-speak the google-genai SDK's shapes (ai_coach.py, analysis_cache.py,
-memory.py all call `client.models.generate_content(model=, contents=,
-config=)` and read Gemini-shaped responses).
+LLM provider abstraction. Local-only by default: every generate call goes to a self-hosted
+OpenAI-compatible endpoint (OPENAI_API_BASE_URL: llama.cpp/llama-swap, vLLM, LM Studio, ...).
+Gemini is reachable only when a self-hoster opts in with ALLOW_GEMINI=true and a paid key
+(GEMINI_FREE_TIER=false); see gemini_allowed() / llm_provider_name().
 
-get_llm_client() returns either the real genai.Client or a thin shim
-(_OpenAICompatClient) exposing the same `.models.generate_content(...)` call
-signature, translating to/from OpenAI's chat.completions API under the
-hood. The response objects it returns are plain Python objects that satisfy
-the same getattr()-based access patterns every consumer already uses
+The call sites (ai_coach.py, analysis_cache.py, memory.py, plan_import.py) speak the
+google-genai SDK's shapes (`client.models.generate_content(model=, contents=, config=)` and
+Gemini-shaped responses); the types module is only used to build those request objects, it
+makes no network calls. get_llm_client() returns a thin shim (_OpenAICompatClient) exposing
+the same call signature, translating to/from OpenAI's chat.completions API. Its response
+objects satisfy the getattr()-based access patterns every consumer already uses
 (candidates[0].content.parts[i].text/.function_call/.thought, response.text,
-candidates[0].grounding_metadata) — nothing downstream needs to know which
-provider actually served the request. Verified against a real llama-swap
-endpoint (gemma-4 26B): tool calling round-trips correctly, including
-`reasoning_content`, which is mapped to a thought=True part so it's stripped
-the same way Gemini's own thinking output already is.
+candidates[0].grounding_metadata). `reasoning_content` is mapped to a thought=True part so it
+is stripped the same way Gemini's thinking output is. Image parts (inline_data) are sent as
+OpenAI `image_url` data URIs for vision models, and a response_schema becomes a json_schema
+response_format.
 
-Known, accepted gaps versus real Gemini when LLM_PROVIDER=openai:
-- No Google Search grounding tool (Gemini-proprietary; simply dropped from
-  the translated tool list — see _gemini_tools_to_openai — so
-  _extract_grounding_sources() naturally returns [] instead of erroring).
-- No embeddings — GEMINI_EMBEDDING_MODEL / memory RAG retrieval always uses
-  the real Gemini client regardless of LLM_PROVIDER.
+Google Search grounding is never used (coach_tools.py offers the SearXNG web_search tool);
+_gemini_tools_to_openai drops any google_search tool. Embeddings (memory.py) are a separate
+path (see memory.py).
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import time
 from functools import lru_cache
 from typing import Any
 
-from google import genai
 from google.genai import types
 
 from app.config import settings
@@ -196,6 +191,41 @@ def _gemini_tool_choice_to_openai(config: Any) -> str | dict | None:
     return None
 
 
+def _image_part_url(part: Any) -> str | None:
+    """A data: URL for an image part (types.Part.from_bytes -> inline_data), else None."""
+    blob = getattr(part, "inline_data", None)
+    data = getattr(blob, "data", None) if blob is not None else None
+    mime = str(getattr(blob, "mime_type", "") or "") if blob is not None else ""
+    if not data or not mime.startswith("image/"):
+        return None
+    if isinstance(data, str):  # already base64
+        b64 = data
+    else:
+        b64 = base64.b64encode(bytes(data)).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def _response_format(config: Any) -> dict | None:
+    """Gemini's response_schema (structured output) as an OpenAI json_schema response_format;
+    response_mime_type=application/json alone as json_object."""
+    if config is None:
+        return None
+    schema = getattr(config, "response_schema", None)
+    if schema is not None:
+        try:
+            spec = schema.model_dump(exclude_none=True, mode="json") if hasattr(schema, "model_dump") else dict(schema)
+        except Exception:  # noqa: BLE001 - fall back to plain JSON mode
+            spec = None
+        if spec:
+            return {
+                "type": "json_schema",
+                "json_schema": {"name": "response", "schema": _lowercase_schema_types(spec)},
+            }
+    if str(getattr(config, "response_mime_type", "") or "").lower() == "application/json":
+        return {"type": "json_object"}
+    return None
+
+
 def _gemini_contents_to_openai_messages(
     contents: str | list[types.Content],
     system_instruction: str | None,
@@ -254,7 +284,13 @@ def _gemini_contents_to_openai_messages(
             continue
 
         pending_ids = None
-        if text:
+        images = [u for u in (_image_part_url(p) for p in parts) if u] if role != "model" else []
+        if images:
+            blocks: list[dict] = [{"type": "image_url", "image_url": {"url": u}} for u in images]
+            if text:
+                blocks.append({"type": "text", "text": text})
+            messages.append({"role": "user", "content": blocks})
+        elif text:
             messages.append({"role": "assistant" if role == "model" else "user", "content": text})
 
     return messages
@@ -280,6 +316,9 @@ class _OpenAICompatModels:
         max_tokens = getattr(config, "max_output_tokens", None) if config is not None else None
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
+        response_format = _response_format(config)
+        if response_format is not None:
+            kwargs["response_format"] = response_format
         if tools:
             kwargs["tools"] = tools
             tool_choice = _gemini_tool_choice_to_openai(config)
@@ -393,9 +432,66 @@ class _OpenAICompatClient:
         self.models = _MeteredModels(_OpenAICompatModels(self._raw), "openai")
 
 
+class LocalLLMUnavailableError(RuntimeError):
+    """The local model endpoint isn't configured. Callers treat it like any failed model call
+    (friendly "coach is busy" reply, deterministic fallback text); it never falls back to Gemini."""
+
+
+def gemini_allowed() -> bool:
+    """True only when a self-hoster explicitly opted into Gemini with a paid key. With the
+    defaults (ALLOW_GEMINI=false, GEMINI_FREE_TIER=true) no code path calls Gemini."""
+    return bool(settings.ALLOW_GEMINI) and not bool(settings.GEMINI_FREE_TIER)
+
+
+def llm_provider_name() -> str:
+    """"gemini" when LLM_PROVIDER=gemini and gemini_allowed(); "openai" (the local,
+    OpenAI-compatible endpoint) in every other case."""
+    if (settings.LLM_PROVIDER or "").strip().lower() == "gemini" and gemini_allowed():
+        return "gemini"
+    return "openai"
+
+
+def uses_local_llm() -> bool:
+    return llm_provider_name() == "openai"
+
+
+def local_model() -> str:
+    """Model id on the OpenAI-compatible endpoint for non-chat work (LLM_MODEL, else CHAT_MODEL)."""
+    return (settings.LLM_MODEL or settings.CHAT_MODEL or "").strip()
+
+
+def chat_model() -> str:
+    """Model id of the coach chat on the OpenAI-compatible endpoint (CHAT_MODEL, else, with the
+    local provider, LLM_MODEL). Empty when none is configured."""
+    m = (settings.CHAT_MODEL or "").strip()
+    if not m and uses_local_llm():
+        m = (settings.LLM_MODEL or "").strip()
+    return m
+
+
+def resolve_model(requested: str | None, default: str | None = None) -> str:
+    """The model id a call should send. Local provider: the configured local model whenever one
+    is set (per-user overrides and GEMINI_* settings name Gemini models). Opt-in Gemini: the
+    requested model, else the default."""
+    if uses_local_llm():
+        m = local_model()
+        if m:
+            return m
+    return (requested or default or "").strip()
+
+
+def gemini_fallback_model() -> str:
+    """GEMINI_FALLBACK_MODEL when Gemini is the provider (opt-in), else "" (no fallback)."""
+    if llm_provider_name() != "gemini":
+        return ""
+    return (getattr(settings, "GEMINI_FALLBACK_MODEL", "") or "").strip()
+
+
 def chat_uses_openai() -> bool:
-    """True when the coach chat runs on the OpenAI-compatible endpoint while everything else
-    stays on LLM_PROVIDER (CHAT_LLM_PROVIDER=openai + CHAT_MODEL + OPENAI_API_BASE_URL)."""
+    """True when the coach chat runs on the OpenAI-compatible endpoint: always with the local
+    provider, or with opt-in Gemini plus CHAT_LLM_PROVIDER=openai + CHAT_MODEL + base URL."""
+    if uses_local_llm():
+        return bool(chat_model())
     return (
         (settings.CHAT_LLM_PROVIDER or "").strip().lower() == "openai"
         and bool((settings.CHAT_MODEL or "").strip())
@@ -405,55 +501,112 @@ def chat_uses_openai() -> bool:
 
 def is_chat_openai_model(model: str | None) -> bool:
     """The configured chat model on the OpenAI-compatible endpoint (not a Gemini model id)."""
-    return chat_uses_openai() and (model or "").strip() == (settings.CHAT_MODEL or "").strip()
+    return chat_uses_openai() and (model or "").strip() == chat_model()
+
+
+class _UnconfiguredLocalModels:
+    def generate_content(self, *args: Any, **kwargs: Any) -> Any:
+        raise LocalLLMUnavailableError(
+            "OPENAI_API_BASE_URL is not set; the local model endpoint is not configured."
+        )
+
+    def generate_content_stream(self, *args: Any, **kwargs: Any) -> Any:
+        raise LocalLLMUnavailableError(
+            "OPENAI_API_BASE_URL is not set; the local model endpoint is not configured."
+        )
+
+
+class _UnconfiguredLocalClient:
+    """Stands in when OPENAI_API_BASE_URL is unset: the app still starts (and tests import it),
+    every model call fails cleanly, and nothing is sent anywhere."""
+
+    def __init__(self) -> None:
+        self.models = _UnconfiguredLocalModels()
+
+
+def _local_client(timeout_sec: float = _REQUEST_TIMEOUT_SEC) -> Any:
+    if not settings.OPENAI_API_BASE_URL:
+        logger.warning("[llm_provider] OPENAI_API_BASE_URL is unset: AI features are unavailable")
+        return _UnconfiguredLocalClient()
+    return _OpenAICompatClient(settings.OPENAI_API_BASE_URL, settings.OPENAI_API_KEY, timeout_sec=timeout_sec)
+
+
+def _gemini_client(timeout_sec: float) -> Any:
+    """A metered genai.Client. Only ever built when gemini_allowed()."""
+    if not gemini_allowed():
+        raise RuntimeError("Gemini is disabled (needs ALLOW_GEMINI=true and GEMINI_FREE_TIER=false)")
+    from google import genai
+
+    return meter_gemini_client(genai.Client(
+        api_key=settings.GEMINI_API_KEY,
+        http_options=types.HttpOptions(timeout=int(timeout_sec) * 1000),
+    ))
 
 
 @lru_cache(maxsize=1)
 def get_chat_openai_client() -> Any:
     logger.info("[llm_provider] coach chat via OpenAI-compatible endpoint %s", settings.OPENAI_API_BASE_URL)
-    return _OpenAICompatClient(
-        settings.OPENAI_API_BASE_URL, settings.OPENAI_API_KEY, timeout_sec=float(settings.CHAT_REQUEST_TIMEOUT_SEC)
-    )
+    return _local_client(float(settings.CHAT_REQUEST_TIMEOUT_SEC))
 
 
 def client_for_chat_model(model: str | None, default_client: Any) -> Any:
     """The client that serves `model` in the coach chat: the OpenAI-compatible one for
-    CHAT_MODEL, else the default (Gemini) client, which also serves the fallback model."""
+    CHAT_MODEL, else the default client (local, or Gemini when opted in)."""
     return get_chat_openai_client() if is_chat_openai_model(model) else default_client
+
+
+def get_plan_import_client() -> Any:
+    """Client for plan import: a full plan can take minutes to write, past the chat client's
+    timeout, so it gets its own (PLAN_IMPORT_TIMEOUT_SEC)."""
+    timeout = float(settings.PLAN_IMPORT_TIMEOUT_SEC)
+    if llm_provider_name() == "gemini":
+        return _gemini_client(timeout)
+    return _local_client(timeout)
 
 
 def known_llm_models() -> list[tuple[str, str]]:
     """(provider, model) for every model this process is configured to call, labelled the way
     _MeteredModels records them. Used to create their metric series at startup
     (metrics.init_known_series)."""
-    base = "openai" if (settings.LLM_PROVIDER or "gemini").strip().lower() == "openai" else "gemini"
-    pairs = {(base, m) for m in (settings.GEMINI_MODEL, settings.GEMINI_FALLBACK_MODEL, settings.GEMINI_ANALYSIS_MODEL) if m}
-    # plan_import.py always uses its own Gemini client for these.
+    if uses_local_llm():
+        pairs = {("openai", m) for m in (local_model(), chat_model()) if m}
+        if not pairs:
+            pairs = {("openai", m) for m in (settings.GEMINI_MODEL, settings.GEMINI_ANALYSIS_MODEL) if m}
+        return sorted(pairs)
+    pairs = {("gemini", m) for m in (settings.GEMINI_MODEL, settings.GEMINI_FALLBACK_MODEL, settings.GEMINI_ANALYSIS_MODEL) if m}
     pairs |= {("gemini", m.strip()) for m in (settings.GEMINI_IMPORT_MODELS or "").split(",") if m.strip()}
     if chat_uses_openai():
         pairs.add(("openai", settings.CHAT_MODEL.strip()))
     return sorted(pairs)
 
 
+def ai_config_problems() -> list[str]:
+    """Settings that would send athlete data to Google's free tier. main.py refuses to start
+    in production when this is non-empty."""
+    problems: list[str] = []
+    if settings.ALLOW_GEMINI and settings.GEMINI_FREE_TIER:
+        problems.append(
+            "ALLOW_GEMINI=true with GEMINI_FREE_TIER=true: the Gemini free tier may use prompts to "
+            "improve Google's products. Use a paid key (GEMINI_FREE_TIER=false) or turn Gemini off."
+        )
+    return problems
+
+
 @lru_cache(maxsize=1)
 def get_llm_client() -> Any:
     """
-    Returns the client used for chat/insights/memory generate_content()
-    calls — either the real genai.Client (LLM_PROVIDER=gemini, the default)
-    or the OpenAI-compatible shim above. Cached: provider/base URL are
-    read once at process startup from settings, matching how each call
-    site already caches its own `_client = genai.Client(...)` at import time.
+    Returns the client used for chat/insights/memory/title generate_content() calls: the
+    OpenAI-compatible shim by default, or a genai.Client only when Gemini is opted into
+    (llm_provider_name() == "gemini"). Cached: read once at process startup.
     """
-    provider = (settings.LLM_PROVIDER or "gemini").strip().lower()
-    if provider == "openai":
-        if not settings.OPENAI_API_BASE_URL:
-            raise RuntimeError(
-                "LLM_PROVIDER=openai requires OPENAI_API_BASE_URL to be set "
-                "(e.g. http://localhost:8080/v1 or your llama-swap URL)."
-            )
-        logger.info("[llm_provider] using OpenAI-compatible endpoint %s", settings.OPENAI_API_BASE_URL)
-        return _OpenAICompatClient(settings.OPENAI_API_BASE_URL, settings.OPENAI_API_KEY)
-    return meter_gemini_client(genai.Client(
-        api_key=settings.GEMINI_API_KEY,
-        http_options=types.HttpOptions(timeout=int(settings.GEMINI_REQUEST_TIMEOUT_SEC) * 1000),
-    ))
+    provider = llm_provider_name()
+    if provider == "gemini":
+        logger.warning("[llm_provider] Gemini opted in (ALLOW_GEMINI=true, paid key): LLM calls go to Google")
+        return _gemini_client(float(settings.GEMINI_REQUEST_TIMEOUT_SEC))
+    if (settings.LLM_PROVIDER or "").strip().lower() == "gemini":
+        logger.warning(
+            "[llm_provider] LLM_PROVIDER=gemini ignored (needs ALLOW_GEMINI=true and GEMINI_FREE_TIER=false); "
+            "using the local OpenAI-compatible endpoint"
+        )
+    logger.info("[llm_provider] using OpenAI-compatible endpoint %s", settings.OPENAI_API_BASE_URL)
+    return _local_client()

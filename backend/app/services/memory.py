@@ -18,7 +18,7 @@ from supabase import Client
 
 from app.config import settings
 from app.services import gemini_quota
-from app.services.llm_provider import get_llm_client
+from app.services.llm_provider import get_llm_client, resolve_model
 from app.services.time_utils import coerce_timezone_offset_min, local_datetime_from_timezone_offset
 
 logger = logging.getLogger(__name__)
@@ -398,7 +398,8 @@ def extract_and_save_memories(
         known=known_lines,
         transcript=transcript,
     )
-    effective_model = model_name or settings.GEMINI_ANALYSIS_MODEL
+    # The local model unless Gemini is opted into (llm_provider.resolve_model).
+    effective_model = resolve_model(model_name, settings.GEMINI_ANALYSIS_MODEL)
     try:
         # This runs as a best-effort background task after every chat turn,
         # competing with insights generation for the same analysis-model RPM

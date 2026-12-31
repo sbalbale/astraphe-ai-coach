@@ -758,7 +758,7 @@ def handle_schedule_workout(
     try:
         res = (
             db.table("athletes")
-            .select("ftp_watts,threshold_hr,max_hr,resting_hr,threshold_pace,display_name")
+            .select("ftp_watts,threshold_hr,max_hr,resting_hr,threshold_pace")
             .eq("id", athlete_id)
             .maybe_single()
             .execute()
@@ -1126,6 +1126,36 @@ def handle_update_memory(
 
 
 WEB_SEARCH_MAX_QUERY_CHARS = 160
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _athlete_name_terms(db: Client, athlete_id: str) -> list[str]:
+    """The athlete's display name and its capitalised words (3+ letters), to keep out of search
+    queries."""
+    try:
+        res = db.table("athletes").select("display_name").eq("id", athlete_id).limit(1).execute()
+        rows = getattr(res, "data", None)
+        row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else {}
+        name = row.get("display_name")
+        name = name.strip() if isinstance(name, str) else ""
+    except Exception:  # noqa: BLE001 - best effort; the email scrub still applies
+        logger.warning("[coach_tools] web search name lookup failed", exc_info=True)
+        return []
+    if not name:
+        return []
+    terms = [name] + [w for w in re.split(r"\W+", name) if len(w) >= 3 and w[:1].isupper()]
+    return sorted(set(terms), key=len, reverse=True)
+
+
+def scrub_search_query(query: str, name_terms: list[str]) -> str:
+    """The query without email addresses or the athlete's name: it goes to third-party search
+    engines, which must never learn who is asking. The full name is matched in any case; single
+    name words only as capitalised (so "Will May" doesn't strip "will ... in may")."""
+    q = _EMAIL_RE.sub(" ", query)
+    for i, term in enumerate(name_terms):
+        flags = re.IGNORECASE if (" " in term or i == 0) else 0
+        q = re.sub(rf"(?<!\w){re.escape(term)}(?!\w)", " ", q, flags=flags)
+    return re.sub(r"\s+", " ", q).strip()
 
 
 def handle_web_search(
@@ -1146,6 +1176,9 @@ def handle_web_search(
     base = (settings.SEARXNG_URL or "").strip().rstrip("/")
     if not base:
         return {"error": "web search is not configured"}
+    query = scrub_search_query(query, _athlete_name_terms(db, athlete_id) if db is not None else [])
+    if not query:
+        return {"error": "search for a general topic; personal details are never sent to search engines"}
     try:
         limit = max(1, min(int(args.get("max_results") or 5), 8))
     except (TypeError, ValueError):  # expected: bad max_results, use default
@@ -2177,23 +2210,15 @@ TOOLS: list[types.Tool] = [
         _update_memory_decl,
         _scratchpad_decl
     ]),
-    types.Tool(google_search=types.GoogleSearch()),
+    # No google_search tool: Google Search grounding sends the conversation to Google. The
+    # coach searches only through the self-hosted SearXNG web_search tool (tools_for_models_all).
 ]
 
 
 def search_grounding_available(model: str | None) -> bool:
-    """Google Search grounding has no free-tier quota on Gemini 3+ models: attaching the
-    google_search tool there returns a bare 429 RESOURCE_EXHAUSTED on every request, which
-    would fail the whole coach call, not just the search.
-    The self-hosted chat model (OpenAI-compatible endpoint) has no Google Search either: the
-    request translation drops it, so without this it would get no search at all."""
-    from app.services.llm_provider import is_chat_openai_model
-
-    if is_chat_openai_model(model):
-        return False
-    if not settings.GEMINI_FREE_TIER:
-        return True
-    return not (model or "").strip().lower().startswith("gemini-3")
+    """Google Search grounding is never used (it would send the athlete's conversation to
+    Google). Kept so callers and tests have one place to ask; always False."""
+    return False
 
 
 def has_native_thinking(model: str | None) -> bool:
@@ -2219,8 +2244,7 @@ READ_ONLY_TOOL_NAMES = frozenset({
 
 
 def tools_for_models(models: list[str], read_only: bool = False) -> list[types.Tool]:
-    """tools_for_models_all; with read_only, only the READ_ONLY_TOOL_NAMES functions (Google
-    Search grounding stays: it only reads)."""
+    """tools_for_models_all; with read_only, only the READ_ONLY_TOOL_NAMES functions."""
     tools = tools_for_models_all(models)
     if not read_only:
         return tools
@@ -2239,26 +2263,20 @@ def tools_for_models(models: list[str], read_only: bool = False) -> list[types.T
 def tools_for_models_all(models: list[str]) -> list[types.Tool]:
     """TOOLS, adjusted for the candidate models (the primary and fallback share one request
     config).
-    - If any can't use native google_search, drop it and, when SEARXNG_URL is set, add the
-      SearXNG-backed web_search function so the coach can still search.
-    - If all reason natively (Gemini 3+), drop internal_scratchpad to save a model round trip.
+    - Adds the SearXNG-backed web_search function when SEARXNG_URL is set (the only search;
+      Google Search grounding is never offered).
+    - If all reason natively, drop internal_scratchpad to save a model round trip.
     """
-    keep_search = all(search_grounding_available(m) for m in models)
     drop_scratchpad = scratchpad_dropped(models)
-    if keep_search and not drop_scratchpad:
-        return TOOLS
     decls = [
         d
         for t in TOOLS
         for d in (getattr(t, "function_declarations", None) or [])
         if not (drop_scratchpad and d.name == "internal_scratchpad")
     ]
-    if not keep_search and (settings.SEARXNG_URL or "").strip():
+    if (settings.SEARXNG_URL or "").strip():
         decls.append(_web_search_decl)
-    tools = [types.Tool(function_declarations=decls)]
-    if keep_search:
-        tools += [t for t in TOOLS if getattr(t, "google_search", None) is not None]
-    return tools
+    return [types.Tool(function_declarations=decls)]
 
 
 ToolHandler = Callable[[dict[str, Any], str, Client], dict[str, Any]]
