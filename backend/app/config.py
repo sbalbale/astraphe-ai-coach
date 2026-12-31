@@ -58,6 +58,16 @@ class Settings(BaseSettings):
     # body before checking the signature. WHOOP and Strava send small id/type envelopes;
     # Garmin push batches activity summaries, roughly 1 KB each. 1 MB leaves ample room.
     WEBHOOK_MAX_BODY_BYTES: int = 1024 * 1024
+    # History import (routers/imports.py, services/history_import.py): a Garmin Connect
+    # data export ZIP, or single FIT / GPX files. The official Garmin API is push-only, so
+    # this is how users bring their past training in. The body cap sits under Cloudflare's
+    # 100 MB request limit; an export larger than that is uploaded as its
+    # DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_*.zip parts, one at a time.
+    HISTORY_IMPORT_ENABLED: bool = True
+    HISTORY_IMPORT_MAX_UPLOAD_BYTES: int = 95 * 1024 * 1024
+    # Where uploads wait for the background job (deleted when it finishes). Default: a
+    # private directory under the system temp dir.
+    HISTORY_IMPORT_TMP_DIR: Optional[str] = None
 
     # --- Supabase ---
     # Defaults allow unit tests to import the app without a real .env.

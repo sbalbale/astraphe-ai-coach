@@ -11,7 +11,7 @@ from app.core.request_context import RequestContextMiddleware
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.security_headers import SECURITY_HEADERS
 from app.services.background import spawn
-from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account, consents, coach_reports
+from app.routers import client_log, workouts, activity_detail, coach, athlete, biometrics, sync, garmin_sync, plan, debug, analysis, training_plans, admin, notifications, weight, account, consents, coach_reports, imports
 from app.config import settings
 from app.core.log_config import configure_logging
 from app.core.tracing import configure_tracing
@@ -443,6 +443,13 @@ app.add_middleware(
     # or the cap silently stops applying.
     path_prefixes=(f"{coach.router.prefix}/upload-document",),
 )
+# History import (Garmin export ZIP / FIT / GPX): its own, larger cap, plus room for the
+# multipart framing. Same root_path caveat as above.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.HISTORY_IMPORT_MAX_UPLOAD_BYTES + 1024 * 1024,
+    path_prefixes=(imports.router.prefix,),
+)
 # Same cap for the provider webhooks: unauthenticated until the signature check, which
 # needs the whole body, and exempt from the per-IP limit below (vendor bursts come from
 # a few shared IPs). Same root_path caveat as above.
@@ -502,6 +509,7 @@ app.include_router(account.router)
 app.include_router(consents.router)
 app.include_router(notifications.router)
 app.include_router(client_log.router)
+app.include_router(imports.router)
 
 @app.get("/health")
 async def health_check():

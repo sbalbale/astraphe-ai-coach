@@ -726,6 +726,7 @@ def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | No
     sessions: list[dict[str, Any]] = []
     first_ts: datetime | None = None
     last_lap_end_index = -1
+    file_type: Any = None
 
     try:
         with fitdecode.FitReader(io.BytesIO(fit_bytes)) as fit:
@@ -733,7 +734,10 @@ def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | No
                 if frame.frame_type != fitdecode.FIT_FRAME_DATA:
                     continue
 
-                if frame.name == "record":
+                if frame.name == "file_id":
+                    file_type = frame.get_value("type", fallback=None)
+
+                elif frame.name == "record":
                     ts = frame.get_value("timestamp", fallback=None)
                     if ts is None:
                         continue
@@ -769,11 +773,24 @@ def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | No
 
                 elif frame.name == "session":
                     # A multisport file has one session per leg (and per transition).
+                    # The summary fields past "sport" are read by the file import
+                    # (services/history_import.py), which has no Garmin activity summary.
                     sessions.append(
                         {
                             "start": frame.get_value("start_time", fallback=None),
                             "elapsed": frame.get_value("total_elapsed_time", fallback=None),
                             "sport": frame.get_value("sport", fallback=None),
+                            "sub_sport": frame.get_value("sub_sport", fallback=None),
+                            "timer": frame.get_value("total_timer_time", fallback=None),
+                            "distance": frame.get_value("total_distance", fallback=None),
+                            "calories": frame.get_value("total_calories", fallback=None),
+                            "avg_hr": frame.get_value("avg_heart_rate", fallback=None),
+                            "max_hr": frame.get_value("max_heart_rate", fallback=None),
+                            "avg_power": frame.get_value("avg_power", fallback=None),
+                            "norm_power": frame.get_value("normalized_power", fallback=None),
+                            "ascent": frame.get_value("total_ascent", fallback=None),
+                            "avg_speed": frame.get_value("enhanced_avg_speed", fallback=None)
+                            or frame.get_value("avg_speed", fallback=None),
                         }
                     )
 
@@ -845,6 +862,9 @@ def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | No
         "latlng": latlng,
         "laps": laps,
         "sessions": sessions,
+        # file_id.type: "activity" for a recorded workout (a Garmin export also holds
+        # course, settings and monitoring FIT files).
+        "file_type": file_type,
     }
 
 
