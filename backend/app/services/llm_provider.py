@@ -17,8 +17,8 @@ OpenAI `image_url` data URIs for vision models, and a response_schema becomes a 
 response_format.
 
 Google Search grounding is never used (coach_tools.py offers the SearXNG web_search tool);
-_gemini_tools_to_openai drops any google_search tool. Embeddings (memory.py) are a separate
-path (see memory.py).
+_gemini_tools_to_openai drops any google_search tool. Embeddings are a separate path
+(services/memory.py embed_texts, EMBEDDING_* settings; OpenAI-compatible by default).
 """
 from __future__ import annotations
 

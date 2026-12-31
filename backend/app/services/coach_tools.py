@@ -1072,12 +1072,15 @@ def handle_update_memory(
     if args.get("content") is not None:
         if not str(args["content"]).strip():
             return {"error": "content cannot be empty"}
-        from app.services.memory import sanitize_memory_text
+        from app.services.memory import _embedding_fields, _embedding_or_none, sanitize_memory_text
 
         content = sanitize_memory_text(args["content"])  # same checks and cap as save_memory
         if not content:
             return _MEMORY_REJECTED
         update["content"] = content
+        # The old vector would keep matching the old text; NULL (endpoint down) is filled in
+        # later by scripts/reembed_memories.py.
+        update.update(_embedding_fields(_embedding_or_none(content)))
     if args.get("memory_type") is not None:
         update["memory_type"] = str(args["memory_type"]).strip()[:40]
     if args.get("entity_key") is not None:
@@ -1108,7 +1111,7 @@ def handle_update_memory(
         # Common failure while local DB hasn't applied the new migration yet.
         if "does not exist" in err and "coach_memories." in err:
             safe = dict(update)
-            for drop in ("event_date", "entity_key", "memory_type"):
+            for drop in ("event_date", "entity_key", "memory_type", "embedding_model"):
                 safe.pop(drop, None)
             if not safe:
                 return {"error": "memory_update_failed"}

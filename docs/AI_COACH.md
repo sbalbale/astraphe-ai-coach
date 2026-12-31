@@ -30,7 +30,8 @@ Defaults are loaded from `backend/app/config.py`:
 | `ALLOW_GEMINI` | `false` | Self-hoster opt-in to Gemini. Also needs `GEMINI_FREE_TIER=false` (a paid key). |
 | `GEMINI_FREE_TIER` | `true` | `true` keeps Gemini off even with `ALLOW_GEMINI`. It is also the RPM guardrail switch for the opt-in path. |
 | `GEMINI_MODEL` / `GEMINI_FALLBACK_MODEL` / `GEMINI_ANALYSIS_MODEL` / `GEMINI_IMPORT_MODELS` / `GEMINI_REQUEST_TIMEOUT_SEC` | see `config.py` | Opt-in Gemini only. With the local provider and no `LLM_MODEL`/`CHAT_MODEL`, `GEMINI_MODEL`/`GEMINI_ANALYSIS_MODEL` are sent to the local endpoint as model ids (older self-hosted setups). |
-| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-2` | Coach memory embeddings (see U1b) |
+| `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `openai` / `Qwen3-Embedding-0.6B` / `1024` | Coach memory embeddings on a self-hosted OpenAI-compatible endpoint (see [Embeddings](#embeddings)) |
+| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-2` | Only with `EMBEDDING_PROVIDER=gemini` (opt-in) |
 
 When `LLM_MODEL` or `CHAT_MODEL` is set, the local provider ignores the per-user model overrides in `auth.users.app_metadata` (`gemini_model`, `gemini_analysis_model`; `dependencies.get_user_config`), so a Gemini model name is never sent anywhere. The backend never reads user-editable `user_metadata` for model, tier, admin, or rate-limit decisions.
 
@@ -147,10 +148,43 @@ Long-term memory is stored in `coach_memories`:
 - `memory_type` (`note` or `race`)
 - `entity_key` (for upserts, e.g. one row per race)
 - `event_date`
-- `embedding vector(3072)`
+- `embedding vector(EMBEDDING_DIM)` (1024 by default; NULL until embedded)
+- `embedding_model` (the `EMBEDDING_MODEL` that produced `embedding`)
 - `created_at`, `updated_at`
 
-The service embeds user queries and important facts with `GEMINI_EMBEDDING_MODEL`, retrieves the most relevant memories (top 5) through the `match_coach_memories` RPC, and stores new memories after replies (a separate extraction call) or through the `save_memory` / `update_memory` tools.
+The service embeds user queries and important facts with the configured embedding endpoint, retrieves the most relevant memories (top 5, cosine similarity above `EMBEDDING_MATCH_THRESHOLD`) through the `match_coach_memories` RPC, and stores new memories after replies (a separate extraction call) or through the `save_memory` / `update_memory` tools.
+
+### Embeddings
+
+Embeddings come from a self-hosted, OpenAI-compatible `POST {EMBEDDING_API_BASE_URL}/embeddings` endpoint (`services/memory.py`, `embed_texts`). Memory text is not sent to Google: Gemini embeddings are only used if a self-hoster explicitly sets `EMBEDDING_PROVIDER=gemini`.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `EMBEDDING_PROVIDER` | `openai` | `openai` (any OpenAI-compatible `/v1/embeddings`), `gemini` (opt-in, uses `GEMINI_EMBEDDING_MODEL`), or `none` |
+| `EMBEDDING_API_BASE_URL` | unset | Base URL including `/v1`, e.g. the cluster's QMD daemon container or a `llama-server --embedding` box |
+| `EMBEDDING_API_KEY` | unset | Sent as `Authorization: Bearer ...` when set |
+| `EMBEDDING_MODEL` | `Qwen3-Embedding-0.6B` | Model id the endpoint expects; also stored per row in `embedding_model` |
+| `EMBEDDING_DIM` | `1024` | Vector length; must equal the `coach_memories.embedding` column |
+| `EMBEDDING_REQUEST_TIMEOUT_SEC` | `10` | Per-request timeout |
+| `EMBEDDING_QUERY_PREFIX` / `EMBEDDING_DOCUMENT_PREFIX` | empty | Optional text put in front of search queries / stored facts |
+| `EMBEDDING_MATCH_THRESHOLD` | `0.50` | Minimum cosine similarity for retrieval |
+
+**When the endpoint is unavailable** (unset, down, timing out, or returning vectors of the wrong length), nothing crashes and nothing falls back to another provider. Retrieval returns no memories, so the coach answers without them. New memories are still saved with `embedding` NULL, and `reembed_memories.py` fills them in later. After a connection error, timeout, 5xx/429 or wrong-length vector, the endpoint is skipped for 30 seconds, so an outage costs one timeout and not one per chat turn (a 4xx for one input doesn't start the pause). Editing a memory's text, in the app (`PATCH /v1/coach/memories/{id}`) or through the coach's `update_memory` tool, re-embeds it; if that fails, the new text is saved with no embedding rather than keeping the old vector.
+
+**Model choice and licensing.** Pick one and record it in `MODEL_LICENSES.md`:
+
+- **Qwen3-Embedding-0.6B** (recommended default): Apache-2.0, 1024 dimensions (it supports smaller sizes via MRL if the server truncates). Qwen recommends an instruction on queries only, e.g. `EMBEDDING_QUERY_PREFIX="Instruct: Given a question from an athlete, retrieve facts about the athlete that help answer it\nQuery: "` with no document prefix.
+- **EmbeddingGemma-300M** (QMD's default model): 768 dimensions. It's under the Gemma Terms of Use: commercial use is allowed, but the Gemma Prohibited Use Policy has to be passed on to users (for example in the Terms of Service), and the Terms' notice has to ship with the model. Its recommended prefixes are `EMBEDDING_QUERY_PREFIX="task: search result | query: "` and `EMBEDDING_DOCUMENT_PREFIX="title: none | text: "`.
+
+**Changing the model or dimension.** Vectors from different models can't be compared. Migration `20261231180000_local_embedding_dimension.sql` sets the column and the `match_coach_memories` RPC to 1024 dimensions, clears every existing (Gemini, 3072-dim) embedding and adds `embedding_model`. For another dimension, run it with `SET astraphe.embedding_dim = '768';` first, and set `EMBEDDING_DIM` to the same value. There's no vector index on purpose: the RPC always filters to one athlete, and an HNSW index would be searched before that filter, so it could return too few rows. Then rebuild the vectors:
+
+```sh
+cd backend
+.venv/bin/python scripts/reembed_memories.py --dry-run   # counts pending rows, probes the endpoint
+.venv/bin/python scripts/reembed_memories.py             # re-embeds in batches
+```
+
+The script re-embeds every row whose `embedding` is NULL or whose `embedding_model` differs from `EMBEDDING_MODEL`. It's idempotent and resumable: it stops when the endpoint fails, and running it again picks up where it left off. Changing `EMBEDDING_MODEL` at the same dimension needs only the script, not the migration. Retrieval passes `EMBEDDING_MODEL` to the RPC (`query_model`), which skips rows embedded by any other model, so until the script finishes those memories aren't retrieved rather than being compared with the wrong vectors.
 
 ## Message Persistence
 

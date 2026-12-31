@@ -4,6 +4,8 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.config import settings
 from app.services import memory
 
@@ -18,28 +20,40 @@ def test_get_embedding_model_name_keeps_existing_prefix(monkeypatch):
     assert memory._get_embedding_model_name() == "models/gemini-embedding-2"
 
 
-def test_extract_embedding_from_dict_embedding():
-    resp = SimpleNamespace(embedding={"values": [0.1, 0.2]})
-    with patch.object(memory._client.models, "embed_content", return_value=resp):
-        assert memory._extract_embedding("text") == [0.1, 0.2]
+def _use_gemini_embeddings(monkeypatch, client, dim):
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "EMBEDDING_DIM", dim)
+    monkeypatch.setattr(memory, "_gemini_client", client)
+    monkeypatch.setattr(memory, "_embed_down_until", 0.0)
 
 
-def test_extract_embedding_from_list_of_objects():
-    resp = SimpleNamespace(embedding=[SimpleNamespace(values=[0.3, 0.4])])
-    with patch.object(memory._client.models, "embed_content", return_value=resp):
-        assert memory._extract_embedding("text") == [0.3, 0.4]
+def test_gemini_embedding_from_dict_embedding(monkeypatch):
+    client = MagicMock()
+    client.models.embed_content.return_value = SimpleNamespace(embedding={"values": [0.1, 0.2]})
+    _use_gemini_embeddings(monkeypatch, client, 2)
+    assert memory._extract_embedding("text") == [0.1, 0.2]
 
 
-def test_extract_embedding_from_embeddings_attr_when_embedding_missing():
-    resp = SimpleNamespace(embedding=None, embeddings={"vector": [0.5]})
-    with patch.object(memory._client.models, "embed_content", return_value=resp):
-        assert memory._extract_embedding("text") == [0.5]
+def test_gemini_embedding_from_list_of_objects(monkeypatch):
+    client = MagicMock()
+    client.models.embed_content.return_value = SimpleNamespace(embedding=[SimpleNamespace(values=[0.3, 0.4])])
+    _use_gemini_embeddings(monkeypatch, client, 2)
+    assert memory._extract_embedding("text") == [0.3, 0.4]
 
 
-def test_extract_embedding_returns_empty_when_nothing_found():
-    resp = SimpleNamespace(embedding=None, embeddings=None)
-    with patch.object(memory._client.models, "embed_content", return_value=resp):
-        assert memory._extract_embedding("text") == []
+def test_gemini_embedding_from_embeddings_attr_when_embedding_missing(monkeypatch):
+    client = MagicMock()
+    client.models.embed_content.return_value = SimpleNamespace(embedding=None, embeddings={"vector": [0.5]})
+    _use_gemini_embeddings(monkeypatch, client, 1)
+    assert memory._extract_embedding("text") == [0.5]
+
+
+def test_gemini_embedding_raises_when_nothing_found(monkeypatch):
+    client = MagicMock()
+    client.models.embed_content.return_value = SimpleNamespace(embedding=None, embeddings=None)
+    _use_gemini_embeddings(monkeypatch, client, 1)
+    with pytest.raises(memory.EmbeddingUnavailable):
+        memory._extract_embedding("text")
 
 
 class _MemQuery:
@@ -217,7 +231,9 @@ def test_list_coach_memories_returns_empty_on_exception():
     assert memory.list_coach_memories("athlete-1", db=fake_db) == []
 
 
-def test_retrieve_relevant_memories_returns_matches():
+def test_retrieve_relevant_memories_returns_matches(monkeypatch):
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "EMBEDDING_API_BASE_URL", "http://embed.local/v1")
     fake_db = MagicMock()
     fake_db.rpc.return_value.execute.return_value = SimpleNamespace(data=[{"content": "x"}])
 
@@ -227,7 +243,9 @@ def test_retrieve_relevant_memories_returns_matches():
     assert result == [{"content": "x"}]
 
 
-def test_retrieve_relevant_memories_returns_empty_on_exception(caplog):
+def test_retrieve_relevant_memories_returns_empty_on_exception(caplog, monkeypatch):
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "EMBEDDING_API_BASE_URL", "http://embed.local/v1")
     fake_db = MagicMock()
     fake_db.rpc.side_effect = RuntimeError("rpc failed")
 
@@ -306,7 +324,7 @@ def test_extract_and_save_memories_filters_facts_by_length():
     assert saved == ["A properly sized memorable fact about training goals here"]
 
 
-def test_extract_embedding_final_fallback_uses_dict_style_access():
+def test_gemini_embedding_final_fallback_uses_dict_style_access(monkeypatch):
     class _DictLikeResp:
         embedding = None
         embeddings = None
@@ -316,8 +334,10 @@ def test_extract_embedding_final_fallback_uses_dict_style_access():
                 return [0.9]
             raise KeyError(key)
 
-    with patch.object(memory._client.models, "embed_content", return_value=_DictLikeResp()):
-        assert memory._extract_embedding("text") == [0.9]
+    client = MagicMock()
+    client.models.embed_content.return_value = _DictLikeResp()
+    _use_gemini_embeddings(monkeypatch, client, 1)
+    assert memory._extract_embedding("text") == [0.9]
 
 
 def test_save_coach_memory_continues_when_duplicate_check_raises():
@@ -452,7 +472,9 @@ def test_memories_for_context_tolerates_bad_today():
     assert out == [{"content": "x fact"}]
 
 
-def test_retrieve_relevant_memories_attaches_event_dates():
+def test_retrieve_relevant_memories_attaches_event_dates(monkeypatch):
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "EMBEDDING_API_BASE_URL", "http://embed.local/v1")
     db = MagicMock()
     db.rpc.return_value.execute.return_value = SimpleNamespace(data=[{"id": "m1", "content": "52k row"}])
     db.table.return_value.select.return_value.eq.return_value.in_.return_value.execute.return_value = (
