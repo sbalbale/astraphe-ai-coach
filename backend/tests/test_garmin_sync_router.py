@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.dependencies import get_admin_db, get_current_athlete
@@ -10,6 +11,13 @@ from app.routers import garmin_sync
 from app.services import garmin as garmin_service
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _credential_login_enabled(monkeypatch):
+    # These tests cover the unofficial password login, which is off by default
+    # (GARMIN_CREDENTIAL_LOGIN_ENABLED); test_garmin_official.py covers the gate.
+    monkeypatch.setattr(garmin_sync.settings, "GARMIN_CREDENTIAL_LOGIN_ENABLED", True)
 
 
 def _override(admin_db=None):

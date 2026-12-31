@@ -187,7 +187,9 @@ def test_oauth_complete_rejects_unknown_code_and_wrong_provider():
     _override(athlete_id="ath-1", admin_db=admin_db)
     try:
         assert client.post("/v1/sync/oauth/strava/complete", json={"result": "nope-nope-nope"}).status_code == 400
-        assert client.post("/v1/sync/oauth/garmin/complete", json={"result": "nope-nope-nope"}).status_code == 404
+        # Garmin has its own /oauth/garmin/complete (garmin_sync.py); other providers 404.
+        assert client.post("/v1/sync/oauth/garmin/complete", json={"result": "nope-nope-nope"}).status_code == 400
+        assert client.post("/v1/sync/oauth/intervals_icu/complete", json={"result": "nope-nope-nope"}).status_code == 404
         with patch.object(
             whoop_service, "exchange_oauth_code", AsyncMock(return_value={"access_token": "tok"})
         ), patch.object(whoop_service, "fetch_profile", AsyncMock(return_value={"user_id": "wu-1"})):
@@ -304,8 +306,13 @@ def test_oauth_connected_success_response_strava():
 
 
 def test_oauth_connected_success_response_unknown_provider_defaults_to_whoop():
-    resp = sync_router._oauth_connected_success_response("astrapheai://x", "garmin")
+    resp = sync_router._oauth_connected_success_response("astrapheai://x", "polar")
     assert b"WHOOP approved" in resp.body
+
+
+def test_oauth_connected_success_response_garmin_theme():
+    resp = sync_router._oauth_connected_success_response("astrapheai://x", "garmin")
+    assert b"Garmin approved" in resp.body
 
 
 def test_webhook_int_none():

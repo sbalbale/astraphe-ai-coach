@@ -818,7 +818,7 @@ def test_poll_one_athlete_swallows_unexpected_errors():
 
 def test_poll_tick_processes_each_connected_athlete():
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+    db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(
         data=[{"athlete_id": "a1"}, {"athlete_id": "a2"}]
     )
     with patch.object(garmin_service, "_poll_one_athlete", AsyncMock()) as mock_poll:
@@ -829,7 +829,7 @@ def test_poll_tick_processes_each_connected_athlete():
 
 def test_poll_tick_no_athletes_returns_zero():
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+    db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(
         data=None
     )
     with patch.object(garmin_service, "_poll_one_athlete", AsyncMock()) as mock_poll:

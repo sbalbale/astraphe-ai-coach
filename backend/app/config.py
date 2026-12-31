@@ -149,21 +149,26 @@ class Settings(BaseSettings):
     WHOOP_WEBHOOK_SKIP_SIG_CHECK: bool = False
 
     # --- Garmin API ---
-    # CONSUMER_KEY/SECRET/OAUTH_CONFIRM_URL below are dormant scaffolding for
-    # Garmin's official OAuth1.0a Connect Developer Program flow, which is
-    # partner-approval-only and not currently in use. The active integration
-    # (backend/app/services/garmin.py) instead authenticates via the
-    # community `garminconnect` library using the athlete's own Garmin
-    # username/password (see docs/GARMIN_INTEGRATION.md).
+    # Official Garmin Connect Developer Program (OAuth 2.0 PKCE; see
+    # docs/GARMIN_INTEGRATION.md and app/services/garmin_official.py). Garmin calls the
+    # OAuth2 client id/secret the "consumer key"/"consumer secret"; they are the same
+    # values the developer portal shows. Starter tier: Garmin pushes new data to our
+    # webhooks; there is no history pull.
     GARMIN_CONSUMER_KEY: Optional[str] = None
     GARMIN_CONSUMER_SECRET: Optional[str] = None
     GARMIN_WEBHOOK_SECRET: Optional[str] = None
-    GARMIN_OAUTH_CONFIRM_URL: str = "https://connect.garmin.com/oauthConfirm"
+    GARMIN_OAUTH2_AUTHORIZE_URL: str = "https://connect.garmin.com/oauth2Confirm"
+    GARMIN_OAUTH2_TOKEN_URL: str = "https://connectapi.garmin.com/di-oauth2-service/oauth/token"
+    GARMIN_API_BASE: str = "https://apis.garmin.com"
+    # Unofficial username/password login through the community `garminconnect`
+    # library (app/services/garmin.py): POST /garmin/connect (+ MFA), /garmin/backfill
+    # and the background poll loop. Not affiliated with or endorsed by Garmin, can break
+    # at any time and may violate Garmin's terms, so it is off by default and meant only
+    # for self-hosters running their own instance for themselves. The app shows an
+    # "unofficial" warning when it is on.
+    GARMIN_CREDENTIAL_LOGIN_ENABLED: bool = False
     # How often the background poll loop syncs each connected Garmin athlete.
-    # Hourly by default so sleep/recovery data is fresh soon after waking,
-    # rather than stale for up to several hours. No separate "startup backfill"
-    # setting is needed (unlike Strava/WHOOP) — the poll loop runs its first
-    # tick immediately on startup, which self-heals the same way.
+    # Only used with GARMIN_CREDENTIAL_LOGIN_ENABLED (the official API pushes data).
     GARMIN_SYNC_POLL_HOURS: int = 1
     # Overrides GARMIN_SYNC_POLL_HOURS when set, for sub-hourly polling (e.g.
     # 15). The poll loop reuses the persisted session every tick (never

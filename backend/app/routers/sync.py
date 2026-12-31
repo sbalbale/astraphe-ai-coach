@@ -254,6 +254,17 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
             "logo_shadow": "rgba(252, 76, 2, 0.40)",
             "btn_shadow": "rgba(252, 76, 2, 0.30)",
         },
+        "garmin": {
+            "page_title": "ASTRAPHE • Garmin approved",
+            "headline": "Garmin approved",
+            "body": "Return to ASTRAPHE to finish linking your Garmin account. New Garmin data syncs once it's linked.",
+            "grad1": "rgba(0, 122, 195, 0.38)",
+            "grad2": "rgba(120, 190, 240, 0.20)",
+            "brand_a": "#007AC3",
+            "brand_b": "#6CC4F5",
+            "logo_shadow": "rgba(0, 122, 195, 0.30)",
+            "btn_shadow": "rgba(0, 122, 195, 0.24)",
+        },
     }
     t = themes.get(provider, themes["whoop"])
     return HTMLResponse(

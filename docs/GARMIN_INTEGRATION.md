@@ -2,92 +2,206 @@
 
 ## Current Status
 
-Garmin Connect is implemented as a first-class integration using the community
-[`python-garminconnect`](https://github.com/cyberjunky/python-garminconnect)
-library (credential / MFA login via Garmin's mobile SSO). Official Garmin
-Developer Program OAuth is partner-approval-only and not currently available for
-self-serve signup; dormant OAuth1.0a config stubs remain in the codebase for a
-possible future official path.
+ASTRAPHE connects Garmin in one of two ways:
 
-Implemented pieces:
+1. **Official Garmin Connect Developer Program** (the hosted service). OAuth 2.0 with PKCE,
+   Starter tier. Garmin **pushes** new data to our webhooks. There is no history pull, and the
+   tier allows roughly 1,000 users. Users can import history from a Garmin data-export file
+   instead (a separate import feature). Code:
+   [`services/garmin_official.py`](../backend/app/services/garmin_official.py) for auth and
+   lifecycle, and the routes in [`routers/garmin_sync.py`](../backend/app/routers/garmin_sync.py).
+   The data push handlers (activities, dailies, sleeps, HRV, body composition) live in the
+   `/garmin/webhook` ingest, a separate unit.
+2. **Unofficial username/password login**, using the community
+   [`python-garminconnect`](https://github.com/cyberjunky/python-garminconnect) library
+   ([`services/garmin.py`](../backend/app/services/garmin.py)). It is **off by default**
+   (`GARMIN_CREDENTIAL_LOGIN_ENABLED=false`) and meant only for self-hosters running their own
+   instance. It is not affiliated with or endorsed by Garmin, it may break at any time, and it
+   may violate Garmin's terms. When it's enabled, the app shows that warning above the sign-in
+   form. With the flag off, its routes return 404 and its hourly poll loop doesn't start.
 
-- Credential connect with MFA resume (`POST /garmin/connect`, `/connect/mfa`).
-- Encrypted session persistence in `oauth_tokens` — never the password.
-- Historical backfill of activities and daily biometrics.
-- FIT download + `fitdecode` parsing into Strava-shaped streams/laps.
-- Multisport activities (triathlon etc.) split into one workout per leg,
-  transitions dropped.
-- All-day heart rate (2-minute averages) stored per day in `heart_rate_series`,
-  then used for workout auto-detection and day strain.
-- Sleep stage segments and naps.
-- Weigh-ins (Index scale or entered in Garmin Connect) into `weigh_ins`.
-- Background poll loop for recent activities + biometrics, with a cooldown on
-  429s (see Rate-Limit Mitigations).
-- Mobile Connect/Unlink modal on Profile → Connected Apps.
-- Sport mapping from Garmin Connect `activityType.typeKey` values.
-- Canonical merge via the existing `processing.py` engine, which already
-  treated `garmin` as a first-class source before this integration existed.
+Garmin migrated the Connect Developer Program from OAuth 1.0a to OAuth 2.0 PKCE. The old
+OAuth 1.0a settings (`GARMIN_OAUTH_CONFIRM_URL`) have been removed.
 
 ## Configuration
 
 Backend settings (`backend/app/config.py`):
 
 ```env
-# Active community-login integration
-GARMIN_SYNC_POLL_HOURS=1
-# Overrides the hours setting when set (production uses 15)
-GARMIN_SYNC_POLL_MINUTES=
-# Fernet key encrypting oauth_tokens.access_token/refresh_token for every
-# provider (WHOOP, Strava, intervals.icu, Garmin), not just this one —
-# required in production. See app/services/token_crypto.py.
-# python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-OAUTH_TOKEN_ENCRYPTION_KEY=
-
-# Dormant official OAuth1.0a scaffolding (unused today)
+# Official program (OAuth2 PKCE). Garmin's portal calls the client id/secret the
+# "consumer key"/"consumer secret". Leave unset to hide the official connect button.
 GARMIN_CONSUMER_KEY=
 GARMIN_CONSUMER_SECRET=
+# Secret last path segment of the lifecycle webhook URLs registered in the portal
+# (and the HMAC secret of the data webhook).
 GARMIN_WEBHOOK_SECRET=
-GARMIN_OAUTH_CONFIRM_URL=https://connect.garmin.com/oauthConfirm
+GARMIN_OAUTH2_AUTHORIZE_URL=https://connect.garmin.com/oauth2Confirm
+GARMIN_OAUTH2_TOKEN_URL=https://connectapi.garmin.com/di-oauth2-service/oauth/token
+GARMIN_API_BASE=https://apis.garmin.com
+
+# Unofficial password login + poll loop (self-hosters only)
+GARMIN_CREDENTIAL_LOGIN_ENABLED=false
+GARMIN_SYNC_POLL_HOURS=1
+GARMIN_SYNC_POLL_MINUTES=
+
+# Fernet key encrypting oauth_tokens.access_token/refresh_token for every
+# provider; required in production. See app/services/token_crypto.py.
+OAUTH_TOKEN_ENCRYPTION_KEY=
 ```
 
-No client id/secret is required for the active path. The poll loop runs its first
-tick immediately on startup (self-heal), so a separate startup-backfill flag is
-not needed.
+Garmin developer portal setup:
 
-**Multi-replica note:** `POST /garmin/connect` and `POST /garmin/connect/mfa`
-may land on different replicas: the pending login is shared through Redis,
-encrypted (see Auth Flow below). No session affinity needed.
+- **Redirect URI:** `{APP_BASE_URL}/v1/sync/oauth/garmin/callback`
+- **Deregistration endpoint:** `{APP_BASE_URL}/v1/sync/garmin/webhook/deregistrations/{GARMIN_WEBHOOK_SECRET}`
+- **User Permissions Change endpoint:** `{APP_BASE_URL}/v1/sync/garmin/webhook/user-permissions/{GARMIN_WEBHOOK_SECRET}`
+- **Data push endpoints:** see the `/garmin/webhook` ingest.
+
+The secret path segment is redacted from access logs (`SECRET_PATH_MARKERS` in
+`app/core/log_config.py`).
+
+## Official Connect Flow (OAuth 2.0 PKCE)
+
+This follows Garmin's "OAuth2.0 PKCE Specification" (developerportal.garmin.com, OAuth2PKCE.pdf).
+
+1. **Consent in the app.** On Profile → Connected apps → Garmin → Connect, the app shows what
+   Garmin data ASTRAPHE receives. It also explains that ASTRAPHE's self-hosted AI coach
+   analyses the data and that AI output isn't medical advice, with a link to
+   `LEGAL_URLS.aiTransparency` (`mobile/src/lib/legalLinks.ts`), and that disconnecting
+   deletes Garmin-sourced data. The user must tick the consent box before "Continue to Garmin".
+2. **`GET /v1/sync/oauth/garmin/authorize?consent=true&json_url=true[&web_return=]`**
+   (signed in). The request is refused without `consent=true` (400) and when Garmin isn't
+   configured (503). It then:
+   - makes a signed, single-use, 10-minute `state` (`app/services/oauth_state.py`);
+   - makes a PKCE `code_verifier`, 86 chars, with an S256 `code_challenge`;
+   - stores the verifier and the consent time, Fernet-encrypted, in Redis as
+     `garmin_pkce:{state nonce}` with a 10-minute TTL. In production a missing Redis
+     refuses the request (503); in development it falls back to process memory;
+   - returns Garmin's `oauth2Confirm` URL (`response_type=code`, `client_id`,
+     `code_challenge`, `code_challenge_method=S256`, `redirect_uri`, `state`).
+3. **`GET /v1/sync/oauth/garmin/callback?code&state`.** Verifies and burns the state, then
+   takes the verifier once and exchanges the code by POSTing form data to the token URL with
+   `grant_type=authorization_code`, `client_id`, `client_secret`, `code`, `code_verifier`
+   and `redirect_uri`. It then reads `GET /wellness-api/rest/user/id` (`{"userId"}`, stable
+   across re-registrations) and `GET /wellness-api/rest/user/permissions`. Like WHOOP and
+   Strava, it **links nothing here**: the tokens are parked under a one-time result code, and
+   the browser returns to the app (web return, or the `astraphe://connected` deep link
+   through the "Garmin approved" landing page).
+4. **`POST /v1/sync/oauth/garmin/complete {result}`** (signed in). Links only if the caller
+   started the flow (403 otherwise). It upserts `oauth_tokens` with `provider='garmin'`,
+   `auth_method='oauth2'`, `external_user_id` set to the Garmin user id, the encrypted tokens,
+   `expires_at`, `refresh_expires_at`, `granted_permissions`, `consented_at` and
+   `consent_version`. A Garmin account already linked to another ASTRAPHE account returns 409
+   (unique `(provider, external_user_id)`). Nothing is backfilled.
+
+**Tokens.** Access tokens last 24 hours (`expires_in` 86400). Refresh tokens last about 90
+days (`refresh_token_expires_in`) and are **rotated on every refresh**, so the stored one is
+always replaced. The 30-minute `token_refresh` loop refreshes official Garmin tokens that
+expire within an hour, under the same atomic `refresh_lock_expires_at` claim WHOOP uses, so
+two replicas never spend one refresh token. This keeps a working token for deregistration,
+even though the Starter tier only receives pushes. If Garmin rejects a refresh token, the
+connection is treated as revoked: the tokens are deleted and the data is purged.
+
+Other routes:
+
+- `GET /v1/sync/garmin/connection` returns `{official_available, credential_login_enabled,
+  consent_version, connected, auth_method, permissions, device_model}` and no secrets.
+
+## Disconnect, Deregistration and Permission Changes
+
+| Event | What happens |
+|---|---|
+| In-app **Disconnect** (`DELETE /v1/sync/garmin`, official) | `DELETE /wellness-api/rest/user/registration` at Garmin (required for an in-app disconnect), then delete the tokens and **purge Garmin-sourced data** |
+| **Account deletion** (`DELETE /v1/athlete`) | `revoke_provider_grants` also calls Garmin's DELETE registration; the rows go with the account (cascade) |
+| Garmin **Deregistration** notification (user removed ASTRAPHE in Garmin Connect) | Tokens deleted, Garmin data purged (Garmin isn't called back) |
+| Garmin **User Permissions Change** | Permissions re-read from Garmin (the notification's list is the fallback) and stored. If `ACTIVITY_EXPORT` was withdrawn, Garmin workouts are purged. If `HEALTH_EXPORT` was withdrawn, Garmin health data is purged. If no export permission is left, the full disconnect runs (deregister, purge, delete). If the permissions can't be determined at all, nothing is purged and the webhook answers 500 so Garmin redelivers |
+| Refresh token rejected | Same as a deregistration |
+| Unofficial session **Disconnect** | Stored session deleted; imported data stays (unchanged behaviour) |
+
+**Order and retries** (`garmin_official.disconnect`):
+
+1. Deregister at Garmin. Only 2xx or 404 count as confirmed. A 401/403 triggers one token
+   refresh and a retry; a rejected refresh token means the grant is already gone. If Garmin
+   doesn't confirm, **nothing changes**: an in-app disconnect returns 502 asking the user to
+   retry or remove ASTRAPHE in Garmin Connect, and a webhook returns 500 so Garmin
+   redelivers. Once confirmed, the stored tokens are blanked at once.
+2. Purge.
+3. Delete the token row last. A failed purge leaves the row in place, so a retry finds it.
+
+Token refreshes re-read the row after taking the refresh lock. If another replica has
+already rotated the refresh token, the newer token is used instead of spending the stale
+one, which Garmin would reject and which would look like a revoked grant. A rejected refresh
+token leads to a disconnect only if the stored token is still the one that was rejected.
+A connect whose permissions read failed stores `granted_permissions = NULL` (unknown), not
+an empty list.
+
+The **purge** (`garmin_official.purge_garmin_data`) does the following:
+
+- deletes `workouts` with `source='garmin'` and their stream blobs (`activity-streams/{athlete}/{workout}.json.gz`);
+- deletes Garmin rows in `sleep_periods`, `sleep_stage_segments`, `heart_rate_series` and `weigh_ins`;
+- in `biometrics`, nulls every field whose `metric_sources` entry is `garmin`, and deletes the
+  row when Garmin supplied all of its fields;
+- then recomputes the PMC and daily strain and drops caches.
+
+Derived scores on mixed-source days (for example a recovery score computed partly from Garmin
+HRV) are not recomputed until the next reprocess.
+
+The lifecycle webhooks accept Garmin's notification bodies (`{"deregistrations": [{"userId": ..}]}`,
+`{"userPermissionsChange": [{"userId": .., "permissions": [..]}]}`). Requests without the
+right secret path segment get 404. A processing error returns 500 so Garmin redelivers, and
+the handlers are idempotent. `garmin_official.handle_lifecycle_payload(db, payload)` lets a
+combined webhook dispatch the same keys.
+
+## Attribution and AI Transparency
+
+- `mobile/src/lib/components/GarminAttribution.svelte` shows **"Garmin [device model]"**, or
+  just "Garmin" until a device is known, next to Garmin data. The connections page uses it on
+  the connected Garmin row. The device model is stored in `oauth_tokens.device_model` by the
+  push ingest through `garmin_official.record_device_model`.
+- The consent text (`mobile/src/lib/utils/garminConnect.ts`) holds the AI transparency
+  statement. Bump `garmin_official.CONSENT_VERSION` when it changes materially.
 
 ## API Routes
 
-Connect / MFA / backfill ([`backend/app/routers/garmin_sync.py`](../backend/app/routers/garmin_sync.py)):
+Official ([`backend/app/routers/garmin_sync.py`](../backend/app/routers/garmin_sync.py)):
 
-- `POST /v1/sync/garmin/connect` — body `{ username, password, days? }`.
-  Returns `{ status: "success", ... }` or `{ mfa_required: true, state_token }`.
-  Limited to 5 attempts per hour.
-- `POST /v1/sync/garmin/connect/mfa` — body `{ state_token, mfa_code, days? }`.
-  Limited to 10 attempts per hour.
-- `POST /v1/sync/garmin/backfill?days=90` — manual re-sync for the authenticated
-  athlete (1-365 days, 3 per hour).
+- `GET /v1/sync/garmin/connection`
+- `GET /v1/sync/oauth/garmin/authorize?consent=true` (20 per hour)
+- `GET /v1/sync/oauth/garmin/callback`
+- `POST /v1/sync/oauth/garmin/complete`
+- `DELETE /v1/sync/garmin` (either auth method)
+- `POST /v1/sync/garmin/webhook/deregistrations/{secret}`
+- `POST /v1/sync/garmin/webhook/user-permissions/{secret}`
 
-Shared sync routes ([`backend/app/routers/sync.py`](../backend/app/routers/sync.py)):
+`garmin_sync.router` is included **before** `sync.router` (`main.py`), so these routes win over
+sync.py's generic `/oauth/{provider}/complete` and `DELETE /{provider}`.
 
-- `GET /v1/sync/status` — includes `integrations.garmin.connected`.
-- `DELETE /v1/sync/garmin` — unlink and drop the stored session.
-- `POST /v1/sync/refresh-strain` — recompute day strain for every day with a
-  workout or an all-day heart-rate series.
+Unofficial (404 unless `GARMIN_CREDENTIAL_LOGIN_ENABLED`):
 
-Legacy (unused) official webhook:
+- `POST /v1/sync/garmin/connect`: body `{ username, password, days? }`. Returns
+  `{ status: "success", ... }` or `{ mfa_required: true, state_token }`. Limited to 5
+  attempts per hour.
+- `POST /v1/sync/garmin/connect/mfa`: body `{ state_token, mfa_code, days? }`. Limited to
+  10 attempts per hour.
+- `POST /v1/sync/garmin/backfill?days=90`: manual re-sync (1–365 days, 3 per hour).
 
-- `POST /v1/sync/garmin/webhook` — parses the official Health API push-notification
-  shape. Returns 404 unless `GARMIN_WEBHOOK_SECRET` is set; nothing triggers it
-  today (no OAuth1.0a authorize/callback route exists).
+Failures of the unofficial login are logged with the exception **type only**, because
+garminconnect messages can echo the username.
+
+Shared ([`backend/app/routers/sync.py`](../backend/app/routers/sync.py)):
+
+- `GET /v1/sync/status` includes `integrations.garmin.connected`.
+- `POST /v1/sync/garmin/webhook` receives official data pushes (the ingest unit).
+- `POST /v1/sync/refresh-strain`
 
 ## Data Model
 
 Garmin contributes to:
 
-- `oauth_tokens`: `provider='garmin'`, `access_token` = the serialized client
+- `oauth_tokens` (official): `provider='garmin'`, `auth_method='oauth2'`,
+  `external_user_id` = Garmin API user id, `access_token`/`refresh_token` (Fernet),
+  `expires_at`, `refresh_expires_at`, `granted_permissions`, `consented_at`,
+  `consent_version`, `device_model` (migration `20261231190000_garmin_official_oauth2.sql`).
+- `oauth_tokens` (unofficial): `provider='garmin'`, `auth_method='credential'`, `access_token` = the serialized client
   session (`garminconnect`'s own internal token store — see Auth Flow — not
   `garth`, despite that being a common auth dependency for similar libraries;
   this version of `python-garminconnect` doesn't use it), Fernet-encrypted when
@@ -135,7 +249,7 @@ initial schema — no migration was needed for those. `garmin_activity_id` and
 `calories` were new columns added in
 `20260805150000_garmin_activity_id_and_calories.sql`.
 
-## Auth Flow
+## Unofficial Login: Auth Flow
 
 Garmin has no self-serve OAuth for this product. Connection is credential-based:
 
@@ -165,7 +279,7 @@ pickled; without Redis, only the replica that started the login can finish it.)
 Invalidate a compromised session by changing the Garmin password or signing out
 of all devices in Garmin Connect account settings, then Unlink + reconnect in-app.
 
-## Sync Flow
+## Unofficial Login: Sync Flow
 
 ```text
 Connect / backfill / poll tick
