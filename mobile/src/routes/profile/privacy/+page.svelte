@@ -134,7 +134,7 @@
       {@render toggleRows(COACH_MEMORY_ROWS)}
       <p class="m-0 py-3.5 border-t border-border text-[13px] leading-[1.45] text-text2">
         The coach keeps these notes (“memories”) on ASTRAPHE’s servers and uses them to personalise replies.
-        To see what it remembers, <a href={MEMORIES_HREF} class="text-text0 underline">ask the coach in chat</a>.
+        To see or delete what it remembers, open <a href={MEMORIES_HREF} class="text-text0 underline">Coach memories</a>.
         Deleting your account deletes all of them.
       </p>
     </section>

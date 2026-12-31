@@ -66,9 +66,5 @@ export const EMAIL_ROWS: PrivacyRow[] = [
   { key: 'marketing', title: 'Product updates', desc: 'Occasional emails about new features.' }
 ];
 
-/**
- * Where the athlete sees their coach memories. There is no memory list screen yet (U5 adds
- * one; point this at it when it lands), so this opens the coach chat, where the athlete can
- * ask what the coach remembers.
- */
-export const MEMORIES_HREF = '/chat';
+/** Where the athlete sees, and can delete, their coach memories (Privacy → Your data). */
+export const MEMORIES_HREF = '/profile/privacy/memories';
