@@ -38,6 +38,37 @@ _WEB_PUSH_TIMEOUT_SEC = 10
 TOKEN_GONE = "gone"
 _GONE_STATUSES = frozenset({404, 410})
 
+# Lock-screen privacy. A push shows on the lock screen, where anyone near the phone can read
+# it, so by default it says only what kind of update is waiting. The detailed title and body
+# (readiness score, today's session, the coach's words) are sent only when the athlete turned
+# on privacy_settings.lock_screen_details. Keyed by data["type"], which every sender sets.
+GENERIC_PUSH_TEXT: dict[str, tuple[str, str]] = {
+    "ready": ("Your readiness is ready", "Tap to see today's readiness."),
+    "reply": ("Your coach replied", "Tap to read it."),
+    "debrief": ("Your coach sent a workout debrief", "Tap to read it."),
+    "weekly": ("Your weekly summary is ready", "Tap to read it."),
+    "sync": ("A connected app needs attention", "Tap to check your connections."),
+}
+GENERIC_PUSH_FALLBACK = ("ASTRAPHE", "You have a new update. Tap to open the app.")
+# Types whose text holds no personal data, sent as written.
+_PUSH_TYPES_SENT_AS_IS = frozenset({"test"})
+
+
+def lock_screen_details_enabled(privacy_settings: object) -> bool:
+    """True only when the athlete opted in (privacy_settings.lock_screen_details is true)."""
+    return isinstance(privacy_settings, dict) and privacy_settings.get("lock_screen_details") is True
+
+
+def lock_screen_text(
+    title: str, body: str, data: Optional[dict], privacy_settings: object
+) -> tuple[str, str]:
+    """The title and body to send: as written when the athlete opted into details on the
+    lock screen, else the generic text for the push's type."""
+    ptype = str((data or {}).get("type") or "")
+    if lock_screen_details_enabled(privacy_settings) or ptype in _PUSH_TYPES_SENT_AS_IS:
+        return title, body
+    return GENERIC_PUSH_TEXT.get(ptype, GENERIC_PUSH_FALLBACK)
+
 
 def _status_of(exc: Exception) -> Optional[int]:
     """HTTP status behind a firebase-admin or pywebpush error, if there is one."""
@@ -229,6 +260,9 @@ def send_push_to_athlete(
     notification_settings before sending (e.g. 'coach', 'readiness',
     'workouts', 'insights').  A missing key defaults to True (opt-in).
 
+    title and body are replaced by generic text for data["type"] unless the athlete
+    turned on lock-screen details (lock_screen_text).
+
     Returns the count of successful sends (0 means nothing was sent,
     which is not an error when the user has no tokens registered).
     """
@@ -236,18 +270,30 @@ def send_push_to_athlete(
 
     body = markdown_to_plain_text(body)
     try:
-        if notification_type:
+        try:
             profile_res = (
                 db.table("athletes")
-                .select("notification_settings,timezone_offset_min")
+                .select("notification_settings,timezone_offset_min,privacy_settings")
                 .eq("id", athlete_id)
                 .maybe_single()
                 .execute()
             )
+            profile = (profile_res.data if profile_res else None) or {}
+        except Exception:
+            # Typed pushes can't check their setting or quiet hours: not sent. Untyped ones
+            # (readiness, sync alerts, already claimed by the caller) go out with the
+            # generic text, which needs no setting.
+            if notification_type:
+                raise
+            logger.warning("push: athlete settings read failed; sending generic text", exc_info=True)
+            profile = {}
+        if not isinstance(profile, dict):
+            profile = {}
+        title, body = lock_screen_text(title, body, data, profile.get("privacy_settings"))
+        if notification_type:
             from app.services import notification_prefs
             from app.services.time_utils import local_datetime_from_timezone_offset
 
-            profile = (profile_res.data if profile_res else None) or {}
             ns = profile.get("notification_settings") or {}
             if not notification_prefs.legacy_type_enabled(ns, notification_type):
                 return 0

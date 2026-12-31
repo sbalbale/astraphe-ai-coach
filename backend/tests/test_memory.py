@@ -10,6 +10,13 @@ from app.config import settings
 from app.services import memory
 
 
+@pytest.fixture(autouse=True)
+def _coach_memory_on(monkeypatch):
+    """These fakes only model coach_memories; the athlete's coach-memory setting (an
+    athletes read) is covered in test_privacy_settings_gates.py."""
+    monkeypatch.setattr(memory, "memory_saving_enabled", lambda *_a, **_k: True)
+
+
 def test_get_embedding_model_name_adds_models_prefix(monkeypatch):
     monkeypatch.setattr(settings, "GEMINI_EMBEDDING_MODEL", "gemini-embedding-2")
     assert memory._get_embedding_model_name() == "models/gemini-embedding-2"
