@@ -78,7 +78,9 @@ async def start_token_refresh_loop():
 
 @app.on_event("startup")
 async def start_strava_startup_backfill():
-    if not (settings.BACKGROUND_LOOPS_ENABLED and settings.STRAVA_STARTUP_BACKFILL_ENABLED):
+    if not (
+        settings.BACKGROUND_LOOPS_ENABLED and settings.STRAVA_ENABLED and settings.STRAVA_STARTUP_BACKFILL_ENABLED
+    ):
         return
     from app.services.strava import backfill_recent
 

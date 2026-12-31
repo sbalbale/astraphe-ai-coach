@@ -667,3 +667,11 @@ def test_backfill_historical_data_refreshes_token_after_401():
 
     assert total == 1
     assert mock_ingest.await_args.kwargs["access_token"] == "new"
+
+
+@pytest.fixture(autouse=True)
+def _strava_enabled(monkeypatch):
+    """These tests cover the integration itself; it is off by default (STRAVA_ENABLED)."""
+    from app.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "STRAVA_ENABLED", True)

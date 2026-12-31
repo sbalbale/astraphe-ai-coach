@@ -239,3 +239,11 @@ def test_backfill_rechecks_skip_list_after_rate_limit_sleep():
     ingested = [c.kwargs["activity_id"] for c in mock_ingest.await_args_list]
     assert ingested == [1, 1, 3]  # 2 was skipped after the re-check
     assert calls == [[1, 2, 3], [2, 3]]
+
+
+@pytest.fixture(autouse=True)
+def _strava_enabled(monkeypatch):
+    """The Strava backfill tests exercise the integration itself (off by default)."""
+    from app.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "STRAVA_ENABLED", True)
