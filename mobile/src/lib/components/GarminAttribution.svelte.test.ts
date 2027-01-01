@@ -104,7 +104,7 @@ describe('GarminHeaderLabel', () => {
 
   it('says the numbers are derived in part from Garmin data otherwise', () => {
     const { target } = render(GarminHeaderLabel, { source: false, device: 'Forerunner 965' });
-    expect(target.textContent?.trim()).toBe('Derived in part from Garmin data');
+    expect(target.textContent?.trim()).toBe('via Garmin');
     expect(target.textContent).not.toContain('Forerunner');
     expect(apiGet).not.toHaveBeenCalled();
   });

@@ -1,6 +1,6 @@
 /**
  * The Garmin attribution shown in the page header's eyebrow ("Fri 01 · Garmin Forerunner 965",
- * or "… · Derived in part from Garmin data" when the view's numbers only build on Garmin data).
+ * or "… · via Garmin" when the view's numbers only build on Garmin data).
  * Garmin's brand guidelines want it beside the title of a view that shows (or is derived
  * from) Garmin data. A page claims it through `GarminDataNotes`; the cleanup clears it only
  * while that claim is still the latest, as `claimPageHeader` does, so a new page's claim

@@ -104,7 +104,7 @@ describe('Garmin link state', () => {
   });
   it('names Garmin as a contributing source in the coach note', () => {
     expect(GARMIN_COACH_NOTE).toBe('uses Garmin data');
-    expect(GARMIN_DERIVED_LABEL).toBe('Derived in part from Garmin data');
+    expect(GARMIN_DERIVED_LABEL).toBe('via Garmin');
   });
 });
 
