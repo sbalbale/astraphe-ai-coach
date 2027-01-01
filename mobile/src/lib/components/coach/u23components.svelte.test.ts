@@ -42,26 +42,43 @@ afterEach(() => {
 });
 
 describe('AiDisclaimer', () => {
+  /** What a sighted reader sees: the text without the screen-reader-only parts. */
+  function visibleText(el: Element) {
+    const visible = el.cloneNode(true) as HTMLElement;
+    visible.querySelectorAll('.sr-only').forEach((n) => n.remove());
+    return visible.textContent?.replace(/\s+/g, ' ').trim();
+  }
+
   it('says the coach is an AI, can be wrong and is not medical advice, and links the AI page', () => {
     const el = render(AiDisclaimer);
-    const text = el.textContent ?? '';
-    expect(text).toContain('AI coach');
-    expect(text).toContain('can make mistakes');
-    expect(text).toContain('not medical advice');
+    expect(visibleText(el.querySelector('[data-testid="ai-disclaimer"]')!)).toBe('AI · can make mistakes · not medical advice');
     const a = el.querySelector('a')!;
     expect(a.getAttribute('href')).toBe(LEGAL_URLS.aiTransparency);
     expect(a.getAttribute('rel')).toContain('noopener');
     expect(el.querySelector('[data-testid="garmin-derived-note"]')).toBeNull();
   });
 
-  it('ends the same line with Garmin as a contributing source when the athlete has Garmin data', () => {
+  it('makes the disclosure itself the "How the AI works" link, named for screen readers', () => {
+    const el = render(AiDisclaimer, { garmin: true });
+    const a = el.querySelector('a')!;
+    expect(visibleText(a)).toBe('AI · can make mistakes · not medical advice');
+    expect(a.textContent).toContain('How the AI works (opens in a new tab)');
+    expect(a.getAttribute('title')).toBe('How the AI works');
+    // The Garmin note is plain text after the link, not part of it.
+    expect(a.querySelector('[data-testid="garmin-derived-note"]')).toBeNull();
+  });
+
+  it('ends the same short line with Garmin as a contributing source when the athlete has Garmin data', () => {
     const el = render(AiDisclaimer, { garmin: true });
     const p = el.querySelector('[data-testid="ai-disclaimer"]')!;
-    const visible = p.cloneNode(true) as HTMLElement;
-    visible.querySelectorAll('.sr-only').forEach((n) => n.remove());
-    expect(visible.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'AI coach · can make mistakes · not medical advice · How the AI works · uses Garmin data'
-    );
+    const text = visibleText(p)!;
+    expect(text).toBe('AI · can make mistakes · not medical advice · uses Garmin data');
+    // One line on a 375 px phone (343 px of room): in 11 px Inter this is about 326 px. A
+    // monospace face (0.6 em a character) would need ~410 px and wrap, so keep it sans.
+    expect(p.className).toContain('font-sans');
+    expect(p.className).toContain('text-[11px]');
+    expect(p.className).not.toContain('font-mono');
+    expect(text.length).toBeLessThanOrEqual(62);
     // One line, not a second block under it.
     expect(p.querySelector('[data-testid="garmin-derived-note"]')!.className).not.toContain('block');
   });
