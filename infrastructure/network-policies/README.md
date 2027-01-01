@@ -1,6 +1,6 @@
 # Network policies
 
-Ingress NetworkPolicies for the `astraphe` and `observability` namespaces and for the Prometheus server in `monitoring`, egress limits for Redis and the two exporters, and (as a separate step, in [`supabase/`](supabase)) ingress policies for the `supabase` namespace. k3s enforces them with its built-in NetworkPolicy controller (kube-router). Nothing in CI applies them; roll them out by hand.
+Ingress NetworkPolicies for the `astraphe` and `observability` namespaces, the Prometheus server in `monitoring` and the Portainer agent, egress limits for Redis and the two exporters, and (as a separate step, in [`supabase/`](supabase)) ingress policies for the `supabase` namespace. k3s enforces them with its built-in NetworkPolicy controller (kube-router). Nothing in CI applies them; roll them out by hand.
 
 > **A wrong policy cuts traffic.** If a flow that isn't listed below exists in the cluster, it stops working as soon as the policies land. Apply in a maintenance window and keep the rollback command ready.
 
@@ -150,34 +150,45 @@ Then check, within a minute or two:
 
 ## Supabase
 
-[`supabase/`](supabase) adds ingress policies for the `supabase` namespace: Kong's proxy ports (8000, 8443) stay open to everyone, Postgres (5432) is reachable only from Supabase's own pods and `observability/postgres-exporter`, and every other component (GoTrue, PostgREST, Meta, Storage, Studio, ...) only from inside the namespace, that is through Kong. Supabase's manifests aren't in this repo, so the policies select by port. Apply them separately, after the policies above have run cleanly for a day.
+[`supabase/`](supabase) adds ingress policies for the `supabase` namespace. Supabase's manifests aren't in this repo; the pod labels (`app=kong`, `app=studio`, `app=supavisor`, `app=supabase-db`, ...) were checked live on 2027-01-01. Apply them separately, after the policies above have run cleanly.
+
+| Destination | Port | Allowed from | Why |
+|---|---|---|---|
+| any Supabase pod | any | any pod in `supabase` | Kong → GoTrue/PostgREST/Storage/Realtime/Meta/Functions/Studio; everything → Postgres |
+| `kong` | 8000, 8443 | anywhere | Public entry: supabase.astrapheai.com → NPM → `kong-lb:8001`; `astraphe-api`/`astraphe-mcp` via `kong.supabase.svc:8000` |
+| `supabase-db` | 5432 | `observability/postgres-exporter` | `pg_up` and friends |
+| `studio` | 3000 | `studio-lb` svclb pods, node IPs, node flannel/cni0 addresses | studio.astrapheai.com → NPM → `10.1.1.60:8012`; Uptime Kuma's `http://10.1.1.60:8012` monitor |
+| `supavisor` | 5432, 6543 | `astraphe-api`, `astraphe-mcp`, `supavisor-lb` svclb pods, node addresses | `SUPABASE_DB_URL` in `astraphe-env` points at `supavisor.supabase.svc:5432`; the LAN pooler port |
+
+Why the LoadBalancer rules list those sources: a request to a node's klipper-lb hostPort (NPM on the VIP node calling `10.1.1.60:8012`) is DNATed and masqueraded by the svclb pod in `kube-system`, so the backend sees the svclb pod's IP. A request to a LoadBalancer IP that kube-proxy handles (`10.1.1.200-203:<port>`) is masqueraded to the receiving node's `flannel.1` (`10.42.N.0`) or `cni0` (`10.42.N.1`) address. Who may reach those ports on the LAN is set by each Service's `loadBalancerSourceRanges` (enforced by the svclb pods and kube-proxy), not by these policies.
+
+Not affected: CI migrations (`kubectl port-forward` to `supabase-db-0` enters the pod's network namespace) and kubelet probes (own node). Egress (SMTP, OAuth, webhooks, `pg_net`) stays open.
 
 Before applying (read-only):
 
-1. **Kong is the only thing that listens on 8000/8443, and Kong listens there.** List each pod's container ports. Only the Kong pod should show 8000 (and maybe 8443). If Kong listens elsewhere, change the ports in `allow-kong-proxy`.
+1. **Labels and ports still match.** Each pod's labels and container ports; `kong` should be the only pod on 8000/8443:
 
    ```sh
+   kubectl -n supabase get pods --show-labels
    kubectl -n supabase get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[*].ports[*].containerPort}{"\n"}{end}'
    kubectl -n supabase get svc -o wide
    ```
 
-2. **Nothing outside the namespace calls anything but Kong (or Postgres from the exporter).** In the `get svc` output, every `NodePort`/`LoadBalancer` Service other than Kong's (Studio, a direct Postgres or pooler port, Realtime) is a flow these policies would cut. Add a rule for each one you still need, or reach it with `kubectl port-forward`. Also check for in-cluster clients of other ports, and Prometheus scrape annotations on Supabase pods (they would stop being scraped):
+2. **No new callers from outside the namespace.** Any new `NodePort`/`LoadBalancer` Service, or a workload elsewhere whose env names a Supabase host other than Kong, needs a rule. List inbound peers per pod (pods' `/proc/net/tcp`, or `conntrack`/`/proc/net/nf_conntrack` on the nodes) and map the addresses to pods.
 
-   ```sh
-   kubectl -n supabase get pods,svc -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}{"\t"}{.metadata.annotations.prometheus\.io/scrape}{"\n"}{end}'
-   conntrack -L -p tcp 2>/dev/null | grep -E 'dport=(5432|6543|9999|3000|4000|5000|8080) '   # (node) compare sources with pod IPs
-   ```
+### Rolling out without a gap
 
-3. **The namespace label exists:** `kubectl get ns observability supabase -L kubernetes.io/metadata.name`.
+A policy that selects a pod isolates it, so applying these one by one would cut traffic in between (e.g. `allow-studio-lb` alone blocks Kong → Studio until `allow-same-namespace` lands). Instead:
 
-Apply and check:
+1. Apply a temporary allow-all per component (`podSelector: {matchLabels: {app: <name>}}`, `ingress: [{}]`, label `rollout=netpol-temp`). Nothing changes.
+2. Apply the real policies (`kubectl apply -k infrastructure/network-policies/supabase`). Still no change while the allow-alls exist.
+3. Delete the temporary policies one component at a time, least critical first (imgproxy, analytics, functions, meta, studio, storage, supavisor, realtime, rest, auth, supabase-db, kong), with a probe running against supabase.astrapheai.com, api.astrapheai.com and the LB ports. To undo any step, re-apply that component's allow-all.
 
-```sh
-kubectl apply --dry-run=server -k infrastructure/network-policies/supabase
-kubectl apply -k infrastructure/network-policies/supabase
-```
+Then: sign in to the app (GoTrue through Kong), load the dashboard (PostgREST), upload a chat photo (Storage), check MCP and `/health`, and confirm `pg_up` is 1 in Prometheus. Roll back with `kubectl delete -k infrastructure/network-policies/supabase`.
 
-Within a minute: sign in to the app (GoTrue through Kong), load the dashboard (PostgREST through Kong), upload a chat photo (Storage), check the MCP endpoint and `/health`, and confirm `pg_up` is 1 in Prometheus. Roll back with `kubectl delete -k infrastructure/network-policies/supabase`.
+## Portainer agent
+
+[`portainer.yaml`](portainer.yaml) limits ingress to the Portainer agent (cluster-admin) to node addresses and the Portainer server at `10.1.1.100`. The server calls the agent on NodePort `10.1.1.60:30778`; `externalTrafficPolicy: Cluster` SNATs that to the receiving node's flannel/cni0 address, so the policy can't single out `10.1.1.100`. What it does stop is any pod in the cluster calling the agent directly. LAN hosts can still reach the NodePort. To close that: set the same `AGENT_SECRET` on the agent and the server (the agent otherwise trusts the first server that connects after each restart), upgrade the agent to match the server, and/or drop port 30778 on the nodes for every source but `10.1.1.100`.
 
 ## Roll back
 
