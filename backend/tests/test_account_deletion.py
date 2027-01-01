@@ -73,10 +73,12 @@ def test_deletes_streams_and_chat_uploads_for_the_account():
             "coach/user-1/conv-b": [{"name": "2.png", "id": "f2"}, {"name": "3.png", "id": "f3"}],
         }
     )
+    exports = _Bucket({"user-1": [{"name": "job-1.zip", "id": "z1"}]})
     db = MagicMock()
-    db.storage.from_.side_effect = lambda b: {"activity-streams": streams, "coach-uploads": uploads}[b]
+    db.storage.from_.side_effect = lambda b: {"activity-streams": streams, "coach-uploads": uploads, "account-exports": exports}[b]
     out = account_deletion.delete_storage_objects(db, "ath-1", "user-1")
-    assert out == {"activity-streams": 2, "coach-uploads": 3}
+    assert out == {"activity-streams": 2, "coach-uploads": 3, "account-exports": 1}
+    assert exports.removed == ["user-1/job-1.zip"]
     assert streams.removed == ["ath-1/w1.json.gz", "ath-1/w2.json.gz"]
     assert sorted(uploads.removed) == ["coach/user-1/conv-a/1.jpg", "coach/user-1/conv-b/2.png", "coach/user-1/conv-b/3.png"]
     # Only the account's own folders are listed.
@@ -118,7 +120,9 @@ def test_storage_never_lists_a_bucket_root():
 def test_storage_failure_is_reported_not_raised():
     db = MagicMock()
     db.storage.from_.side_effect = RuntimeError("storage down")
-    assert account_deletion.delete_storage_objects(db, "ath-1", "user-1") == {"activity-streams": -1, "coach-uploads": -1}
+    assert account_deletion.delete_storage_objects(db, "ath-1", "user-1") == {
+        "activity-streams": -1, "coach-uploads": -1, "account-exports": -1,
+    }
 
 
 class _Redis:

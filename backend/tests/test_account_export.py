@@ -74,18 +74,56 @@ class _Q:
         self.op = "delete"
         return self
 
+    def insert(self, payload):
+        self.op, self.payload = "insert", payload
+        return self
+
+    def in_(self, col, vals):
+        self.filters.append((col, ("in", tuple(vals))))
+        return self
+
+    def lt(self, col, val):
+        self.filters.append((col, ("lt", val)))
+        return self
+
+    @property
+    def not_(self):
+        self._negate = True
+        return self
+
+    def is_(self, col, val):
+        assert val == "null"
+        self.filters.append((col, ("isnot" if getattr(self, "_negate", False) else "is", None)))
+        self._negate = False
+        return self
+
     def update(self, payload):
         self.op, self.payload = "update", payload
         return self
 
+    @staticmethod
+    def _ok(have, want):
+        if isinstance(want, tuple) and len(want) == 2 and want[0] in ("in", "lt", "is", "isnot"):
+            if want[0] == "in":
+                return have in want[1]
+            if want[0] in ("is", "isnot"):
+                return (have is None) == (want[0] == "is")
+            return have is not None and str(have) < str(want[1])
+        return have == want
+
     def _match(self, row):
-        return all(row.get(c) == v for c, v in self.filters)
+        return all(self._ok(row.get(c), v) for c, v in self.filters)
 
     def execute(self):
         self.db.calls.append((self.table, self.op, list(self.filters)))
         if self.table in self.db.fail:
             raise RuntimeError("db down")
         rows = self.db.tables.setdefault(self.table, [])
+        if self.op == "insert":
+            row = dict(self.payload)
+            row.setdefault("id", f"{self.table}-{len(rows) + 1}")
+            rows.append(row)
+            return SimpleNamespace(data=[dict(row)])
         hit = [r for r in rows if self._match(r)]
         if self.op == "delete":
             self.db.tables[self.table] = [r for r in rows if not self._match(r)]

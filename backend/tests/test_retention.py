@@ -123,8 +123,9 @@ def test_run_retention_runs_every_step_even_when_one_fails(monkeypatch):
             ],
         },
     )
+    monkeypatch.setattr(retention, "prune_account_exports", lambda _db, _now: 2)
     out = retention.run_retention(db, NOW)
-    assert out == {"push_tokens": 1, "auth_audit_log": None, "raw_payload_locations": 4}
+    assert out == {"push_tokens": 1, "auth_audit_log": None, "raw_payload_locations": 4, "account_exports": 2}
     assert ("retention_prune_auth_audit_log", {"p_days": 90}) in db.rpcs
 
 

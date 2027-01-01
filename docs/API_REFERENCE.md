@@ -85,6 +85,52 @@ Updates zone anchors and method. Supported methods are `lthr`, `hrr`, and `max_h
 
 Deletes the authenticated athlete account via the backend account-deletion flow.
 
+## Account Data Export
+
+"Download my data" (access and portability rights). The export is a zip: every table
+holding the account's data as JSON, stored files (workout streams, coach photos), the
+sign-in identity, and `recipients.json` (the third parties that receive or send the
+account's data, which Washington's MHMDA requires). See
+`backend/app/services/account_export.py` and `backend/app/services/account_export_jobs.py`.
+
+### `POST /v1/account/export`
+
+Queues an export that is emailed as a link. This is what the app uses. Needs a session
+that signed in within the last 10 minutes (else `401` with `"Confirm it's you again to continue."`;
+the app asks for the password or an emailed code and retries).
+
+- `202` `{"status": "queued", "job_id": "<uuid>"}`. A background job builds the zip,
+  stores it in the private `account-exports` Storage bucket at `<user_id>/<job_id>.zip`,
+  and emails the account's address a link to
+  `{WEB_APP_URL}/profile/privacy/export?job=<job_id>` with the expiry time. The email
+  holds no data and no attachment.
+- `409` while an export is queued or running (one at a time).
+- `429` when an export was requested in the last 24 hours and didn't fail (the detail
+  says when the next one can be requested), or after 5 requests in a day.
+- `403` when the session's user doesn't own the athlete profile.
+
+A failed build or email marks the job `failed`, and the person can ask again at once.
+Exports expire 7 days after the request.
+
+### `GET /v1/account/export/{job_id}/download`
+
+A short-lived link to a finished export. Any signed-in session of the account that
+requested it works (no recent sign-in needed). Limited to 30 calls an hour.
+
+- `200` `{"url": "<signed Storage URL>", "expires_in": 300, "filename": "astraphe-data-YYYY-MM-DD.zip", "expires_at": "<ISO time>"}`.
+  The URL is valid for about 5 minutes and is served as an attachment.
+- `404` when there is no such export for this account (another account's job id also
+  gets `404`).
+- `409` while it's still being prepared.
+- `410` once it has expired, or if it failed.
+
+### `GET /v1/account/export` (deprecated)
+
+Streams the zip in the response (`application/zip`, `Content-Disposition: attachment`).
+Deprecated in favor of the emailed flow above, because in-app browsers and the iPhone
+app's web view handle a large download badly; kept for API clients. Same recent sign-in
+rule; 2 a day.
+
 ## Workouts
 
 ### `GET /v1/workouts`

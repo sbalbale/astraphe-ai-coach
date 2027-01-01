@@ -96,6 +96,7 @@ async def _deregister_garmin(admin_db: Any, athlete_id: str) -> bool | None:
 
 STREAMS_BUCKET = "activity-streams"  # {athlete_id}/{workout_id}.json.gz (stream_storage.py)
 UPLOADS_BUCKET = "coach-uploads"  # coach/{user_id}/{conversation_id}/{file} (app api.ts)
+EXPORTS_BUCKET = "account-exports"  # {user_id}/{job_id}.zip (account_export_jobs.py)
 _LIST_PAGE = 1000
 _REMOVE_CHUNK = 100
 _MAX_DEPTH = 4
@@ -123,14 +124,16 @@ def _list_object_paths(bucket: Any, prefix: str, depth: int = 0) -> list[str]:
 
 
 def delete_storage_objects(admin_db: Any, athlete_id: str, user_id: str) -> dict[str, int]:
-    """Remove the account's files: activity streams and chat uploads. Best effort per
-    bucket; returns bucket -> objects removed (-1 when the bucket failed)."""
+    """Remove the account's files: activity streams, chat uploads and "Download my data"
+    exports. Best effort per bucket; returns bucket -> objects removed (-1 when the
+    bucket failed)."""
     out: dict[str, int] = {}
     targets = []
     if athlete_id and "/" not in athlete_id:  # never list a bucket root or someone else's folder
         targets.append((STREAMS_BUCKET, athlete_id))
     if user_id and "/" not in user_id:
         targets.append((UPLOADS_BUCKET, f"coach/{user_id}"))
+        targets.append((EXPORTS_BUCKET, user_id))
     for bucket_id, prefix in targets:
         try:
             bucket = admin_db.storage.from_(bucket_id)

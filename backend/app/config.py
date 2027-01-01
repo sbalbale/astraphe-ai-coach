@@ -47,6 +47,16 @@ class Settings(BaseSettings):
     DEFAULT_EXECUTOR_WORKERS: int = 0
     PORT: int = 8000
     APP_BASE_URL: str = "http://localhost:8000"
+    # The web app (SvelteKit). Links in emails point here, e.g. the "Download my data"
+    # email's {WEB_APP_URL}/profile/privacy/export?job=<id>. APP_BASE_URL is the API's own
+    # public URL (OAuth callbacks, webhooks), not the app's.
+    WEB_APP_URL: str = "https://app.astrapheai.com"
+    # "Download my data": uncompressed bytes of stored files an emailed export may hold
+    # (tables are always included; files past this are listed in its manifest instead).
+    # Keep it under the Storage server's upload limit (FILE_SIZE_LIMIT on storage-api,
+    # storage.file_size_limit in supabase/config.toml; both default to 50 MiB, production too)
+    # or large exports fail to upload. 40 MiB leaves room for the tables.
+    ACCOUNT_EXPORT_MAX_BYTES: int = Field(default=40 * 1024 * 1024, ge=1024 * 1024)
     API_PREFIX: str = "/v1"
     MOBILE_DEEP_LINK_SCHEME: str = "astraphe"
     # Body size cap for upload routes (app/core/body_limit.py), enforced before the

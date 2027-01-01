@@ -4,15 +4,26 @@ import { flushSync, mount, unmount } from 'svelte';
 import { ApiError } from '$lib/apiError';
 
 const api = vi.hoisted(() => ({
-  downloadAccountExport: vi.fn(),
-  saveExport: vi.fn(),
+  requestAccountExport: vi.fn(),
+  getExportDownload: vi.fn(),
+  openExportDownload: vi.fn(),
   listCoachMemories: vi.fn(),
   deleteCoachMemory: vi.fn(),
   listCoachChats: vi.fn(),
   getCoachChatMessages: vi.fn(),
   deleteCoachChat: vi.fn()
 }));
-vi.mock('$lib/api/accountData', () => ({ ...api, MEMORY_PAGE: 2, CHAT_MESSAGE_LIMIT: 3 }));
+vi.mock('$lib/api/accountData', () => ({
+  ...api,
+  maskEmail: (e: string) => `${e.slice(0, 1)}•••${e.slice(e.indexOf('@'))}`,
+  MEMORY_PAGE: 2,
+  CHAT_MESSAGE_LIMIT: 3
+}));
+
+const pageState = vi.hoisted(() => ({ url: new URL('http://localhost/profile/privacy/export') }));
+vi.mock('$app/state', () => ({ page: pageState }));
+const navToMock = vi.hoisted(() => vi.fn());
+vi.mock('$lib/nav', () => ({ navTo: navToMock, backTo: vi.fn() }));
 
 const confirmMock = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('$lib/confirm', () => ({ confirm: confirmMock }));
@@ -55,6 +66,8 @@ function byText(el: HTMLElement, sel: string, text: string) {
 
 beforeEach(() => {
   Object.values(api).forEach((f) => f.mockReset());
+  pageState.url = new URL('http://localhost/profile/privacy/export');
+  navToMock.mockReset();
   confirmMock.mockClear();
   auth.signInWithPassword.mockClear();
 });
@@ -65,26 +78,39 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-describe('Download my data', () => {
-  it('downloads straight away with a recent session', async () => {
-    api.downloadAccountExport.mockResolvedValue({ blob: new Blob(['PK']), filename: 'astraphe-data.zip' });
-    api.saveExport.mockResolvedValue('downloaded');
+function submitForm(el: HTMLElement) {
+  el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+}
+
+describe('Download my data: asking for it', () => {
+  it('explains the email before asking', () => {
     const el = render(ExportPage);
+    expect(el.textContent).toContain("We'll put together a copy of everything we hold about you");
+    expect(el.textContent).toContain('The link works for 7 days');
     expect(el.textContent).toContain('companies that receive or send your data');
-    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    const submit = el.querySelector('button[type="submit"]') as HTMLButtonElement;
+    expect(submit.textContent).toContain('Email me my data');
+    expect(submit.disabled).toBe(false);
+    expect(el.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('says it is on its way, with the email masked', async () => {
+    api.requestAccountExport.mockResolvedValue({ status: 'queued', jobId: 'j1' });
+    const el = render(ExportPage);
+    submitForm(el);
     await settle();
-    expect(api.downloadAccountExport).toHaveBeenCalledOnce();
-    expect(api.saveExport).toHaveBeenCalledWith(expect.any(Blob), 'astraphe-data.zip');
-    expect(el.querySelector('[role="status"]')?.textContent).toContain('Downloading astraphe-data.zip');
+    expect(api.requestAccountExport).toHaveBeenCalledOnce();
+    expect(el.querySelector('[role="status"]')?.textContent).toContain("On its way. We'll email r•••@example.com when it's ready.");
+    expect(el.textContent).not.toContain('runner@example.com when');
+    expect((el.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('asks for the password when the session is old, then retries', async () => {
-    api.downloadAccountExport
+    api.requestAccountExport
       .mockRejectedValueOnce(new ApiError(REAUTH, 401))
-      .mockResolvedValueOnce({ blob: new Blob(['PK']), filename: 'd.zip' });
-    api.saveExport.mockResolvedValue('downloaded');
+      .mockResolvedValueOnce({ status: 'queued', jobId: 'j1' });
     const el = render(ExportPage);
-    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    submitForm(el);
     await settle();
     const pw = el.querySelector('input[type="password"]') as HTMLInputElement;
     expect(pw).toBeTruthy();
@@ -96,31 +122,96 @@ describe('Download my data', () => {
     pw.dispatchEvent(new Event('input'));
     flushSync();
     expect(submit.disabled).toBe(false);
-    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    submitForm(el);
     await settle();
     expect(auth.signInWithPassword).toHaveBeenCalledWith({ email: 'runner@example.com', password: 'hunter22' });
-    expect(api.downloadAccountExport).toHaveBeenCalledTimes(2);
-    expect(api.saveExport).toHaveBeenCalledOnce();
+    expect(api.requestAccountExport).toHaveBeenCalledTimes(2);
+    expect(el.textContent).toContain('On its way.');
   });
 
-  it('shows the daily limit message', async () => {
-    api.downloadAccountExport.mockRejectedValue(new ApiError('You can download your data twice a day. Try again tomorrow.', 429));
+  it('shows the once-a-day limit', async () => {
+    api.requestAccountExport.mockRejectedValue(
+      new ApiError("You've already asked for your data in the last 24 hours. Use the link in that email, or ask again after January 2 at 3:00 PM UTC.", 429)
+    );
     const el = render(ExportPage);
-    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    submitForm(el);
     await settle();
-    expect(el.textContent).toContain('twice a day');
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('last 24 hours');
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect((el.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('saves the same zip again after the share sheet was closed, without another download', async () => {
-    api.downloadAccountExport.mockResolvedValue({ blob: new Blob(['PK']), filename: 'd.zip' });
-    api.saveExport.mockResolvedValueOnce('cancelled').mockResolvedValueOnce('shared');
+  it('shows an export already in progress', async () => {
+    api.requestAccountExport.mockRejectedValue(
+      new ApiError("We're already putting your data together. We'll email you when it's ready.", 409)
+    );
     const el = render(ExportPage);
-    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    submitForm(el);
     await settle();
-    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    const status = el.querySelector('[role="status"]')?.textContent ?? '';
+    expect(status).toContain('already putting your data together');
+    expect(status).toContain('r•••@example.com');
+  });
+
+  it('shows other errors as an alert', async () => {
+    api.requestAccountExport.mockRejectedValue(new ApiError("Couldn't start preparing your data. Try again later.", 500));
+    const el = render(ExportPage);
+    submitForm(el);
     await settle();
-    expect(api.downloadAccountExport).toHaveBeenCalledOnce();
-    expect(api.saveExport).toHaveBeenCalledTimes(2);
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain("Couldn't start preparing");
+    expect((el.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe('Download my data: the emailed link', () => {
+  beforeEach(() => {
+    pageState.url = new URL('http://localhost/profile/privacy/export?job=j1');
+  });
+
+  function downloadButton(el: HTMLElement) {
+    return byText(el, 'button', 'Download')!;
+  }
+
+  it('shows a Download button that opens a fresh link', async () => {
+    api.getExportDownload.mockResolvedValue({ url: 'https://db.example/sign/x?token=t', filename: 'd.zip', expiresIn: 300, expiresAt: null });
+    api.openExportDownload.mockResolvedValue(undefined);
+    const el = render(ExportPage);
+    expect(el.querySelector('form')).toBeNull();
+    expect(el.textContent).not.toContain('Email me my data');
+    downloadButton(el).click();
+    await settle();
+    expect(api.getExportDownload).toHaveBeenCalledWith('j1');
+    expect(api.openExportDownload).toHaveBeenCalledWith('https://db.example/sign/x?token=t');
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('Your download has started');
+    expect(api.requestAccountExport).not.toHaveBeenCalled();
+  });
+
+  it('says when the link has expired and offers a new copy', async () => {
+    api.getExportDownload.mockRejectedValue(new ApiError('This download has expired. Ask for your data again.', 410));
+    const el = render(ExportPage);
+    downloadButton(el).click();
+    await settle();
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('This download has expired');
+    expect(api.openExportDownload).not.toHaveBeenCalled();
+    byText(el, 'button', 'Ask for a new copy')!.click();
+    expect(navToMock).toHaveBeenCalledWith('/profile/privacy/export');
+  });
+
+  it('says when the export is not ready yet', async () => {
+    api.getExportDownload.mockRejectedValue(new ApiError("Your data isn't ready yet. We'll email you when it is.", 409));
+    const el = render(ExportPage);
+    downloadButton(el).click();
+    await settle();
+    expect(el.querySelector('[role="status"]')?.textContent).toContain("isn't ready yet");
+    expect(byText(el, 'button', 'Download')).toBeTruthy();
+  });
+
+  it('says when the link is not found for this account', async () => {
+    api.getExportDownload.mockRejectedValue(new ApiError("We couldn't find that download. Ask for your data again.", 404));
+    const el = render(ExportPage);
+    downloadButton(el).click();
+    await settle();
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('signed in to the account that asked for it');
   });
 });
 
