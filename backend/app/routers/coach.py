@@ -341,7 +341,7 @@ async def _send_reply_push(db, athlete_id: str, conversation_id: str, coach_repl
 
     await send_push_to_athlete_async(
         athlete_id=athlete_id,
-        title="ASTRAPHE Coach",
+        title="Astraphe AI Coach",
         body=notification_preview(coach_reply or ""),
         db=db,
         data={"url": f"/chat?conversation={conversation_id}", "conversation_id": conversation_id, "type": "reply"},

@@ -33,7 +33,7 @@ GARMIN = "garmin"
 MEMORIES_NOT_SHARED = {
     "error": "memories_not_shared",
     "message": (
-        "Coach memory isn't shared with this app. The athlete can turn it on in Astraphe: "
+        "Coach memory isn't shared with this app. The athlete can turn it on in Astraphe AI: "
         "Profile > Connected AI apps."
     ),
 }

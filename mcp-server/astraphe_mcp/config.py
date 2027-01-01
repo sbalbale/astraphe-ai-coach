@@ -1,4 +1,4 @@
-"""Settings for the Astraphe MCP server.
+"""Settings for the Astraphe AI MCP server.
 
 Mirrors backend/app/config.py's shape deliberately: same field names for the Supabase
 settings shared with the backend, same .env-over-shell-env dev convention. This is a
@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     # Requests carrying a bearer token, per client IP per minute, checked before the
     # token is verified (astraphe_mcp/asgi.py), so a flood of junk bearers never reaches
     # Supabase Auth. Generous on purpose: claude.ai connectors call from a few shared
-    # Anthropic IPs, so every Astraphe user connected through Claude shares one bucket.
+    # Anthropic IPs, so every Astraphe AI user connected through Claude shares one bucket.
     MCP_IP_RATE_LIMIT_RPM: int = 600
 
     # --- Data-source controls (astraphe_mcp/sources.py). Garmin data goes to AI apps only

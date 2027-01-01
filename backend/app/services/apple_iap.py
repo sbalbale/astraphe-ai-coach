@@ -5,7 +5,7 @@ Two inputs, both Apple-signed JWS verified against Apple Root CA - G3 (apple_jws
 
 - The app posts `Transaction.jwsRepresentation` after a purchase, a restore, or when
   /upgrade opens (current entitlements). The caller must be the account the purchase was
-  made for: the app sets `appAccountToken` = the Astraphe user id at purchase.
+  made for: the app sets `appAccountToken` = the Astraphe AI user id at purchase.
 - App Store Server Notifications v2 (`signedPayload`), deduplicated by notificationUUID
   in billing_events, keep the row current (renewals, expiry, billing retry and grace
   period, refunds, auto-renew turned off).
@@ -16,7 +16,7 @@ out-of-order deliveries can't restore a stale status.
 
 Apple is the merchant of record: it charges, collects sales tax, sends receipts and
 renewal and price-increase notices, and handles cancellation (Settings → Apple ID →
-Subscriptions). Astraphe can't cancel or refund an Apple subscription and sends no
+Subscriptions). Astraphe AI can't cancel or refund an Apple subscription and sends no
 billing email for it.
 
 Nothing here runs unless `enabled()` (APPLE_IAP_BUNDLE_ID plus a product id).
@@ -203,7 +203,7 @@ def _sub_query(admin_db: Any, original_id: str):
 
 CONSENT_FIELDS = ("consent_at", "consent_terms_version")
 _CONFLICT = (
-    "This App Store subscription belongs to a different Astraphe account. Sign in to that account to use it."
+    "This App Store subscription belongs to a different Astraphe AI account. Sign in to that account to use it."
 )
 
 

@@ -1,6 +1,6 @@
 /**
  * StoreKit 2 through @capgo/native-purchases (iOS only). Every purchase carries
- * appAccountToken = the Astraphe user id, and the signed transaction (jwsRepresentation)
+ * appAccountToken = the Astraphe AI user id, and the signed transaction (jwsRepresentation)
  * goes to the backend, which verifies it against Apple's root certificate before it
  * grants anything. Nothing here is called on the web.
  */

@@ -69,7 +69,7 @@ async def resolve_athlete_id(db: Client, access_token: str, user_id: str) -> str
         lambda: db.table("athletes").select("id").eq("user_id", user_id).execute()
     )
     if not athlete_res.data:
-        raise AthleteProfileNotFound("No Astraphe athlete profile found for this account")
+        raise AthleteProfileNotFound("No Astraphe AI athlete profile found for this account")
 
     athlete_id = athlete_res.data[0]["id"]
     # Sweep expired entries on every cache miss instead of a background task — bounds

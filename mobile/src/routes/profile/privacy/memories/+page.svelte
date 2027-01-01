@@ -69,7 +69,7 @@
   }
 </script>
 
-<svelte:head><title>Coach memories · Astraphe</title></svelte:head>
+<svelte:head><title>Coach memories · Astraphe AI</title></svelte:head>
 
 <div class="flex flex-col gap-4 pb-6">
   <SubpageHeader title="Coach memories" backLabel="Privacy" backHref="/profile/privacy" />

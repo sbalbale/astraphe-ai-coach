@@ -2,7 +2,7 @@
  * Trust assessment for the OAuth consent screen (/oauth/consent).
  *
  * Dynamic client registration is on in production, so anyone can register an OAuth
- * client with any name ("Astraphe Coach", "Claude") and any redirect URI. GoTrue's
+ * client with any name ("Astraphe AI Coach", "Claude") and any redirect URI. GoTrue's
  * authorization details only give us `client: { id, name }` and `redirect_uri`, so the
  * name proves nothing. What matters is where the authorization code is sent: GoTrue
  * only redirects to a URI the client registered, and the client uses PKCE, so a code
@@ -66,7 +66,7 @@ export function parseVerifiedClients(
 export type ClientTrust = {
   /** On the allow-list (and not plain http): no extra warning or confirmation needed. */
   verified: boolean;
-  /** Unverified and its name claims to be Astraphe: show the strongest warning. */
+  /** Unverified and its name claims to be Astraphe AI: show the strongest warning. */
   impersonatesAstraphe: boolean;
   /**
    * What the user should check: the host (hostname[:port]) for http(s) redirects, or the
@@ -112,7 +112,7 @@ const CONFUSABLES: Record<string, string> = {
   е: 'e', ε: 'e', '3': 'e',
 };
 
-/** Whether a self-chosen client name claims to be Astraphe, allowing for simple disguises. */
+/** Whether a self-chosen client name claims to be Astraphe AI, allowing for simple disguises. */
 export function nameClaimsAstraphe(name: string | null | undefined): boolean {
   if (!name) return false;
   // NFKD (not NFKC) splits accented letters into base letter + combining mark, so "Ástraphé"

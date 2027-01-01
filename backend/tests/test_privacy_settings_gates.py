@@ -87,7 +87,7 @@ def test_readiness_push_is_generic_by_default():
 
 def test_coach_reply_push_is_generic_by_default():
     title, body, _ = _sent(
-        _Db({}), "ASTRAPHE Coach", "Your knee pain sounds like ITB syndrome.",
+        _Db({}), "Astraphe AI Coach", "Your knee pain sounds like ITB syndrome.",
         {"url": "/chat?conversation=c1", "type": "reply"}, notification_type="reply",
     )
     assert (title, body) == ("Your coach replied", "Tap to read it.")

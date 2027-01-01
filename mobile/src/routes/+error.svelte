@@ -21,7 +21,7 @@
 </script>
 
 <svelte:head>
-  <title>{heading} · Astraphe</title>
+  <title>{heading} · Astraphe AI</title>
 </svelte:head>
 
 <section class="max-w-[480px] flex flex-col items-start gap-4 py-4">

@@ -236,9 +236,9 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
     """In-app browser landing page after OAuth — same UX as WHOOP, themed per provider."""
     themes = {
         "whoop": {
-            "page_title": "ASTRAPHE • WHOOP approved",
+            "page_title": "Astraphe AI • WHOOP approved",
             "headline": "WHOOP approved",
-            "body": "Return to ASTRAPHE to finish linking your WHOOP account.",
+            "body": "Return to Astraphe AI to finish linking your WHOOP account.",
             "grad1": "rgba(124, 58, 237, 0.35)",
             "grad2": "rgba(34, 211, 238, 0.22)",
             "brand_a": "#7C3AED",
@@ -247,9 +247,9 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
             "btn_shadow": "rgba(124, 58, 237, 0.22)",
         },
         "strava": {
-            "page_title": "ASTRAPHE • Strava approved",
+            "page_title": "Astraphe AI • Strava approved",
             "headline": "Strava approved",
-            "body": "Return to ASTRAPHE to finish linking your Strava account. Recent activities sync once it's linked.",
+            "body": "Return to Astraphe AI to finish linking your Strava account. Recent activities sync once it's linked.",
             "grad1": "rgba(252, 76, 2, 0.42)",
             "grad2": "rgba(255, 140, 90, 0.20)",
             "brand_a": "#FC4C02",
@@ -258,9 +258,9 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
             "btn_shadow": "rgba(252, 76, 2, 0.30)",
         },
         "garmin": {
-            "page_title": "ASTRAPHE • Garmin approved",
+            "page_title": "Astraphe AI • Garmin approved",
             "headline": "Garmin approved",
-            "body": "Return to ASTRAPHE to finish linking your Garmin account. New Garmin data syncs once it's linked.",
+            "body": "Return to Astraphe AI to finish linking your Garmin account. New Garmin data syncs once it's linked.",
             "grad1": "rgba(0, 122, 195, 0.38)",
             "grad2": "rgba(120, 190, 240, 0.20)",
             "brand_a": "#007AC3",
@@ -418,7 +418,7 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
         <p>{t["body"]}</p>
 
         <div class="actions">
-          <a class="btn primary" href="{escape(deep_link, quote=True)}">Open ASTRAPHE</a>
+          <a class="btn primary" href="{escape(deep_link, quote=True)}">Open Astraphe AI</a>
         </div>
 
         <div class="tiny">
@@ -1530,7 +1530,7 @@ async def _process_strava_event(
     bind(athlete_id=athlete_id)
 
     if deauth:
-        # The athlete revoked Astraphe in Strava: tokens go now (no further API access),
+        # The athlete revoked Astraphe AI in Strava: tokens go now (no further API access),
         # the Strava-sourced data right after the 200 (Strava wants an answer in 2 s).
         logger.info("[strava.webhook] deauthorization; purging Strava data")
         await asyncio.to_thread(
@@ -1796,7 +1796,7 @@ async def oauth_complete(
         logger.exception("[%s.oauth.complete] ERROR", provider)
         if _is_unique_violation(exc):
             raise HTTPException(
-                status_code=409, detail="That account is already linked to another ASTRAPHE account."
+                status_code=409, detail="That account is already linked to another Astraphe AI account."
             )
         raise HTTPException(status_code=500, detail="Couldn't finish connecting. Please try again.")
     return {"status": "success", "provider": provider}
@@ -1873,7 +1873,7 @@ async def get_sync_status(athlete_id: str = Depends(get_current_athlete), db=Dep
     }
 
 async def _deauthorize_strava(db, athlete_id: str) -> bool:
-    """Best effort: revoke Astraphe's Strava grant for this athlete (as account deletion
+    """Best effort: revoke Astraphe AI's Strava grant for this athlete (as account deletion
     does). Never raises; the unlink goes ahead either way."""
     try:
         import httpx
@@ -1895,7 +1895,7 @@ async def _deauthorize_strava(db, athlete_id: str) -> bool:
 
 
 async def _revoke_whoop_for_unlink(db, athlete_id: str) -> bool:
-    """Best effort: revoke Astraphe's WHOOP grant (WHOOP terms: stop access on disconnect).
+    """Best effort: revoke Astraphe AI's WHOOP grant (WHOOP terms: stop access on disconnect).
     A refreshed token is used when the stored one expired. When WHOOP is down the encrypted
     tokens go to the retry queue (account_cleanup_jobs) before the row is deleted. Never
     raises; the unlink goes ahead either way."""

@@ -1,6 +1,6 @@
 # App Store submission guide (iOS)
 
-What to enter in App Store Connect for the Astraphe iOS app, and why. The app is a
+What to enter in App Store Connect for the Astraphe AI iOS app, and why. The app is a
 Capacitor shell (`mobile/ios/App`) around the SvelteKit web app (`mobile/src`).
 
 Keep this file in step with:
@@ -62,7 +62,7 @@ nothing is sold. `NSPrivacyTracking = false` and `NSPrivacyTrackingDomains` is e
 Every type below is **linked to the user's identity** (each is stored against the account) and
 **not used for tracking**. Answer "Data Linked to You" for each.
 
-| App Store Connect category → type | What it is in Astraphe | Purposes |
+| App Store Connect category → type | What it is in Astraphe AI | Purposes |
 | --- | --- | --- |
 | Contact Info → Email Address | Sign-in, service email; marketing email only after opt-in (off by default) | App Functionality; Developer's Advertising or Marketing |
 | Contact Info → Name | Name and display name | App Functionality |
@@ -74,11 +74,11 @@ Every type below is **linked to the user's identity** (each is stored against th
 | User Content → Other User Content | Coach chat messages, uploaded documents (PDF, DOCX, XLSX, CSV) and their extracted text, coach memories | App Functionality |
 | Identifiers → User ID | Account id | App Functionality |
 | Identifiers → Device ID | Push notification token | App Functionality |
-| Purchases → Purchase History | Subscription tier and status. Stripe or Apple process payment; Astraphe stores only ids and status **[PENDING U15]** | App Functionality |
+| Purchases → Purchase History | Subscription tier and status. Stripe or Apple process payment; Astraphe AI stores only ids and status **[PENDING U15]** | App Functionality |
 | Diagnostics → Crash Data | Client error reports (user agent, platform, user id) | App Functionality |
 | Other Data → Other Data Types | Date of birth, sex, height, timezone, training zones and thresholds | App Functionality |
 
-Not collected: financial info (no card data reaches Astraphe), contacts, browsing history,
+Not collected: financial info (no card data reaches Astraphe AI), contacts, browsing history,
 search history, audio, gameplay, customer-support content beyond email, advertising data,
 sensitive info in Apple's sense (race, religion, sexual orientation and so on), product
 interaction analytics, performance data.
@@ -111,7 +111,7 @@ Target audience: **13+** (the app blocks under-13 sign-ups and needs parental co
 | **Health or wellness topics** | **Yes** | Training, recovery and body metrics are the core of the app |
 | User-generated content / messaging between users | No | Chat is between the user and the AI coach only; there's no user-to-user messaging or public posting |
 | **AI chatbot / generated content** (in-app controls) | **Yes** | The coach is a generative AI chat. It's labeled as AI, has stricter rules for minors (no weight loss, calorie deficit or weight cutting advice) and reminds minors every 3 hours that it's an AI and to take a break **[PENDING U2]** |
-| Unrestricted web access | No | The app opens only Astraphe pages and the OAuth pages of connected services in an in-app browser. The coach's web searches return text summaries, not a browser. |
+| Unrestricted web access | No | The app opens only Astraphe AI pages and the OAuth pages of connected services in an in-app browser. The coach's web searches return text summaries, not a browser. |
 | Parental controls / age assurance | Age screen at sign-up, parental-consent confirmation for 13–17 **[PENDING U3]** | |
 | Made for Kids category | No | Not a kids app. Don't choose the Kids category: its rules (guideline 1.3) forbid links out of the app, which the OAuth connect flows need |
 
@@ -179,7 +179,7 @@ setup, the server notification URL and how purchases are verified are in
 These notes assume U1a/U1b (local AI), U2 (AI and medical disclaimers) and U3 (age screen and
 consent) have shipped. Don't paste a claim the deployed build doesn't make true.
 
-> Astraphe is an AI endurance coach for US users aged 13 and over. It reads training and
+> Astraphe AI is an AI endurance coach for US users aged 13 and over. It reads training and
 > recovery data from services the user connects (Garmin, WHOOP, intervals.icu) and an AI coach
 > chat answers questions about it.
 >

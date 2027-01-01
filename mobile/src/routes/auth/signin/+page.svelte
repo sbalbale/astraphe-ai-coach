@@ -105,7 +105,7 @@
   }
 </script>
 
-<svelte:head><title>Sign in · Astraphe</title></svelte:head>
+<svelte:head><title>Sign in · Astraphe AI</title></svelte:head>
 
 <AuthShell brand title="Sign in" subtitle="Use the email you signed up with.">
   {#if resetSuccess}
@@ -164,7 +164,7 @@
 
   {#snippet footer()}
     <p class="text-[16px] text-text2">
-      New to Astraphe? <a href="/auth/signup" class="text-text0 font-medium no-underline hover:text-blue">Create an account</a>
+      New to Astraphe AI? <a href="/auth/signup" class="text-text0 font-medium no-underline hover:text-blue">Create an account</a>
     </p>
   {/snippet}
 </AuthShell>

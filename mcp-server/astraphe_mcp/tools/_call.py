@@ -112,7 +112,7 @@ async def _call_handler(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if settings.MCP_REQUIRE_VERIFIED_CLIENT and not await is_verified_client(db, access_token_info.client_id):
         raise _ToolFailure(
-            "This app isn't on Astraphe's verified list, so it can't read Astraphe data.", "forbidden"
+            "This app isn't on Astraphe AI's verified list, so it can't read Astraphe AI data.", "forbidden"
         )
 
     # What this connection may read (Strava never; WHOOP, Garmin and coach memory only

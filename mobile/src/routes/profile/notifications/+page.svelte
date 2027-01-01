@@ -167,7 +167,7 @@
   const testResult = $derived(testResultMessage(testStatus, device));
 </script>
 
-<svelte:head><title>Notifications · Astraphe</title></svelte:head>
+<svelte:head><title>Notifications · Astraphe AI</title></svelte:head>
 
 {#snippet sectionLabel(text: string)}
   <span class="px-1 pt-1.5 font-mono text-[11px] text-text2">{text}</span>

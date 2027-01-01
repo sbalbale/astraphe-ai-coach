@@ -1,4 +1,4 @@
-"""Registers all Astraphe MCP tools onto a server instance."""
+"""Registers all Astraphe AI MCP tools onto a server instance."""
 from __future__ import annotations
 
 from astraphe_mcp.tools.read_tools import register_read_tools

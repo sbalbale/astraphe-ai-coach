@@ -39,7 +39,7 @@ class DailyBiometrics(BaseModel):
     height_cm: Optional[float] = None
     sleep_duration_min: Optional[int] = None
     sleep_in_bed_min: Optional[int] = None
-    sleep_score: Optional[int] = None # Astraphe proprietary
+    sleep_score: Optional[int] = None # Astraphe AI proprietary
     sleep_deep_pct: Optional[float] = None
     sleep_rem_pct: Optional[float] = None
     sleep_light_pct: Optional[float] = None
@@ -48,12 +48,12 @@ class DailyBiometrics(BaseModel):
     sleep_wakeup: Optional[datetime] = None
     sleep_need_min: Optional[int] = None
     sleep_debt_min: Optional[int] = None
-    strain_score: Optional[int] = None # Astraphe proprietary
+    strain_score: Optional[int] = None # Astraphe AI proprietary
     skin_temp: Optional[float] = None
     spo2_pct: Optional[float] = None
     skin_temp_deviation_c: Optional[float] = None  # Garmin: delta from personal baseline, not absolute (see skin_temp)
-    recovery_score: Optional[int] = None # Astraphe proprietary
-    readiness_score: Optional[int] = None # Astraphe proprietary
+    recovery_score: Optional[int] = None # Astraphe AI proprietary
+    readiness_score: Optional[int] = None # Astraphe AI proprietary
     is_nap: Optional[bool] = False
 
     @model_validator(mode="after")

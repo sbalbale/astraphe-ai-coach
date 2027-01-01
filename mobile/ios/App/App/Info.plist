@@ -18,7 +18,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-        <string>astraphe</string>
+        <string>Astraphe AI</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -36,13 +36,13 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>Astraphe uses the camera only when you choose to take a photo to send to your coach, such as a meal, a workout screen or a training plan.</string>
+	<string>Astraphe AI uses the camera only when you choose to take a photo to send to your coach, such as a meal, a workout screen or a training plan.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Astraphe opens your photo library only when you choose a photo to send to your coach.</string>
+	<string>Astraphe AI opens your photo library only when you choose a photo to send to your coach.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Astraphe reads the sleep, heart rate, HRV, workout and weight data you allow so your coach can estimate recovery and plan your training. It is used only for your coaching, never for advertising, and never sold.</string>
+	<string>Astraphe AI reads the sleep, heart rate, HRV, workout and weight data you allow so your coach can estimate recovery and plan your training. It is used only for your coaching, never for advertising, and never sold.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Astraphe only reads from Apple Health. It does not save or change any of your Apple Health data.</string>
+	<string>Astraphe AI only reads from Apple Health. It does not save or change any of your Apple Health data.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>

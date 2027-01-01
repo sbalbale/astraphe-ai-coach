@@ -21,7 +21,7 @@
 <Modal {show} title="Turn on notifications?" onClose={ondismiss}>
   <div data-testid="push-primer">
     <p class="text-[13px] text-text1 leading-relaxed">
-      Astraphe can let you know when something needs your attention:
+      Astraphe AI can let you know when something needs your attention:
     </p>
     <ul class="mt-3 space-y-1.5 text-[13px] text-text1 leading-relaxed list-disc pl-5">
       <li>your coach replied, or a post-workout debrief is ready</li>

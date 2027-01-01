@@ -34,7 +34,7 @@
   }
 </script>
 
-<svelte:head><title>Forgot password · Astraphe</title></svelte:head>
+<svelte:head><title>Forgot password · Astraphe AI</title></svelte:head>
 
 <AuthShell backHref="/auth/signin" backLabel="Sign in">
   {#if sent}

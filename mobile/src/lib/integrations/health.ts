@@ -4,7 +4,7 @@
  * HealthKit has no server API, so the iOS app reads what the user allowed (sleep, resting
  * heart rate, HRV, workouts, weight) on the device and posts it to POST /v1/healthkit/sync,
  * which saves it under source `healthkit` through the same paths as every other provider.
- * ASTRAPHE never writes to Apple Health (`write: []`), and the data is not stored in iCloud.
+ * Astraphe AI never writes to Apple Health (`write: []`), and the data is not stored in iCloud.
  *
  * Order (App Store guideline 5.1.3): the in-app explainer (healthKitConsent.ts) first, then
  * iOS's own permission sheet (`requestPermissions`), then POST /v1/healthkit/connect.

@@ -709,7 +709,7 @@ def test_get_athlete_state_returns_cached():
         "recovery_score": 78,
         "readiness_score": 80,
         "readiness_label": "Optimal",
-        "readiness_recommendation": "Calculated by Astraphe Intelligence.",
+        "readiness_recommendation": "Calculated by Astraphe AI.",
     }
     db = _StateDb()
     _override(db)

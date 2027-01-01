@@ -51,7 +51,7 @@ async def upsert_marketing_contact(email: str, subscribed: bool) -> bool:
 
 async def sync_marketing_contact(email: str, subscribed: bool) -> None:
     """
-    Add or unsubscribe a contact in the Resend "Astraphe Marketing" segment.
+    Add or unsubscribe a contact in the Resend "Astraphe AI Marketing" segment.
     Uses upsert semantics — safe to call on every toggle regardless of prior state.
     Failures are logged but never surfaced to the caller so a Resend outage
     cannot block a profile save.
@@ -94,7 +94,7 @@ async def change_marketing_contact_email(old_email: str, new_email: str | None, 
 # ---------------------------------------------------------------------------
 
 RESEND_EMAILS_URL = "https://api.resend.com/emails"
-MAILPIT_DEFAULT_FROM = "Astraphe <no-reply@astraphe.test>"
+MAILPIT_DEFAULT_FROM = "Astraphe AI <no-reply@astraphe.test>"
 MAILPIT_DEFAULT_ADMIN = "admin@astraphe.test"
 
 

@@ -36,7 +36,7 @@ def test_load_coach_instructions_missing_file_falls_back(tmp_path):
         ai_coach.settings, "COACH_PROMPT_FILE", "missing.md"
     ):
         result = ai_coach._read_coach_instructions()
-    assert "ASTRAPHE" in result
+    assert "Astraphe AI" in result
 
 
 def test_safe_float():

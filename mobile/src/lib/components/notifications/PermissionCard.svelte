@@ -27,8 +27,8 @@
     switch (status) {
       case 'install':
         return {
-          title: 'Add Astraphe to your Home Screen first',
-          text: 'On iPhone, web push only works when Astraphe is opened from its Home Screen icon, not from a Safari tab.'
+          title: 'Add Astraphe AI to your Home Screen first',
+          text: 'On iPhone, web push only works when Astraphe AI is opened from its Home Screen icon, not from a Safari tab.'
         };
       case 'default':
         return {
@@ -39,15 +39,15 @@
         return {
           title: 'Notifications are blocked',
           text: ios
-            ? 'Open iPhone Settings → Notifications → Astraphe and turn on Allow Notifications.'
-            : 'Your browser is blocking Astraphe. Click the lock icon next to the address, set Notifications to Allow, then come back.'
+            ? 'Open iPhone Settings → Notifications → Astraphe AI and turn on Allow Notifications.'
+            : 'Your browser is blocking Astraphe AI. Click the lock icon next to the address, set Notifications to Allow, then come back.'
         };
       case 'granted':
         return { title: `Push is on for ${device}`, text: devicesLine(devicesCount) };
       default:
         return {
           title: "This browser can't show notifications",
-          text: 'Open Astraphe in a current Chrome, Edge, Firefox or Safari, or from the Home Screen app, to get push notifications.'
+          text: 'Open Astraphe AI in a current Chrome, Edge, Firefox or Safari, or from the Home Screen app, to get push notifications.'
         };
     }
   });
@@ -62,7 +62,7 @@
           : { card: 'bg-accent-surface border-accent-surface-border', icon: 'text-blue' }
   );
 
-  const STEPS = ['Tap the Share button in Safari’s toolbar', 'Choose “Add to Home Screen”, then Add', 'Open Astraphe from the new icon and come back here'];
+  const STEPS = ['Tap the Share button in Safari’s toolbar', 'Choose “Add to Home Screen”, then Add', 'Open Astraphe AI from the new icon and come back here'];
 </script>
 
 <section aria-label="Push permission" class="flex flex-col gap-3 p-4 rounded-[20px] border {tone.card}">

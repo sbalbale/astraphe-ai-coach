@@ -2092,7 +2092,7 @@ def _process_and_save_biometrics(
     prev_strain = 0
     if prev_res and prev_res.data:
         prev_debt = prev_res.data.get("sleep_debt_min") or 0.0
-        # Priority: Astraphe Custom Strain Score
+        # Priority: Astraphe AI Custom Strain Score
         prev_strain = prev_res.data.get("strain_score") or 0
     
     athlete_data = athlete_res.data if athlete_res else {}
@@ -2258,7 +2258,7 @@ def _process_and_save_biometrics(
     # (The sleep score and debt are computed below from the *merged* values, so the
     # stored score/debt always describe the night that is actually stored.)
 
-    # 7.5 Daily Astraphe strain: workouts + all-day heart rate (the athlete's local day)
+    # 7.5 Daily Astraphe AI strain: workouts + all-day heart rate (the athlete's local day)
     _day_start_utc, _day_end_utc = _local_day_window_utc(
         payload.date, int((athlete_data or {}).get("timezone_offset_min") or 0)
     )
@@ -2430,8 +2430,8 @@ def _process_and_save_biometrics(
         "height_cm": final_height,
         "sleep_duration_min": final_sleep_duration,
         "sleep_in_bed_min": final_sleep_in_bed,
-        "sleep_score": sleep_score, # Astraphe Score
-        "recovery_score": recovery_score, # Astraphe Score
+        "sleep_score": sleep_score, # Astraphe AI Score
+        "recovery_score": recovery_score, # Astraphe AI Score
         "sleep_need_min": int(round(sleep_need)),
         "sleep_debt_min": int(round(next_night_debt)) if next_night_debt is not None else None,
         "readiness_score": readiness_score,

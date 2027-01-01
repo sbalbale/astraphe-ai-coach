@@ -98,7 +98,7 @@ async def grant_consents(
             status_code=400,
             detail={
                 "code": "parental_consent_required",
-                "message": "A parent or guardian needs to agree before you can use ASTRAPHE.",
+                "message": "A parent or guardian needs to agree before you can use Astraphe AI.",
             },
         )
 
@@ -139,7 +139,7 @@ async def withdraw(
     if kind not in WITHDRAWABLE_KINDS:
         raise HTTPException(
             status_code=400,
-            detail="This can't be withdrawn on its own. To stop using ASTRAPHE, delete your account.",
+            detail="This can't be withdrawn on its own. To stop using Astraphe AI, delete your account.",
         )
     try:
         withdrawn = await run_supabase_call(lambda: consent_service.withdraw_consent(db, athlete_id, kind), retries=1)

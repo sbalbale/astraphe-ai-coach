@@ -30,7 +30,7 @@ data the same way:
 =======================  =========================================================
 
 Other types (``epochs``, ``stressDetails``, ``userMetrics``, ``pulseox``, ``respiration``,
-``skinTemp``, ``healthSnapshot`` ...) are acknowledged and not stored: nothing in ASTRAPHE
+``skinTemp``, ``healthSnapshot`` ...) are acknowledged and not stored: nothing in Astraphe AI
 reads them yet. ``deregistrations`` and ``userPermissionsChange`` are account events,
 handled by the OAuth / connection code, not here.
 
@@ -67,7 +67,7 @@ DETAIL_TYPE = "activityDetails"
 FILE_TYPE = "activityFiles"
 HEALTH_TYPES = ("dailies", "sleeps", "hrv", "bodyComps")
 HANDLED_TYPES = (*ACTIVITY_TYPES, DETAIL_TYPE, FILE_TYPE, *HEALTH_TYPES)
-# Acknowledged, deliberately not stored (no reader in ASTRAPHE yet).
+# Acknowledged, deliberately not stored (no reader in Astraphe AI yet).
 IGNORED_TYPES = (
     "epochs", "stressDetails", "userMetrics", "pulseox", "pulseOx", "respiration",
     "allDayRespiration", "skinTemp", "healthSnapshot", "bloodPressures", "moveIQActivities",

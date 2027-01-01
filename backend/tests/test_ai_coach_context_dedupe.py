@@ -273,5 +273,5 @@ def test_prompt_file_read_once_across_turns(tmp_path):
         assert len(reads) == 2
         # A deleted file falls back and drops the cached text.
         prompt.unlink()
-        assert "ASTRAPHE" in ai_coach._read_coach_instructions()
+        assert "Astraphe AI" in ai_coach._read_coach_instructions()
         assert ai_coach._coach_instructions_cache is None

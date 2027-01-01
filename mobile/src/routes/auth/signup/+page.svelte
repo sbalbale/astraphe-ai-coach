@@ -239,14 +239,14 @@
   }
 </script>
 
-<svelte:head><title>{step === 'verify' ? 'Check your email' : 'Create account'} · Astraphe</title></svelte:head>
+<svelte:head><title>{step === 'verify' ? 'Check your email' : 'Create account'} · Astraphe AI</title></svelte:head>
 
 {#if ineligible}
   <AuthShell brand title="Sorry">
     <p class="text-[17px] text-text1 leading-relaxed" role="status">{CONSENT_TEXT.notEligible}</p>
   </AuthShell>
 {:else if step === 'form'}
-  <AuthShell brand title="Create your account" subtitle="Astraphe builds your training plan and a daily readiness score from your heart rate and sleep.">
+  <AuthShell brand title="Create your account" subtitle="Astraphe AI builds your training plan and a daily readiness score from your heart rate and sleep.">
     {#if duplicate}
       <FormAlert class="mb-6">
         An account with this email already exists.

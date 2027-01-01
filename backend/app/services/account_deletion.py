@@ -25,7 +25,7 @@ def _whoop_revoke_url() -> str:
 
 async def revoke_provider_grants(admin_db: Any, athlete_id: str) -> dict[str, bool]:
     """
-    Best effort: tell WHOOP, Strava and Garmin (official connection) to drop Astraphe's
+    Best effort: tell WHOOP, Strava and Garmin (official connection) to drop Astraphe AI's
     access, so deleting the account also stops the providers sending us this person's
     data. An unofficial Garmin session and Intervals (API key) have nothing to revoke;
     their rows go with the account. Returns provider -> revoked.

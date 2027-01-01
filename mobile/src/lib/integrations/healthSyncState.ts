@@ -3,7 +3,7 @@
  * page and sign-out can use it without loading the HealthKit plugin.
  *
  * - last sync (ms): the next sync reads only what's new.
- * - device-authorized: this iPhone showed ASTRAPHE's explainer and iOS's permission sheet
+ * - device-authorized: this iPhone showed Astraphe AI's explainer and iOS's permission sheet
  *   for the signed-in account. The link itself is per account (another iPhone can have
  *   linked it); this device only reads Apple Health once it has been through that flow.
  */

@@ -417,7 +417,7 @@
   {#if errors[key]}<p id="{key}-error" role="alert" class={errorClass}>{errors[key]}</p>{/if}
 {/snippet}
 
-<svelte:head><title>Set up your profile · Astraphe</title></svelte:head>
+<svelte:head><title>Set up your profile · Astraphe AI</title></svelte:head>
 
 <div
   class="min-h-full flex flex-col bg-bg0 px-6"

@@ -18,12 +18,12 @@
 
 <form class="flex-1 flex flex-col" onsubmit={submit} aria-labelledby="health-ack-title">
   <h1 id="health-ack-title" class="font-display text-[40px] leading-[1.05] text-text0 mt-5 mb-3">Before you start</h1>
-  <p class="text-[17px] text-text1 leading-relaxed mb-6">Astraphe is a training tool. Please read this once.</p>
+  <p class="text-[17px] text-text1 leading-relaxed mb-6">Astraphe AI is a training tool. Please read this once.</p>
 
   <ul class="m-0 p-0 list-none flex flex-col gap-4 text-[15px] leading-relaxed text-text0">
     <li class="flex gap-3">
       <span aria-hidden="true" class="mt-2 w-1.5 h-1.5 rounded-full bg-blue shrink-0"></span>
-      <span><strong class="font-medium">Not medical advice.</strong> Astraphe isn't a medical device. Scores like readiness and recovery are estimates for training guidance, not a diagnosis. Talk to a doctor before starting a new program, and about any health concern.</span>
+      <span><strong class="font-medium">Not medical advice.</strong> Astraphe AI isn't a medical device. Scores like readiness and recovery are estimates for training guidance, not a diagnosis. Talk to a doctor before starting a new program, and about any health concern.</span>
     </li>
     <li class="flex gap-3">
       <span aria-hidden="true" class="mt-2 w-1.5 h-1.5 rounded-full bg-blue shrink-0"></span>
@@ -43,7 +43,7 @@
 
   <label class="mt-8 flex items-start gap-3 px-4 py-4 rounded-[18px] bg-bg2 border border-border cursor-pointer">
     <input type="checkbox" bind:checked class="mt-1 w-5 h-5 shrink-0 accent-[var(--blue)]" data-testid="health-ack-checkbox" />
-    <span class="text-[15px] leading-relaxed text-text0">I understand Astraphe and its AI coach don't give medical advice, and I'll talk to a doctor about health concerns.</span>
+    <span class="text-[15px] leading-relaxed text-text0">I understand Astraphe AI and its AI coach don't give medical advice, and I'll talk to a doctor about health concerns.</span>
   </label>
 
   <div class="mt-auto pt-10">

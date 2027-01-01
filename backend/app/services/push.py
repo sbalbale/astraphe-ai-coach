@@ -50,7 +50,7 @@ GENERIC_PUSH_TEXT: dict[str, tuple[str, str]] = {
     "weekly": ("Your weekly summary is ready", "Tap to read it."),
     "sync": ("A connected app needs attention", "Tap to check your connections."),
 }
-GENERIC_PUSH_FALLBACK = ("ASTRAPHE", "You have a new update. Tap to open the app.")
+GENERIC_PUSH_FALLBACK = ("Astraphe AI", "You have a new update. Tap to open the app.")
 # Types whose text holds no personal data, sent as written.
 _PUSH_TYPES_SENT_AS_IS = frozenset({"test"})
 

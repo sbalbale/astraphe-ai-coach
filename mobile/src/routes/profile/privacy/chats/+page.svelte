@@ -100,7 +100,7 @@
   };
 </script>
 
-<svelte:head><title>Coach chats · Astraphe</title></svelte:head>
+<svelte:head><title>Coach chats · Astraphe AI</title></svelte:head>
 
 <div class="flex flex-col gap-4 pb-6">
   <SubpageHeader title="Coach chats" backLabel="Privacy" backHref="/profile/privacy" />

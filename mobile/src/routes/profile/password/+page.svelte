@@ -82,7 +82,7 @@
   }
 </script>
 
-<svelte:head><title>{needsCurrent ? 'Change password' : 'Set a password'} · Astraphe</title></svelte:head>
+<svelte:head><title>{needsCurrent ? 'Change password' : 'Set a password'} · Astraphe AI</title></svelte:head>
 
 <div class="flex flex-col gap-5 pb-6">
   <SubpageHeader title={needsCurrent ? 'Change password' : 'Set a password'} />

@@ -242,7 +242,7 @@ def test_request_refused_with_premium_access(api):
 def test_email_failure_does_not_break_the_request(api, monkeypatch):
     monkeypatch.setattr(settings, "EMAIL_DELIVERY", "resend")
     monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test")
-    monkeypatch.setattr(settings, "RESEND_FROM_EMAIL", "Astraphe <n@example.com>")
+    monkeypatch.setattr(settings, "RESEND_FROM_EMAIL", "Astraphe AI <n@example.com>")
     monkeypatch.setattr(settings, "ADMIN_NOTIFY_EMAIL", "admin@example.com")
     client = MagicMock()
     client.__aenter__ = AsyncMock(return_value=client)
@@ -383,7 +383,7 @@ def test_email_off_without_a_sender(email_settings):
 
 
 def test_resend_skipped_without_admin_address(email_settings):
-    email_settings.setattr(settings, "RESEND_FROM_EMAIL", "Astraphe <n@example.com>")
+    email_settings.setattr(settings, "RESEND_FROM_EMAIL", "Astraphe AI <n@example.com>")
     assert resend_service.email_delivery() == "resend"
     client = _http_client()
     with patch.object(resend_service.httpx, "AsyncClient", return_value=client):
@@ -392,7 +392,7 @@ def test_resend_skipped_without_admin_address(email_settings):
 
 
 def test_resend_sends_when_configured(email_settings):
-    email_settings.setattr(settings, "RESEND_FROM_EMAIL", "Astraphe <n@example.com>")
+    email_settings.setattr(settings, "RESEND_FROM_EMAIL", "Astraphe AI <n@example.com>")
     email_settings.setattr(settings, "ADMIN_NOTIFY_EMAIL", "admin@example.com")
     client = _http_client()
     with patch.object(resend_service.httpx, "AsyncClient", return_value=client):
@@ -400,7 +400,7 @@ def test_resend_sends_when_configured(email_settings):
     url = client.post.await_args.args[0]
     kw = client.post.await_args.kwargs
     assert url == resend_service.RESEND_EMAILS_URL
-    assert kw["json"] == {"from": "Astraphe <n@example.com>", "to": ["admin@example.com"], "subject": "Subj", "text": "Text", "html": "<p>h</p>"}
+    assert kw["json"] == {"from": "Astraphe AI <n@example.com>", "to": ["admin@example.com"], "subject": "Subj", "text": "Text", "html": "<p>h</p>"}
     assert kw["headers"]["Authorization"] == "Bearer re_test"
 
 
@@ -412,7 +412,7 @@ def test_mailpit_needs_no_real_addresses(email_settings):
     url = client.post.await_args.args[0]
     body = client.post.await_args.kwargs["json"]
     assert url == "http://mailpit.test:8025/api/v1/send"
-    assert body["From"] == {"Email": "no-reply@astraphe.test", "Name": "Astraphe"}
+    assert body["From"] == {"Email": "no-reply@astraphe.test", "Name": "Astraphe AI"}
     assert body["To"] == [{"Email": "admin@astraphe.test"}]
     assert body["Subject"] == "Subj" and body["Text"] == "Text" and body["HTML"] == "<p>h</p>"
     assert "headers" not in client.post.await_args.kwargs  # the Resend key never goes to Mailpit
@@ -420,7 +420,7 @@ def test_mailpit_needs_no_real_addresses(email_settings):
 
 def test_email_off_explicitly(email_settings):
     email_settings.setattr(settings, "EMAIL_DELIVERY", "off")
-    email_settings.setattr(settings, "RESEND_FROM_EMAIL", "Astraphe <n@example.com>")
+    email_settings.setattr(settings, "RESEND_FROM_EMAIL", "Astraphe AI <n@example.com>")
     email_settings.setattr(settings, "ADMIN_NOTIFY_EMAIL", "admin@example.com")
     client = _http_client()
     with patch.object(resend_service.httpx, "AsyncClient", return_value=client):

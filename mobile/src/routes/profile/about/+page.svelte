@@ -12,10 +12,10 @@
   ];
 </script>
 
-<svelte:head><title>About · Astraphe</title></svelte:head>
+<svelte:head><title>About · Astraphe AI</title></svelte:head>
 
 <div class="flex flex-col gap-4 pb-6">
-  <SubpageHeader title="About" subtitle={version ? `Astraphe ${version}` : 'Astraphe'} />
+  <SubpageHeader title="About" subtitle={version ? `Astraphe AI ${version}` : 'Astraphe AI'} />
 
   <nav aria-label="About" class="bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col">
     <button

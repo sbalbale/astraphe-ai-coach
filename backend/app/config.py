@@ -10,7 +10,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    """Centralized configuration for the ASTRAPHE backend."""
+    """Centralized configuration for the Astraphe AI backend."""
     
     # --- General App Configuration ---
     APP_NAME: str = "ASTRAPHE-Backend"
@@ -336,7 +336,7 @@ class Settings(BaseSettings):
     RESEND_API_KEY: Optional[str] = None
     RESEND_AUDIENCE_ID: Optional[str] = None
     # Transactional email (admin notices such as a new premium request).
-    # Verified Resend sender, e.g. "Astraphe <notifications@your-domain>". Unset = no email.
+    # Verified Resend sender, e.g. "Astraphe AI <notifications@your-domain>". Unset = no email.
     RESEND_FROM_EMAIL: Optional[str] = None
     # Where admin notices go. Unset = no admin email (in "mailpit" mode: admin@astraphe.test).
     ADMIN_NOTIFY_EMAIL: Optional[str] = None

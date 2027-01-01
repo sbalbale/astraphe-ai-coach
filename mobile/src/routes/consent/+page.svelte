@@ -135,14 +135,14 @@
     'w-full h-14 px-5 bg-bg2 border border-border rounded-[18px] text-[16px] text-text0 outline-none focus:border-blue transition-colors placeholder:text-text2/70';
 </script>
 
-<svelte:head><title>Before you start · Astraphe</title></svelte:head>
+<svelte:head><title>Before you start · Astraphe AI</title></svelte:head>
 
 <AuthShell
   brand
   title={updated ? "We've updated our terms" : 'Before you start'}
   subtitle={updated
-    ? 'Please review and agree to continue using ASTRAPHE.'
-    : 'A few things we need you to agree to before ASTRAPHE can coach you.'}
+    ? 'Please review and agree to continue using Astraphe AI.'
+    : 'A few things we need you to agree to before Astraphe AI can coach you.'}
 >
   {#if !status && !consentStore.failed}
     <p class="text-text2 text-[15px]">Loading…</p>

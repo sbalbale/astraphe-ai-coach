@@ -96,7 +96,7 @@
     }
   }
 
-  // Apple Health (iOS only): ASTRAPHE's explainer first (guideline 5.1.3), then iOS's own
+  // Apple Health (iOS only): Astraphe AI's explainer first (guideline 5.1.3), then iOS's own
   // permission sheet, then the backend records the link and the first sync runs.
   const onIos = isHealthKitAvailable();
   let showHealthConsent = $state(false);
@@ -431,7 +431,7 @@
     const ok = await confirm({
       title: `Unlink ${name}?`,
       message: garminOfficial
-        ? 'Astraphe disconnects from Garmin and deletes the data it received from Garmin.'
+        ? 'Astraphe AI disconnects from Garmin and deletes the data it received from Garmin.'
         : unlinkMessage(id, name),
       confirmText: 'Unlink',
       cancelText: 'Cancel',
@@ -441,12 +441,12 @@
   }
 </script>
 
-<svelte:head><title>Connected apps · Astraphe</title></svelte:head>
+<svelte:head><title>Connected apps · Astraphe AI</title></svelte:head>
 
 <div class="flex flex-col gap-3 pb-6">
   <SubpageHeader
     title="Connected apps"
-    subtitle="Where Astraphe reads your training and body data. When two sources overlap, the more accurate sensor wins."
+    subtitle="Where Astraphe AI reads your training and body data. When two sources overlap, the more accurate sensor wins."
   />
   {#if connectError}
     <p role="alert" class="m-0 px-4 py-3 rounded-[14px] bg-red-dim border border-red/30 text-[13px] text-red">{connectError}</p>
@@ -613,11 +613,11 @@
 <Modal show={showGarminConsent} title="Connect Garmin" onClose={closeGarminConsent}>
   <div class="flex flex-col gap-4" data-testid="garmin-consent">
     <p class="m-0 text-[13px] text-text1 leading-relaxed">
-      ASTRAPHE uses the official Garmin Connect API. After you continue, Garmin asks you which data to share.
-      From then on, Garmin sends ASTRAPHE new data as you sync your device. Past history isn't imported.
+      Astraphe AI uses the official Garmin Connect API. After you continue, Garmin asks you which data to share.
+      From then on, Garmin sends Astraphe AI new data as you sync your device. Past history isn't imported.
     </p>
     <div class="flex flex-col gap-1.5">
-      <span class="text-xs text-text2">What ASTRAPHE receives from Garmin (only what you allow)</span>
+      <span class="text-xs text-text2">What Astraphe AI receives from Garmin (only what you allow)</span>
       <ul class="m-0 pl-5 text-[13px] text-text1 leading-relaxed">
         {#each GARMIN_DATA_USED as item (item)}<li>{item}</li>{/each}
       </ul>
@@ -630,12 +630,12 @@
         target="_blank"
         rel="noopener noreferrer"
         onclick={(e) => openLegal(e, LEGAL_URLS.aiTransparency)}
-      >How ASTRAPHE uses AI</a>
+      >How Astraphe AI uses AI</a>
     </p>
     <p class="m-0 text-[12px] text-text2 leading-relaxed">{GARMIN_DISCONNECT_NOTE}</p>
     <label class="flex items-start gap-2.5 text-[13px] text-text0 leading-relaxed cursor-pointer">
       <input type="checkbox" class="mt-1" bind:checked={garminConsentChecked} />
-      <span>I agree that ASTRAPHE may receive this Garmin data and analyse it with its AI coach as described.</span>
+      <span>I agree that Astraphe AI may receive this Garmin data and analyse it with its AI coach as described.</span>
     </label>
     <div class="flex gap-2">
       <button type="button" class="flex-1 h-12 rounded-[14px] border border-border bg-transparent text-sm text-text0 cursor-pointer" onclick={closeGarminConsent}>Cancel</button>

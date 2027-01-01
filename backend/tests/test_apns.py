@@ -123,7 +123,7 @@ def test_send_success_production_host_and_headers(monkeypatch, configured):
     _use_client(monkeypatch, client)
 
     data = {"url": "/chat?conversation=c1", "conversation_id": "c1", "type": "reply", "n": 3}
-    assert apns.send_apns(TOKEN, "ASTRAPHE Coach", "New message", data) is True
+    assert apns.send_apns(TOKEN, "Astraphe AI Coach", "New message", data) is True
 
     call = client.calls[0]
     assert call["url"] == f"https://api.push.apple.com/3/device/{TOKEN}"
@@ -133,7 +133,7 @@ def test_send_success_production_host_and_headers(monkeypatch, configured):
     assert h["apns-priority"] == "10"
     assert h["authorization"].startswith("bearer ")
     body = json.loads(call["content"])
-    assert body["aps"] == {"alert": {"title": "ASTRAPHE Coach", "body": "New message"}, "sound": "default"}
+    assert body["aps"] == {"alert": {"title": "Astraphe AI Coach", "body": "New message"}, "sound": "default"}
     # Data keys at the top level (Capacitor's notification.data), as strings like FCM.
     assert body["conversation_id"] == "c1"
     assert body["url"] == "/chat?conversation=c1"

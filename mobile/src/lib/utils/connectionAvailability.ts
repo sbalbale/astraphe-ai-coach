@@ -42,15 +42,15 @@ export function connectBadge(
 export function unlinkMessage(id: ConnectableAppId | string, name: string): string {
   switch (id) {
     case 'strava':
-      return 'Astraphe stops syncing from Strava and deletes the activities, streams and laps it imported from Strava.';
+      return 'Astraphe AI stops syncing from Strava and deletes the activities, streams and laps it imported from Strava.';
     case 'whoop':
-      return 'Astraphe stops syncing from WHOOP and deletes the workouts, sleep, recovery and heart-rate data it imported from WHOOP.';
+      return 'Astraphe AI stops syncing from WHOOP and deletes the workouts, sleep, recovery and heart-rate data it imported from WHOOP.';
     case 'apple':
     case 'healthkit':
-      return 'Astraphe stops reading Apple Health and deletes the workouts, sleep, heart-rate and weight data it imported from Apple Health. To stop iOS sharing as well, turn ASTRAPHE off in the Health app (Sharing › Apps).';
+      return 'Astraphe AI stops reading Apple Health and deletes the workouts, sleep, heart-rate and weight data it imported from Apple Health. To stop iOS sharing as well, turn Astraphe AI off in the Health app (Sharing › Apps).';
     case 'intervals_icu':
-      return 'Astraphe stops syncing from Intervals.icu and deletes the activities, streams and wellness data it imported from Intervals.icu.';
+      return 'Astraphe AI stops syncing from Intervals.icu and deletes the activities, streams and wellness data it imported from Intervals.icu.';
     default:
-      return `Astraphe stops syncing from ${name}. Data already imported stays.`;
+      return `Astraphe AI stops syncing from ${name}. Data already imported stays.`;
   }
 }

@@ -44,7 +44,7 @@ STREAM_KEYS = (
 # Strava read limits are tight (~100/15min per app); backfill spaces out detail fetches.
 STRAVA_BACKFILL_REQUEST_GAP_S = 1.5
 STRAVA_DISABLED_DETAIL = (
-    "Strava isn't available in Astraphe. Strava's API terms don't allow its data to be used "
+    "Strava isn't available in Astraphe AI. Strava's API terms don't allow its data to be used "
     "with an AI coach, so the integration is turned off."
 )
 
@@ -1155,7 +1155,7 @@ async def ingest_strava_activity(
         "avg_power_w": _optional_smallint(activity.get("average_watts")),
         "norm_power_w": _optional_smallint(activity.get("weighted_average_watts")),
         "elevation_gain_m": activity.get("total_elevation_gain"),
-        # (No strain_score: Strava's suffer_score runs to ~1000 and isn't Astraphe's
+        # (No strain_score: Strava's suffer_score runs to ~1000 and isn't Astraphe AI's
         # 0-100 strain, which is computed from HR zones.)
     }
     update.update(_hr_stream_zone_dist_to_workout_columns(zone_dist))

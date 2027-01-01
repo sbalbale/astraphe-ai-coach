@@ -719,7 +719,7 @@ def notification_entries(payload: Any, key: str) -> list[dict[str, Any]]:
 
 
 async def handle_deregistrations(db: Any, entries: Iterable[dict[str, Any]]) -> int:
-    """The user removed ASTRAPHE in Garmin Connect: delete tokens and purge Garmin data.
+    """The user removed Astraphe AI in Garmin Connect: delete tokens and purge Garmin data.
     Garmin already dropped the registration, so it isn't called back. Returns count."""
     handled = 0
     for entry in entries:

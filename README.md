@@ -1,8 +1,8 @@
-# ASTRAPHE — AI Coaching Platform
+# Astraphe AI — AI Coaching Platform
 
 > **Endurance coaching built on your own physiological data and an AI coach.**
 
-ASTRAPHE is a multi-source, AI-driven endurance coaching platform. It pulls workouts and recovery data from Garmin Connect, Strava, WHOOP, and intervals.icu, computes training load, recovery, and strain server-side, and puts a conversational AI coach on top of that data.
+Astraphe AI is a multi-source, AI-driven endurance coaching platform. It pulls workouts and recovery data from Garmin Connect, Strava, WHOOP, and intervals.icu, computes training load, recovery, and strain server-side, and puts a conversational AI coach on top of that data.
 
 ![Svelte](https://img.shields.io/badge/Svelte-5-FF3E00?logo=svelte&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
@@ -13,7 +13,7 @@ ASTRAPHE is a multi-source, AI-driven endurance coaching platform. It pulls work
 
 ---
 
-## What ASTRAPHE Does
+## What Astraphe AI Does
 
 **1. Aggregates data from several sources.**
 Workouts, heart rate, HRV, sleep, and other biometrics come in from Garmin Connect (via the community `garminconnect` library), Strava, WHOOP, and intervals.icu. Overlapping records from different sources are merged into one canonical workout. Apple HealthKit is scaffolded in the app but does not ingest data yet.
@@ -199,6 +199,6 @@ Contributions are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md) for the dev 
 
 ## License
 
-ASTRAPHE is open source under the [Apache License 2.0](./LICENSE). See [LICENSING.md](./LICENSING.md) for details and [TRADEMARKS.md](./TRADEMARKS.md) for the name and logo, which the license doesn't cover.
+Astraphe AI is open source under the [Apache License 2.0](./LICENSE). See [LICENSING.md](./LICENSING.md) for details and [TRADEMARKS.md](./TRADEMARKS.md) for the name and logo, which the license doesn't cover.
 
 Copyright © 2026 Sean Balbale.

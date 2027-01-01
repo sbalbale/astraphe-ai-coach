@@ -51,7 +51,7 @@
 >
   <div class="flex items-center gap-3 h-10 {collapsed ? 'justify-center' : 'px-2'}">
     <BrandMark size={32} />
-    {#if !collapsed}<span class="font-display text-[25px] leading-none">Astraphe</span>{/if}
+    {#if !collapsed}<span class="font-display text-[25px] leading-none">Astraphe AI</span>{/if}
   </div>
 
   <button

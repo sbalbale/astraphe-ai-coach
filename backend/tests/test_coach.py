@@ -16,7 +16,7 @@ from app.services.ai_coach import (
 def test_markdown_prompt_loading():
     # Ensure the coach behavior file is successfully read
     instructions = load_coach_instructions()
-    assert "ASTRAPHE" in instructions
+    assert "Astraphe AI" in instructions
     assert "Tool Use Discipline" in instructions or "simulate_training_impact" in instructions
     assert "Live Web Search" in instructions
     assert "<response>" in instructions
@@ -132,7 +132,7 @@ def test_extract_athlete_message_strips_gemma_proactive_planning_dump():
         "* Current state: Recovery score is 75 (Recovered), TSB is -5.07 (Productive/Fresh), "
         "but there is a significant sleep debt.\n"
         "* Goal: 2-3 sentences, name the metric, recommend decisive action, no time-of-day greeting, "
-        "ASTRAPHE voice.\n"
+        "Astraphe AI voice.\n"
         "* Constraint check: No quotation marks. Use bolding/italics for emphasis.\n"
         "* Metric to cite: Sleep debt (102 minutes).\n"
         "* Action: Prioritize early sleep tonight to clear the debt.\n"
