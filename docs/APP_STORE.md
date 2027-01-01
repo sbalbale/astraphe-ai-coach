@@ -226,14 +226,45 @@ Write `scripts/seed_review_account.py` (run by the operator, never by CI):
 
 ## 9. Before each submission
 
-- [ ] `cd mobile && pnpm build && pnpm exec cap sync ios` on the Mac; commit any
-      `CapApp-SPM/Package.swift` change (paths must use `/`; a Windows-generated file with `\`
-      paths breaks SwiftPM).
-- [ ] Xcode: Product → Archive succeeds; no missing purpose string or privacy manifest
-      warnings in the Organizer validation step.
+- [ ] The `iOS build` workflow is green on main (simulator build and launch screenshot).
+- [ ] A TestFlight build from the workflow (see below) installs and works on a real iPhone.
 - [ ] Privacy report (Organizer → right-click archive → Generate Privacy Report) matches §2.
 - [ ] App Privacy label, age rating, territory (US only), review notes and demo account up to
       date.
 - [ ] Privacy policy, Terms (EULA) and Consumer Health Data policy live at the URLs in
       `mobile/src/lib/legalLinks.ts`.
 - [ ] No "coming soon" UI on iOS.
+
+## 10. TestFlight from CI (no Mac needed)
+
+`.github/workflows/ios.yml` builds on GitHub's macOS runners, which cost nothing for this
+public repo. Every PR that touches `mobile/` gets a simulator build, a launch, and a
+screenshot. The `testflight` job archives a signed Release build and uploads it to
+TestFlight. It runs only by hand, from main: Actions → iOS build → Run workflow → tick
+**upload_testflight**.
+
+Signing uses Apple's cloud-managed certificates through an App Store Connect API key, so
+there's no certificate or provisioning profile to export or renew. Xcode registers the
+App ID and its capabilities (Push, HealthKit) the first time.
+
+**One-time setup**
+1. Join the Apple Developer Program (individual, $99/year).
+2. App Store Connect → Apps → **+** → New App: iOS, name "Astraphe AI", bundle ID
+   `com.astraphe.coach`, SKU e.g. `astraphe-ai`. If the bundle ID isn't in the list yet,
+   the first CI run registers it; create the app record after that.
+3. App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys
+   → **+**. Name "GitHub Actions", access **Admin** (cloud-managed signing needs Admin).
+   Download the `.p8` (only once) and note the Key ID and the Issuer ID.
+4. GitHub → repo Settings → Environments → `testflight` (deployments limited to main):
+   - secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, and `ASC_KEY_P8` (the whole `.p8` file,
+     including the BEGIN/END lines);
+   - variable `APPLE_TEAM_ID` (the 10-character Team ID from developer.apple.com →
+     Membership details).
+
+**Each upload**
+- The build number is the UTC time (`YYYYMMDDHHMM`), so it always goes up. The version
+  (`MARKETING_VERSION`, now 1.0) is set in the Xcode project; raise it for each App Store
+  release.
+- After upload, Apple processes the build for 5–30 minutes. Then it appears in TestFlight
+  for internal testers (you, with your Apple ID added under Users and Access), with no
+  review needed. External testers need a short beta review.
