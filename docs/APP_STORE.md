@@ -31,17 +31,13 @@ them in App Store Connect until that code ships.
 | --- | --- |
 | `NSCameraUsageDescription` | Coach chat has an attach button (`<input type="file" accept="image/*,…">` in `mobile/src/routes/chat/+page.svelte`). In WKWebView that offers "Take Photo", which needs a camera string or the app crashes. |
 | `NSPhotoLibraryUsageDescription` | Same attach button, "Photo Library". |
-| `NSHealthShareUsageDescription`, `NSHealthUpdateUsageDescription` | `@interval-health/capacitor-health` links HealthKit, and App Store Connect rejects uploads that link HealthKit without both strings (ITMS-90683). Apple Health connect is hidden in the iOS build until U14 ships the HealthKit read. The strings are in place now so U14 doesn't have to edit `Info.plist`. |
+| `NSHealthShareUsageDescription`, `NSHealthUpdateUsageDescription` | `@interval-health/capacitor-health` links HealthKit, and App Store Connect rejects uploads that link HealthKit without both strings (ITMS-90683). The app reads Apple Health (Profile → Connected apps → Apple Health, `mobile/src/lib/integrations/health.ts`). |
 
-**Don't submit until U14 lands, or drop `@interval-health/capacitor-health` first.** The
-binary links HealthKit and carries Health purpose strings, but has no Health feature a
-reviewer can see. Guideline 2.5.1 expects HealthKit apps to show the integration, so a build
-like that risks rejection.
-
-**HealthKit entitlement: not added.** `com.apple.developer.healthkit` (and
-`com.apple.developer.healthkit.access` if needed) is U14's job, added with the code that
-actually reads HealthKit. Until then nothing calls `Health.requestAuthorization`. The Apple
-Health row is hidden in the native build (see below), so the call can't be reached.
+**HealthKit (U14): shipped.** `App.entitlements` has `com.apple.developer.healthkit` with an
+empty access list (no clinical records, no background delivery). The app reads sleep, heart
+(resting HR, HRV, workout HR), workouts and weight after its own explainer and iOS's permission
+sheet, and never writes to Apple Health. The review notes tell App Review where to find it
+(guideline 2.5.1).
 
 ### No "coming soon" features in the iOS build
 
@@ -66,7 +62,7 @@ Every type below is **linked to the user's identity** (each is stored against th
 | --- | --- | --- |
 | Contact Info → Email Address | Sign-in, service email; marketing email only after opt-in (off by default) | App Functionality; Developer's Advertising or Marketing |
 | Contact Info → Name | Name and display name | App Functionality |
-| Health & Fitness → Health | HR, all-day HR, HRV, resting HR, SpO2, skin-temperature deviation, sleep, weight and body fat, injuries or limitations saved as coach memories; Apple Health data **[PENDING U14]** | App Functionality |
+| Health & Fitness → Health | HR, all-day HR, HRV, resting HR, SpO2, skin-temperature deviation, sleep, weight and body fat, injuries or limitations saved as coach memories; Apple Health data | App Functionality |
 | Health & Fitness → Fitness | Workouts, laps, HR/power/cadence/pace streams, training load, training plans | App Functionality |
 | Location → Precise Location | GPS routes inside synced workouts. The app never reads device location itself. Routes are not sent to the AI model. | App Functionality |
 | Location → Coarse Location | City and country typed on the profile | App Functionality |
@@ -114,6 +110,13 @@ Target audience: **13+** (the app blocks under-13 sign-ups and needs parental co
 | Unrestricted web access | No | The app opens only Astraphe AI pages and the OAuth pages of connected services in an in-app browser. The coach's web searches return text summaries, not a browser. |
 | Parental controls / age assurance | Age screen at sign-up, parental-consent confirmation for 13–17 **[PENDING U3]** | |
 | Made for Kids category | No | Not a kids app. Don't choose the Kids category: its rules (guideline 1.3) forbid links out of the app, which the OAuth connect flows need |
+
+**What's set in App Store Connect (2027-01-01, through the API):** every content question
+None/No, `medicalOrTreatmentInformation` Infrequent/Mild, `healthOrWellnessTopics` Yes,
+`ageAssurance` Yes (age screen), `parentalControls`, `messagingAndChat`,
+`userGeneratedContent`, `unrestrictedWebAccess`, `advertising` No, and
+`ageRatingOverrideV2 = THIRTEEN_PLUS` so the store shows 13+ (the answers alone compute 12+,
+below the app's minimum age). The API has no separate AI-chatbot question.
 
 If App Store Connect computes 16+ because of the AI chatbot answer, accept it. A higher
 rating than the minimum signup age is allowed. Don't under-answer to get 13+.
@@ -197,10 +200,14 @@ consent) have shipped. Don't paste a claim the deployed build doesn't make true.
 >   already has sample data, so you don't need to connect anything.
 > - The app doesn't use encryption beyond what iOS provides.
 > - Available in the United States only.
-> - Premium is also sold as an auto-renewable in-app subscription (Upgrade screen). Sandbox
->   purchases work on the demo account.
+> - Premium is also sold as an auto-renewable in-app subscription (Profile → Subscription).
+>   The demo account is on a long Premium trial, so the coach works and the App Store offer is
+>   still shown. Sandbox purchases work on the demo account.
 
-Fill in Contact Information with a monitored email and phone.
+The live notes in App Store Connect (set 2027-01-01) follow this text, plus where to find the
+Upgrade screen (Profile → Subscription) and the Apple Health connect flow. Fill in Contact
+Information with a monitored email and phone: the API refuses contact name and email without a
+phone number, so that part is done in the App Store Connect UI.
 
 **Sandbox purchases.** App Review and TestFlight buy in the App Store sandbox against the
 production server. The server stores those purchases but grants Premium from them only to
@@ -210,31 +217,30 @@ id (and any internal testers) to `APPLE_IAP_SANDBOX_USER_IDS` and restart the AP
 Otherwise a sandbox purchase on an account not on the list succeeds in StoreKit but doesn't
 unlock Premium.
 
-## 8. Demo account seed script (outline, to be written)
+## 8. Demo account seed script
 
 The reviewer needs a working account on **production**, so the existing seeds don't fit:
 `supabase/seed_athlete.sql` and `supabase/seed_garmin_demo.sql` are local-dev only, set a
 well-known password, and must never run against a hosted database.
 
-Write `scripts/seed_review_account.py` (run by the operator, never by CI):
+`scripts/seed_review_account.py` (run by the operator, never by CI; standard library only)
+creates or resets `app-review@astrapheai.com` through the Supabase admin API with a new random
+password, completes an adult US profile and the current consents, opts it out of marketing
+email and push, marks it `app_metadata.review_demo = true`, and regenerates 12 weeks of
+synthetic workouts, biometrics, sleep, `tss_history`, a training plan and a short coach chat.
+Sample data uses source `manual` (the schema has no `demo` source), with no GPS routes, streams
+or device names, so no Garmin or WHOOP attribution applies. Every delete is scoped to the demo
+athlete. See the script's docstring for the environment it needs (a port-forward to the
+cluster's Kong works).
 
-1. Read `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `REVIEW_EMAIL`, and generate a strong
-   random password (print it once; store it only in the App Store Connect review field and
-   the operator's password manager).
-2. Create the user through the Supabase Admin API (`auth.admin.createUser`) with
-   `email_confirm: true` (email confirmations are on in `config.toml`) and adult profile
-   values (DOB band 18+, US, sex, height, weight), with the US-residency, age and consent
-   records U3 requires already accepted.
-3. Set `app_metadata.tier = 'premium'` (no expiry) so the coach and memories work, and
-   print the user id so the operator adds it to `APPLE_IAP_SANDBOX_USER_IDS` (sandbox
-   purchases on the demo account then behave like real ones).
-4. Insert sample data with the same generator as `seed_garmin_demo.sql` (12 weeks of
-   workouts, biometrics, `tss_history`) but source `demo`, not `garmin`, so no Garmin
-   attribution or terms apply and nothing pretends to be a real device. No GPS routes from
-   real people: generate synthetic routes or leave them out.
-5. Mark the account so it's excluded from marketing email, metrics and any push.
-6. Idempotent: if the user exists, reset its password and regenerate the sample data.
-7. After review: rotate the password or delete the account (same `DELETE /v1/athlete` path).
+- Use `--tier trial` for App Review: a one-year trial gives Premium features and still shows
+  the App Store subscription offer. A `premium` account isn't offered the IAP, and review wants
+  to test it.
+- Pass `--credentials-file` to write the password (mode 600) instead of printing it, then paste
+  it into App Review Information. Each run changes the password.
+- The data doesn't update after seeding: rerun on submission day.
+- Add the printed user id to `APPLE_IAP_SANDBOX_USER_IDS` and restart the API.
+- After review: rotate the password (rerun) or delete the account (`DELETE /v1/athlete`).
 
 ## 9. Before each submission
 
@@ -280,3 +286,21 @@ App ID and its capabilities (Push, HealthKit) the first time.
 - After upload, Apple processes the build for 5–30 minutes. Then it appears in TestFlight
   for internal testers (you, with your Apple ID added under Users and Access), with no
   review needed. External testers need a short beta review.
+
+## 11. App Store Connect record
+
+App Apple ID 6855209041, SKU `astraphe-ai`. As of 2027-01-01 the API has set: categories
+Health & Fitness (primary) and Sports (secondary), content rights (no third-party content),
+subtitle, privacy policy URL, the age rating above, the 1.0 en-US description, keywords,
+promotional text, support URL (`https://astrapheai.com/contact`) and marketing URL, copyright
+`2027 Sean Balbale`, review notes and demo account, the build, screenshots, and a review
+screenshot on each subscription.
+
+- **Screenshots:** the project targets iPhone and iPad (`TARGETED_DEVICE_FAMILY = "1,2"`), so
+  both 6.9" iPhone (1320×2868) and 13" iPad (2064×2752) sets are required. They're rendered
+  from a `pnpm build && pnpm preview` of `mobile/` with Playwright and mocked API data (dark
+  theme, simulated safe area, no Garmin-sourced data so no Garmin branding shows).
+- **"What's New"** can't be set on a first version; App Store Connect only takes it from 1.1 on.
+- **Only in the UI:** App Privacy (§2), the review contact phone (and name and email with it),
+  and Add for Review.
+
