@@ -1041,9 +1041,10 @@
                 { k: 'Avg HR', v: sel.avg_hr ? String(sel.avg_hr) : '--' },
                 { k: 'Avg W', v: formatAvgPower(sel) }
               ] as stat (stat.k)}
-                <div class="p-2.5 rounded-[14px] bg-bg2 flex flex-col-reverse gap-0.5">
-                  <dt class="text-[11px] text-text2">{stat.k}</dt>
-                  <dd class="m-0 text-[15px] font-medium truncate">{stat.v}{#if 'unit' in stat && stat.unit}<span class="ml-0.5 text-[11px] font-normal text-text2">{stat.unit}</span>{/if}</dd>
+                <div class="min-w-0 py-2.5 px-2 rounded-[14px] bg-bg2 flex flex-col-reverse gap-0.5">
+                  <dt class="text-[11px] text-text2 truncate">{stat.k}</dt>
+                  <!-- The unit drops under the number rather than cutting it off ("34.50...") on a 375pt phone. -->
+                  <dd class="m-0 flex flex-wrap items-baseline gap-x-0.5 text-[15px] font-medium tabular-nums"><span class="whitespace-nowrap">{stat.v}</span>{#if 'unit' in stat && stat.unit}<span class="text-[11px] font-normal text-text2">{stat.unit}</span>{/if}</dd>
                 </div>
               {/each}
             </dl>
