@@ -60,6 +60,9 @@ spec:
         accessModes: [ReadWriteOnce]
         # Longhorn (replicated) like prometheus-server, so Loki can move between nodes.
         # Named explicitly: the cluster has two default StorageClasses.
+        # The PVC itself was moved to longhorn-encrypted by hand on 2026-12-31. This
+        # template is immutable on the live StatefulSet, so it stays longhorn: changing
+        # it needs a delete --cascade=orphan and re-create of the StatefulSet.
         storageClassName: longhorn
         resources:
           requests: { storage: 10Gi }
