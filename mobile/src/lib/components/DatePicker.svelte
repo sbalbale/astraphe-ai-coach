@@ -33,7 +33,8 @@
     label = '',
     hideChevron = false,
     marked = [],
-    align = 'left'
+    align = 'left',
+    onchange
   }: {
     id?: string;
     value: string; // YYYY-MM-DD
@@ -52,6 +53,8 @@
     marked?: string[];
     /** Which edge of the trigger the calendar lines up with. */
     align?: PopoverAlign;
+    /** Called with the picked day (after `value` updates). */
+    onchange?: (value: string) => void;
   } = $props();
 
   const todayIso = format(new Date(), 'yyyy-MM-dd');
@@ -107,6 +110,7 @@
     if (!canPick(d)) return;
     value = format(d, 'yyyy-MM-dd');
     open = false;
+    onchange?.(value);
   }
 
   function toggle() {

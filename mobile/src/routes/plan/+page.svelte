@@ -63,6 +63,7 @@
   import { modalDialog } from '$lib/actions/modalDialog';
   import { historyOverlay } from '$lib/actions/historyOverlay.svelte';
   import PlanSessionEditor from '$lib/components/plan/PlanSessionEditor.svelte';
+  import PlanWeekStrip from '$lib/components/plan/PlanWeekStrip.svelte';
   import { blankWorkout } from '$lib/utils/planEditor';
   import { sessionNotesSummary } from '$lib/utils/sessionNotes';
   import PlanLinkPanel from '$lib/components/linking/PlanLinkPanel.svelte';
@@ -172,7 +173,8 @@
     return map;
   });
 
-  const selectedIso = $derived(trainingStore.selectedDate);
+  // From selectedDate (which falls back to today), so an empty store value still selects a day.
+  const selectedIso = $derived(format(selectedDate, 'yyyy-MM-dd'));
   const selectedRange = $derived.by(() => {
     if (agendaView === 'day') {
       const start = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate());
@@ -479,20 +481,26 @@
     lastView.phone = planView;
   });
   const todayIso = format(new Date(), 'yyyy-MM-dd');
-  // Week view is always the current week.
-  const weekStart = startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON });
+  /** This week (today's), for the wide kicker's "This week / Next week". */
+  const thisWeekStart = startOfWeek(new Date(), { weekStartsOn: WEEK_STARTS_ON });
+  // Phone week view: the selected day's week (‹ › / swipe / the label's calendar move it).
+  const weekStart = $derived(startOfWeek(selectedDate, { weekStartsOn: WEEK_STARTS_ON }));
+  const weekHasToday = $derived(isSameDay(weekStart, thisWeekStart));
+  // Coming back to Plan opens the phone week view on this week, as it always has; from there
+  // the athlete can move to any week. (Month → Week keeps the day picked in Month.)
+  untrack(() => {
+    if (planView === 'week' && !wide && !weekHasToday) selectDate(new Date());
+  });
   $effect(() => {
-    // Phone week view only: the wide week view navigates to any week itself.
+    // Phone week view only: the wide week view keeps its own month in step (wideStep).
     if (planView !== 'week' || wide) return;
-    const iso = trainingStore.selectedDate;
-    const startIso = format(weekStart, 'yyyy-MM-dd');
-    const endIso = format(addDays(weekStart, 6), 'yyyy-MM-dd');
-    if (!iso || iso < startIso || iso > endIso) selectDate(new Date());
-    // The store only holds the fetched month's grid. After browsing another month in
-    // Month view, come back to a month whose grid contains this week, or the week
-    // shows "Nothing planned" every day. (Either month a week touches covers it.)
+    // The store only holds the fetched month's grid. After browsing another month in Month
+    // view (or a selection made elsewhere), come back to a month whose grid contains this
+    // week, or the week shows "Nothing planned" every day. (Either month a week touches
+    // covers it.) selectDate already does this for week moves; this is the safety net.
     const weekMonths = [format(weekStart, 'yyyy-MM'), format(addDays(weekStart, 6), 'yyyy-MM')];
-    if (!weekMonths.includes(format(viewMonth, 'yyyy-MM'))) viewMonth = startOfMonth(new Date());
+    const current = format(viewMonth, 'yyyy-MM');
+    if (!weekMonths.includes(current)) untrack(() => (viewMonth = startOfMonth(selectedDate)));
   });
   const weekDays = $derived(Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)));
   const dayItems = $derived(workoutsByIso[selectedIso] ?? []);
@@ -885,7 +893,7 @@
       const t = totals(days, wideByIso);
       return `${t.count} session${t.count === 1 ? '' : 's'} · ${fmtHoursMinutes(t.minutes)} · ${t.tss} TSS planned`;
     }
-    const weeksAway = Math.round((wideWeekStart.getTime() - weekStart.getTime()) / (7 * 86_400_000));
+    const weeksAway = Math.round((wideWeekStart.getTime() - thisWeekStart.getTime()) / (7 * 86_400_000));
     const rel =
       weeksAway === 0 ? 'This week' : weeksAway === 1 ? 'Next week' : weeksAway === -1 ? 'Last week' : `Week of ${format(wideWeekStart, 'd MMM')}`;
     const t = totals(wideWeekDays, wideByIso);
@@ -893,7 +901,7 @@
   });
   const wideAtToday = $derived(
     selectedIso === todayIso &&
-      (wideView === 'month' ? isSameMonth(viewMonth, new Date()) : isSameDay(wideWeekStart, weekStart))
+      (wideView === 'month' ? isSameMonth(viewMonth, new Date()) : isSameDay(wideWeekStart, thisWeekStart))
   );
 
   function wideClearNotes() {
@@ -1140,31 +1148,13 @@
       {/each}
     </div>
   {:else if planView === 'week'}
-    <!-- Week strip (this week only) -->
-    <div role="tablist" aria-label="Week" class="grid grid-cols-7 gap-1.5">
-      {#each weekDays as d (d.toISOString())}
-        {@const iso = format(d, 'yyyy-MM-dd')}
-        {@const sel = iso === selectedIso}
+    <PlanWeekStrip selectedIso={selectedIso} {todayIso} onselect={(iso) => selectDate(parseIsoLocal(iso))}>
+      {#snippet day(iso)}
         {@const first = (workoutsByIso[iso] ?? [])[0]}
         {@const mark = dayMarkFor(iso)}
-        {@const isToday = iso === todayIso}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={sel}
-          aria-current={isToday ? 'date' : undefined}
-          aria-label="{isToday ? 'Today, ' : ''}{format(d, 'EEEE d MMMM')}"
-          class="h-[72px] rounded-[14px] flex flex-col items-center justify-center gap-1 cursor-pointer {sel ? 'bg-text0 text-bg0 border border-text0' : 'bg-bg2 text-text0 border border-border'}"
-          onclick={() => selectDate(d)}
-        >
-          <span class="font-mono text-[11px] {isToday ? (sel ? 'text-bg0' : 'text-blue') : 'opacity-75'}">{isToday ? 'Today' : format(d, 'EEE')}</span>
-          <span class="text-base font-medium {isToday && !sel ? 'text-blue' : ''}">{format(d, 'd')}</span>
-          <span class="h-4 flex items-center justify-center">
-            {#if mark}<PlanDayMark {mark} size={14} />{:else}<span aria-hidden="true" class="w-1 h-1 rounded-full" style="background: {first ? sessionColor(first) : 'transparent'}"></span>{/if}
-          </span>
-        </button>
-      {/each}
-    </div>
+        {#if mark}<PlanDayMark {mark} size={14} />{:else}<span aria-hidden="true" class="w-1 h-1 rounded-full" style="background: {first ? sessionColor(first) : 'transparent'}"></span>{/if}
+      {/snippet}
+    </PlanWeekStrip>
 
     {#if trainingStore.isLoading}
       <div class="h-[220px] rounded-[24px] bg-bg2 animate-pulse"></div>
@@ -1207,7 +1197,7 @@
 
     {#if laterThisWeek.length > 0}
       <section aria-label="Rest of week" class="flex flex-col gap-2">
-        <span class="font-mono text-[11px] text-text2">Later this week</span>
+        <span class="font-mono text-[11px] text-text2">{weekHasToday ? 'Later this week' : 'Later that week'}</span>
         {#each laterThisWeek as w (w.id)}
           <button type="button" class="flex justify-between items-center px-4 py-3.5 rounded-2xl bg-bg1 border border-border text-left w-full cursor-pointer" onclick={() => openWorkout(w)}>
             <span class="flex flex-col gap-0.5 min-w-0">
