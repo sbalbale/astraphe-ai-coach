@@ -294,10 +294,11 @@
     removingPlanWorkout = false;
   }
 
-  /** The calendar + inspector layout needs about 1024 px: at 768 (iPad portrait) the 300 px
-   *  inspector left each day ~40 px, so narrower wide screens get the phone layout, with the
-   *  shell header's Week / Month toggle. */
-  const wide = $derived(viewport.width >= 1024);
+  /** The calendar + inspector layout needs about 1100 px: at 1024-1032 (13" iPad portrait) the
+   *  rail, 300 px inspector and TSS column left each day ~45 px of text, so every title read
+   *  "Swe…" / "Lon…". Narrower wide screens get the phone layout, with the shell header's
+   *  Week / Month toggle; 11" iPads in landscape (1180+) keep the calendar. */
+  const wide = $derived(viewport.width >= 1100);
 
   // --- Manual edit (phone sheet and wide inspector share one editor) ---
   let editingWorkout = $state<Workout | null>(null);
