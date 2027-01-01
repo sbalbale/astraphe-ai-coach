@@ -60,9 +60,9 @@ describe('PlanWeekStrip', () => {
     const v = render();
     expect(v.days()[0]).toBe('Sunday 27 December');
     expect(v.days()[6]).toBe('Saturday 2 January');
-    expect(v.weekLabel().textContent).toContain('Dec 27 – Jan 2');
-    expect(v.strip().getAttribute('aria-label')).toBe('Week of Dec 27 – Jan 2');
-    expect(v.target.querySelector('[aria-live="polite"]')?.textContent).toBe('Showing Dec 27 – Jan 2');
+    expect(v.weekLabel().textContent).toContain('27 Dec – 2 Jan');
+    expect(v.strip().getAttribute('aria-label')).toBe('Week of 27 Dec – 2 Jan');
+    expect(v.target.querySelector('[aria-live="polite"]')?.textContent).toBe('Showing 27 Dec – 2 Jan');
   });
 
   it('previous / next move a week and keep the weekday', () => {
@@ -77,7 +77,7 @@ describe('PlanWeekStrip', () => {
     v.button('Next week')!.click();
     flushSync();
     expect(v.onselect).toHaveBeenLastCalledWith('2027-01-06');
-    expect(v.weekLabel().textContent).toContain('Jan 3 – 9');
+    expect(v.weekLabel().textContent).toContain('3 – 9 Jan');
     expect(v.selectedDay()).toBe('Wednesday 6 January');
   });
 
@@ -136,11 +136,11 @@ describe('PlanWeekStrip', () => {
     flushSync();
     expect(v.props.selectedIso).toBe('2027-01-20');
     expect(v.days()[0]).toBe('Sunday 17 January');
-    expect(v.weekLabel().textContent).toContain('Jan 17 – 23');
+    expect(v.weekLabel().textContent).toContain('17 – 23 Jan');
   });
 
   it('adds the year for a week outside this year', () => {
     const v = render('2025-06-11');
-    expect(v.weekLabel().textContent).toContain('Jun 8 – 14, 2025');
+    expect(v.weekLabel().textContent).toContain('8 – 14 Jun 2025');
   });
 });

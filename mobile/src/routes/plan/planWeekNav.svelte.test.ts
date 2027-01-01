@@ -99,7 +99,7 @@ describe('Plan week navigation (phone)', () => {
     expect(requested()).toEqual(expect.arrayContaining(['2026-11-29..2027-01-02']));
     const before = planStoreMock.ensureRange.mock.calls.length;
 
-    // Dec 27 – Jan 2 → Jan 3 – 9: the selected day is now in January, whose grid is loaded.
+    // 27 Dec – 2 Jan → 3 – 9 Jan: the selected day is now in January, whose grid is loaded.
     (t.querySelector('button[aria-label="Next week"]') as HTMLElement).click();
     await settle();
     const after = requested().slice(before);

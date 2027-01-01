@@ -41,8 +41,9 @@
     const end = days[6];
     const thisYear = parseIso(todayIso).getFullYear();
     const sameMonth = start.getMonth() === end.getMonth();
-    const base = `${format(start, 'MMM d')} – ${format(end, sameMonth ? 'd' : 'MMM d')}`;
-    return start.getFullYear() !== thisYear && end.getFullYear() !== thisYear ? `${base}, ${format(end, 'yyyy')}` : base;
+    // Day first, like the rest of Plan ("27 Dec"): "3 – 9 Jan", "27 Dec – 2 Jan".
+    const base = `${format(start, sameMonth ? 'd' : 'd MMM')} – ${format(end, 'd MMM')}`;
+    return start.getFullYear() !== thisYear && end.getFullYear() !== thisYear ? `${base} ${format(end, 'yyyy')}` : base;
   });
 
   function step(dir: 1 | -1) {
