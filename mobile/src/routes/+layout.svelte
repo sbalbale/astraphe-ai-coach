@@ -3,6 +3,7 @@
   import '$lib/fonts';
   import { onMount, untrack } from 'svelte';
   import { installGlobalHandlers } from '$lib/clientLog';
+  import { initKeyboard } from '$lib/keyboard';
   import { page } from '$app/stores';
   import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
   import { initOverlayHistory, overlayAfterNavigate, overlayBeforeNavigate } from '$lib/actions/historyOverlay.svelte';
@@ -196,6 +197,8 @@
         }
       });
     });
+    // On-screen keyboard: lift the page above it, no focus zoom, tap outside to close it.
+    const removeKeyboard = initKeyboard();
     // Remove the HTML-only pre-load indicator once Svelte has mounted
     document.getElementById('pre-load')?.remove();
     // A reload with a modal or sheet open left its Back entry behind: drop it.
@@ -260,6 +263,7 @@
 
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
+      removeKeyboard();
       removeLinkInterceptor();
       navigator.serviceWorker?.removeEventListener('message', onWorkerMessage);
       offConsent();

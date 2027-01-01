@@ -21,7 +21,7 @@
 
 {#if show}
   <div 
-    class="fixed inset-0 z-50 flex items-end justify-center p-0 sm:p-4 sm:items-center"
+    class="keyboard-avoid fixed inset-0 z-50 flex items-end justify-center p-0 sm:p-4 sm:items-center"
     transition:fade={{ duration: 200 }}
   >
     <!-- Backdrop -->
@@ -38,7 +38,7 @@
       aria-modal="true"
       aria-labelledby={titleId}
       use:modalDialog={{ onEscape: onClose }}
-      class="relative w-full max-w-lg outline-none bg-bg1 border-t sm:border border-border rounded-t-[24px] sm:rounded-[24px] overflow-hidden max-h-[90dvh] flex flex-col"
+      class="relative w-full max-w-lg outline-none bg-bg1 border-t sm:border border-border keyboard-fit rounded-t-[24px] sm:rounded-[24px] overflow-hidden max-h-[90dvh] flex flex-col"
       transition:slide={{ axis: 'y', duration: 300 }}
     >
       <!-- Header -->

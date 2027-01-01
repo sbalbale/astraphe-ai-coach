@@ -39,7 +39,11 @@
         type="search"
         bind:value={query}
         placeholder="Package or license"
-        class="h-11 px-3 rounded-[12px] bg-bg2 border border-border text-[15px] text-text0"
+        enterkeyhint="search"
+        autocapitalize="none"
+        autocorrect="off"
+        spellcheck={false}
+        class="h-11 px-3 rounded-[12px] bg-bg2 border border-border text-[16px] text-text0"
       />
     </label>
     <ul class="m-0 p-0 list-none bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col" aria-label="Open-source packages">

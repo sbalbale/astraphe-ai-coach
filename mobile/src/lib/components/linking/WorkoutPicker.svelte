@@ -79,15 +79,15 @@
   }
 </script>
 
-<div class="fixed inset-0 z-[70] flex {wide ? 'items-center justify-center p-8' : 'flex-col justify-end'}" role="presentation">
+<div class="keyboard-avoid fixed inset-0 z-[70] flex {wide ? 'items-center justify-center p-8' : 'flex-col justify-end'}" role="presentation">
   <button type="button" aria-label="Close" class="absolute inset-0 border-0 bg-black/55 cursor-default" onclick={onclose}></button>
   <div
     role="dialog"
     use:modalDialog={{ onEscape: escape }}
     aria-modal="true"
     aria-labelledby="link-picker-title"
-    class="relative flex flex-col gap-3 bg-popover border-popover-border text-text0 {wide ? 'w-full max-w-[520px] max-h-[80dvh] rounded-[24px] border p-5' : 'h-[min(640px,88dvh)] rounded-t-[28px] border-t px-4 pt-2.5'}"
-    style={wide ? undefined : 'padding-bottom: max(20px, env(safe-area-inset-bottom, 0px));'}
+    class="keyboard-fit relative flex flex-col gap-3 bg-popover border-popover-border text-text0 {wide ? 'w-full max-w-[520px] max-h-[80dvh] rounded-[24px] border p-5' : 'h-[min(640px,88dvh)] rounded-t-[28px] border-t px-4 pt-2.5'}"
+    style={wide ? undefined : 'padding-bottom: max(20px, calc(env(safe-area-inset-bottom, 0px) - var(--keyboard-inset, 0px)));'}
   >
     {#if !wide}<span aria-hidden="true" class="self-center w-10 h-1 rounded-sm bg-border"></span>{/if}
     <div class="flex justify-between items-start gap-3">
@@ -126,9 +126,14 @@
         id="link-picker-q"
         bind:this={searchEl}
         bind:value={query}
+        type="search"
+        enterkeyhint="search"
+        autocapitalize="none"
+        autocorrect="off"
+        spellcheck={false}
         placeholder="Search workouts"
         autocomplete="off"
-        class="h-11 px-3.5 rounded-xl border border-popover-border bg-bg1 text-text0 text-[15px] outline-none placeholder:text-text3 focus:border-blue"
+        class="h-11 px-3.5 rounded-xl border border-popover-border bg-bg1 text-text0 text-[16px] outline-none placeholder:text-text3 focus:border-blue"
       />
       {#if sports.length > 2}
         <div role="radiogroup" aria-label="Sport" class="flex gap-1.5">

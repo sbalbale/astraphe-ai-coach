@@ -65,6 +65,7 @@
     <form onsubmit={handleReset} class="flex flex-col gap-6">
       <TextField
         id="email"
+        enterkeyhint="send"
         label="Email"
         type="email"
         autocomplete="email"

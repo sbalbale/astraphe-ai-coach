@@ -213,7 +213,7 @@
 
   <div class="flex flex-col gap-1.5">
     <label for="pi-name" class="text-[13px] text-text2">Full name</label>
-    <input id="pi-name" type="text" autocomplete="name" maxlength="80" bind:value={name} aria-invalid={!!errors.name} aria-describedby={errors.name ? 'pi-name-error' : undefined} class={field} />
+    <input id="pi-name" type="text" autocomplete="name" autocapitalize="words" enterkeyhint="next" maxlength="80" bind:value={name} aria-invalid={!!errors.name} aria-describedby={errors.name ? 'pi-name-error' : undefined} class={field} />
     {@render fieldError('name')}
   </div>
   <div class="flex flex-col gap-1.5">
@@ -259,22 +259,22 @@
       {#if units === 'imperial'}
         <label for="pi-height" class="text-[13px] text-text2">Height (ft / in)</label>
         <div class="grid grid-cols-2 gap-2">
-          <input id="pi-height" type="number" step="1" min="3" max="8" aria-invalid={!!errors.height} placeholder="ft" bind:value={heightFt} oninput={() => (dirty = true)} class="{field} font-mono" />
-          <input id="height-in" type="number" step="1" min="0" max="11" aria-invalid={!!errors.height} placeholder="in" aria-label="Height inches" bind:value={heightIn} oninput={() => (dirty = true)} class="{field} font-mono" />
+          <input id="pi-height" type="number" inputmode="numeric" step="1" min="3" max="8" aria-invalid={!!errors.height} placeholder="ft" bind:value={heightFt} oninput={() => (dirty = true)} class="{field} font-mono" />
+          <input id="height-in" type="number" inputmode="numeric" step="1" min="0" max="11" aria-invalid={!!errors.height} placeholder="in" aria-label="Height inches" bind:value={heightIn} oninput={() => (dirty = true)} class="{field} font-mono" />
         </div>
       {:else}
         <label for="pi-height" class="text-[13px] text-text2">Height (cm)</label>
-        <input id="pi-height" type="number" step="0.1" min="100" max="250" aria-invalid={!!errors.height} bind:value={heightCm} oninput={() => (dirty = true)} class="{field} font-mono" />
+        <input id="pi-height" type="number" inputmode="decimal" step="0.1" min="100" max="250" aria-invalid={!!errors.height} bind:value={heightCm} oninput={() => (dirty = true)} class="{field} font-mono" />
       {/if}
       {@render fieldError('height')}
     </div>
     <div class="flex flex-col gap-1.5">
       {#if units === 'imperial'}
         <label for="pi-weight" class="text-[13px] text-text2">Weight (lb)</label>
-        <input id="pi-weight" type="number" step="0.1" min="66" max="660" aria-invalid={!!errors.weight} bind:value={weightLb} oninput={() => (dirty = true)} class="{field} font-mono" />
+        <input id="pi-weight" type="number" inputmode="decimal" step="0.1" min="66" max="660" aria-invalid={!!errors.weight} bind:value={weightLb} oninput={() => (dirty = true)} class="{field} font-mono" />
       {:else}
         <label for="pi-weight" class="text-[13px] text-text2">Weight (kg)</label>
-        <input id="pi-weight" type="number" step="0.1" min="30" max="300" aria-invalid={!!errors.weight} bind:value={weightKg} oninput={() => (dirty = true)} class="{field} font-mono" />
+        <input id="pi-weight" type="number" inputmode="decimal" step="0.1" min="30" max="300" aria-invalid={!!errors.weight} bind:value={weightKg} oninput={() => (dirty = true)} class="{field} font-mono" />
       {/if}
       {@render fieldError('weight')}
     </div>

@@ -157,6 +157,8 @@
   <div class="flex flex-col gap-2">
     <TextField
       id="confirm-word"
+      autocorrect="off"
+      enterkeyhint="next"
       label="Type {CONFIRM_WORD} to confirm"
       autocomplete="off"
       autocapitalize="characters"
@@ -171,6 +173,7 @@
     <div class="flex flex-col gap-2">
       <TextField
         id="delete-password"
+        enterkeyhint="done"
         label="Current password"
         type="password"
         autocomplete="current-password"

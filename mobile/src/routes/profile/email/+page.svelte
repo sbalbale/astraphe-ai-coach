@@ -90,6 +90,7 @@
     <form onsubmit={submit} novalidate class="flex flex-col gap-5">
       <TextField
         id="new-email"
+        enterkeyhint="send"
         label="New email"
         type="email"
         autocomplete="email"

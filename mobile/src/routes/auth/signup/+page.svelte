@@ -276,6 +276,7 @@
       <div class="flex flex-col gap-2">
         <TextField
           id="name"
+          enterkeyhint="next"
           label="Full name"
           type="text"
           autocomplete="name"
@@ -291,6 +292,7 @@
       <div class="flex flex-col gap-2">
         <TextField
           id="email"
+          enterkeyhint="next"
           label="Email"
           type="email"
           autocomplete="email"
@@ -305,6 +307,7 @@
       <div class="flex flex-col gap-2">
         <TextField
           id="password"
+          enterkeyhint="done"
           label="Password"
           type="password"
           autocomplete="new-password"

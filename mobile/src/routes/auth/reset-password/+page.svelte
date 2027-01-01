@@ -295,6 +295,7 @@
       <div>
         <TextField
           id="password"
+          enterkeyhint="next"
           label="New password"
           type="password"
           autocomplete="new-password"
@@ -308,6 +309,7 @@
 
       <TextField
         id="confirmPassword"
+        enterkeyhint="go"
         label="Confirm password"
         type="password"
         autocomplete="new-password"

@@ -157,8 +157,8 @@
 
   // Number fields without the browser's spinner arrows.
   const noSpin = '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none';
-  const field = 'w-full p-2.5 bg-glass2 border border-border rounded-lg text-sm text-text0 outline-none focus:border-blue';
-  const small = `w-full min-w-0 p-2 bg-glass2 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue text-center ${noSpin}`;
+  const field = 'w-full p-2.5 bg-glass2 border border-border rounded-lg text-[16px] text-text0 outline-none focus:border-blue';
+  const small = `w-full min-w-0 p-2 bg-glass2 border border-border rounded-lg text-[16px] text-text0 font-mono outline-none focus:border-blue text-center ${noSpin}`;
   const label = 'block text-[11px] text-text2 mb-1';
   const cap = 'block font-mono text-[11px] text-text2 mb-1';
   const iconBtn =
@@ -176,24 +176,24 @@
 
       <div>
         <label for="pse-title" class={label}>Name</label>
-        <input id="pse-title" type="text" maxlength={120} placeholder="e.g. Steady ride" bind:value={draft.title} class={field} />
+        <input id="pse-title" type="text" enterkeyhint="next" maxlength={120} placeholder="e.g. Steady ride" bind:value={draft.title} class={field} />
       </div>
 
       <div class="grid grid-cols-2 gap-3">
         <div>
           <label for="pse-date" class={label}>Date</label>
-          <DatePicker id="pse-date" bind:value={draft.date} min={dateMin} ariaLabel="Session date" buttonClass="p-2.5 text-sm" />
+          <DatePicker id="pse-date" bind:value={draft.date} min={dateMin} ariaLabel="Session date" buttonClass="p-2.5 text-[16px]" />
         </div>
         <div>
           <label for="pse-sport" class={label}>Sport</label>
-          <DropdownSelect id="pse-sport" bind:value={draft.sport} options={SPORTS} ariaLabel="Sport" buttonClass="p-2.5 text-sm" />
+          <DropdownSelect id="pse-sport" bind:value={draft.sport} options={SPORTS} ariaLabel="Sport" buttonClass="p-2.5 text-[16px]" />
         </div>
       </div>
 
       {#if blocksOn}
         <div>
           <label for="pse-zone" class={label}>Main intensity</label>
-          <DropdownSelect id="pse-zone" bind:value={draft.zone} options={zoneOptions} ariaLabel="Main intensity" buttonClass="p-2.5 text-sm" />
+          <DropdownSelect id="pse-zone" bind:value={draft.zone} options={zoneOptions} ariaLabel="Main intensity" buttonClass="p-2.5 text-[16px]" />
         </div>
       {/if}
 
@@ -226,7 +226,7 @@
           {/if}
           {#each draft.blocks as b, i (b.key)}
             <div class="{row} pb-2 sm:pb-0 border-b border-border/60 sm:border-0">
-              <input type="text" aria-label="Block {i + 1} name" bind:value={b.name} class="{field} !p-2 min-w-0 col-span-2 sm:col-span-1" />
+              <input type="text" enterkeyhint="next" aria-label="Block {i + 1} name" bind:value={b.name} class="{field} !p-2 min-w-0 col-span-2 sm:col-span-1" />
               <span class="flex gap-1 justify-end sm:order-last">
                 <button type="button" class={iconBtn} aria-label="Move block {i + 1} up" disabled={i === 0} onclick={() => draft && (draft.blocks = moveBlock(draft.blocks, i, i - 1))}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 15 6-6 6 6"></path></svg>
@@ -243,7 +243,7 @@
                 bind:value={() => String(b.zone), (v) => (b.zone = Number(v))}
                 options={blockZones}
                 ariaLabel="Block {i + 1} zone"
-                buttonClass="p-2 text-sm font-mono"
+                buttonClass="p-2 text-[16px] font-mono"
                 popoverClass="min-w-[5.5rem]"
               />
               <input type="number" min="0" max="300" inputmode="numeric" placeholder="%FTP" aria-label="Block {i + 1} percent of FTP" bind:value={b.ftp} class={small} />
@@ -264,7 +264,7 @@
                 </div>
                 <div class="flex flex-col">
                   <span class={cap}>Zone</span>
-                  <DropdownSelect bind:value={set.zone} options={setZones} ariaLabel="Work zone" buttonClass="p-2 text-sm font-mono" />
+                  <DropdownSelect bind:value={set.zone} options={setZones} ariaLabel="Work zone" buttonClass="p-2 text-[16px] font-mono" />
                 </div>
                 <div class="flex flex-col">
                   <span class={cap}>Rest</span>
