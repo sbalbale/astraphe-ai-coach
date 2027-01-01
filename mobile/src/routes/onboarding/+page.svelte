@@ -42,6 +42,8 @@
   // Start empty: "Finish setup" was enabled straight away with an invented birth date,
   // gender, 75 kg and 180 cm, which were then stored as the athlete's real data.
   let dob = $state('');
+  /** Date of birth already on the profile (given at sign-up): shown, not asked again. */
+  let dobOnFile = $state('');
   let gender = $state<'' | Gender>('');
 
   // canonical fields (what the backend expects); NaN = not entered (empty input)
@@ -157,6 +159,7 @@
     units = normalizeUnits(p?.measurement_units);
     timeFormat = (p?.time_format === '24h' ? '24h' : '12h') as any;
     dob = p?.date_of_birth || '';
+    dobOnFile = /^\d{4}-\d{2}-\d{2}$/.test(dob) ? dob : '';
     gender = isGender(p?.gender) ? p.gender : '';
 
     weightKg = Number(p?.weight_kg) > 0 ? Number(p?.weight_kg) : NaN;
@@ -216,7 +219,7 @@
       if (typeof d.sport === 'string') sport = d.sport;
       if (d.units === 'metric' || d.units === 'imperial') units = d.units;
       if (d.timeFormat === '12h' || d.timeFormat === '24h') timeFormat = d.timeFormat;
-      if (typeof d.dob === 'string') dob = d.dob;
+      if (typeof d.dob === 'string' && !dobOnFile) dob = d.dob;
       if (isGender(d.gender) || d.gender === '') gender = d.gender;
       weightKg = num(d.weightKg);
       heightCm = num(d.heightCm);
@@ -376,7 +379,7 @@
         sport_focus: [String(sport).toLowerCase()],
         measurement_units: units,
         time_format: timeFormat,
-        date_of_birth: dob,
+        ...(dob !== dobOnFile ? { date_of_birth: dob } : {}),
         gender,
         ...roundBody(nextWeightKg, nextHeightCm)
       };
@@ -403,6 +406,12 @@
     } finally {
       saving = false;
     }
+  }
+
+  /** "5 Feb 2005" from YYYY-MM-DD, without time-zone shifts. */
+  function formatDobForDisplay(iso: string): string {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   }
 
   const errorClass = 'mt-2 mb-0 text-[13px] text-red';
@@ -463,11 +472,19 @@
       </div>
     {:else if step === 1}
       <div class="flex flex-col gap-6">
-        <div>
-          <label for="dob" class="block text-[14px] text-text2 mb-2">Date of birth</label>
-          <DatePicker id="dob" bind:value={dob} ariaLabel="Date of birth" max={localToday()} buttonClass="{fieldClass} {errors.dob ? 'border-red' : ''}" placeholder="YYYY-MM-DD" />
-          {@render fieldError('dob')}
-        </div>
+        {#if dobOnFile}
+          <div>
+            <span class="block text-[14px] text-text2 mb-2">Date of birth</span>
+            <p class="m-0 text-[16px] text-text0">{formatDobForDisplay(dobOnFile)}</p>
+            <p class="mt-1 mb-0 text-[13px] text-text2">From sign-up. You can change it later in Personal info.</p>
+          </div>
+        {:else}
+          <div>
+            <label for="dob" class="block text-[14px] text-text2 mb-2">Date of birth</label>
+            <DatePicker id="dob" bind:value={dob} ariaLabel="Date of birth" max={localToday()} buttonClass="{fieldClass} {errors.dob ? 'border-red' : ''}" placeholder="YYYY-MM-DD" />
+            {@render fieldError('dob')}
+          </div>
+        {/if}
         <div>
           <label for="gender" class="block text-[14px] text-text2 mb-2">Gender</label>
           <SelectMenu id="gender" bind:value={gender} options={genderOptions} ariaLabel="Gender" buttonClass={fieldClass} />
