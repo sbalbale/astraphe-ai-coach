@@ -3,8 +3,7 @@
    * Wide Training log, master pane (design: WTraining list): title + log button, the week
    * summary with its navigator, the week's activities, and the load note.
    */
-  import { hasGarminLink, workoutFromGarmin, workoutGarminLabel } from '$lib/utils/garminConnect';
-  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
+  import { workoutGarminLabel } from '$lib/utils/garminConnect';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { format } from 'date-fns';
   import WeekNavigator from '$lib/components/WeekNavigator.svelte';
@@ -45,6 +44,8 @@
     onIntent?: (id: string) => void;
     onLog: () => void;
   } = $props();
+
+  /** Load and strain here are derived partly from Garmin data when Garmin is linked or supplied workouts. */
 </script>
 
 <section
@@ -53,7 +54,8 @@
 >
   <div class="flex justify-between items-end">
     <div class="flex flex-col gap-1">
-      <span class="font-mono text-[11px] text-text2">{eyebrow}</span>
+      <!-- Training load is derived partly from Garmin data: attribution beside the title (Garmin brand guidelines). -->
+      <span class="font-mono text-[11px] text-text2 break-words">{eyebrow}</span>
       <h1 class="m-0 font-display font-normal text-[36px] leading-none">Training</h1>
     </div>
     <button
@@ -129,6 +131,4 @@
       <span class="text-[13px] leading-[1.45] text-text1">{loadInsight}</span>
     </div>
   {/if}
-  <!-- Training load is derived partly from Garmin data (Garmin brand guidelines). -->
-  <GarminDataNotes derived={hasGarminLink(athleteStore.syncStatus) || workouts.some((w: any) => workoutFromGarmin(w))} />
 </section>

@@ -33,8 +33,8 @@
 </script>
 
 <div
-  class="min-h-full flex flex-col bg-bg0 px-6"
-  style="padding-top: max(24px, env(safe-area-inset-top, 0px)); padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));"
+  class="min-h-full flex flex-col bg-bg0 px-6 safe-top-gap"
+  style="padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));"
 >
   <div class="w-full max-w-md mx-auto flex-1 flex flex-col {centered ? 'justify-center items-center text-center' : ''}">
     {#if onBack}

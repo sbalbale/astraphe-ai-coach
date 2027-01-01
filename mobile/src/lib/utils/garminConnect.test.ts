@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   GARMIN_AI_STATEMENT,
-  GARMIN_DERIVED_NOTE,
+  GARMIN_COACH_NOTE,
+  GARMIN_DERIVED_LABEL,
   GARMIN_UNOFFICIAL_WARNING,
   biometricFromGarmin,
   garminAttributionLabel,
@@ -101,8 +102,9 @@ describe('Garmin link state', () => {
     expect(hasGarminLink({ integrations: { whoop: { connected: true } } })).toBe(false);
     expect(hasGarminLink(null)).toBe(false);
   });
-  it('has the derived-insights note', () => {
-    expect(GARMIN_DERIVED_NOTE).toBe('Insights derived in part from Garmin device-sourced data');
+  it('names Garmin as a contributing source in the coach note', () => {
+    expect(GARMIN_COACH_NOTE).toBe('uses Garmin data');
+    expect(GARMIN_DERIVED_LABEL).toBe('via Garmin');
   });
 });
 
