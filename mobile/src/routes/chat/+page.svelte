@@ -33,7 +33,6 @@
   import CoachThreadHeader from '$lib/components/coach/CoachThreadHeader.svelte';
   import QuickReplies from '$lib/components/coach/QuickReplies.svelte';
   import AiDisclaimer from '$lib/components/coach/AiDisclaimer.svelte';
-  import { hasGarminLink } from '$lib/utils/garminConnect';
   import ReportReplyButton from '$lib/components/coach/ReportReplyButton.svelte';
   import { isReportableMessageId } from '$lib/api/coachReports';
   import {
@@ -1230,7 +1229,7 @@
           <div class="relative">
             <img src={u} alt="pending upload" class="w-16 h-16 object-cover rounded-xl border border-border" />
             <button
-              class="absolute -top-2 -right-2 w-6 h-6 before:absolute before:-inset-2.5 before:content-[''] rounded-full bg-bg2 border border-border text-text1 flex items-center justify-center cursor-pointer"
+              class="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-bg2 border border-border text-text1 flex items-center justify-center cursor-pointer"
               onclick={() => { pendingImageUrls = pendingImageUrls.filter((x) => x !== u); attachError = null; }}
               aria-label="Remove image"
               type="button"
@@ -1254,7 +1253,7 @@
             </span>
             <button
               type="button"
-              class="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 before:absolute before:-inset-2.5 before:content-[''] rounded-full border-0 bg-transparent text-text2 flex items-center justify-center cursor-pointer hover:text-text0"
+              class="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full border-0 bg-transparent text-text2 flex items-center justify-center cursor-pointer hover:text-text0"
               aria-label="Remove {d.name}"
               onclick={() => { pendingDocs = pendingDocs.filter((x) => x.id !== d.id); attachError = null; }}
             ><UiIcon name="close" size={12} /></button>
@@ -1330,7 +1329,7 @@
       <p class="m-0 px-2 text-[11px] text-text3">Enter to send · Shift + Enter for a new line</p>
     {/if}
     {/if}
-    <AiDisclaimer class={wide ? '' : 'pt-1.5'} garmin={hasGarminLink(athleteStore.syncStatus)} />
+    <AiDisclaimer class={wide ? '' : 'pt-1.5'} />
   </div>
 </div>
 {/snippet}
