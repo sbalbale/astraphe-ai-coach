@@ -51,9 +51,14 @@ spec:
             httpGet: { path: /ready, port: http }
             initialDelaySeconds: 20
             periodSeconds: 10
+          # 512Mi was too small: on 2027-01-01 Tempo hit it after ~17 h up, and every
+          # restart then died replaying the WAL. GOMEMLIMIT makes the Go GC work harder
+          # near the limit instead of letting the kernel OOM-kill the process.
+          env:
+            - { name: GOMEMLIMIT, value: 800MiB }
           resources:
-            requests: { cpu: 50m, memory: 128Mi }
-            limits: { memory: 512Mi }
+            requests: { cpu: 50m, memory: 256Mi }
+            limits: { memory: 1Gi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
