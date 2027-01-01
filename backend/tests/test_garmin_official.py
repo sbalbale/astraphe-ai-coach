@@ -539,6 +539,31 @@ def test_lifecycle_webhooks_need_the_path_secret(monkeypatch):
     assert len(db.tables["oauth_tokens"]) == 1
 
 
+def test_lifecycle_path_token_replaces_the_signing_secret_in_the_url(monkeypatch):
+    """With GARMIN_LIFECYCLE_PATH_TOKEN set, only it opens the lifecycle routes: the HMAC
+    signing secret no longer works as a path token."""
+    monkeypatch.setattr(garmin_official.settings, "GARMIN_LIFECYCLE_PATH_TOKEN", "lifecycle-token")
+    db = FakeDB(oauth_tokens=[_official_row()])
+    app.dependency_overrides[get_admin_db] = lambda: db
+    body = {"userPermissionsChange": [{"userId": "gu-1", "permissions": ["ACTIVITY_EXPORT"]}]}
+    for kind in ("deregistrations", "user-permissions"):
+        assert client.post(f"/v1/sync/garmin/webhook/{kind}/{SECRET}", json=body).status_code == 404
+        assert client.post(f"/v1/sync/garmin/webhook/{kind}/lifecycle-token-x", json=body).status_code == 404
+    assert client.post("/v1/sync/garmin/webhook/user-permissions/lifecycle-token", json=body).status_code == 200
+    dereg = {"deregistrations": [{"userId": "gu-1"}]}
+    assert client.post("/v1/sync/garmin/webhook/deregistrations/lifecycle-token", json=dereg).status_code == 200
+    assert db.tables["oauth_tokens"] == []
+
+
+def test_lifecycle_path_token_works_without_the_signing_secret(monkeypatch):
+    monkeypatch.setattr(garmin_official.settings, "GARMIN_LIFECYCLE_PATH_TOKEN", "lifecycle-token")
+    monkeypatch.setattr(garmin_official.settings, "GARMIN_WEBHOOK_SECRET", None)
+    db = FakeDB(oauth_tokens=[_official_row()])
+    app.dependency_overrides[get_admin_db] = lambda: db
+    dereg = {"deregistrations": [{"userId": "gu-1"}]}
+    assert client.post("/v1/sync/garmin/webhook/deregistrations/lifecycle-token", json=dereg).status_code == 200
+
+
 def test_deregistration_webhook_deletes_tokens_and_purges():
     db = FakeDB(
         oauth_tokens=[_official_row(), _official_row(athlete_id="ath-2", garmin_user="gu-2")],

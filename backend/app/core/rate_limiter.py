@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Atomic Lua sliding window.
 # - Removes entries older than `window` seconds.
-# - If count < limit, adds the new entry and returns 1 (allowed).
+# - If count + cost <= limit, adds `cost` entries and returns 1 (allowed).
 # - Otherwise returns 0 (denied) without adding.
 _LUA = """
 local key    = KEYS[1]
@@ -29,10 +29,17 @@ local now    = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
 local limit  = tonumber(ARGV[3])
 local member = ARGV[4]
+local cost   = tonumber(ARGV[5] or '1')
 redis.call('zremrangebyscore', key, '-inf', now - window)
 local count = redis.call('zcard', key)
-if count < limit then
-    redis.call('zadd', key, now, member)
+if count + cost <= limit then
+    if cost == 1 then
+        redis.call('zadd', key, now, member)
+    else
+        for i = 1, cost do
+            redis.call('zadd', key, now, member .. ':' .. i)
+        end
+    end
     redis.call('expire', key, window + 1)
     return 1
 end
@@ -61,16 +68,19 @@ class RateLimiter:
         self._checks = 0
         self._lock = asyncio.Lock()
 
-    async def check(self, key: str, limit: int, window_seconds: int) -> bool:
+    async def check(self, key: str, limit: int, window_seconds: int, cost: int = 1) -> bool:
+        """Count ``cost`` hits (e.g. kilobytes for a byte budget) against ``limit`` per
+        window; all or nothing. A cost over the limit is never allowed."""
         from app.core.redis import get_redis
 
+        cost = max(1, int(cost))
         redis = get_redis()
         if redis is not None:
             try:
-                return await self._redis_check(redis, key, limit, window_seconds)
+                return await self._redis_check(redis, key, limit, window_seconds, cost)
             except Exception as exc:
                 logger.warning("Redis rate-limit check failed, using memory: %s", exc)
-        return await self._memory_check(key, limit, window_seconds)
+        return await self._memory_check(key, limit, window_seconds, cost)
 
     async def require(self, key: str, limit: int, window_seconds: int, detail: str) -> None:
         if not await self.check(key, limit, window_seconds):
@@ -93,7 +103,7 @@ class RateLimiter:
             if hits:
                 hits.pop()
 
-    async def _redis_check(self, redis, key: str, limit: int, window_seconds: int) -> bool:
+    async def _redis_check(self, redis, key: str, limit: int, window_seconds: int, cost: int = 1) -> bool:
         now = time()
         member = f"{now:.6f}:{os.urandom(3).hex()}"
         result = await redis.eval(
@@ -104,18 +114,19 @@ class RateLimiter:
             window_seconds,
             limit,
             member,
+            cost,
         )
         return bool(result)
 
-    async def _memory_check(self, key: str, limit: int, window_seconds: int) -> bool:
+    async def _memory_check(self, key: str, limit: int, window_seconds: int, cost: int = 1) -> bool:
         async with self._lock:
             now = time()
             cutoff = now - window_seconds
             hits = [t for t in self._memory.pop(key, ()) if t > cutoff]
             self._windows[key] = window_seconds
-            allowed = len(hits) < limit
+            allowed = len(hits) + cost <= limit
             if allowed:
-                hits.append(now)
+                hits.extend([now] * cost)
             if hits:
                 self._memory[key] = hits  # re-inserted: now the most recently touched
             else:
