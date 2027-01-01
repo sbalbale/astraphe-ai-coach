@@ -218,3 +218,21 @@ def test_live_db_has_no_guard_gaps():
         env={**os.environ, "MSYS_NO_PATHCONV": "1"},
     )
     assert out.stdout.strip() == "", f"RLS tables missing no_oauth_client_* policies: {out.stdout.strip()}"
+
+
+def test_mcp_blocked_sources_never_appends_untyped_literal():
+    """`text[] || 'literal'` makes Postgres parse the literal as an array ("malformed array
+    literal"), which broke mcp_blocked_sources for every connected app with WHOOP or Garmin
+    blocked. The latest definition must append with array_append (or a typed element)."""
+    defs = [
+        (name, sql)
+        for name, sql in _migrations()
+        if re.search(r"function\s+public\.mcp_blocked_sources\s*\(\s*\)", sql, re.I)
+    ]
+    assert defs, "mcp_blocked_sources() definition not found"
+    name, sql = defs[-1]
+    body = re.search(
+        r"function\s+public\.mcp_blocked_sources\s*\(\s*\).*?\$\$(.*?)\$\$", _strip_comments(sql), re.I | re.S
+    ).group(1)
+    assert not re.search(r"\|\|\s*'[^']*'(?!\s*::)", body), f"untyped literal appended to an array in {name}"
+    assert "array_append" in body
