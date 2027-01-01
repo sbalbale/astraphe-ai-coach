@@ -22,20 +22,27 @@ All commands below run on a k3s node (`k3s kubectl ...`) or wherever a cluster-a
 
 Encrypts Secrets in the datastore with AES-CBC. Enabling it on an existing cluster needs k3s v1.33.10+k3s1, v1.34.6+k3s1, v1.35.3+k3s1 or newer (check `k3s --version`; upgrade first if older). Each step below restarts the k3s server, which briefly interrupts the API server; running pods keep running. Take a datastore snapshot first (`k3s etcd-snapshot save` on embedded etcd, or a copy of `/var/lib/rancher/k3s/server/db/` on SQLite) and do it outside the PBS backup window (about 05:00–05:45 UTC).
 
-Single server (the control plane on `k3s-4ls2`):
+This cluster has three k3s servers with embedded etcd: `k3s-5h03`, `k3s-5082` and `k3s-vcv2`. `k3s-4ls2` is an agent (worker) node and needs nothing here. Restart the servers **one at a time**, waiting for each to be `Ready` before the next, so etcd keeps quorum. Enabled this way on 2027-01-01.
 
 ```sh
-k3s secrets-encrypt status                # Encryption Status: Disabled, no configuration file found
-k3s secrets-encrypt enable
+# on k3s-5h03
+k3s etcd-snapshot save --name pre-secrets-encryption
+# on every server (5h03, 5082, vcv2)
+mkdir -p /etc/rancher/k3s/config.yaml.d
 install -m 600 k3s-secrets-encryption.config.yaml /etc/rancher/k3s/config.yaml.d/50-secrets-encryption.yaml
-systemctl restart k3s
+# on k3s-5h03
+k3s secrets-encrypt enable                # may print "secret-encrypt error ... missing annotation on node":
+                                          # harmless before the first restart, the enable itself succeeded
+# restart each server in turn: systemctl restart k3s, then wait for the node to be Ready
 k3s secrets-encrypt status                # stage: start, Server Encryption Hashes: All hashes match
-k3s secrets-encrypt rotate-keys           # writes a new key and re-encrypts every Secret (~5/s)
-systemctl restart k3s
-k3s secrets-encrypt status                # Encryption Status: Enabled, stage: reencrypt_finished
+k3s secrets-encrypt rotate-keys           # writes a new key and re-encrypts every Secret
+# restart each server in turn again
+k3s secrets-encrypt status                # Encryption Status: Enabled, stage: reencrypt_finished, All hashes match
 ```
 
-With several server nodes: run `enable` on one, put the config drop-in on **every** server and restart them all, check the hashes match, run `rotate-keys` on the first, then restart them all again.
+Right after `rotate-keys`, and until the second round of restarts, `status` reports that the hashes don't match between servers. That is expected.
+
+On a single-server cluster, run the same steps on that server alone.
 
 Then back up `/var/lib/rancher/k3s/server/cred/encryption-config.json` off the node (see above). To check a Secret really is encrypted, read it from the datastore: with embedded etcd, `ETCDCTL_API=3 etcdctl ... get /registry/secrets/astraphe/astraphe-env | hexdump -C | head` shows a `k8s:enc:aescbc:v1:` prefix instead of readable JSON.
 
@@ -43,7 +50,7 @@ Then back up `/var/lib/rancher/k3s/server/cred/encryption-config.json` off the n
 
 ## Encrypted Longhorn StorageClass
 
-Prerequisites on **every** node (Longhorn replicas run on all three):
+Prerequisites on **every** node, agents included (Longhorn places replicas on any of the four):
 
 ```sh
 modprobe dm_crypt && echo dm_crypt > /etc/modules-load.d/dm_crypt.conf
