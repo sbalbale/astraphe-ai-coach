@@ -47,6 +47,7 @@ ssh root@k3s-5h03 'kubectl -n observability get cm'
 
 ## Day to day
 
+- **Before merging:** the required `k8s-manifests` check (`scripts/validate-k8s.sh`) renders every stack, validates it in strict mode against the Kubernetes and Flux schemas, and checks that every Namespace and PVC is protected from pruning. Run the script locally with `kustomize` and `kubeconform` on PATH. It can't catch a value that is valid but wrong, such as `sslmode=require` against a Postgres with SSL off, or an immutable field that differs from the live object. For those, see what will change with `flux diff kustomization observability --path ./infrastructure/observability` on a node.
 - **Change something:** merge to `main`. Flux applies it within about a minute. To apply it right away, run `flux reconcile kustomization observability --with-source`.
 - **Emergency hand fix** (like the Tempo OOM on 2027-01-01): first run `flux suspend kustomization observability`, then fix the cluster by hand. Commit the same change, merge it, and `flux resume kustomization observability`. If you don't suspend first, Flux reverts the fix within 10 minutes.
 - **See why a sync failed:** `flux get kustomizations` and `kubectl -n flux-system logs deploy/kustomize-controller`. A failed sync changes nothing: Flux dry-runs the whole stack before applying.
