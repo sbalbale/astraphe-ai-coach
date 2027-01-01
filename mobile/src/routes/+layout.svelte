@@ -390,8 +390,8 @@
         it takes its own full-width line and wraps rather than truncates or pushes the controls.
       -->
       <div class="px-5 pt-4 {mobileSubtabs ? 'pb-3' : 'pb-2'} flex flex-wrap gap-x-3 gap-y-1 {pageHeader.dateMax ? 'items-center' : 'items-end'} justify-between shrink-0">
-        {#if mobileEyebrow || garminHeader.active}
-          <span class="w-full font-mono text-[11px] text-text2 break-words" data-testid="page-eyebrow">{mobileEyebrow}{#if garminHeader.active}{mobileEyebrow ? ' · ' : ''}<GarminHeaderLabel source={!garminHeader.derivedOnly} device={garminHeader.device} />{/if}</span>
+        {#if mobileEyebrow || (garminHeader.active && !garminHeader.derivedOnly)}
+          <span class="w-full font-mono text-[11px] text-text2 break-words" data-testid="page-eyebrow">{mobileEyebrow}{#if garminHeader.active && !garminHeader.derivedOnly}{mobileEyebrow ? ' · ' : ''}<GarminHeaderLabel source={!garminHeader.derivedOnly} device={garminHeader.device} />{/if}</span>
         {/if}
         <div class="flex-1 basis-0 min-w-0">
           <h1 class="font-display text-[36px] leading-none text-text0">{pageHeader.title || headerTitle}</h1>
@@ -445,8 +445,8 @@
       <!-- Wide header (design: 44 px serif title, 12 px mono eyebrow, controls on the right) -->
       <header class="relative z-20 px-10 pt-8 pb-6 flex justify-between items-end gap-6 shrink-0">
         <div class="flex flex-col gap-2 min-w-0">
-          {#if wideEyebrow || garminHeader.active}
-            <span class="font-mono text-[12px] text-text2 break-words" data-testid="page-eyebrow">{wideEyebrow}{#if garminHeader.active}{wideEyebrow ? ' · ' : ''}<GarminHeaderLabel source={!garminHeader.derivedOnly} device={garminHeader.device} />{/if}</span>
+          {#if wideEyebrow || (garminHeader.active && !garminHeader.derivedOnly)}
+            <span class="font-mono text-[12px] text-text2 break-words" data-testid="page-eyebrow">{wideEyebrow}{#if garminHeader.active && !garminHeader.derivedOnly}{wideEyebrow ? ' · ' : ''}<GarminHeaderLabel source={!garminHeader.derivedOnly} device={garminHeader.device} />{/if}</span>
           {/if}
           <h1 class="m-0 font-display font-normal text-[44px] leading-none text-text0 truncate">{pageHeader.wideTitle || pageHeader.title || headerTitle}</h1>
         </div>

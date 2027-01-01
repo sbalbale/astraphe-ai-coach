@@ -83,9 +83,10 @@ describe('GarminDataNotes', () => {
     expect(garminHeader.active).toBe(false);
   });
 
-  it('claims the header for derived-only views without naming a device', () => {
-    render(GarminDataNotes, { derived: true });
-    expect(garminHeader).toEqual({ active: true, derivedOnly: true, device: undefined });
+  it('shows nothing for views whose numbers only build on Garmin data', () => {
+    const { target } = render(GarminDataNotes, { derived: true, placement: 'inline' });
+    expect(garminHeader.active).toBe(false);
+    expect(target.querySelector('[data-testid="garmin-data-notes"]')).toBeNull();
   });
 
   it('renders one quiet inline line when asked', () => {
