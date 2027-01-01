@@ -58,7 +58,8 @@
   aria-labelledby="wsp-title"
   class="fixed z-[71] box-border flex flex-col gap-3 bg-popover border-popover-border text-text0 {wide
     ? 'left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[520px] max-h-[640px] h-[80vh] rounded-[24px] border p-5'
-    : 'left-0 right-0 bottom-0 h-[600px] max-h-[85vh] rounded-t-[28px] border-t px-4 pt-2.5 pb-5'}"
+    : 'left-0 right-0 bottom-0 h-[600px] max-h-[85dvh] rounded-t-[28px] border-t px-4 pt-2.5'}"
+  style={wide ? undefined : 'padding-bottom: max(20px, env(safe-area-inset-bottom, 0px));'}
 >
   {#if !wide}<span aria-hidden="true" class="self-center w-10 h-1 rounded-sm bg-text3/60"></span>{/if}
   <div class="flex justify-between items-start gap-3">
