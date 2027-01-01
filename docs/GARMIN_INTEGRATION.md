@@ -256,13 +256,20 @@ existing mapping helpers in `services/garmin.py` are reused:
 | `activityDetails` | the workout above, plus `samples` as Strava-shaped `activity_streams` (gzip in storage via `stream_storage`) and HR zones / TSS / strain |
 | `activityFiles` (ping only) | the FIT file is downloaded and parsed (`_parse_fit`), then replaces the streams and writes `activity_laps` on the stored workout. A file that arrives before its activity summary is skipped. |
 | `dailies` | resting HR → `biometrics`; `timeOffsetHeartRateSamples`, averaged into 2-minute buckets → `heart_rate_series`, then workout detection and day strain |
-| `sleeps` | `biometrics` sleep fields + `sleep_periods` (external id `garmin:<date>`), `sleepLevelsMap` → `sleep_stage_segments`, `naps` → `sleep_periods` (`is_nap`) |
+| `sleeps` | `biometrics` sleep fields + `sleep_periods` (external id `garmin:<date>`), `sleepLevelsMap` → `sleep_stage_segments`, `naps` → `sleep_periods` (`is_nap`); `timeOffsetSleepSpo2` (mean, 0 readings dropped) → `biometrics.spo2_pct`, same as the poll's `averageSpO2Value` |
 | `hrv` | `biometrics.hrv_rmssd` (`lastNightAvg`) |
 | `bodyComps` | `weigh_ins` (`save_garmin_weigh_ins`, external id `official:<summaryId>`) |
+| `skinTemp` | `biometrics.skin_temp_deviation_c` (`avgDeviationCelsius`, °C from the personal baseline) for `calendarDate`, the poll's `avgSkinTempDeviationC`. A missing / non-numeric value is skipped; 0.0 is stored (Garmin only sends the summary once the baseline exists). |
+| `pulseOx` / `pulseox` | `biometrics.spo2_pct`, best-effort fallback for a night whose `sleeps` summary had no SpO2: the mean of the `timeOffsetSpo2Values` samples (0 dropped) inside Garmin's own sleep window (`sleep_periods`, not a nap) for the night ending on `calendarDate` or the day after, only when they cover at least 80% of the night's minutes. Skipped when the day already has a Garmin (or unattributed) SpO2, for `onDemand` spot checks, and when the night's `sleeps` summary hasn't arrived yet. |
 
-Acknowledged and not stored, because nothing reads them yet: `epochs`,
-`stressDetails`, `userMetrics`, `pulseOx`, `respiration`, `skinTemp`,
-`healthSnapshot`, `bloodPressures`, `moveIQActivities`. Account events
+All of these go through `process_and_save_biometrics` with source `garmin`, so
+`metric_sources` tags each field and `purge_garmin_data` (disconnect, or
+`HEALTH_EXPORT` withdrawn) clears them like the other Garmin biometrics.
+
+Acknowledged and not stored: `epochs`, `stressDetails`, `userMetrics`,
+`respiration` / `allDayRespiration`, `healthSnapshot`, `bloodPressures`,
+`moveIQActivities`. The poll never stored them either: there is no column for
+respiration rate, VO2 max or fitness age, and nothing reads them. Account events
 (`deregistrations`, `userPermissionsChange`) are handled by the OAuth connection
 code, not by ingestion.
 

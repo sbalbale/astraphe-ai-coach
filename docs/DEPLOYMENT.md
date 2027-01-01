@@ -429,3 +429,29 @@ Values that decrypt with no configured key are reported and left alone, and `--c
 If `OAUTH_STATE_SECRET` is unset, OAuth state signing falls back to `OAUTH_TOKEN_ENCRYPTION_KEY`, so a rotation also voids connect links started in the last 10 minutes. Set `OAUTH_STATE_SECRET` to avoid that.
 
 Security headers are added to every response in all environments: `X-Content-Type-Options`, `X-Frame-Options`, `Strict-Transport-Security`, `Referrer-Policy`. The API sets no Content-Security-Policy (it serves JSON); the web app's CSP comes from `mobile/firebase.json`.
+
+## Rotating the Supabase JWT secret and API keys
+
+The self-hosted Supabase stack signs its legacy API keys (`ANON_KEY`, `SERVICE_ROLE_KEY`) with the HS256 `JWT_SECRET`. User sessions don't use it: GoTrue signs them with the ES256 key in `JWT_KEYS` (the one with `key_ops: ["sign"]`, published at `/auth/v1/.well-known/jwks.json`), and the API and MCP server verify that key. Rotating the HS256 secret therefore logs nobody out. Last rotation: 2027-01-01, after Studio was found reachable without a login on the home LAN.
+
+**Where the secret and keys live (all must change together):**
+
+- `supabase/supabase-env`: `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, plus the HS256 key inside `JWT_KEYS` (GoTrue) and `JWT_JWKS` (PostgREST, storage, realtime), as a `kty: oct` entry whose `k` is base64url(secret). Every Supabase deployment loads this Secret with `envFrom`, so restart all of them, including `meta` and `analytics`.
+- `supabase/supabase-db-creds` `JWT_SECRET` and the database setting `ALTER DATABASE postgres SET "app.settings.jwt_secret"`. Only the DB's init scripts read them; set them anyway, and don't restart the database for this.
+- The realtime tenant row (`_realtime.tenants`). Realtime re-seeds it from env on every start, so a restart is enough.
+- `astraphe/astraphe-env`: `SUPABASE_KEY` / `ANON_KEY` (anon) and `SUPABASE_SERVICE_ROLE_KEY` / `SERVICE_ROLE_KEY`, plus an unused `JWT_SECRET` copy.
+- GitHub repo secret `VITE_SUPABASE_KEY` (the anon key baked into the web and iOS builds). Any push to `main` redeploys the web app with it.
+- Storage signed URLs are JWTs signed with the secret. Chat photos store one-year signed URLs in `coach_messages.image_urls`, so re-sign those tokens (same payload, new key) or they stop loading.
+
+**Zero-downtime order (what was done on 2027-01-01):**
+
+1. Mint the new anon and service keys with a `kid` header (`{"alg":"HS256","typ":"JWT","kid":"<uuid>"}`). Storage and GoTrue then verify a token with a `kid` against the matching `oct` key in `JWT_JWKS` / `JWT_KEYS`, and one without a `kid` against `JWT_SECRET`, so old and new are accepted side by side.
+2. **Verifiers accept both:** add the new `oct` key (with that `kid`) to `JWT_KEYS` and `JWT_JWKS`, placed before the old `oct` entry. Keep `JWT_SECRET` old. Restart `auth`, `rest` and `storage`. Test on throwaway copies of those deployments first (same spec, different name and labels, env pointed at a test Secret). PostgREST answers `PGRST301` for a key it can't use.
+3. **Switch clients:** set the new `ANON_KEY` / `SERVICE_ROLE_KEY` in `supabase-env`. Give Kong the old values as extra key-auth credentials (`$SUPABASE_ANON_KEY_OLD` / `$SUPABASE_SERVICE_KEY_OLD` in `kong.yml`, from Secret `supabase/kong-legacy-keys`), then restart Kong. Update `astraphe-env` and restart `astraphe-api`, then `astraphe-mcp`. Update `VITE_SUPABASE_KEY`. Re-sign stored signed URLs with the new key and `kid`.
+4. **Drop the old secret:** set `JWT_SECRET` to the new value and remove the old `oct` entries. Empty `kong-legacy-keys` `SERVICE_OLD`, restart Kong first, then every Supabase deployment one at a time. Set the DB setting and `supabase-db-creds`.
+
+**Retired anon key.** The legacy anon key isn't secret (it ships in the web bundle), and cached web builds and installed apps keep sending it. So `kong-entrypoint.sh` rewrites it: when `SUPABASE_ANON_KEY_OLD` is set and a request's `apikey` is the old anon key (with no `Authorization` header, or the same key as a Bearer token), Kong forwards `Authorization: Bearer <current anon key>`. Realtime WebSocket `apikey` query parameters aren't rewritten; the app doesn't use Realtime. Once old builds are gone, empty `ANON_OLD` in `kong-legacy-keys` and restart Kong. `SERVICE_OLD` stays empty: the old service key must be refused.
+
+**Restarting without gaps.** Each Supabase deployment now has `maxSurge: 1`, `maxUnavailable: 0`, `minReadySeconds: 5` and a TCP readiness probe on its port (`functions` uses `Recreate`, because its RWO volume can't attach on two nodes). `storage` uses surge too: its required pod affinity to `imgproxy` keeps the new pod on the node that already holds the RWO volume. Without a readiness probe, a surge pod gets traffic before it listens.
+
+Kong is DB-less: edit `kong.yml` (Secret `supabase/kong-config`) and `kong-entrypoint.sh` (ConfigMap) as text, never by re-dumping YAML. Both are mounted with `subPath`, so nothing changes until Kong restarts. Before rolling Kong, render the config inside the running pod and run `kong config parse` on the result.
