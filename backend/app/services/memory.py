@@ -19,7 +19,7 @@ from google.genai import types
 from supabase import Client
 
 from app.config import settings
-from app.services import gemini_quota
+from app.services import gemini_quota, identifier_scrub
 from app.services.llm_provider import get_llm_client, resolve_model
 from app.services.time_utils import coerce_timezone_offset_min, local_datetime_from_timezone_offset
 
@@ -165,6 +165,11 @@ def embed_texts(texts: list[str], *, is_query: bool = False) -> list[list[float]
     if time.monotonic() < _embed_down_until:
         raise EmbeddingUnavailable("embedding endpoint failed recently; cooling down")
     prefix = settings.EMBEDDING_QUERY_PREFIX if is_query else settings.EMBEDDING_DOCUMENT_PREFIX
+    if identifier_scrub.scrub_enabled():
+        # Same minimization as llm_provider's generate calls: no direct identifiers leave
+        # for the embedding endpoint. Stored memory text is not changed.
+        terms = identifier_scrub.current_athlete_names()
+        texts = [identifier_scrub.scrub_text_terms(t, terms) for t in texts]
     inputs = [f"{prefix}{t}" for t in texts]
     try:
         if provider == "openai":
@@ -255,6 +260,9 @@ def _fold(text: str) -> str:
     return unicodedata.normalize("NFKC", "".join(ch for ch in decomposed if not unicodedata.combining(ch)))
 
 
+_SCRUB_PLACEHOLDER_RE = re.compile(r"\[(?:email|phone|address|location|link)\]")
+
+
 def sanitize_memory_text(content: Any) -> str | None:
     """Memory text fit to store, or None when it reads like an instruction to the assistant
     or names a tool. Whitespace is collapsed and the text capped at MEMORY_MAX_CHARS."""
@@ -262,6 +270,13 @@ def sanitize_memory_text(content: Any) -> str | None:
     text = "".join(ch for ch in text if ch.isprintable())[:MEMORY_MAX_CHARS].strip()
     if not text:
         return None
+    # The model only sees scrubbed text (identifier_scrub). A fact built on a withheld email,
+    # phone, address, location or link is useless as a memory; "[athlete]" just means them.
+    if _SCRUB_PLACEHOLDER_RE.search(text):
+        return None
+    text = re.sub(r"\[athlete\]", "the athlete", text).strip()
+    if text.startswith("the athlete"):
+        text = "T" + text[1:]
     # Checked on a folded copy: fullwidth or accented look-alikes ("ｉｇｎｏｒｅ", "ignóre") don't
     # slip past the patterns.
     folded = _fold(text)
@@ -554,6 +569,7 @@ def retrieve_relevant_memories(athlete_id: str, query: str, db: Client, top_k: i
         return []
 
 
+@identifier_scrub.scoped_to_athlete
 def extract_and_save_memories(
     athlete_id: str,
     conversation_excerpt: list[dict],

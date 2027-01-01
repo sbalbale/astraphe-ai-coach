@@ -165,6 +165,13 @@ class Settings(BaseSettings):
     # Only read when EMBEDDING_PROVIDER=gemini (self-hosters who opt in).
     GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-2"
 
+    # Strip direct identifiers (emails, US phone numbers, the athlete's name, GPS coordinates,
+    # street addresses, URL paths and query strings) from every text sent to the chat/vision
+    # model or the embedding endpoint (services/identifier_scrub.py). Data minimization, not
+    # anonymization: training and health details are still sent. Self-hosters running the
+    # models on their own hardware may turn it off.
+    LLM_SCRUB_IDENTIFIERS: bool = True
+
     # --- Embeddings (coach memory RAG, services/memory.py) ---
     # "openai": any OpenAI-compatible /v1/embeddings endpoint (the cluster's QMD daemon,
     # llama.cpp `llama-server --embedding`, vLLM, Ollama, TEI...). Default; nothing goes to

@@ -263,15 +263,15 @@ def test_prompt_file_read_once_across_turns(tmp_path):
     with patch.object(ai_coach.settings, "PROMPTS_DIR", tmp_path), patch.object(
         ai_coach.settings, "COACH_PROMPT_FILE", "coach.md"
     ), patch("builtins.open", side_effect=counting_open):
-        assert [ai_coach.load_coach_instructions() for _ in range(5)] == ["v1"] * 5
+        assert [ai_coach._read_coach_instructions() for _ in range(5)] == ["v1"] * 5
         assert len(reads) == 1
         # An edit on disk is picked up on the next turn.
         prompt.write_text("version 2", encoding="utf-8")
         st = prompt.stat()
         os.utime(prompt, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
-        assert ai_coach.load_coach_instructions() == "version 2"
+        assert ai_coach._read_coach_instructions() == "version 2"
         assert len(reads) == 2
         # A deleted file falls back and drops the cached text.
         prompt.unlink()
-        assert "ASTRAPHE" in ai_coach.load_coach_instructions()
+        assert "ASTRAPHE" in ai_coach._read_coach_instructions()
         assert ai_coach._coach_instructions_cache is None
