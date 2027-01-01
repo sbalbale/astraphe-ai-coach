@@ -8,7 +8,7 @@
 </script>
 
 <div
-  class="shrink-0 px-4 pt-2 bg-bg0"
+  class="hide-with-keyboard shrink-0 px-4 pt-2 bg-bg0"
   style="padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));"
 >
   <nav

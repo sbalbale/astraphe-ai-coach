@@ -135,9 +135,10 @@
   <form onsubmit={handleSignIn} class="flex flex-col gap-6">
     <TextField
       id="email"
+      enterkeyhint="next"
       label="Email"
       type="email"
-      autocomplete="email"
+      autocomplete="username"
       bind:value={email}
       required
       placeholder="athlete@example.com"
@@ -145,6 +146,7 @@
 
     <TextField
       id="password"
+      enterkeyhint="go"
       label="Password"
       type="password"
       autocomplete="current-password"

@@ -101,6 +101,7 @@
       <div class="flex flex-col gap-2">
         <TextField
           id="current-password"
+          enterkeyhint="next"
           label="Current password"
           type="password"
           autocomplete="current-password"
@@ -115,6 +116,7 @@
     <div class="flex flex-col gap-2">
       <TextField
         id="new-password"
+        enterkeyhint="next"
         label="New password"
         type="password"
         autocomplete="new-password"
@@ -130,6 +132,7 @@
     <div class="flex flex-col gap-2">
       <TextField
         id="confirm-password"
+        enterkeyhint="go"
         label="Confirm new password"
         type="password"
         autocomplete="new-password"

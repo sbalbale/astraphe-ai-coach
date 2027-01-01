@@ -20,7 +20,7 @@
     onchange: (from: string, to: string) => void;
   } = $props();
 
-  const field = 'h-11 px-3 rounded-xl border border-popover-border bg-bg1 text-text0 text-[15px] [color-scheme:dark] outline-none focus:border-blue';
+  const field = 'h-11 px-3 rounded-xl border border-popover-border bg-bg1 text-text0 text-[16px] [color-scheme:dark] outline-none focus:border-blue';
 </script>
 
 <section aria-label="Quiet hours" class="bg-bg2 border border-border rounded-[24px] px-4 py-3.5 flex flex-col gap-3">

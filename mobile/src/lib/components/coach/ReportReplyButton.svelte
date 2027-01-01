@@ -97,7 +97,7 @@
         bind:value={note}
         maxlength={REPORT_NOTE_MAX}
         rows="3"
-        class="w-full px-4 py-3 bg-bg2 border border-border rounded-[14px] text-[15px] text-text0 outline-none focus:border-blue resize-none"
+        class="w-full px-4 py-3 bg-bg2 border border-border rounded-[14px] text-[16px] text-text0 outline-none focus:border-blue resize-none"
       ></textarea>
     </div>
     {#if error}<FormAlert>{error}</FormAlert>{/if}

@@ -470,7 +470,7 @@
   );
 
   const field =
-    'w-full h-12 px-3.5 bg-bg0 border border-border rounded-[14px] text-sm text-text0 outline-none focus:border-blue';
+    'w-full h-12 px-3.5 bg-bg0 border border-border rounded-[14px] text-[16px] text-text0 outline-none focus:border-blue';
 
   async function unlinkApp(id: string, name: string) {
     // Unless the connection is known to be the unofficial session, warn about the purge
@@ -598,11 +598,11 @@
         <div class="grid grid-cols-2 gap-2.5">
           <label class="flex flex-col gap-1.5">
             <span class="text-xs text-text2">Athlete ID</span>
-            <input class={field} bind:value={intervalsAthleteId} placeholder="i12345" autocomplete="off" />
+            <input class={field} bind:value={intervalsAthleteId} placeholder="i12345" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck={false} enterkeyhint="next" />
           </label>
           <label class="flex flex-col gap-1.5">
             <span class="text-xs text-text2">API key</span>
-            <input class={field} bind:value={intervalsApiKey} type="password" placeholder="••••••••" autocomplete="off" />
+            <input class={field} bind:value={intervalsApiKey} type="password" placeholder="••••••••" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck={false} enterkeyhint="go" />
           </label>
         </div>
         {#if intervalsError}<p class="m-0 text-xs text-red">{intervalsError}</p>{/if}
@@ -647,11 +647,11 @@
       </p>
       <label class="flex flex-col gap-1.5">
         <span class="text-xs text-text2">Email or username</span>
-        <input class={field} bind:value={garminUsername} autocomplete="username" />
+        <input class={field} bind:value={garminUsername} type="text" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck={false} enterkeyhint="next" />
       </label>
       <label class="flex flex-col gap-1.5">
         <span class="text-xs text-text2">Password</span>
-        <input class={field} bind:value={garminPassword} type="password" autocomplete="current-password" />
+        <input class={field} bind:value={garminPassword} type="password" autocomplete="current-password" enterkeyhint="go" />
       </label>
       {#if garminError}<p class="m-0 text-xs text-red">{garminError}</p>{/if}
       <div class="flex gap-2">
@@ -668,7 +668,7 @@
       <p class="m-0 text-[13px] text-text1 leading-relaxed">Enter the verification code from your Garmin MFA method to finish connecting.</p>
       <label class="flex flex-col gap-1.5">
         <span class="text-xs text-text2">Verification code</span>
-        <input class="{field} font-mono" bind:value={garminMfaCode} inputmode="numeric" autocomplete="one-time-code" />
+        <input class="{field} font-mono" bind:value={garminMfaCode} inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" enterkeyhint="done" />
       </label>
       {#if garminError}<p class="m-0 text-xs text-red">{garminError}</p>{/if}
       <div class="flex gap-2">

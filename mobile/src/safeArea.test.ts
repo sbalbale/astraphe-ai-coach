@@ -29,8 +29,9 @@ describe('safe-area insets', () => {
     expect(css).not.toMatch(/\.pwa-standalone|\.native-app/);
   });
 
-  it('leaves the bottom inset to BottomNav', () => {
-    expect(rule('body')).not.toMatch(/padding-bottom/);
+  it('leaves the bottom inset to BottomNav (the body pads only by the keyboard)', () => {
+    expect(rule('body')).not.toMatch(/safe-area-inset-bottom/);
+    expect(rule('body')).toMatch(/padding-bottom:\s*var\(--keyboard-inset,\s*0px\)/);
     expect(read('./lib/components/BottomNav.svelte')).toMatch(/env\(safe-area-inset-bottom/);
   });
 

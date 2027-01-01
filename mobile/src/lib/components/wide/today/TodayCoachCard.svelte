@@ -59,8 +59,9 @@
       id="today-coach-q"
       bind:value={question}
       autocomplete="off"
+      enterkeyhint="send"
       placeholder="Ask your coach…"
-      class="flex-1 min-w-0 h-9 border-0 bg-transparent text-text0 text-[14px] outline-none placeholder:text-text3"
+      class="flex-1 min-w-0 h-9 border-0 bg-transparent text-text0 text-[16px] outline-none placeholder:text-text3"
     />
     <button
       type="submit"

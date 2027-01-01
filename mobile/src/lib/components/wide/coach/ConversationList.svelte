@@ -50,7 +50,7 @@
     bind:value={query}
     placeholder="Filter conversations"
     autocomplete="off"
-    class="shrink-0 h-9 px-3 rounded-xl border border-border bg-bg1 text-text0 text-[13px] outline-none focus:border-blue placeholder:text-text3"
+    class="shrink-0 h-9 px-3 rounded-xl border border-border bg-bg1 text-text0 text-[16px] outline-none focus:border-blue placeholder:text-text3"
   />
 
   <ul class="list-none m-0 p-0 flex flex-col gap-0.5 overflow-y-auto min-h-0">
