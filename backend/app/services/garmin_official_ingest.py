@@ -268,12 +268,28 @@ def activity_id_of(summary: dict[str, Any]) -> Any:
 
 
 def device_name_of(summary: dict[str, Any]) -> str | None:
-    """The recording device's model name (``deviceName``), trimmed, for "Garmin [device]"."""
+    """The recording device's model name (``deviceName``), trimmed, for "Garmin [device]".
+    Garmin names manually entered activities' device "unknown": that is no device."""
     name = summary.get("deviceName")
     if not isinstance(name, str):
         return None
-    name = name.strip()
-    return name[:100] or None
+    name = name.strip()[:100]
+    if not name or name.lower() == "unknown":
+        return None
+    return name
+
+
+def _record_device(db: Any, garmin_user_id: Any, device_name: str | None) -> None:
+    """Remember the athlete's latest Garmin device on the connection, for "Garmin [device]"
+    attribution on health screens. Best effort."""
+    if not device_name or garmin_user_id in (None, ""):
+        return
+    from app.services import garmin_official
+
+    try:
+        garmin_official.record_device_model(db, str(garmin_user_id), device_name)
+    except Exception:
+        logger.warning("[garmin.ingest] device model update failed", exc_info=True)
 
 
 def build_activity_payload(summary: dict[str, Any]) -> WorkoutPayload | None:
@@ -558,7 +574,9 @@ async def save_activity(
     )
     if not workout_id:
         return None
-    await asyncio.to_thread(_set_device_name, db, str(workout_id), device_name_of(summary))
+    device = device_name_of(summary)
+    await asyncio.to_thread(_set_device_name, db, str(workout_id), device)
+    await asyncio.to_thread(_record_device, db, summary.get("userId"), device)
     _note_workout(ctx, str(workout_id), payload.start_time)
     return str(workout_id)
 
@@ -579,7 +597,9 @@ async def save_activity_details(
     if not workout_id:
         return False
     workout_id = str(workout_id)
-    await asyncio.to_thread(_set_device_name, db, workout_id, device_name_of(summary))
+    device = device_name_of(summary)
+    await asyncio.to_thread(_set_device_name, db, workout_id, device)
+    await asyncio.to_thread(_record_device, db, detail.get("userId") or summary.get("userId"), device)
     _note_workout(ctx, workout_id, payload.start_time)
     streams = streams_from_samples(detail.get("samples"))
     if not streams:

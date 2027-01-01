@@ -3,6 +3,8 @@
    * Wide Coach, right pane: "What I can see" (design: WCoach). Only real data: a card
    * without data is left out rather than shown with placeholders.
    */
+  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
+  import { hasGarminLink } from '$lib/utils/garminConnect';
   import { format } from 'date-fns';
   import { planStore } from '$lib/stores/planStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
@@ -76,4 +78,7 @@
     <span class="text-[13px]">{sources || 'Nothing connected yet'}</span>
     <span class="text-[11px] text-text3">{sources ? 'Read-only' : 'Connect an app so I can see your training'}</span>
   </a>
+  {#if hasGarminLink(athleteStore.syncStatus)}
+    <GarminDataNotes source derived class="!px-0" />
+  {/if}
 </aside>

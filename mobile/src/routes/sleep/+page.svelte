@@ -7,6 +7,8 @@
 </script>
 
 <script lang="ts">
+  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
+  import { hasGarminLink, sleepFromGarmin } from '$lib/utils/garminConnect';
   import Card from "$lib/components/Card.svelte";
   import Tag from "$lib/components/Tag.svelte";
   import EmptyStateCard from "$lib/components/ui/EmptyStateCard.svelte";
@@ -504,6 +506,11 @@
   const stageMins = $derived(
     nightData ? stageMinutes(nightData.inBedRaw, nightData.durationRaw, nightData) : { awake: 0, light: 0, deep: 0, rem: 0 }
   );
+
+  // Garmin attribution (brand guidelines): this night's sleep came from Garmin; the sleep
+  // score is derived from it.
+  const garminSource = $derived(sleepFromGarmin(athleteStore.biometricsByDate.get(n?.rawDate ?? '')));
+  const garminDerived = $derived(garminSource || (hasGarminLink(athleteStore.syncStatus) && !!nightData));
 </script>
 
 <AddSleepModal
@@ -531,6 +538,7 @@
       need={needParts}
       tonight={tonightNeed}
     />
+    <GarminDataNotes source={garminSource} derived={garminDerived} />
   </div>
 {:else}
 <div class="flex flex-col gap-3.5">
@@ -698,5 +706,6 @@
       </span>
     </div>
   {/if}
+  <GarminDataNotes source={garminSource} derived={garminDerived} />
 </div>
 {/if}

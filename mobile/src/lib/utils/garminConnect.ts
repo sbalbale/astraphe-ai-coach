@@ -29,11 +29,82 @@ export function garminConnectMode(info: GarminConnectionInfo | null | undefined)
   return 'unavailable';
 }
 
-/** "Garmin Forerunner 965", or just "Garmin" when the device isn't known yet. */
-export function garminAttributionLabel(device: string | null | undefined): string {
+/** A device name from the backend, or null when it's missing or "unknown". */
+export function normalizeDeviceName(device: string | null | undefined): string | null {
   const name = (device ?? '').trim();
+  if (!name || name.toLowerCase() === 'unknown') return null;
+  return name;
+}
+
+/** "Garmin Forerunner 965", or just "Garmin" when the device isn't known. */
+export function garminAttributionLabel(device: string | null | undefined): string {
+  const name = normalizeDeviceName(device);
   if (!name) return 'Garmin';
   return /^garmin\b/i.test(name) ? name : `Garmin ${name}`;
+}
+
+/** Shown on scores and coach views built partly from Garmin data (Garmin brand guidelines). */
+export const GARMIN_DERIVED_NOTE = 'Insights derived in part from Garmin device-sourced data';
+
+type WorkoutLike = {
+  [key: string]: unknown;
+  source?: string | null;
+  primary_source?: string | null;
+  source_ids?: Record<string, unknown> | null;
+  device_name?: string | null;
+};
+
+/** True when Garmin contributed this workout (its source, primary source or one of its merged sources). */
+export function workoutFromGarmin(w: WorkoutLike | null | undefined): boolean {
+  if (!w) return false;
+  if (w.source === 'garmin' || w.primary_source === 'garmin') return true;
+  return !!(w.source_ids && typeof w.source_ids === 'object' && 'garmin' in w.source_ids);
+}
+
+/** "Garmin Forerunner 965" for a Garmin workout, null for any other. */
+export function workoutGarminLabel(w: WorkoutLike | null | undefined): string | null {
+  return workoutFromGarmin(w) ? garminAttributionLabel(w?.device_name) : null;
+}
+
+type BiometricRow = {
+  [key: string]: unknown;
+  source?: string | null;
+  metric_sources?: Record<string, unknown> | null;
+  hrv_source?: string | null;
+  periods?: { source?: string | null }[] | null;
+};
+
+/**
+ * True when Garmin supplied any of `fields` on this daily biometrics row (`metric_sources`:
+ * field → source; `hrv_source` for HRV; sleep periods carry their own source). Without
+ * `fields`, any Garmin field counts.
+ */
+export function biometricFromGarmin(row: BiometricRow | null | undefined, fields?: readonly string[]): boolean {
+  if (!row) return false;
+  const ms = row.metric_sources && typeof row.metric_sources === 'object' ? row.metric_sources : {};
+  const keys = fields ?? Object.keys(ms);
+  if (keys.some((k) => ms[k] === 'garmin')) return true;
+  if ((!fields || fields.includes('hrv_rmssd')) && row.hrv_source === 'garmin') return true;
+  if (!fields || fields.some((f) => f.startsWith('sleep'))) {
+    if (Array.isArray(row.periods) && row.periods.some((p) => p?.source === 'garmin')) return true;
+  }
+  return !fields && row.source === 'garmin';
+}
+
+/** True when Garmin supplied this night's sleep (a `sleep*` field or a sleep period). */
+export function sleepFromGarmin(row: BiometricRow | null | undefined): boolean {
+  if (!row) return false;
+  const ms = row.metric_sources && typeof row.metric_sources === 'object' ? row.metric_sources : {};
+  if (Object.entries(ms).some(([k, v]) => k.startsWith('sleep') && v === 'garmin')) return true;
+  return Array.isArray(row.periods) && row.periods.some((p) => p?.source === 'garmin');
+}
+
+type SyncStatusLike = { integrations?: Record<string, { connected?: boolean; needs_reconnect?: boolean } | undefined> } | null | undefined;
+
+/** The athlete has a Garmin link (live, or one waiting to be reconnected whose data is still here). */
+export function hasGarminLink(status: SyncStatusLike): boolean {
+  const g = status?.integrations?.garmin;
+  return !!(g?.connected || g?.needs_reconnect);
 }
 
 /** What Astraphe AI reads from Garmin, shown before the user is sent to Garmin's consent page. */

@@ -1,6 +1,7 @@
 <script lang="ts">
   /** Recording facts for one workout (design: Data tab "Recording"); only stored fields. */
   import { format } from 'date-fns';
+  import { garminAttributionLabel } from '$lib/utils/garminConnect';
   import type { ActivityStreams } from '$lib/services/activityService';
   import { sampleRateLabel, streamChannels } from '$lib/utils/trainingFormat';
 
@@ -22,7 +23,8 @@
   const LABELS: Record<string, string> = {
     hr_detected: 'Detected from heart rate', garmin: 'Garmin', whoop: 'WHOOP', strava: 'Strava', healthkit: 'Apple Health', intervals_icu: 'Intervals.icu', manual: 'Manual', file_import: 'Imported file'
   };
-  const label = (s: string) => LABELS[s] ?? s;
+  // Garmin: "Garmin [device model]" (Garmin brand guidelines).
+  const label = (s: string) => (s === 'garmin' ? garminAttributionLabel(workout?.device_name) : LABELS[s] ?? s);
 
   const rows = $derived.by(() => {
     const out: { k: string; v: string }[] = [];

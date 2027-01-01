@@ -19,6 +19,8 @@
   import Button from '$lib/components/ui/Button.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import GetSetUpCard, { type SetupStep } from '$lib/components/dashboard/GetSetUpCard.svelte';
+  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
+  import { biometricFromGarmin, hasGarminLink, workoutFromGarmin } from '$lib/utils/garminConnect';
   import { pageHeader } from '$lib/stores/pageHeader.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import WideToday from '$lib/components/wide/today/WideToday.svelte';
@@ -221,6 +223,14 @@
   );
 
   const currentRow = $derived(current.row);
+
+  // Garmin attribution (brand guidelines): the readiness inputs shown came from Garmin, and
+  // the scores are derived partly from Garmin data.
+  const garminSource = $derived(
+    biometricFromGarmin(currentRow) ||
+      (athleteStore.workoutsByLocalDay.get(todayIso) ?? []).some((w: any) => workoutFromGarmin(w))
+  );
+  const garminDerived = $derived(garminSource || hasGarminLink(athleteStore.syncStatus));
 
   // --- Waiting for last night's sleep (design: empty states, page 2) ---
   /** Connected and has history, but today's row hasn't synced: readiness can't be computed yet. */
@@ -673,6 +683,7 @@
       </div>
     </svelte:element>
     {/if}
+    <GarminDataNotes source={garminSource} derived={garminDerived} />
   {/if}
 </div>
 

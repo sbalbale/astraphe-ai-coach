@@ -641,6 +641,15 @@ def test_record_device_model_for_attribution():
     assert garmin_official.connection_summary(db.tables["oauth_tokens"][0])["device_model"] == "Forerunner 965"
 
 
+def test_unknown_device_is_no_device():
+    # Garmin names manually entered activities' device "unknown": attribution says "Garmin".
+    db = FakeDB(oauth_tokens=[_official_row()])
+    garmin_official.record_device_model(db, "gu-1", "Unknown")
+    assert db.tables["oauth_tokens"][0].get("device_model") is None
+    assert garmin_official.connection_summary({"auth_method": "oauth2", "device_model": "unknown"})["device_model"] is None
+    assert garmin_official.clean_device_name("  fenix 8 ") == "fenix 8"
+
+
 # ---------------------------------------------------------------------------
 # GARMIN_CREDENTIAL_LOGIN_ENABLED gate (unofficial garminconnect login)
 # ---------------------------------------------------------------------------

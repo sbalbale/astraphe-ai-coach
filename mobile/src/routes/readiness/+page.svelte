@@ -1,4 +1,6 @@
 <script lang="ts">
+  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
+  import { biometricFromGarmin, hasGarminLink } from '$lib/utils/garminConnect';
   import { localDay } from '$lib/utils/localDay';
   import { onMount } from 'svelte';
   import { format, subDays } from 'date-fns';
@@ -203,6 +205,10 @@
   const bandColor = (s: number) => (s >= 67 ? 'var(--teal)' : s >= 34 ? 'var(--amber)' : 'var(--red)');
 
   const session = $derived(hasPlan ? (daySessions(todaySessions, todayIso)[0] ?? null) : null);
+
+  // Garmin attribution (brand guidelines).
+  const garminSource = $derived(biometricFromGarmin(row));
+  const garminDerived = $derived(garminSource || hasGarminLink(athleteStore.syncStatus));
 </script>
 
 <div class="flex flex-col gap-4 pt-1 pb-6">
@@ -402,5 +408,6 @@
       </span>
     </div>
   {/if}
+  <GarminDataNotes source={garminSource} derived={garminDerived} />
   <HealthEstimateNote />
 </div>
