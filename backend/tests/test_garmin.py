@@ -493,7 +493,8 @@ def test_token_crypto_roundtrip(monkeypatch):
 
 
 class _FakeUpsertDB:
-    """Fake covering persist_session's `.table(...).upsert(payload, ...).execute()` call."""
+    """Fake covering connect_credential_session's first save: a select that finds no row,
+    then `.table(...).insert(payload).execute()`."""
 
     def __init__(self):
         self.payload: dict | None = None
@@ -501,7 +502,16 @@ class _FakeUpsertDB:
     def table(self, _name):
         return self
 
-    def upsert(self, payload, on_conflict=None):
+    def select(self, *_a, **_k):
+        return self
+
+    def eq(self, *_a, **_k):
+        return self
+
+    def maybe_single(self):
+        return self
+
+    def insert(self, payload):
         self.payload = payload
         return self
 
@@ -533,7 +543,7 @@ class _FakeSelectDB:
 
 def test_garmin_session_encrypted_at_rest_end_to_end(monkeypatch):
     """
-    persist_session()/get_client_for_athlete() must actually encrypt/decrypt
+    connect_credential_session()/get_client_for_athlete() must actually encrypt/decrypt
     through app.services.token_crypto — not just the isolated Fernet helpers.
     Guards against the encryption plumbing being wired up but unused, or vice
     versa (e.g. storing plaintext while claiming it's encrypted).
@@ -554,7 +564,7 @@ def test_garmin_session_encrypted_at_rest_end_to_end(monkeypatch):
     fake_client.client = fake_inner
 
     db = _FakeUpsertDB()
-    garmin_service.persist_session(db, "athlete-1", fake_client, "display-name-1")
+    garmin_service.connect_credential_session(db, "athlete-1", fake_client, "display-name-1")
 
     stored_blob = db.payload["access_token"]
     assert "secret-jwt-abc" not in stored_blob, "plaintext session token leaked into the DB row"

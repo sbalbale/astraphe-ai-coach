@@ -36,7 +36,8 @@ def auth_calls():
 
 
 def test_only_exact_webhook_paths_are_exempt():
-    assert _RATE_LIMIT_EXEMPT_WEBHOOKS == {"/v1/sync/garmin/webhook", "/v1/sync/whoop/webhook"}
+    # Garmin's webhooks are path-token URLs with their own bucket (below), not exempt.
+    assert _RATE_LIMIT_EXEMPT_WEBHOOKS == {"/v1/sync/whoop/webhook"}
 
 
 def test_delete_sync_webhook_is_not_exempt_from_the_per_ip_limit(monkeypatch):
@@ -50,9 +51,91 @@ def test_delete_sync_webhook_is_not_exempt_from_the_per_ip_limit(monkeypatch):
 
 def test_provider_webhooks_stay_exempt(monkeypatch):
     monkeypatch.setattr(settings, "IP_RATE_LIMIT_RPM", 1)
-    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_SECRET", None)
-    codes = [client.post("/v1/sync/garmin/webhook", content=b"{}").status_code for _ in range(4)]
+    codes = [client.post("/v1/sync/whoop/webhook", content=b"{}").status_code for _ in range(4)]
     assert 429 not in codes
+
+
+# --- Garmin webhooks: their own bucket, exact shape only ------------------------------
+
+GARMIN_HOOK_PATHS = [
+    "/v1/sync/garmin/webhook/tok-ABC_123",
+    "/v1/sync/garmin/webhook/deregistrations/tok-ABC_123",
+    "/v1/sync/garmin/webhook/user-permissions/tok-ABC_123",
+]
+
+
+@pytest.mark.parametrize("path", GARMIN_HOOK_PATHS)
+def test_garmin_webhook_paths_match_the_garmin_bucket(path):
+    from app.main import is_garmin_webhook_request
+
+    assert is_garmin_webhook_request("POST", path)
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("GET", "/v1/sync/garmin/webhook/tok"),
+        ("DELETE", "/v1/sync/garmin/webhook/tok"),
+        ("POST", "/v1/sync/garmin/webhook"),
+        ("POST", "/v1/sync/garmin/webhook/"),
+        ("POST", "/v1/sync/garmin/webhookX"),
+        ("POST", "/v1/sync/garmin/webhookX/tok"),
+        ("POST", "/v1/sync/garmin/webhook/tok/extra"),
+        ("POST", "/v1/sync/garmin/webhook/tok/"),
+        ("POST", "/v1/sync/garmin/webhook/deregistrations/tok/extra"),
+        ("POST", "/v1/sync/garmin/webhook/other/tok"),
+        ("POST", "/v1/sync/garmin/webhook/tok%2Fx"),
+        ("POST", "/v1/sync/garmin/webhook/to k"),
+        ("POST", "/x/v1/sync/garmin/webhook/tok"),
+        ("POST", "/v1/sync/garmin/webhook/" + "a" * 257),
+        ("POST", "/v1/sync/garmin"),
+        ("POST", "/v1/sync/whoop/webhook/tok"),
+    ],
+)
+def test_other_paths_do_not_match_the_garmin_bucket(method, path):
+    from app.main import is_garmin_webhook_request
+
+    assert not is_garmin_webhook_request(method, path)
+
+
+def test_garmin_webhook_has_its_own_generous_bucket(monkeypatch):
+    """Over the general per-IP limit, Garmin's webhook keeps working until its own
+    bucket runs out (wrong token: 404, which still counts)."""
+    monkeypatch.setattr(settings, "IP_RATE_LIMIT_RPM", 1)
+    monkeypatch.setattr(settings, "GARMIN_WEBHOOK_RATE_LIMIT_RPM", 3)
+    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_PATH_TOKEN", "the-right-token")
+    codes = [client.post("/v1/sync/garmin/webhook/wrong-token", content=b"{}").status_code for _ in range(5)]
+    assert codes == [404, 404, 404, 429, 429]
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("GET", "/v1/sync/garmin/webhook/tok"),
+        ("POST", "/v1/sync/garmin/webhookX"),
+        ("POST", "/v1/sync/garmin/webhook/tok/extra"),
+    ],
+)
+def test_garmin_lookalikes_use_the_general_bucket(monkeypatch, method, path):
+    from app.main import IPRateLimitMiddleware
+    import asyncio
+
+    keys = []
+
+    async def check(key, limit, window):
+        keys.append((key, limit))
+        return True
+
+    monkeypatch.setattr(settings, "IP_RATE_LIMIT_RPM", 7)
+    with patch("app.main._ip_rate_limiter.check", side_effect=check):
+        mw = IPRateLimitMiddleware(app=MagicMock())
+        request = MagicMock()
+        request.url.path = path
+        request.method = method
+        request.client.host = "203.0.113.9"
+        request.headers = {}
+        assert asyncio.run(mw.dispatch(request, AsyncMock(return_value="ok"))) == "ok"
+    assert keys and keys[0][1] == 7 and not str(keys[0][0]).startswith("garmin_webhook:")
 
 
 @pytest.mark.parametrize("provider", ["webhook", "garmin2", "oauth", "WEBHOOK"])

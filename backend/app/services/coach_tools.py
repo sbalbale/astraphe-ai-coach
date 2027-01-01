@@ -146,9 +146,14 @@ def handle_simulate_training_impact(
     *,
     athlete_id: str,
     db: Client,
+    tss_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Project CTL/ATL/TSB on target_date after applying target_tss on today's calendar date.
+
+    ``tss_rows``: daily ``{date, daily_tss, ctl, atl}`` rows to project from instead of
+    tss_history (the MCP server passes a PMC rebuilt from the workouts a connected app may
+    see, when tss_history is hidden from it).
     """
     try:
         target_tss = int(args.get("target_tss", 0))
@@ -166,7 +171,7 @@ def handle_simulate_training_impact(
     if target_date < today:
         return {"error": "target_date must be today or in the future"}
 
-    rows = _fetch_tss_history_rows(db, athlete_id, today=today)
+    rows = tss_rows if tss_rows is not None else _fetch_tss_history_rows(db, athlete_id, today=today)
     if rows and isinstance(rows[0], dict) and rows[0].get("_error"):
         return {"error": rows[0]["_error"]}
 

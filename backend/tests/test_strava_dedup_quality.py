@@ -178,7 +178,7 @@ def test_ingest_strava_duplicate_promotes_richer_candidate(monkeypatch):
         monkeypatch.setattr(
             strava_service,
             "_upsert_activity_streams",
-            lambda _db, _wid, _aid, streams: persisted.setdefault("streams", streams),
+            lambda _db, _wid, _aid, streams, source="strava": persisted.update(streams=streams, source=source),
         )
         monkeypatch.setattr(
             strava_service,
@@ -199,6 +199,7 @@ def test_ingest_strava_duplicate_promotes_richer_candidate(monkeypatch):
         assert db.workout_updates[-1]["strava_activity_id"] == 222
         assert db.workout_updates[-1]["raw_strava_payload"] == candidate
         assert persisted["streams"] == candidate_streams
+        assert persisted["source"] == "strava"  # fetched from Strava: recorded as Strava's
         assert persisted["laps"] == candidate_laps
         process.assert_awaited_once()
 

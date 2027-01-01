@@ -503,7 +503,10 @@ def _upsert_activity_streams(
     workout_id: str,
     athlete_id: str,
     time_series: dict[str, Any],
+    source: str = "intervals_icu",
 ) -> bool:
+    """Store the stream fetched from Intervals.icu (replacing any stored one) and record
+    Intervals.icu as its provider, for provider_purge."""
     if not time_series:
         return False
     storage_path, byte_size = stream_storage.upload_time_series_gzip(
@@ -517,6 +520,7 @@ def _upsert_activity_streams(
         "byte_size": byte_size,
         "content_encoding": stream_storage.CONTENT_ENCODING,
         "resolution_seconds": 1,
+        "source": source,
     }
     existing = (
         db.table("activity_streams")

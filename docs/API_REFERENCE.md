@@ -358,9 +358,11 @@ Completes an MFA login. Body: `state_token`, `mfa_code`, optional `days`. The pe
 
 Backfills Garmin data. Query parameter: `days` (default 90, max 365).
 
-### `POST /v1/sync/garmin/webhook`
+### `POST /v1/sync/garmin/webhook/<GARMIN_WEBHOOK_PATH_TOKEN>`
 
-Legacy Garmin push receiver. Returns `404` unless `GARMIN_WEBHOOK_SECRET` is set, then requires a valid `X-Garmin-Signature`. Garmin sync is normally poll-only (a background loop every `GARMIN_SYNC_POLL_HOURS`, or `GARMIN_SYNC_POLL_MINUTES` when set).
+Official Garmin push/ping receiver (Garmin doesn't sign pushes; the secret path token authenticates them). Returns `404` on a wrong or unset token. When a `garmin-client-id` header is sent and `GARMIN_CONSUMER_KEY` is set, they must match (`401` otherwise). Answers `200` at once and stores the data in the background; `deregistrations` / `userPermissionsChange` keys in the body are also handled. Rate-limited in its own per-IP bucket (`GARMIN_WEBHOOK_RATE_LIMIT_RPM`).
+
+Lifecycle notifications go to `POST /v1/sync/garmin/webhook/deregistrations/<token>` and `POST /v1/sync/garmin/webhook/user-permissions/<token>` (`GARMIN_LIFECYCLE_PATH_TOKEN`); they answer `200` and are processed from a retried job queue.
 
 ### `POST /v1/sync/whoop/webhook`
 

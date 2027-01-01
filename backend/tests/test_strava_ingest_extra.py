@@ -269,7 +269,7 @@ def test_ingest_strava_activity_reuses_stored_streams_for_primary_without_force_
         strava_service, "_load_cached_laps_for_workout", return_value=[]
     ), patch.object(strava_service, "get_activity_laps", AsyncMock(return_value=[])), patch.object(
         strava_service, "_upsert_activity_streams"
-    ), patch.object(strava_service, "_persist_activity_laps"), patch.object(
+    ) as mock_upsert, patch.object(strava_service, "_persist_activity_laps"), patch.object(
         strava_service, "process_and_save_workout", AsyncMock()
     ):
         _run_async(
@@ -279,6 +279,44 @@ def test_ingest_strava_activity_reuses_stored_streams_for_primary_without_force_
         )
 
     mock_fetch_streams.assert_not_called()  # reused the stored streams instead of refetching
+    # A stored stream re-saved keeps the provider that wrote it (None = don't relabel).
+    assert mock_upsert.call_args.args[-1] is None
+
+
+def test_ingest_strava_activity_fetched_streams_are_strava_and_stored_laps_keep_their_provider():
+    """Strava fetching its own stream labels it Strava's; re-reading the workout's stored
+    laps (maybe Garmin's) doesn't rewrite them as Strava's."""
+    athlete = {"id": "athlete-1", "strava_athlete_id": 999, "max_hr": 190}
+    workout = {"id": "w1", "strava_activity_id": None, "source_ids": {}, "source": "garmin"}
+    db = _IngestDb(athlete=athlete, workout=workout)
+    activity = _activity(111)
+    stored_laps = [{"lap_index": 0, "distance": 1000.0}]
+
+    with patch.object(strava_service, "get_valid_token", AsyncMock(return_value="tok")), patch.object(
+        strava_service, "get_activity", AsyncMock(return_value=activity)
+    ), patch.object(
+        strava_service,
+        "find_or_create_canonical_workout",
+        AsyncMock(return_value=({**workout, "strava_activity_id": 111, "source_ids": {"strava": ["111"]}}, False)),
+    ), patch.object(
+        strava_service, "_load_stored_streams_dict", return_value={}
+    ), patch.object(
+        strava_service, "get_activity_streams", AsyncMock(return_value={"heartrate": {"data": [140]}})
+    ), patch.object(
+        strava_service, "_load_cached_laps_for_workout", return_value=stored_laps
+    ), patch.object(strava_service, "get_activity_laps", AsyncMock(return_value=[])), patch.object(
+        strava_service, "_upsert_activity_streams"
+    ) as mock_upsert, patch.object(strava_service, "_persist_activity_laps") as mock_laps, patch.object(
+        strava_service, "process_and_save_workout", AsyncMock()
+    ), patch.object(strava_service, "schedule_hydrate_streams_background"):
+        _run_async(
+            strava_service.ingest_strava_activity(
+                owner_strava_id=999, activity_id=111, db=db, athlete_id="athlete-1"
+            )
+        )
+
+    assert mock_upsert.call_args.args[-1] == "strava"
+    mock_laps.assert_not_called()
 
 
 def test_ingest_strava_activity_handles_non_numeric_primary_activity_id():

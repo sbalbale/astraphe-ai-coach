@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from app.services.token_crypto import decrypt_oauth_row
+from app.services.token_crypto import decrypt_oauth_row, encrypt_token
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +187,7 @@ async def clear_account_caches(athlete_id: str, user_id: str) -> int:
 
 # --- provider deregistration hooks and retries ----------------------------------------------
 #
-# revoke_provider_grants (above) revokes WHOOP and Strava in place. Another provider plugs in with register_provider_hook():
+# revoke_provider_grants (above) revokes WHOOP, Strava and Garmin in place. Another provider plugs in with register_provider_hook():
 #
 #   register_provider_hook(ProviderHook(
 #       provider="acme",
@@ -202,7 +202,7 @@ async def clear_account_caches(athlete_id: str, user_id: str) -> int:
 # account_cleanup_jobs holding its snapshot, and services/cleanup_queue.py calls its retry
 # until it succeeds or the job runs out of attempts: deleting the account never waits on a
 # third party. A hook with deregister=None only adds snapshot / retry for a provider that
-# revoke_provider_grants already handles (WHOOP and Strava, below).
+# revoke_provider_grants already handles (WHOOP, Strava and Garmin, below).
 
 DeregisterFn = Callable[[Any, str], Awaitable["bool | None"]]
 SnapshotFn = Callable[[Any, str], Awaitable["dict[str, Any] | None"]]
@@ -376,8 +376,92 @@ async def _strava_retry(payload: dict[str, Any]) -> bool:
     return await revoke_strava_token(token)
 
 
+async def _garmin_snapshot(admin_db: Any, athlete_id: str) -> dict[str, Any] | None:
+    """Only an official (OAuth2) Garmin row has a registration to delete; a credential
+    session has nothing to revoke."""
+    from app.services import garmin_official
+
+    def _read() -> dict[str, Any] | None:
+        res = (
+            admin_db.table("oauth_tokens")
+            .select("auth_method,connection_id,consented_at")
+            .eq("athlete_id", athlete_id)
+            .eq("provider", garmin_official.PROVIDER)
+            .limit(1)
+            .execute()
+        )
+        rows = getattr(res, "data", None) or []
+        if not rows or rows[0].get("auth_method") != garmin_official.AUTH_METHOD_OAUTH2:
+            return None
+        snap = _oauth_snapshot_sync(admin_db, athlete_id, garmin_official.PROVIDER)
+        if snap is not None:
+            # The connection generation: a reconnect keeps the token row (same id) but gets
+            # a new connection_id, and the retry must then leave the new registration alone
+            # (cleanup_queue._relinked_sync).
+            snap["connection_id"] = rows[0].get("connection_id")
+            snap["consented_at"] = rows[0].get("consented_at")
+        return snap
+
+    return await asyncio.to_thread(_read)
+
+
+async def revoke_garmin_registration(
+    access_token: str | None,
+    refresh_token: str | None,
+    on_rotate: Callable[[dict[str, Any]], None] | None = None,
+) -> bool:
+    """Retry of Garmin's DELETE user/registration with stored tokens (the token row may be
+    gone). True when Garmin confirmed it, or when the refresh token gets ``invalid_grant``
+    (the grant is already gone). False to try again later (Garmin down, client/config
+    error). Garmin rotates the refresh token on every refresh: ``on_rotate`` gets the new
+    token fields so the caller can keep them for the next try (else that try would spend
+    the old, already-used refresh token and wrongly read ``invalid_grant`` as done)."""
+    from app.services import garmin_official
+
+    if access_token:
+        try:
+            if await garmin_official.delete_registration(access_token):
+                return True
+            return False
+        except garmin_official.GarminAccessRefused:
+            pass  # stale access token: refresh below
+    if not refresh_token:
+        return not access_token  # nothing usable left at all
+    try:
+        fresh = await garmin_official.refresh_tokens(refresh_token)
+    except garmin_official.GarminTokenRevoked:
+        return True
+    except Exception:  # noqa: BLE001 - config error or Garmin down: retry later
+        return False
+    token = fresh.get("access_token")
+    if on_rotate is not None:
+        on_rotate(garmin_official.token_fields(fresh, refresh_token) if token else {"refresh_token": fresh.get("refresh_token") or refresh_token})
+    if not token:
+        return False
+    try:
+        return await garmin_official.delete_registration(token)
+    except garmin_official.GarminAccessRefused:
+        return False
+
+
+async def _garmin_retry(payload: dict[str, Any]) -> bool:
+    access, refresh = _decrypt(payload.get("access_token")), _decrypt(payload.get("refresh_token"))
+    if not access and not refresh:
+        return True  # nothing usable left to call Garmin with
+    def _keep(fields: dict[str, Any]) -> None:
+        # The job payload is stored again when the job retries (cleanup_queue._finish_sync).
+        for col in ("access_token", "refresh_token"):
+            if fields.get(col):
+                payload[col] = encrypt_token(fields[col])
+
+    return await revoke_garmin_registration(access, refresh, on_rotate=_keep)
+
+
 register_provider_hook(ProviderHook("whoop", snapshot=_whoop_snapshot, retry=_whoop_retry))
 register_provider_hook(ProviderHook("strava", snapshot=_strava_snapshot, retry=_strava_retry))
+# Garmin's deregistration runs in revoke_provider_grants (_deregister_garmin); this adds the
+# queued retry (Garmin requires the registration to be deleted when the account is).
+register_provider_hook(ProviderHook("garmin", snapshot=_garmin_snapshot, retry=_garmin_retry))
 
 
 # --- Resend contact and storage, with retries -------------------------------------------------

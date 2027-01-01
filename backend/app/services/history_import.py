@@ -618,7 +618,7 @@ async def store_activity(db: Any, athlete_id: str, act: ParsedActivity, *, check
         # streams and laps (and its provider outranks this import for every field).
         return "duplicate"
     if act.streams:
-        saved = await asyncio.to_thread(garmin._upsert_activity_streams, db, workout_id, athlete_id, act.streams)
+        saved = await asyncio.to_thread(garmin._upsert_activity_streams, db, workout_id, athlete_id, act.streams, SOURCE)
         if saved:
             await asyncio.to_thread(
                 lambda: garmin._update_workout_hr_zones_from_streams(
@@ -627,7 +627,7 @@ async def store_activity(db: Any, athlete_id: str, act: ParsedActivity, *, check
                 )
             )
     if act.laps:
-        await asyncio.to_thread(garmin._persist_activity_laps, db, workout_id, athlete_id, act.laps)
+        await asyncio.to_thread(garmin._persist_activity_laps, db, workout_id, athlete_id, act.laps, SOURCE)
     return "imported"
 
 

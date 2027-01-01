@@ -411,7 +411,52 @@ def write_body_metrics(
     return list(update)
 
 
-def _upsert_biometrics_sync(db: Any, payload: dict[str, Any]) -> None:
+_MERGE_BIOMETRICS_RPC = "merge_biometrics_day"
+
+
+def _json_ready(value: Any) -> Any:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value
+
+
+def _merge_biometrics_rpc_sync(db: Any, payload: dict[str, Any]) -> bool:
+    """Write the day through ``merge_biometrics_day`` (migration 20270101200100): one
+    statement that keeps every stored value whose key the payload leaves out, clears the
+    columns the payload sets to an explicit null, and merges metric_sources (minus the
+    cleared columns), so two writers on different replicas that each read the day before
+    the other wrote can't wipe each other's fields. False when the function isn't
+    available (not migrated yet, or a test double), and the caller upserts instead."""
+    rpc = getattr(db, "rpc", None)
+    if rpc is None:
+        return False
+    try:
+        res = rpc(_MERGE_BIOMETRICS_RPC, {"p_row": {k: _json_ready(v) for k, v in payload.items()}}).execute()
+    except Exception as exc:
+        msg = str(exc)
+        if "PGRST202" in msg or (_MERGE_BIOMETRICS_RPC in msg and ("not find" in msg or "does not exist" in msg)):
+            return False
+        if "42501" in msg or "permission denied" in msg:
+            # A client that may not call it: the plain upsert (same RLS) decides.
+            logger.warning("[biometrics] merge_biometrics_day not permitted; plain upsert")
+            return False
+        raise
+    # The function returns true; anything else (a stub) didn't write.
+    return getattr(res, "data", None) is True
+
+
+def _upsert_biometrics_sync(db: Any, payload: dict[str, Any], *, clears: bool = False) -> None:
+    """Write part of a day's biometrics row (field-level merge).
+
+    Partial writers (the default: a weigh-in, body metrics, the day strain) write only the
+    fields they have: None values are dropped, so a stored value is never cleared by a
+    writer that doesn't own it. ``clears=True`` is for the full recompute
+    (_process_and_save_biometrics): its None values are explicit nulls that clear the
+    column and its metric_sources entry."""
+    if not clears:
+        payload = {k: v for k, v in payload.items() if v is not None}
+    if _merge_biometrics_rpc_sync(db, payload):
+        return
     try:
         db.table("biometrics").upsert(payload, on_conflict="athlete_id,date").execute()
         return
@@ -1886,6 +1931,66 @@ async def process_and_save_workout(
     return str(workout_id)
 
 
+# One biometrics merge per (athlete, day) at a time, across API replicas. The merge reads
+# the stored day, combines it with the payload and writes every field back, so two pushes
+# for the same day (HRV and dailies, say) that both read the day before either wrote each
+# computed their scores without the other's values. The final write is a field-level merge
+# (merge_biometrics_day) either way, so a writer that can't get the lock (Redis down, or a
+# holder past the wait) still never wipes stored values; the lock keeps the derived scores
+# (recovery, readiness) computed from all of the day's inputs.
+_BIO_LOCK_TTL_MS = 60_000  # a crashed holder blocks others this long at most
+_BIO_LOCK_WAIT_S = 15.0
+_BIO_LOCK_POLL_S = 0.05
+_BIO_LOCKS: dict[str, list] = {}  # "athlete:day" -> [lock, users]
+_BIO_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def _biometrics_day_lock(athlete_id: str, day: date) -> Iterator[bool]:
+    """Hold this process's lock and the shared (Redis) lock for the athlete's day. Yields
+    whether the day is serialized across replicas (False: waited too long, or no Redis;
+    the caller goes ahead, protected by the field-level merge)."""
+    from app.core.redis import get_sync_redis
+
+    key = f"{athlete_id}:{day.isoformat()}"
+    deadline = time.monotonic() + _BIO_LOCK_WAIT_S
+    with _BIO_LOCKS_GUARD:
+        entry = _BIO_LOCKS.setdefault(key, [threading.Lock(), 0])
+        entry[1] += 1
+    local = entry[0]
+    local_held = local.acquire(timeout=_BIO_LOCK_WAIT_S)
+    r = None
+    token = uuid.uuid4().hex
+    shared_held = False
+    try:
+        r = get_sync_redis() if local_held else None
+        if r is not None:
+            try:
+                while True:
+                    if r.set(f"bio_lock:{key}", token, nx=True, px=_BIO_LOCK_TTL_MS):
+                        shared_held = True
+                        break
+                    if time.monotonic() >= deadline:
+                        logger.info("[biometrics] day lock busy athlete_id=%s date=%s; merging unlocked", athlete_id, day)
+                        break
+                    time.sleep(_BIO_LOCK_POLL_S)
+            except Exception as exc:  # Redis down: the field-level merge still applies
+                logger.warning("[biometrics] day lock unavailable athlete_id=%s: %s", athlete_id, type(exc).__name__)
+        yield shared_held
+    finally:
+        if shared_held:
+            try:
+                r.eval(_PMC_UNLOCK_LUA, 1, f"bio_lock:{key}", token)
+            except Exception as exc:  # expires after the TTL anyway
+                logger.warning("[biometrics] day unlock failed athlete_id=%s: %s", athlete_id, type(exc).__name__)
+        if local_held:
+            local.release()
+        with _BIO_LOCKS_GUARD:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _BIO_LOCKS.pop(key, None)
+
+
 def process_and_save_biometrics(
     payload: DailyBiometrics,
     athlete_id: str,
@@ -1893,16 +1998,22 @@ def process_and_save_biometrics(
     *,
     skip_pmc_recalc: bool = False,
     propagate_forward: bool = True,
+    via_garmin_api: bool = False,
 ):
     """Save a day's biometrics, then retire the cached start-up lists / Body payloads.
 
     ``propagate_forward``: when the day's sleep debt or strain changed, bring the following
     nights' sleep need / debt / score up to date (a full reprocess, which walks every day in
-    order anyway, turns it off)."""
+    order anyway, turns it off).
+    ``via_garmin_api``: the payload came through the official Garmin API; the row's
+    ``via_garmin_api`` marker is set in the same write as the values (never cleared here).
+    Serialized per (athlete, day) across replicas (_biometrics_day_lock)."""
     try:
-        return _process_and_save_biometrics(
-            payload, athlete_id, db, skip_pmc_recalc=skip_pmc_recalc, propagate_forward=propagate_forward
-        )
+        with _biometrics_day_lock(athlete_id, payload.date):
+            return _process_and_save_biometrics(
+                payload, athlete_id, db, skip_pmc_recalc=skip_pmc_recalc,
+                propagate_forward=propagate_forward, via_garmin_api=via_garmin_api,
+            )
     finally:
         # After the writes (a bump first could let a read re-cache the old day).
         from app.core.body_cache import bump_body_cache_sync
@@ -1917,6 +2028,7 @@ def _process_and_save_biometrics(
     *,
     skip_pmc_recalc: bool = False,
     propagate_forward: bool = True,
+    via_garmin_api: bool = False,
 ) -> dict[str, Any]:
     # 1. Handle Sleep Periods (if sleep data is present)
     has_sleep_session = payload.sleep_bedtime is not None and payload.sleep_wakeup is not None
@@ -2450,7 +2562,9 @@ def _process_and_save_biometrics(
         "spo2_pct": final_spo2,
         "skin_temp_deviation_c": final_skin_temp_dev,
         }
-    _upsert_biometrics_sync(db, bio_upsert_payload)
+    if via_garmin_api:
+        bio_upsert_payload["via_garmin_api"] = True
+    _upsert_biometrics_sync(db, _full_row_write(bio_upsert_payload, existing), clears=True)
 
     # The next night's need reads this day's strain and debt: carry a change forward.
     if propagate_forward and (
@@ -2461,6 +2575,15 @@ def _process_and_save_biometrics(
             db, athlete_id, payload.date, int((athlete_data or {}).get("timezone_offset_min") or 0)
         )
     return bio_upsert_payload
+
+
+def _full_row_write(row: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    """What the full recompute writes: every field with a value, plus an explicit null for
+    each field it computed as empty that the stored row (read under the day lock) still
+    had, so a value that no longer applies is cleared. An empty field that was empty when
+    read is left out: a partial writer that doesn't take the day lock (a weigh-in, say)
+    may have filled it since, and the merge keeps that."""
+    return {k: v for k, v in row.items() if v is not None or existing.get(k) is not None}
 
 
 def _sleep_need_after(prev_row: dict[str, Any] | None) -> int:

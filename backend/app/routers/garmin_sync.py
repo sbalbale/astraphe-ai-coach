@@ -78,7 +78,14 @@ def _persist_and_schedule(
     # does; the account's display name is unique and stable, so use that for
     # the webhook-owner-lookup column other providers populate.
     external_user_id = getattr(client, "display_name", None)
-    garmin_service.persist_session(admin_db, athlete_id, client, external_user_id)
+    try:
+        garmin_service.connect_credential_session(admin_db, athlete_id, client, external_user_id)
+    except garmin_service.GarminOfficialConnected:
+        # Never replace the official connection with the unofficial one.
+        raise HTTPException(
+            status_code=409,
+            detail="Garmin is already connected through Garmin Connect. Disconnect it first to use a password login.",
+        )
     _schedule_backfill(background_tasks, athlete_id, admin_db, days)
     return {
         "status": "success",
@@ -248,20 +255,33 @@ async def garmin_oauth_callback(
     Step 2: Garmin redirects here. Exchange the code with the PKCE verifier, read the
     Garmin user id and granted permissions, then park the tokens until the athlete who
     started the flow confirms from the app (``POST /oauth/garmin/complete``).
-    """
-    from app.routers.sync import _athlete_from_oauth_state, _oauth_return_response
 
+    Failures never return JSON (this is a browser on the API host): they go back to the
+    app like a success, with ``error=cancelled|expired|failed`` (sync.py helpers).
+    """
+    from app.routers.sync import (
+        OAUTH_ERROR_EXPIRED,
+        OAUTH_ERROR_FAILED,
+        _oauth_callback_provider_error,
+        _oauth_error_response,
+        _oauth_return_response,
+        _verify_oauth_state_for_error,
+    )
+
+    provider = garmin_official.PROVIDER
     if error or not code:
-        return {"status": "error", "message": "Garmin connection was cancelled. You can try again from Connected apps."}
-    athlete_id, web_return = await _athlete_from_oauth_state(state, garmin_official.PROVIDER)
+        return await _oauth_callback_provider_error(provider, state, error)
+    athlete_id, web_return, page = await _verify_oauth_state_for_error(state, provider)
+    if page is not None:
+        return page
     try:
         from app.services.oauth_state import verify_state
 
-        nonce = verify_state(state, garmin_official.PROVIDER).nonce
+        nonce = verify_state(state, provider).nonce
         verifier, consented_at = await garmin_official.take_pkce(nonce)
     except (OAuthStateError, garmin_official.GarminPkceUnavailable) as exc:
         logger.warning("[garmin.oauth.callback] pkce verifier unavailable: %s", exc)
-        raise HTTPException(status_code=400, detail="This connect link has expired. Please try again.")
+        return _oauth_error_response(provider, OAUTH_ERROR_EXPIRED, web_return)
     try:
         token_data = await garmin_official.exchange_code(code, verifier)
         access_token = token_data["access_token"]
@@ -274,16 +294,16 @@ async def garmin_oauth_callback(
             permissions = None
         result = await stash_pending_link(
             athlete_id,
-            garmin_official.PROVIDER,
+            provider,
             garmin_official.pending_link_data(token_data, garmin_user_id, permissions, consented_at),
         )
-        return _oauth_return_response(garmin_official.PROVIDER, result, web_return)
+        return _oauth_return_response(provider, result, web_return)
     except garmin_official.GarminOfficialError as exc:
         logger.warning("[garmin.oauth.callback] failed: %s", exc)
-        return {"status": "error", "message": "Garmin connection failed. Please try again."}
+        return _oauth_error_response(provider, OAUTH_ERROR_FAILED, web_return)
     except Exception as exc:  # noqa: BLE001
         logger.error("[garmin.oauth.callback] unexpected error_type=%s", type(exc).__name__)
-        return {"status": "error", "message": "Garmin connection failed. Please try again."}
+        return _oauth_error_response(provider, OAUTH_ERROR_FAILED, web_return)
 
 
 class GarminOAuthCompletePayload(BaseModel):
@@ -292,7 +312,10 @@ class GarminOAuthCompletePayload(BaseModel):
 
 @router.post(
     "/oauth/garmin/complete",
-    dependencies=[Depends(action_rate_limit("oauth_complete", 20, 3600, "Too many attempts. Try again later."))],
+    dependencies=[
+        Depends(require_health_data_consent),
+        Depends(action_rate_limit("oauth_complete", 20, 3600, "Too many attempts. Try again later.")),
+    ],
 )
 async def garmin_oauth_complete(
     payload: GarminOAuthCompletePayload,
@@ -339,8 +362,10 @@ async def garmin_disconnect(
 ):
     """
     Disconnect Garmin. Official connections: DELETE the registration at Garmin (Garmin
-    requires it for an in-app disconnect), delete the tokens and purge Garmin-sourced
-    data. Unofficial credential sessions: delete the stored session (data stays, as before).
+    requires it for an in-app disconnect), delete the tokens and purge the data that came
+    through Garmin's API; Garmin history imported earlier with the password login stays
+    (``kept_history``). Unofficial credential sessions: delete the stored session (data
+    stays, as before).
     """
     row = await asyncio.to_thread(garmin_official.load_connection, admin_db, athlete_id)
     official = bool(row and row.get("auth_method") == garmin_official.AUTH_METHOD_OAUTH2)
@@ -360,6 +385,7 @@ async def garmin_disconnect(
         "connected": False,
         "deregistered": result["deregistered"],
         "purged": bool(result["purged"]),
+        "kept_history": bool(result.get("kept_history")),
         "message": "Garmin unlinked successfully",
     }
 
@@ -374,7 +400,15 @@ def _require_webhook_secret(secret: str) -> None:
         raise HTTPException(status_code=404, detail="Not found")
 
 
-async def _lifecycle_webhook(request: Request, key: str, db) -> Response:
+async def _lifecycle_webhook(request: Request, key: str, db, background_tasks: BackgroundTasks) -> Response:
+    """Persist, then acknowledge: the notification is stored as a durable job
+    (garmin_webhook_jobs, kind lifecycle) before the 200 goes out and run in the
+    background; if that run fails or the replica restarts, garmin_official_jobs retries
+    the job. The handlers are idempotent (rows already gone are skipped) and skip a
+    connection linked after the notification arrived. If the job can't be stored, the
+    notification is processed inline and a failure answers 500 so Garmin redelivers."""
+    from app.services import garmin_official_jobs
+
     body = await request.body()
     try:
         payload = json.loads(body)
@@ -382,28 +416,32 @@ async def _lifecycle_webhook(request: Request, key: str, db) -> Response:
         return Response(status_code=400)
     if not isinstance(payload, dict):
         return Response(status_code=400)
+    entries = garmin_official.notification_entries(payload, key)
+    if not entries:
+        return Response(status_code=200)
+    job = await asyncio.to_thread(garmin_official_jobs.enqueue_lifecycle, db, key, entries)
+    if job is not None:
+        background_tasks.add_task(garmin_official_jobs.run_webhook_job_now, db, job)
+        return Response(status_code=200)
     try:
-        if key == "deregistrations":
-            await garmin_official.handle_deregistrations(db, garmin_official.notification_entries(payload, key))
-        else:
-            await garmin_official.handle_permission_changes(db, garmin_official.notification_entries(payload, key))
+        await garmin_official_jobs.run_lifecycle(db, key, entries, datetime.now(timezone.utc).isoformat())
     except Exception as exc:  # noqa: BLE001
-        # Non-2xx so Garmin redelivers; handlers are idempotent (rows already gone are skipped).
         logger.error("[garmin.webhook.%s] failed error_type=%s", key, type(exc).__name__, exc_info=True)
         return Response(status_code=500)
     return Response(status_code=200)
 
 
 @router.post("/garmin/webhook/deregistrations/{secret}", dependencies=[Depends(_require_webhook_secret)])
-async def garmin_deregistration_webhook(request: Request, db=Depends(get_admin_db)):
+async def garmin_deregistration_webhook(request: Request, background_tasks: BackgroundTasks, db=Depends(get_admin_db)):
     """Garmin "Deregistrations" notification: the user removed Astraphe AI in Garmin Connect.
     Configure this URL (with GARMIN_LIFECYCLE_PATH_TOKEN, or legacy GARMIN_WEBHOOK_SECRET,
-    as the last path segment) in the Garmin developer portal. Deletes the tokens and purges Garmin-sourced data."""
-    return await _lifecycle_webhook(request, "deregistrations", db)
+    as the last path segment) in the Garmin developer portal. Deletes the tokens and purges
+    the data that came through Garmin's API."""
+    return await _lifecycle_webhook(request, "deregistrations", db, background_tasks)
 
 
 @router.post("/garmin/webhook/user-permissions/{secret}", dependencies=[Depends(_require_webhook_secret)])
-async def garmin_permissions_webhook(request: Request, db=Depends(get_admin_db)):
-    """Garmin "User Permissions Change" notification: stores the new permissions, purges
-    data of any kind the user stopped sharing, disconnects when nothing is shared."""
-    return await _lifecycle_webhook(request, "userPermissionsChange", db)
+async def garmin_permissions_webhook(request: Request, background_tasks: BackgroundTasks, db=Depends(get_admin_db)):
+    """Garmin "User Permissions Change" notification: stores the new permissions and purges
+    data of any kind the user stopped sharing (the registration stays)."""
+    return await _lifecycle_webhook(request, "userPermissionsChange", db, background_tasks)
