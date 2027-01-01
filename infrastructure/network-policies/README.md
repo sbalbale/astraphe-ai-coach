@@ -162,6 +162,8 @@ Then check, within a minute or two:
 
 Why the LoadBalancer rules list those sources: a request to a node's klipper-lb hostPort (NPM on the VIP node calling `10.1.1.60:8012`) is DNATed and masqueraded by the svclb pod in `kube-system`, so the backend sees the svclb pod's IP. A request to a LoadBalancer IP that kube-proxy handles (`10.1.1.200-203:<port>`) is masqueraded to the receiving node's `flannel.1` (`10.42.N.0`) or `cni0` (`10.42.N.1`) address. Who may reach those ports on the LAN is set by each Service's `loadBalancerSourceRanges` (enforced by the svclb pods and kube-proxy), not by these policies.
 
+**LAN exposure of the LoadBalancers** (applied live 2027-01-01, not in this repo because the Services aren't): `studio-lb` (8012), `kong-lb` (8001) and `supavisor-lb` (5432) have `loadBalancerSourceRanges: [10.1.1.60/32, 10.1.1.200/32, 10.1.1.201/32, 10.1.1.202/32, 10.1.1.203/32]`, so only the nodes and the VIP reach them. NPM (hostNetwork on the VIP node) and Uptime Kuma (pod traffic to a LAN address leaves masqueraded as its node's IP) keep working; other LAN hosts are refused. Backups of the pre-change Services are in `/root/<name>.backup-<UTC>.yaml` on k3s-5h03. Changing the ranges re-rolls the svclb DaemonSet (`maxSurge: 0`), which drops that port on each node for about a second; for `kong-lb`, point NPM's supabase.astrapheai.com host at Kong's ClusterIP (`kong.supabase.svc`, `10.43.69.124:8000`) for the duration, then point it back.
+
 Not affected: CI migrations (`kubectl port-forward` to `supabase-db-0` enters the pod's network namespace) and kubelet probes (own node). Egress (SMTP, OAuth, webhooks, `pg_net`) stays open.
 
 Before applying (read-only):
