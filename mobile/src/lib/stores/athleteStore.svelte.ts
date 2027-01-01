@@ -624,7 +624,9 @@ export class AthleteState {
 
       if (metricsData) this.assignIfChanged('metrics', metricsData);
       // A weight save reloads biometrics itself; don't let this older response undo it.
-      if (biometricsData && profileWritesAtStart === this._profileWrites) {
+      // With no series yet there's nothing to undo: keep it, or a profile write while this
+      // was in flight (e.g. fetchAll's timezone sync) left Today on "Loading readiness".
+      if (biometricsData && (profileWritesAtStart === this._profileWrites || this.biometrics == null)) {
         // Merge rather than replace: keep older pages already loaded by paging back.
         this.assignIfChanged('biometrics', mergeBiometricsRefresh(this.biometrics, biometricsData));
         this.biometricsLoadFailed = false;

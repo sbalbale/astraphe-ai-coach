@@ -28,15 +28,36 @@ export function summaryBasis(analysis: unknown): SummaryBasis {
 }
 
 /**
- * May the summary be shown beside a readiness card reading `cardDate`'s row (null: the card
- * has no recovery row, it shows "--")? Never when the summary may quote numbers the card
- * doesn't have.
+ * The basis of a dashboard-summary response, keeping a basis already known for the same
+ * text: stale cached text the app saw fresh earlier (same words) still quotes the row it
+ * quoted then.
+ */
+export function responseBasis(
+  analysis: unknown,
+  content: string,
+  known: { content: string; basis: SummaryBasis } | null | undefined
+): SummaryBasis {
+  const basis = summaryBasis(analysis);
+  if (basis !== undefined) return basis;
+  return known && known.content === content ? known.basis : undefined;
+}
+
+/**
+ * May the summary be shown beside a readiness card showing `cardDate`'s row (null: the card
+ * shows no recovery numbers)? Never when the summary may quote numbers the card doesn't
+ * show, so a summary of unknown basis is withheld too (the server regenerates it, and the
+ * next load names its row).
  */
 export function summaryFitsCard(basis: SummaryBasis, cardDate: string | null): boolean {
   if (basis === null) return true;
-  // Unknown: it may quote recovery numbers, so only beside a card that has some.
-  if (basis === undefined) return cardDate !== null;
+  if (basis === undefined) return false;
   return basis === cardDate;
+}
+
+/** A finite recovery score, as the server picks its row (a real 0 counts; null or '' don't). */
+function hasRecoveryScore(v: unknown): boolean {
+  if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return false;
+  return Number.isFinite(Number(v));
 }
 
 /**
@@ -45,13 +66,10 @@ export function summaryFitsCard(basis: SummaryBasis, cardDate: string | null): b
  */
 export function seriesLacksBasis(
   basis: SummaryBasis,
-  series: Array<{ date?: unknown; recovery_score?: unknown; readiness_score?: unknown }> | null | undefined
+  series: Array<{ date?: unknown; recovery_score?: unknown }> | null | undefined
 ): boolean {
   if (typeof basis !== 'string' || !series) return false;
   return !series.some(
-    (r) =>
-      typeof r?.date === 'string' &&
-      r.date.slice(0, 10) === basis &&
-      [r.recovery_score, r.readiness_score].some((v) => typeof v === 'number' && Number.isFinite(v) && v > 0)
+    (r) => typeof r?.date === 'string' && r.date.slice(0, 10) === basis && hasRecoveryScore(r.recovery_score)
   );
 }

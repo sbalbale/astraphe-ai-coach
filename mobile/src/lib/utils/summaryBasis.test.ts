@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { seriesLacksBasis, summaryBasis, summaryFitsCard } from './summaryBasis';
+import { responseBasis, seriesLacksBasis, summaryBasis, summaryFitsCard } from './summaryBasis';
 
 // AST-33, 2027-01-01: the Today card showed Readiness "No data" with Recovery, HRV and Sleep
 // "--" (its biometrics series hadn't loaded) while the AI summary below quoted recovery 76,
@@ -37,9 +37,27 @@ describe('summaryFitsCard', () => {
     expect(summaryFitsCard(null, '2027-01-01')).toBe(true);
   });
 
-  it('shows a summary of unknown basis only beside a card with recovery numbers', () => {
+  it('withholds a summary of unknown basis: it may quote another day than the card shows', () => {
     expect(summaryFitsCard(undefined, null)).toBe(false);
-    expect(summaryFitsCard(undefined, '2027-01-01')).toBe(true);
+    expect(summaryFitsCard(undefined, '2027-01-01')).toBe(false);
+  });
+});
+
+describe('responseBasis', () => {
+  const known = { content: 'Recovery 82, HRV 48.', basis: '2026-12-31' };
+
+  it("takes the server's basis when it names one", () => {
+    expect(responseBasis({ recovery_date: '2027-01-01' }, 'Recovery 76.', known)).toBe('2027-01-01');
+    expect(responseBasis({ recovery_date: null }, 'Form is high.', known)).toBeNull();
+  });
+
+  it('keeps the known basis for stale text the app already saw fresh (same words)', () => {
+    expect(responseBasis({ stale: true, recovery_date: null }, 'Recovery 82, HRV 48.', known)).toBe('2026-12-31');
+  });
+
+  it('is unknown for stale text it has not seen', () => {
+    expect(responseBasis({ stale: true, recovery_date: null }, 'Other words.', known)).toBeUndefined();
+    expect(responseBasis({ stale: true }, 'Recovery 82, HRV 48.', undefined)).toBeUndefined();
   });
 });
 

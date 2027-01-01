@@ -992,6 +992,18 @@ describe('biometrics load failure', () => {
     expect(athleteStore.biometricsLoadFailed).toBe(false);
   });
 
+  it('keeps the first series even when the timezone sync writes the profile while it loads', async () => {
+    // The profile's offset differs from the device's, so fetchAll PATCHes it after tier 1.
+    resolveAllTier1({ getAthleteProfile: { id: 'ath-1', timezone_offset_min: CURRENT_TZ_OFFSET_MIN + 60 } });
+    resolveAllTier2();
+    let release!: (v: unknown) => void;
+    apiMock.getBiometricsPage.mockReturnValue(new Promise((r) => (release = r)));
+    await athleteStore.fetchAll();
+    await vi.waitFor(() => expect(apiMock.patchAthleteProfile).toHaveBeenCalled());
+    release({ series: [{ date: '2027-01-01', recovery_score: 76 }], page: {} });
+    await vi.waitFor(() => expect(athleteStore.biometrics?.series).toHaveLength(1));
+  });
+
   it('reset clears the flag', async () => {
     resolveAllTier1();
     resolveAllTier2();

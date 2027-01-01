@@ -13,7 +13,7 @@
     setCachedSummary,
     type CachedSummary
   } from '$lib/stores/dashboardSummaryCache';
-  import { seriesLacksBasis, summaryBasis, summaryFitsCard } from '$lib/utils/summaryBasis';
+  import { responseBasis, seriesLacksBasis, summaryFitsCard } from '$lib/utils/summaryBasis';
   import { getCacheOwner } from '$lib/stores/cacheOwner';
   import Tag from '$lib/components/Tag.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
@@ -351,7 +351,7 @@
         const result = res?.analysis;
         const isProvisional =
           result?.fallback === true || result?.stale === true;
-        const basis = summaryBasis(result);
+        const basis = responseBasis(result, next ?? '', untrack(() => getCachedSummaryEntry(endDay)));
         if (getCacheOwner() !== owner) return;
         if (next && !isProvisional) setCachedSummary(endDay, next, requestedAt, basis);
 
@@ -370,8 +370,11 @@
   // own read. Show the summary only when it quotes the row the card shows (or no recovery
   // numbers at all), so it never cites numbers the card says don't exist; otherwise the
   // form-only fallback stands in until the two agree.
-  /** The day whose recovery row the card (or the waiting card) shows; null: none. */
-  const cardRecoveryDate = $derived(current.row ? current.date : null);
+  /**
+   * The day whose recovery numbers the readiness card shows; null: none. The waiting card
+   * (last night not synced) shows Recovery, HRV and Sleep as not yet, so it has none.
+   */
+  const cardRecoveryDate = $derived(current.row && !waitingForSleep ? current.date : null);
   const shownSummary = $derived(
     analysis && summaryFitsCard(analysis.basis, cardRecoveryDate) ? analysis.content : null
   );
@@ -432,7 +435,11 @@
     form: isFiniteNumber(todayTsb) ? todayTsb : null,
     stale: current.isStale,
     notes: [
-      ...(recoveryLoadFailed ? ["Recovery didn't load — check your connection"] : []),
+      ...(recoveryLoadFailed
+        ? ["Recovery didn't load — check your connection"]
+        : recoveryUnloaded
+          ? ['Loading recovery…']
+          : []),
       ...(isCalibrating ? ['Calibrating · fitness and form firm up after 42 days'] : []),
       ...(carryOverLabel ? [carryOverLabel] : []),
       ...(current.isStale

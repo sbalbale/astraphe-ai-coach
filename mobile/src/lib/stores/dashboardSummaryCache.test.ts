@@ -20,7 +20,7 @@ describe('dashboard AI summary cache', () => {
   it('stores and returns a summary for the current user', () => {
     setCachedSummary('2026-12-08', 'HRV is up, go easy.');
     expect(getCachedSummary('2026-12-08')).toBe('HRV is up, go easy.');
-    expect(localStorage.getItem('astraphe:dashboard-ai-summary:v4:user-a')).toContain('HRV is up');
+    expect(localStorage.getItem('astraphe:dashboard-ai-summary:v5:user-a')).toContain('HRV is up');
   });
 
   it('never shows one user the summary of another (memo and storage)', () => {
@@ -103,9 +103,9 @@ describe('the recovery row a cached summary quotes (AST-33)', () => {
     expect(getCachedSummary('2027-01-01')).toBe('Recovery 76, HRV 77.');
   });
 
-  it('reads a summary stored before the basis existed as of unknown basis', () => {
+  it('reads a summary stored without a basis as of unknown basis', () => {
     clearDashboardSummaryCache(); // drop the memo, so it's rebuilt from storage
-    localStorage.setItem('astraphe:dashboard-ai-summary:v4:user-a', JSON.stringify({ '2027-01-01': 'Old text' }));
+    localStorage.setItem('astraphe:dashboard-ai-summary:v5:user-a', JSON.stringify({ '2027-01-01': 'Old text' }));
     setCacheOwner('user-a');
     expect(getCachedSummaryEntry('2027-01-01')).toEqual({ content: 'Old text', basis: undefined });
   });

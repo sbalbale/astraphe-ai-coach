@@ -9,7 +9,7 @@ import type { SummaryBasis } from '$lib/utils/summaryBasis';
  * unknown.
  */
 const KEY_PREFIX = 'astraphe:dashboard-ai-summary:';
-const VERSION = 'v4';
+const VERSION = 'v5'; // v5: entries carry the recovery row they quote
 const MAX_DAYS = 14;
 
 function storageKey(owner: string | null): string | null {
@@ -24,8 +24,8 @@ export function sanitizeAiSummary(content: string): string {
 export type CachedSummary = { content: string; basis: SummaryBasis };
 
 /**
- * Stored per day as `{ c: content, r: recovery date | null }`. A bare string (written
- * before the summary named its recovery row) loads with an unknown basis.
+ * Stored per day as `{ c: content, r: recovery date | null }`; a bare string is a summary
+ * whose basis is unknown.
  */
 type StoredSummary = string | { c: string; r?: string | null };
 
