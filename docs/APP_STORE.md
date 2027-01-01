@@ -197,8 +197,18 @@ consent) have shipped. Don't paste a claim the deployed build doesn't make true.
 >   already has sample data, so you don't need to connect anything.
 > - The app doesn't use encryption beyond what iOS provides.
 > - Available in the United States only.
+> - Premium is also sold as an auto-renewable in-app subscription (Upgrade screen). Sandbox
+>   purchases work on the demo account.
 
 Fill in Contact Information with a monitored email and phone.
+
+**Sandbox purchases.** App Review and TestFlight buy in the App Store sandbox against the
+production server. The server stores those purchases but grants Premium from them only to
+the user ids in `APPLE_IAP_SANDBOX_USER_IDS` (comma-separated UUIDs), and they never use a
+founding spot (docs/BILLING.md, "Sandbox"). Before submitting, add the demo account's user
+id (and any internal testers) to `APPLE_IAP_SANDBOX_USER_IDS` and restart the API.
+Otherwise a sandbox purchase on an account not on the list succeeds in StoreKit but doesn't
+unlock Premium.
 
 ## 8. Demo account seed script (outline, to be written)
 
@@ -215,7 +225,9 @@ Write `scripts/seed_review_account.py` (run by the operator, never by CI):
    `email_confirm: true` (email confirmations are on in `config.toml`) and adult profile
    values (DOB band 18+, US, sex, height, weight), with the US-residency, age and consent
    records U3 requires already accepted.
-3. Set `app_metadata.tier = 'premium'` (no expiry) so the coach and memories work.
+3. Set `app_metadata.tier = 'premium'` (no expiry) so the coach and memories work, and
+   print the user id so the operator adds it to `APPLE_IAP_SANDBOX_USER_IDS` (sandbox
+   purchases on the demo account then behave like real ones).
 4. Insert sample data with the same generator as `seed_garmin_demo.sql` (12 weeks of
    workouts, biometrics, `tss_history`) but source `demo`, not `garmin`, so no Garmin
    attribution or terms apply and nothing pretends to be a real device. No GPS routes from
@@ -230,7 +242,7 @@ Write `scripts/seed_review_account.py` (run by the operator, never by CI):
 - [ ] A TestFlight build from the workflow (see below) installs and works on a real iPhone.
 - [ ] Privacy report (Organizer → right-click archive → Generate Privacy Report) matches §2.
 - [ ] App Privacy label, age rating, territory (US only), review notes and demo account up to
-      date.
+      date; the demo account's user id is in `APPLE_IAP_SANDBOX_USER_IDS`.
 - [ ] Privacy policy, Terms (EULA) and Consumer Health Data policy live at the URLs in
       `mobile/src/lib/legalLinks.ts`.
 - [ ] No "coming soon" UI on iOS.

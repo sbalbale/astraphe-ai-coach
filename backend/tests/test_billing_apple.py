@@ -146,6 +146,7 @@ def _configure(monkeypatch, *, stripe=False):
     monkeypatch.setattr(settings, "APPLE_IAP_PRODUCT_ANNUAL", ANNUAL)
     monkeypatch.setattr(settings, "APPLE_IAP_APP_APPLE_ID", 1234567890)
     monkeypatch.setattr(settings, "APPLE_IAP_ALLOW_SANDBOX", True)
+    monkeypatch.setattr(settings, "APPLE_IAP_SANDBOX_USER_IDS", "")
     monkeypatch.setattr(apple_iap, "trusted_roots", lambda: [CA.root])
     if stripe:
         monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "sk_test_x")
@@ -342,8 +343,40 @@ def test_sandbox_only_when_allowed(apple, monkeypatch):
     sandbox = CA.sign(_txn(environment="Sandbox"))
     assert apple.post("/v1/billing/apple/transactions", json={"signed_transactions": [sandbox]}).status_code == 400
     monkeypatch.setattr(settings, "APPLE_IAP_ALLOW_SANDBOX", True)
-    assert apple.post("/v1/billing/apple/transactions", json={"signed_transactions": [sandbox]}).status_code == 200
+    r = apple.post("/v1/billing/apple/transactions", json={"signed_transactions": [sandbox]})
+    assert r.status_code == 200 and r.json()["linked"] == 1
     assert _subs(apple)[0]["environment"] == "Sandbox"
+    # Stored (App Review's purchase flow works) but nobody paid: no Premium by default.
+    assert r.json()["tier"] == "free" and apple.users[UID].app_metadata["tier"] == "free"
+
+
+def test_sandbox_grants_premium_only_to_listed_accounts(apple, monkeypatch):
+    monkeypatch.setattr(settings, "APPLE_IAP_SANDBOX_USER_IDS", f" {OTHER} , {UID.upper()} ")
+    r = apple.post("/v1/billing/apple/transactions", json={"signed_transactions": [CA.sign(_txn(environment="Sandbox"))]})
+    assert r.status_code == 200 and r.json()["tier"] == "premium"
+    meta = apple.users[UID].app_metadata
+    assert meta["tier"] == "premium" and meta["premium_source"] == "apple"
+    # Taken off the list: the next sync drops the billing Premium.
+    monkeypatch.setattr(settings, "APPLE_IAP_SANDBOX_USER_IDS", OTHER)
+    import asyncio
+
+    from app.services import entitlements
+
+    assert asyncio.run(entitlements.sync_user_entitlement(apple.db, UID)) == "free"
+
+
+def test_entitlement_rules_by_environment(monkeypatch):
+    from app.services import entitlements
+
+    monkeypatch.setattr(settings, "APPLE_IAP_SANDBOX_USER_IDS", "tester")
+    base = {"status": "active", "user_id": "someone"}
+    assert entitlements.subscription_grants_premium({**base, "provider": "stripe", "environment": None})
+    assert entitlements.subscription_grants_premium({**base, "provider": "apple", "environment": "Production"})
+    assert not entitlements.subscription_grants_premium({**base, "provider": "apple", "environment": "Sandbox"})
+    assert entitlements.subscription_grants_premium({**base, "user_id": "tester", "environment": "Sandbox"})
+    assert not entitlements.subscription_grants_premium({**base, "user_id": "tester", "environment": "Sandbox", "status": "expired"})
+    # Ownership still follows the status: an active Sandbox row can't be taken by another token.
+    assert entitlements.has_paid_status({**base, "environment": "Sandbox"})
 
 
 def test_unknown_product_and_bad_signature(apple):
@@ -569,3 +602,21 @@ def test_founding_product_hidden_when_sold_out_but_purchase_still_honored(apple_
     txn = _txn("2000000000000078", product=FOUNDING, price=59990)
     r = apple_founding.post("/v1/billing/apple/transactions", json={"signed_transactions": [CA.sign(txn)]})
     assert r.status_code == 200 and r.json()["tier"] == "premium"
+
+
+def test_sandbox_founding_purchase_never_takes_a_spot(apple_founding, monkeypatch):
+    from app.services import founding
+
+    # Even an allow-listed tester (Premium) doesn't use up a founding spot.
+    monkeypatch.setattr(settings, "APPLE_IAP_SANDBOX_USER_IDS", UID)
+    txn = _txn("2000000000000079", product=FOUNDING, price=59990, environment="Sandbox")
+    r = apple_founding.post("/v1/billing/apple/transactions", json={"signed_transactions": [CA.sign(txn)]})
+    assert r.status_code == 200 and r.json()["tier"] == "premium"
+    (row,) = _subs(apple_founding)
+    assert row["plan"] == "founding" and not row.get("founding_paid_at")
+    assert founding.availability_sync(apple_founding.db, OTHER)["spots_left"] == 2
+    # The tester's sandbox purchase doesn't stop a real founding purchase later.
+    assert founding.availability_sync(apple_founding.db, UID)["eligible"] is True
+    # A Sandbox row that was marked paid before this fix doesn't count either.
+    row["founding_paid_at"] = NOW.isoformat()
+    assert founding.availability_sync(apple_founding.db, OTHER)["spots_left"] == 2
