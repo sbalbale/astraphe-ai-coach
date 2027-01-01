@@ -75,6 +75,9 @@ spec:
       spec:
         accessModes: [ReadWriteOnce]
         # WAL + blocks. Longhorn, like Loki, so Tempo can move between nodes.
+        # The PVC itself was moved to longhorn-encrypted by hand on 2026-12-31. This
+        # template is immutable on the live StatefulSet, so it stays longhorn: changing
+        # it needs a delete --cascade=orphan and re-create of the StatefulSet.
         storageClassName: longhorn
         resources:
           requests: { storage: 10Gi }
