@@ -1,14 +1,15 @@
 <!--
-  Garmin attribution for a screen (Garmin brand guidelines): "Garmin [device model]" beside the
-  screen's title when the data shown came from Garmin (`source`) or is derived partly from it
-  (`derived`: scores, load, AI insights). Shows nothing when neither applies.
+  Garmin attribution for a screen (Garmin brand guidelines), beside the screen's title:
+  "Garmin [device model]" when the data shown came from Garmin (`source`), else "Derived in part
+  from Garmin data" when its numbers (scores, load, trends) build on Garmin data (`derived`).
+  Shows nothing when neither applies.
 
   `placement="header"` (default): puts it in the layout's page-header eyebrow
   ("Fri 01 · Garmin Forerunner 965") for as long as this is mounted, and renders nothing here.
   `placement="inline"`: renders it here, as a quiet line, for screens without that header.
 -->
 <script lang="ts">
-  import GarminAttribution from './GarminAttribution.svelte';
+  import GarminHeaderLabel from './GarminHeaderLabel.svelte';
   import { claimGarminHeader } from '$lib/stores/garminHeader.svelte';
 
   interface Props {
@@ -26,10 +27,10 @@
 
   $effect(() => {
     if (placement !== 'header' || !show) return;
-    return claimGarminHeader(device);
+    return claimGarminHeader({ device, derivedOnly: !source });
   });
 </script>
 
 {#if placement === 'inline' && show}
-  <p class="m-0 font-mono text-[11px] text-text2 {className}" data-testid="garmin-data-notes"><GarminAttribution {device} /></p>
+  <p class="m-0 font-mono text-[11px] text-text2 {className}" data-testid="garmin-data-notes"><GarminHeaderLabel {source} {device} /></p>
 {/if}

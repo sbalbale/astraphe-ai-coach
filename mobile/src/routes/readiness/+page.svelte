@@ -1,5 +1,5 @@
 <script lang="ts">
-  import GarminAttribution from '$lib/components/GarminAttribution.svelte';
+  import GarminHeaderLabel from '$lib/components/GarminHeaderLabel.svelte';
   import { biometricFromGarmin, hasGarminLink } from '$lib/utils/garminConnect';
   import { localDay } from '$lib/utils/localDay';
   import { onMount } from 'svelte';
@@ -226,7 +226,7 @@
     {#if waiting}
       <!-- Today isn't scored until last night's sleep syncs (as Today shows it) -->
       <header class="flex flex-col gap-2.5">
-        <span class="font-mono text-[11px] text-text2">{format(now, 'EEE d MMM')} · Readiness{#if garminDerived} · <GarminAttribution />{/if}</span>
+        <span class="font-mono text-[11px] text-text2">{format(now, 'EEE d MMM')} · Readiness{#if garminDerived} · <GarminHeaderLabel source={garminSource} />{/if}</span>
         <span class="block w-8 h-1 rounded-full bg-text2/60 mt-4 mb-2" aria-label="No score yet"></span>
         <span class="text-[15px] text-amber">Waiting for sleep</span>
         <p class="m-0 text-[15px] leading-normal text-text1">
@@ -240,7 +240,7 @@
     {:else}
     <!-- Score + verdict -->
     <header class="flex flex-col gap-2.5">
-      <span class="font-mono text-[11px] text-text2">{format(now, 'EEE d MMM')} · Readiness{#if garminDerived} · <GarminAttribution />{/if}</span>
+      <span class="font-mono text-[11px] text-text2">{format(now, 'EEE d MMM')} · Readiness{#if garminDerived} · <GarminHeaderLabel source={garminSource} />{/if}</span>
       <div class="flex items-end gap-4">
         <span class="font-display text-[96px] leading-[0.85]">{score}</span>
         <span class="flex flex-col gap-1 pb-1.5">

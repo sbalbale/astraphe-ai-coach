@@ -4,7 +4,7 @@
    * summary with its navigator, the week's activities, and the load note.
    */
   import { hasGarminLink, workoutFromGarmin, workoutGarminLabel } from '$lib/utils/garminConnect';
-  import GarminAttribution from '$lib/components/GarminAttribution.svelte';
+  import GarminHeaderLabel from '$lib/components/GarminHeaderLabel.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { format } from 'date-fns';
   import WeekNavigator from '$lib/components/WeekNavigator.svelte';
@@ -57,7 +57,7 @@
   <div class="flex justify-between items-end">
     <div class="flex flex-col gap-1">
       <!-- Training load is derived partly from Garmin data: attribution beside the title (Garmin brand guidelines). -->
-      <span class="font-mono text-[11px] text-text2 break-words">{eyebrow}{#if garminDerived}{eyebrow ? ' · ' : ''}<GarminAttribution />{/if}</span>
+      <span class="font-mono text-[11px] text-text2 break-words">{eyebrow}{#if garminDerived}{eyebrow ? ' · ' : ''}<GarminHeaderLabel source={false} />{/if}</span>
       <h1 class="m-0 font-display font-normal text-[36px] leading-none">Training</h1>
     </div>
     <button

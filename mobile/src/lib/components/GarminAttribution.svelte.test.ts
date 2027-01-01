@@ -6,6 +6,7 @@ vi.mock('$lib/api', () => ({ api: { get: apiGet } }));
 
 import GarminAttribution from './GarminAttribution.svelte';
 import GarminDataNotes from './GarminDataNotes.svelte';
+import GarminHeaderLabel from './GarminHeaderLabel.svelte';
 import { garminConnection } from '$lib/stores/garminConnection.svelte';
 import { claimGarminHeader, garminHeader } from '$lib/stores/garminHeader.svelte';
 
@@ -76,16 +77,15 @@ describe('GarminDataNotes', () => {
   it('puts the attribution in the page header by default, and takes it back on unmount', () => {
     const { target, m } = render(GarminDataNotes, { source: true, derived: true, device: 'Edge 1050' });
     expect(target.querySelector('[data-testid="garmin-data-notes"]')).toBeNull();
-    expect(garminHeader).toEqual({ active: true, device: 'Edge 1050' });
+    expect(garminHeader).toEqual({ active: true, derivedOnly: false, device: 'Edge 1050' });
     unmount(m);
     mounted = mounted.filter((x) => x !== m);
     expect(garminHeader.active).toBe(false);
   });
 
-  it('claims the header for derived-only views too', () => {
+  it('claims the header for derived-only views without naming a device', () => {
     render(GarminDataNotes, { derived: true });
-    expect(garminHeader.active).toBe(true);
-    expect(garminHeader.device).toBeUndefined();
+    expect(garminHeader).toEqual({ active: true, derivedOnly: true, device: undefined });
   });
 
   it('renders one quiet inline line when asked', () => {
@@ -96,12 +96,26 @@ describe('GarminDataNotes', () => {
   });
 });
 
+describe('GarminHeaderLabel', () => {
+  it('names the device when the data came from Garmin', () => {
+    const { target } = render(GarminHeaderLabel, { source: true, device: 'Forerunner 965' });
+    expect(target.textContent?.trim()).toBe('Garmin Forerunner 965');
+  });
+
+  it('says the numbers are derived in part from Garmin data otherwise', () => {
+    const { target } = render(GarminHeaderLabel, { source: false, device: 'Forerunner 965' });
+    expect(target.textContent?.trim()).toBe('Derived in part from Garmin data');
+    expect(target.textContent).not.toContain('Forerunner');
+    expect(apiGet).not.toHaveBeenCalled();
+  });
+});
+
 describe('claimGarminHeader', () => {
   it("doesn't let an old page's cleanup clear a newer page's claim", () => {
-    const releaseOld = claimGarminHeader('Forerunner 965');
-    const releaseNew = claimGarminHeader(null);
+    const releaseOld = claimGarminHeader({ device: 'Forerunner 965' });
+    const releaseNew = claimGarminHeader({ derivedOnly: true });
     releaseOld();
-    expect(garminHeader).toEqual({ active: true, device: null });
+    expect(garminHeader).toEqual({ active: true, derivedOnly: true, device: undefined });
     releaseNew();
     expect(garminHeader.active).toBe(false);
   });

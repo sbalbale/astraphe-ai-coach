@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   GARMIN_AI_STATEMENT,
   GARMIN_COACH_NOTE,
+  GARMIN_DERIVED_LABEL,
   GARMIN_UNOFFICIAL_WARNING,
   biometricFromGarmin,
   garminAttributionLabel,
@@ -103,6 +104,7 @@ describe('Garmin link state', () => {
   });
   it('names Garmin as a contributing source in the coach note', () => {
     expect(GARMIN_COACH_NOTE).toBe('uses Garmin data');
+    expect(GARMIN_DERIVED_LABEL).toBe('Derived in part from Garmin data');
   });
 });
 

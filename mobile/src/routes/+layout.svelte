@@ -20,7 +20,7 @@
   import { format } from 'date-fns';
   import { pageHeader } from '$lib/stores/pageHeader.svelte';
   import { garminHeader } from '$lib/stores/garminHeader.svelte';
-  import GarminAttribution from '$lib/components/GarminAttribution.svelte';
+  import GarminHeaderLabel from '$lib/components/GarminHeaderLabel.svelte';
   import { isProfileComplete } from '$lib/utils/profile';
   import DatePicker from '$lib/components/DatePicker.svelte';
   import { subtabsFor, titleFor } from '$lib/navTabs';
@@ -387,15 +387,13 @@
       <!-- Mobile Header: serif page title + avatar (Me) -->
       <!--
         The eyebrow carries the Garmin attribution beside the title (Garmin brand guidelines), so
-        it wraps rather than truncates. Beside the wide day picker (Body) it takes its own line.
+        it takes its own full-width line and wraps rather than truncates or pushes the controls.
       -->
-      {#snippet mobileEyebrowLine(cls: string)}
-        <span class="font-mono text-[11px] text-text2 break-words {cls}" data-testid="page-eyebrow">{mobileEyebrow}{#if garminHeader.active}{mobileEyebrow ? ' · ' : ''}<GarminAttribution device={garminHeader.device} />{/if}</span>
-      {/snippet}
-      <div class="px-5 pt-4 {mobileSubtabs ? 'pb-3' : 'pb-2'} flex flex-wrap gap-y-1 {pageHeader.dateMax ? 'items-center' : 'items-end'} justify-between shrink-0">
-        {#if (mobileEyebrow || garminHeader.active) && pageHeader.dateMax}{@render mobileEyebrowLine('w-full')}{/if}
-        <div class="flex flex-col gap-1 min-w-0">
-          {#if (mobileEyebrow || garminHeader.active) && !pageHeader.dateMax}{@render mobileEyebrowLine('')}{/if}
+      <div class="px-5 pt-4 {mobileSubtabs ? 'pb-3' : 'pb-2'} flex flex-wrap gap-x-3 gap-y-1 {pageHeader.dateMax ? 'items-center' : 'items-end'} justify-between shrink-0">
+        {#if mobileEyebrow || garminHeader.active}
+          <span class="w-full font-mono text-[11px] text-text2 break-words" data-testid="page-eyebrow">{mobileEyebrow}{#if garminHeader.active}{mobileEyebrow ? ' · ' : ''}<GarminHeaderLabel source={!garminHeader.derivedOnly} device={garminHeader.device} />{/if}</span>
+        {/if}
+        <div class="flex-1 basis-0 min-w-0">
           <h1 class="font-display text-[36px] leading-none text-text0">{pageHeader.title || headerTitle}</h1>
         </div>
         {@render headerControls(false)}
@@ -448,7 +446,7 @@
       <header class="relative z-20 px-10 pt-8 pb-6 flex justify-between items-end gap-6 shrink-0">
         <div class="flex flex-col gap-2 min-w-0">
           {#if wideEyebrow || garminHeader.active}
-            <span class="font-mono text-[12px] text-text2 break-words" data-testid="page-eyebrow">{wideEyebrow}{#if garminHeader.active}{wideEyebrow ? ' · ' : ''}<GarminAttribution device={garminHeader.device} />{/if}</span>
+            <span class="font-mono text-[12px] text-text2 break-words" data-testid="page-eyebrow">{wideEyebrow}{#if garminHeader.active}{wideEyebrow ? ' · ' : ''}<GarminHeaderLabel source={!garminHeader.derivedOnly} device={garminHeader.device} />{/if}</span>
           {/if}
           <h1 class="m-0 font-display font-normal text-[44px] leading-none text-text0 truncate">{pageHeader.wideTitle || pageHeader.title || headerTitle}</h1>
         </div>
