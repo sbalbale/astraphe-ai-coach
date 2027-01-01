@@ -1,4 +1,4 @@
-"""Read-only MCP tools for Astraphe (Phase 1 — see docs/MCP_SERVER.md).
+"""Read-only MCP tools for Astraphe AI (Phase 1 — see docs/MCP_SERVER.md).
 
 Every tool here is a thin wrapper: build an args dict from typed parameters (MCPServer
 infers each tool's JSON Schema inputSchema from these type hints), then dispatch into

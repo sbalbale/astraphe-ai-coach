@@ -181,7 +181,7 @@
     'p-0 border-0 bg-transparent text-blue text-[13px] font-medium cursor-pointer disabled:text-text2 disabled:cursor-not-allowed';
 </script>
 
-<svelte:head><title>Download my data · Astraphe</title></svelte:head>
+<svelte:head><title>Download my data · Astraphe AI</title></svelte:head>
 
 {#if jobId}
   <div class="flex flex-col gap-5 pb-6">

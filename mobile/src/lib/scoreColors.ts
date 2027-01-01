@@ -1,4 +1,4 @@
-// ASTRAPHE color rules — centralized semantic styling.
+// Astraphe AI color rules — centralized semantic styling.
 //
 // High-level metrics (recovery/sleep/strain scores, form/TSB, z-scores) map
 // to tailwind-compatible classes (`text-astraphe-*`). Many raw physiologic values

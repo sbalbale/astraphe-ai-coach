@@ -26,15 +26,15 @@ export const EMPTY_CHECKS: ConsentChecks = {
 
 export const CONSENT_TEXT = {
   healthData:
-    'I consent to ASTRAPHE collecting and processing my health and fitness data (heart rate, HRV, sleep, weight, workouts, location routes) to provide coaching',
+    'I consent to Astraphe AI collecting and processing my health and fitness data (heart rate, HRV, sleep, weight, workouts, location routes) to provide coaching',
   aiProcessing:
-    "I understand ASTRAPHE uses an AI coach run on ASTRAPHE's own servers; AI can be wrong and is not medical advice",
+    "I understand Astraphe AI uses an AI coach run on Astraphe AI's own servers; AI can be wrong and is not medical advice",
   usResident: 'I live in the United States',
   parental:
     'My parent or legal guardian has reviewed and agrees to the Terms on my behalf and consents to my use.',
   medicalDisclaimer:
-    "ASTRAPHE is not a medical device and doesn't give medical advice. Its coaching, scores and AI replies are for general fitness information only. Talk to a doctor before starting a new training program, and stop and get medical help if you feel unwell.",
-  notEligible: "Sorry, you're not eligible to use ASTRAPHE."
+    "Astraphe AI is not a medical device and doesn't give medical advice. Its coaching, scores and AI replies are for general fitness information only. Talk to a doctor before starting a new training program, and stop and get medical help if you feel unwell.",
+  notEligible: "Sorry, you're not eligible to use Astraphe AI."
 } as const;
 
 /** The kinds a set of ticked boxes grants. */
@@ -86,7 +86,7 @@ export function consentFormProblems(
   if ((need('terms') || need('privacy')) && !c.termsPrivacy) errors.termsPrivacy = 'Required to create an account';
   if (need('health_data') && !c.healthData) errors.healthData = 'Required: coaching works from this data';
   if (need('ai_processing') && !c.aiProcessing) errors.aiProcessing = 'Required to use the coach';
-  if (need('us_resident') && !c.usResident) errors.usResident = 'ASTRAPHE is only available in the United States';
+  if (need('us_resident') && !c.usResident) errors.usResident = 'Astraphe AI is only available in the United States';
   if (band === 'minor' && !c.parental && (!input.needed || input.needed.includes('parental_consent') || askDob)) {
     errors.parental = 'A parent or guardian needs to agree';
   }
@@ -100,13 +100,13 @@ export const WITHDRAW_CONSEQUENCES: Record<WithdrawableKind, { title: string; me
   health_data: {
     title: 'Withdraw health data consent?',
     message:
-      "ASTRAPHE stops collecting your health and fitness data: your connected apps (Garmin, WHOOP and others) are disconnected and syncing stops. The AI coach and AI insights stop too, because they work from this data. Data already in your account stays until you delete it; to remove everything, delete your account in Privacy settings. You can give consent again at any time.",
+      "Astraphe AI stops collecting your health and fitness data: your connected apps (Garmin, WHOOP and others) are disconnected and syncing stops. The AI coach and AI insights stop too, because they work from this data. Data already in your account stays until you delete it; to remove everything, delete your account in Privacy settings. You can give consent again at any time.",
     off: 'syncing, the coach and AI insights are off.'
   },
   ai_processing: {
     title: 'Withdraw AI processing consent?',
     message:
-      "The AI coach and AI insights stop working, and your data is no longer sent to ASTRAPHE's AI model. Your training data and scores stay. To remove everything, delete your account in Privacy settings. You can give consent again at any time.",
+      "The AI coach and AI insights stop working, and your data is no longer sent to Astraphe AI's AI model. Your training data and scores stay. To remove everything, delete your account in Privacy settings. You can give consent again at any time.",
     off: 'the coach and AI insights are off.'
   }
 };

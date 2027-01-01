@@ -67,9 +67,9 @@ export function enablePushMessage(result: PushSetupResult): string | null {
     case 'needs-permission':
       return null;
     case 'not-configured':
-      return "Push isn't set up for this version of Astraphe yet.";
+      return "Push isn't set up for this version of Astraphe AI yet.";
     case 'no-service-worker':
-      return "Astraphe's background worker didn't start, so push can't be set up. Reload the page and try again.";
+      return "Astraphe AI's background worker didn't start, so push can't be set up. Reload the page and try again.";
     case 'unsupported':
       return "This browser can't receive push notifications.";
     default:

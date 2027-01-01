@@ -61,7 +61,7 @@ type PushData = {
 
 self.addEventListener('push', (event) => {
 	let payload: { title?: string; body?: string; data?: PushData } = {
-		title: 'ASTRAPHE',
+		title: 'Astraphe AI',
 		body: '',
 		data: {},
 	};
@@ -91,7 +91,7 @@ self.addEventListener('push', (event) => {
 		options.renotify = true;
 	}
 	if (actions.length) options.actions = actions;
-	const title = payload.title ?? 'ASTRAPHE';
+	const title = payload.title ?? 'Astraphe AI';
 
 	event.waitUntil(
 		(async () => {

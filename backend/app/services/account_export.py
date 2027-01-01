@@ -1,5 +1,5 @@
 """
-"Download my data": one zip with everything ASTRAPHE holds about an account (access
+"Download my data": one zip with everything Astraphe AI holds about an account (access
 and portability rights; Washington MHMDA also needs the list of third parties health
 data was shared with).
 
@@ -194,7 +194,7 @@ def recipients_for(providers: set[str], has_push: bool, marketing_opt_in: bool) 
             "applies": has_push,
         },
         {
-            "name": "ASTRAPHE self-hosted AI model",
+            "name": "Astraphe AI self-hosted AI model",
             "role": "AI coach running on servers the operator controls (not a third party)",
             "data": "Your messages, uploads and the health and training data the coach needs to answer. "
                     "No third-party AI provider receives it.",
@@ -221,7 +221,7 @@ def recipients_for(providers: set[str], has_push: bool, marketing_opt_in: bool) 
     ]
 
 
-_README = """ASTRAPHE data export
+_README = """Astraphe AI data export
 =====================
 
 Created {created} for account {email}.

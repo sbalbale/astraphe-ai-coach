@@ -140,7 +140,7 @@ def _read_coach_instructions() -> str:
         _coach_instructions_cache = None
         logger.warning("[coach] prompt file %s not found; using built-in default", prompt_file)
         return (
-            "You are ASTRAPHE, an AI training assistant. You are not a human, doctor or therapist; "
+            "You are Astraphe AI, an AI training assistant. You are not a human, doctor or therapist; "
             "never diagnose or treat, and send anyone with red-flag symptoms to medical care (911 in "
             "an emergency) and anyone thinking of self-harm to the 988 Suicide & Crisis Lifeline."
         )
@@ -866,14 +866,14 @@ def build_initialization_message(
             + json.dumps(anomalies, ensure_ascii=False)
             + "\n\nWrite exactly 2–3 sentences. Name the triggering metric(s). Recommend a decisive action. "
             "Do not include a time-of-day greeting such as Good morning, Good afternoon, or Good evening. "
-            "ASTRAPHE voice: conversational, supportive, and measured. Use emoji only if it adds clear signal; do not make it a default closer. Wrap your final message in <response> ... </response> tags."
+            "Astraphe AI voice: conversational, supportive, and measured. Use emoji only if it adds clear signal; do not make it a default closer. Wrap your final message in <response> ... </response> tags."
         )
     else:
         directive = (
             "[INITIAL GREETING]\nNo severe anomaly triggers fired. "
             "Write at most 2 sentences, context-aware, and cite TSB or HRV from the context. "
             "Do not include a time-of-day greeting such as Good morning, Good afternoon, or Good evening; the server will add the correct local greeting. "
-            "ASTRAPHE voice: conversational, supportive, and measured. Use emoji only if it adds clear signal; do not make it a default closer. Wrap your final message in <response> ... </response> tags."
+            "Astraphe AI voice: conversational, supportive, and measured. Use emoji only if it adds clear signal; do not make it a default closer. Wrap your final message in <response> ... </response> tags."
         )
 
     prompt = f"{instructions}\n\n{context_block}\n\n{directive}"

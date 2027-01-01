@@ -200,7 +200,7 @@
     'inline-flex items-center justify-center w-full h-14 rounded-[18px] border border-border text-text0 text-[16px] font-medium no-underline hover:border-text2/60 transition-colors';
 </script>
 
-<svelte:head><title>{emailFlow ? 'Email change' : 'Confirm account'} · Astraphe</title></svelte:head>
+<svelte:head><title>{emailFlow ? 'Email change' : 'Confirm account'} · Astraphe AI</title></svelte:head>
 
 {#if pendingLink}
   {@const link = pendingLink}

@@ -30,8 +30,8 @@ _ip_rate_limiter = RateLimiter()
 _docs_enabled = settings.APP_ENV != "production"
 
 app = FastAPI(
-    title="ASTRAPHE Backend API",
-    description="Mathematical and AI orchestration core for the ASTRAPHE Coach",
+    title="Astraphe AI Backend API",
+    description="Mathematical and AI orchestration core for the Astraphe AI Coach",
     version=settings.APP_VERSION,
     docs_url="/docs" if _docs_enabled else None,
     redoc_url="/redoc" if _docs_enabled else None,
@@ -599,7 +599,7 @@ async def health_check():
     overall = "healthy" if supabase_ok else "degraded"
     return {
         "status": overall,
-        "service": "ASTRAPHE API",
+        "service": "Astraphe AI API",
         "version": settings.APP_VERSION,
         "redis": "connected" if redis_ok else "unavailable",
         "supabase": "connected" if supabase_ok else "unavailable",

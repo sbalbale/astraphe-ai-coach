@@ -43,7 +43,7 @@ describe('assessClientTrust', () => {
   });
 
   it('treats an allow-listed client id as verified', () => {
-    const t = assessClientTrust({ id: 'known-client-id', name: 'Astraphe CLI' }, 'https://app.example/cb', list);
+    const t = assessClientTrust({ id: 'known-client-id', name: 'Astraphe AI CLI' }, 'https://app.example/cb', list);
     expect(t.verified).toBe(true);
     expect(t.impersonatesAstraphe).toBe(false);
   });
@@ -69,8 +69,8 @@ describe('assessClientTrust', () => {
     }
   });
 
-  it('flags an unverified client whose name impersonates Astraphe', () => {
-    const t = assessClientTrust({ id: 'x', name: 'ASTRAPHE Coach (official)' }, 'https://evil.example/cb', list);
+  it('flags an unverified client whose name impersonates Astraphe AI', () => {
+    const t = assessClientTrust({ id: 'x', name: 'Astraphe AI Coach (official)' }, 'https://evil.example/cb', list);
     expect(t.verified).toBe(false);
     expect(t.impersonatesAstraphe).toBe(true);
     expect(t.requiresConfirmation).toBe(true);
@@ -87,7 +87,7 @@ describe('assessClientTrust', () => {
       undefined,
       null,
     ]) {
-      const t = assessClientTrust({ id: 'known-client-id', name: 'Astraphe' }, uri, list);
+      const t = assessClientTrust({ id: 'known-client-id', name: 'Astraphe AI' }, uri, list);
       expect(t.malformedRedirect).toBe(true);
       expect(t.verified).toBe(false);
       expect(t.redirectHost).toBe('');
@@ -131,7 +131,7 @@ describe('assessClientTrust', () => {
 describe('nameClaimsAstraphe', () => {
   it('catches disguised spellings', () => {
     for (const name of [
-      'Astraphe',
+      'Astraphe AI',
       'astraphe coach',
       'A s t r a p h e',
       'Astr4phe',
@@ -142,7 +142,7 @@ describe('nameClaimsAstraphe', () => {
       'Ástraphe',
       'Astraphé',
       'A\u0301straphe',
-      'Astraphe\u0301',
+      'Astraphe AI\u0301',
       'Astraph\u0451',
       'ASTRAP\u0397E',
     ]) {

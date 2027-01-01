@@ -222,7 +222,7 @@ async def garmin_oauth_authorize(
     if not garmin_official.is_configured():
         raise HTTPException(status_code=503, detail="Garmin connect is not available on this server")
     if not consent:
-        raise HTTPException(status_code=400, detail="Review and accept how ASTRAPHE uses your Garmin data first.")
+        raise HTTPException(status_code=400, detail="Review and accept how Astraphe AI uses your Garmin data first.")
     state = _oauth_state(athlete_id, web_return, garmin_official.PROVIDER)
     from app.services.oauth_state import verify_state
 
@@ -324,9 +324,9 @@ async def garmin_oauth_complete(
     except Exception as exc:  # noqa: BLE001
         if _is_unique_violation(exc):
             # Garmin user ids are stable across registrations, so this Garmin account is
-            # already linked to another ASTRAPHE account (unique provider+external_user_id).
+            # already linked to another Astraphe AI account (unique provider+external_user_id).
             # Not deregistered here: that would also cut off the other account.
-            raise HTTPException(status_code=409, detail="That Garmin account is already linked to another ASTRAPHE account.")
+            raise HTTPException(status_code=409, detail="That Garmin account is already linked to another Astraphe AI account.")
         logger.error("[garmin.oauth.complete] save failed error_type=%s", type(exc).__name__)
         raise HTTPException(status_code=500, detail="Couldn't finish connecting. Please try again.")
     return {"status": "success", "provider": garmin_official.PROVIDER}
@@ -352,7 +352,7 @@ async def garmin_disconnect(
         raise HTTPException(
             status_code=502,
             detail="Garmin didn't confirm the disconnect. Try again in a few minutes, or remove "
-            "ASTRAPHE in Garmin Connect (Settings > Connected Apps).",
+            "Astraphe AI in Garmin Connect (Settings > Connected Apps).",
         )
     return {
         "status": "success",
@@ -392,7 +392,7 @@ async def _lifecycle_webhook(request: Request, key: str, db) -> Response:
 
 @router.post("/garmin/webhook/deregistrations/{secret}", dependencies=[Depends(_require_webhook_secret)])
 async def garmin_deregistration_webhook(request: Request, db=Depends(get_admin_db)):
-    """Garmin "Deregistrations" notification: the user removed ASTRAPHE in Garmin Connect.
+    """Garmin "Deregistrations" notification: the user removed Astraphe AI in Garmin Connect.
     Configure this URL (with GARMIN_WEBHOOK_SECRET as the last path segment) in the Garmin
     developer portal. Deletes the tokens and purges Garmin-sourced data."""
     return await _lifecycle_webhook(request, "deregistrations", db)

@@ -32,17 +32,17 @@
 
 <div class="flex flex-col gap-4" data-testid="healthkit-consent">
   <p class="m-0 text-[13px] text-text1 leading-relaxed">
-    After you continue, iOS asks which Apple Health data ASTRAPHE may read. You choose each type there.
+    After you continue, iOS asks which Apple Health data Astraphe AI may read. You choose each type there.
   </p>
   <div class="flex flex-col gap-1.5">
-    <span class="text-xs text-text2">What ASTRAPHE reads (only what you allow)</span>
+    <span class="text-xs text-text2">What Astraphe AI reads (only what you allow)</span>
     <ul class="m-0 pl-5 text-[13px] text-text1 leading-relaxed">
       {#each HEALTHKIT_DATA_READ as item (item)}<li>{item}</li>{/each}
     </ul>
     <p class="m-0 text-[12px] text-text2 leading-relaxed">{HEALTHKIT_UNUSED_NOTE}</p>
   </div>
   <div class="flex flex-col gap-1.5">
-    <span class="text-xs text-text2">How ASTRAPHE uses it</span>
+    <span class="text-xs text-text2">How Astraphe AI uses it</span>
     <ul class="m-0 pl-5 text-[13px] text-text1 leading-relaxed">
       {#each HEALTHKIT_USE_STATEMENTS as item (item)}<li>{item}</li>{/each}
     </ul>

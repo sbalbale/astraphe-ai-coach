@@ -1,7 +1,7 @@
 """Apple Health (HealthKit) read-only sync from the iOS app.
 
 HealthKit has no server API: the iOS app reads the samples the user allowed (sleep, resting
-heart rate, HRV, workouts, weight) on the device and posts them here. ASTRAPHE never writes
+heart rate, HRV, workouts, weight) on the device and posts them here. Astraphe AI never writes
 to HealthKit (App Store Review Guideline 2.5.1 / 5.1.3: Health data is used only to provide
 the coaching service, never for advertising or data mining, never sold, and is not stored in
 iCloud). The data goes through the same save paths and merge priority as every other
@@ -261,7 +261,7 @@ async def connect_healthkit(
 ):
     """Record that the user accepted the Apple Health explainer and linked Apple Health."""
     if not payload.consent:
-        raise HTTPException(status_code=400, detail="Review and accept how ASTRAPHE uses Apple Health data first.")
+        raise HTTPException(status_code=400, detail="Review and accept how Astraphe AI uses Apple Health data first.")
     row = encrypt_oauth_fields(
         {
             "athlete_id": athlete_id,

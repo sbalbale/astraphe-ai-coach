@@ -47,6 +47,6 @@ describe('unlinkMessage', () => {
   });
 
   it('keeps the old copy for other providers', () => {
-    expect(unlinkMessage('garmin', 'Garmin')).toBe('Astraphe stops syncing from Garmin. Data already imported stays.');
+    expect(unlinkMessage('garmin', 'Garmin')).toBe('Astraphe AI stops syncing from Garmin. Data already imported stays.');
   });
 });

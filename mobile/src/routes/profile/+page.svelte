@@ -90,7 +90,7 @@
   }
 </script>
 
-<svelte:head><title>Profile · Astraphe</title></svelte:head>
+<svelte:head><title>Profile · Astraphe AI</title></svelte:head>
 
 <div class="flex flex-col gap-4 pt-1">
   <button type="button" class="self-start h-11 flex items-center gap-1 border-0 bg-transparent p-0 text-sm text-text1 cursor-pointer" onclick={() => navTo('/dashboard')}>
@@ -138,5 +138,5 @@
   </nav>
 
   <button type="button" class="h-12 rounded-[14px] border border-border bg-transparent text-red text-sm font-medium cursor-pointer" onclick={handleSignOut}>Sign out</button>
-  <span class="self-center font-mono text-[11px] text-text2/70">Astraphe · open source</span>
+  <span class="self-center font-mono text-[11px] text-text2/70">Astraphe AI · open source</span>
 </div>

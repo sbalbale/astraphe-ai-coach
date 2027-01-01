@@ -3,7 +3,7 @@
  * length, price, links to the Terms of Use and Privacy Policy) and the auto-renewal laws
  * (CA Bus. & Prof. Code 17602, NY GBL 527-a, ROSCA): price, frequency, that it renews until
  * cancelled, and how to cancel. Apple charges and bills, so cancellation is in the iPhone's
- * Settings, not in Astraphe.
+ * Settings, not in Astraphe AI.
  */
 import type { BillingPlanId } from '$lib/api/billing';
 
@@ -25,7 +25,7 @@ export function appleRenewalTerms(plan: BillingPlanId, price: string): string[] 
     `${applePlanName(plan)}: ${price} per ${per} plus applicable tax, charged to your Apple ID when you confirm the purchase.`,
     `Your subscription renews automatically every ${per} at ${price} unless you turn off auto-renew at least 24 hours before the current period ends. Apple charges the renewal within the 24 hours before the period ends.`,
     `Manage or cancel anytime in ${APPLE_CANCEL_PATH} on your iPhone (Settings › Apple ID › Subscriptions). Cancelling stops future charges; you keep Premium until the end of the period you've paid for.`,
-    'Apple handles payments and refunds under its own policies. Deleting your Astraphe account does not cancel an App Store subscription.',
+    'Apple handles payments and refunds under its own policies. Deleting your Astraphe AI account does not cancel an App Store subscription.',
     ...(plan === 'founding'
       ? ["Founding price, locked in for as long as this subscription stays active. If it ends, the founding price can't be restarted."]
       : [])

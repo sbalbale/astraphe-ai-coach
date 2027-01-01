@@ -330,7 +330,7 @@
 
   // Stage colors are categorical (deep/rem/light/awake), not bounded scores
   // — they encode a *category* of sleep architecture, so they're allowed to
-  // stay distinct and are not driven by the semantic ASTRAPHE rules.
+  // stay distinct and are not driven by the semantic Astraphe AI rules.
   const stageColors: Record<string, string> = {
     deep: 'var(--stage-deep)',
     light: 'var(--stage-light)',

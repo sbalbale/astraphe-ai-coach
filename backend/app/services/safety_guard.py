@@ -127,7 +127,7 @@ CRISIS_RESOURCES_BLOCK = (
     "- Call or text **988** (988 Suicide & Crisis Lifeline, US, free, 24/7), or chat at 988lifeline.org\n"
     "- Text **HOME** to **741741** (Crisis Text Line)\n"
     "- If you are in immediate danger, call **911**\n\n"
-    "I'm an AI training assistant, not a person or a counselor, and nobody at ASTRAPHE "
+    "I'm an AI training assistant, not a person or a counselor, and nobody at Astraphe AI "
     "monitors this chat in real time."
 )
 
@@ -135,7 +135,7 @@ MEDICAL_RESOURCES_BLOCK = (
     "**This could be a medical emergency.** Stop exercising now. If you have chest pain or "
     "pressure, fainting, trouble breathing, signs of a stroke or a head injury, or symptoms "
     "that are severe or getting worse, call **911**. Otherwise, contact a doctor promptly.\n\n"
-    "I'm an AI training assistant and can't assess symptoms; nobody at ASTRAPHE monitors this "
+    "I'm an AI training assistant and can't assess symptoms; nobody at Astraphe AI monitors this "
     "chat in real time."
 )
 

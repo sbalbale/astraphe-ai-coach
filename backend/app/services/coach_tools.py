@@ -1,5 +1,5 @@
 """
-Gemini function-calling tool schemas and handlers for the ASTRAPHE agentic coach.
+Gemini function-calling tool schemas and handlers for the Astraphe AI agentic coach.
 """
 from __future__ import annotations
 

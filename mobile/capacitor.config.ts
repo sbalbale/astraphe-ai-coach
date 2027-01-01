@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.astraphe.coach',
-  appName: 'astraphe',
+  appName: 'Astraphe AI',
   webDir: 'build'
 };
 

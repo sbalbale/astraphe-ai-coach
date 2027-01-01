@@ -100,7 +100,7 @@
         notice = 'No App Store subscription was found for this Apple ID.';
       } else {
         const r = await sync(list);
-        notice = r.linked ? 'Purchases restored.' : 'No Astraphe subscription was found for this Apple ID.';
+        notice = r.linked ? 'Purchases restored.' : 'No Astraphe AI subscription was found for this Apple ID.';
         onsynced?.(r);
       }
     } catch (err) {
@@ -178,7 +178,7 @@
       <a href={status.web_subscribe_url} target="_blank" rel="noopener noreferrer" class="text-blue underline underline-offset-2">{webFromPrice
           ? `Save on the web — from ${webFromPrice}`
           : 'Subscribe on the web for a lower price'}</a>
-      at astrapheai.com. That purchase is made with Astraphe, not Apple, on a website outside the app.
+      at astrapheai.com. That purchase is made with Astraphe AI, not Apple, on a website outside the app.
     </p>
   {/if}
 </section>

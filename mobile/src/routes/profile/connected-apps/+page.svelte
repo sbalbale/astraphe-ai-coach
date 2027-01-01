@@ -79,7 +79,7 @@
     if (!userId || busy) return;
     const ok = await confirm({
       title: `Disconnect ${app.name}?`,
-      message: `${app.name} loses access to your Astraphe data right away. To use it again you'll have to reconnect it from the app.`,
+      message: `${app.name} loses access to your Astraphe AI data right away. To use it again you'll have to reconnect it from the app.`,
       confirmText: 'Disconnect',
       confirmTone: 'danger',
     });
@@ -104,13 +104,13 @@
   }
 </script>
 
-<svelte:head><title>Connected AI apps · Astraphe</title></svelte:head>
+<svelte:head><title>Connected AI apps · Astraphe AI</title></svelte:head>
 
 <div class="flex flex-col gap-4 pb-6">
   <SubpageHeader title="Connected AI apps" />
 
   <p class="m-0 text-[13px] leading-[1.45] text-text2">
-    AI apps you connected to Astraphe (for example Claude, through Astraphe's MCP server) can read your
+    AI apps you connected to Astraphe AI (for example Claude, through Astraphe AI's MCP server) can read your
     workouts, plans, training load, zones and daily health data. Choose below what else each app may
     see. Your coach chats and any Strava data are never shared with connected apps.
   </p>
@@ -152,7 +152,7 @@
           <span class="text-[13px] text-text2">Connected {formatDate(app.grantedAt)}</span>
         {/if}
         {#if !app.verified}
-          <span class="text-[13px] leading-[1.4] text-text2">Astraphe hasn't reviewed this app. Anyone can register an app with any name.</span>
+          <span class="text-[13px] leading-[1.4] text-text2">Astraphe AI hasn't reviewed this app. Anyone can register an app with any name.</span>
         {/if}
 
         <div class="flex flex-col mt-2">

@@ -98,7 +98,7 @@ async def sync_transactions(
     body: TransactionsBody, user: Any = Depends(get_current_auth_user), admin_db: Any = Depends(get_admin_db)
 ):
     """Link and store StoreKit 2 transactions for the signed-in user (after a purchase or
-    Restore Purchases). A subscription bought for another Astraphe account is refused."""
+    Restore Purchases). A subscription bought for another Astraphe AI account is refused."""
     _require_enabled()
     linked, ignored, conflicts = 0, 0, 0
     first_error: apple_iap.AppleIapError | None = None

@@ -1,8 +1,8 @@
 """Web subscriptions through Stripe: Checkout, the Customer Portal, webhook events, and the
 auto-renewal reminders.
 
-- Checkout is Stripe-hosted (card data never touches Astraphe: PCI DSS SAQ-A) with Stripe
-  Tax (automatic_tax) and a required billing address. Astraphe is US-only: a completed
+- Checkout is Stripe-hosted (card data never touches Astraphe AI: PCI DSS SAQ-A) with Stripe
+  Tax (automatic_tax) and a required billing address. Astraphe AI is US-only: a completed
   checkout with a non-US billing address is cancelled and refunded at once.
 - Cancellation is one click in the Stripe Customer Portal.
 - Webhook events are deduplicated by event id (billing_events), and each subscription is
@@ -361,7 +361,7 @@ def _store_sync(
     status behind. Returns (row as stored now, previous row)."""
     user_id = _find_user_sync(admin_db, sub, fallback_user_id)
     if not user_id:
-        logger.warning("billing: subscription %s has no Astraphe user; not stored", sub.get("id"))
+        logger.warning("billing: subscription %s has no Astraphe AI user; not stored", sub.get("id"))
         return None, None
     prev_res = _sub_query(admin_db, sub["id"]).limit(1).execute()
     prev = prev_res.data[0] if prev_res.data else None

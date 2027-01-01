@@ -287,18 +287,18 @@ def ready_email(link: str, expires_at: datetime) -> tuple[str, str, str]:
     no data, no attachment. Same look as the billing emails (billing_notices._render)."""
     from app.services.account_export import PRIVACY_CONTACT
 
-    subject = "Your Astraphe data is ready"
+    subject = "Your Astraphe AI data is ready"
     paras = [
         "The copy of your data you asked for is ready: everything we hold about you, plus the "
         "list of companies we share it with.",
         f"Download it here: {link}",
         f"The link works until {_when(expires_at)}, and you'll need to be signed in to "
-        "Astraphe to use it. The file holds health data, so keep it somewhere safe.",
+        "Astraphe AI to use it. The file holds health data, so keep it somewhere safe.",
         "If you didn't ask for this, sign in and change your password, and tell us at "
         f"{PRIVACY_CONTACT}.",
     ]
     footer = [
-        "You're receiving this because someone signed in to your Astraphe account asked for a copy "
+        "You're receiving this because someone signed in to your Astraphe AI account asked for a copy "
         "of its data. This is a transactional message about your account, not marketing.",
     ]
     text = "\n\n".join(paras + footer)

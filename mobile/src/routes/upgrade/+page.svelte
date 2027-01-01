@@ -231,7 +231,7 @@
   ];
 </script>
 
-<svelte:head><title>Premium · Astraphe</title></svelte:head>
+<svelte:head><title>Premium · Astraphe AI</title></svelte:head>
 
 <div class="w-full max-w-[720px] mx-auto flex flex-col gap-5 pb-6">
   <SubpageHeader title="Premium" backLabel="Back" backHref="/profile" anyPrevious />

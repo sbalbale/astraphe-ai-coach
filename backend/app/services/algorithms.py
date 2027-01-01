@@ -293,7 +293,7 @@ def compute_atl(tss_series: np.ndarray, time_constant: int = 7) -> np.ndarray:
     return compute_ctl(tss_series, time_constant=time_constant)
 
 # ==========================================
-# PROPRIETARY ASTRAPHE SCORES (0-100)
+# PROPRIETARY ASTRAPHE AI SCORES (0-100)
 # ==========================================
 
 def cardiovascular_load(zone_minutes: Dict[int, float]) -> float:
@@ -405,7 +405,7 @@ def compute_readiness_score(
 ) -> int:
     """
     Compute Readiness Score (0-100).
-    Blends TSB-based form with the Astraphe Recovery Score (ANS + sleep + load).
+    Blends TSB-based form with the Astraphe AI Recovery Score (ANS + sleep + load).
     When recovery_score is unavailable, falls back to TSB-only sigmoid.
     """
     # Softer slope: TSB ±20 → ~40–60 range, not near extremes
@@ -468,7 +468,7 @@ def compute_sleep_score(
     deep_min: float,
     awake_min: float,
 ) -> int:
-    """Astraphe sleep score (0-100); delegates to the strict athlete sleep model."""
+    """Astraphe AI sleep score (0-100); delegates to the strict athlete sleep model."""
     return calculate_astraphe_sleep_score(
         actual_sleep_min,
         sleep_need_min,

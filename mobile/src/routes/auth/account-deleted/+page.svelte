@@ -25,7 +25,7 @@
   });
 </script>
 
-<svelte:head><title>Account deleted · Astraphe</title></svelte:head>
+<svelte:head><title>Account deleted · Astraphe AI</title></svelte:head>
 
 <AuthShell centered>
   <div class="w-14 h-14 rounded-2xl bg-bg2 border border-border text-text1 flex items-center justify-center mb-6">
@@ -33,7 +33,7 @@
   </div>
   <h1 class="font-display text-[36px] leading-[1.1] text-text0 mb-2">Your account has been deleted</h1>
   <p class="text-[16px] text-text2 mb-8 max-w-[34ch]">
-    Your data has been removed and this device is signed out. Thanks for training with Astraphe.
+    Your data has been removed and this device is signed out. Thanks for training with Astraphe AI.
   </p>
   <div class="w-full flex flex-col gap-3">
     <a

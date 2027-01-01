@@ -128,7 +128,7 @@
     'p-0 border-0 bg-transparent text-blue text-[13px] font-medium cursor-pointer disabled:text-text2 disabled:cursor-not-allowed';
 </script>
 
-<svelte:head><title>Delete account · Astraphe</title></svelte:head>
+<svelte:head><title>Delete account · Astraphe AI</title></svelte:head>
 
 <form onsubmit={submit} novalidate class="flex flex-col gap-5 pb-6">
   <SubpageHeader title="Delete account" backLabel="Privacy" backHref="/profile/privacy" />

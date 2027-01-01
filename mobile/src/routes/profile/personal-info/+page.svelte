@@ -200,7 +200,7 @@
   {#if errors[key]}<p id="pi-{key}-error" class="m-0 text-[13px] text-red">{errors[key]}</p>{/if}
 {/snippet}
 
-<svelte:head><title>Personal info · Astraphe</title></svelte:head>
+<svelte:head><title>Personal info · Astraphe AI</title></svelte:head>
 
 <form onsubmit={handleSave} novalidate class="flex flex-col gap-4 pb-6">
   <SubpageHeader title="Personal info" />

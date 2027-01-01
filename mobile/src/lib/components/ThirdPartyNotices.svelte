@@ -31,7 +31,7 @@
 {:else}
   <div class="flex flex-col gap-3">
     <p class="m-0 text-[13px] leading-[1.5] text-text2">
-      Astraphe includes software from the {packages.length} open-source packages below. Each is used under its own license, reproduced here.
+      Astraphe AI includes software from the {packages.length} open-source packages below. Each is used under its own license, reproduced here.
     </p>
     <label class="flex flex-col gap-1">
       <span class="font-mono text-[11px] text-text2">Search</span>

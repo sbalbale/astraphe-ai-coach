@@ -57,7 +57,7 @@
   }
 </script>
 
-<svelte:head><title>Change email · Astraphe</title></svelte:head>
+<svelte:head><title>Change email · Astraphe AI</title></svelte:head>
 
 <div class="flex flex-col gap-5 pb-6">
   <SubpageHeader title="Change email" backLabel="Personal info" backHref="/profile/personal-info" />

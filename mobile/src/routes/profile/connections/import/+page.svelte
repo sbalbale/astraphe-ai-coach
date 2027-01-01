@@ -106,7 +106,7 @@
   });
 </script>
 
-<svelte:head><title>Import history · Astraphe</title></svelte:head>
+<svelte:head><title>Import history · Astraphe AI</title></svelte:head>
 
 <div class="flex flex-col gap-3 pb-6">
   <SubpageHeader

@@ -401,7 +401,7 @@ _logged_unknown_types: set[str] = set()
 
 
 def map_garmin_connect_sport(type_key: str | None) -> str:
-    """Map a Garmin Connect ``activityType.typeKey`` to an ASTRAPHE canonical sport."""
+    """Map a Garmin Connect ``activityType.typeKey`` to an Astraphe AI canonical sport."""
     key = (type_key or "").strip().lower()
     if key in _SPORT_MAP:
         return _SPORT_MAP[key]
@@ -667,7 +667,7 @@ def download_and_parse_fit(
     client: Garmin, activity_id: str
 ) -> tuple[dict[str, list], list[dict[str, Any]]]:
     """
-    Download an activity's original FIT file and shape it into ASTRAPHE's
+    Download an activity's original FIT file and shape it into Astraphe AI's
     stream/lap format — the same keys Strava's streams API returns
     (``time``, ``heartrate``, ``watts``, ``cadence``, ``velocity_smooth``,
     ``altitude``, ``distance``, ``latlng``) — so no downstream chart/zone

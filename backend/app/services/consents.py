@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 # What the app sends back as `detail` on a gated endpoint (mobile routes to /consent on it).
 CONSENT_REQUIRED_CODE = "consent_required"
 NOT_ELIGIBLE_CODE = "not_eligible"
-NOT_ELIGIBLE_MESSAGE = "Sorry, you're not eligible to use ASTRAPHE."
+NOT_ELIGIBLE_MESSAGE = "Sorry, you're not eligible to use Astraphe AI."
 # Pseudo-kind in `missing`: the profile has no date of birth, so the age can't be checked.
 DATE_OF_BIRTH = "date_of_birth"
 

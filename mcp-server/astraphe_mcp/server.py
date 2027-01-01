@@ -1,4 +1,4 @@
-"""Builds the Astraphe MCPServer instance: auth wiring + tool registration."""
+"""Builds the Astraphe AI MCPServer instance: auth wiring + tool registration."""
 from __future__ import annotations
 
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
@@ -12,8 +12,8 @@ from astraphe_mcp.tools.registry import register_all
 def build_mcp_server() -> MCPServer:
     mcp = MCPServer(
         name="astraphe",
-        title="Astraphe",
-        description="Read your Astraphe training data — workouts, biometrics, training load, coach memory.",
+        title="Astraphe AI",
+        description="Read your Astraphe AI training data — workouts, biometrics, training load, coach memory.",
         token_verifier=AstrapheTokenVerifier(),
         auth=AuthSettings(
             issuer_url=str(settings.MCP_ISSUER_URL),

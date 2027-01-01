@@ -54,7 +54,7 @@ export function isGender(v: unknown): v is Gender {
 
 /**
  * Age rules (the backend has the same in app/models/consent.py): under 13 can't use
- * ASTRAPHE, 13-17 needs a parent or guardian's consent. Never show the cutoff to the user.
+ * Astraphe AI, 13-17 needs a parent or guardian's consent. Never show the cutoff to the user.
  */
 export const MINIMUM_AGE = 13;
 export const ADULT_AGE = 18;

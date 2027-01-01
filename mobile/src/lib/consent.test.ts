@@ -169,10 +169,10 @@ describe('server signals', () => {
 
   it('apiErrorFrom keeps the code and message of a structured detail', async () => {
     const err = await apiErrorFrom(
-      new Response(JSON.stringify({ detail: { code: 'not_eligible', message: "Sorry, you're not eligible to use ASTRAPHE." } }), { status: 403 })
+      new Response(JSON.stringify({ detail: { code: 'not_eligible', message: "Sorry, you're not eligible to use Astraphe AI." } }), { status: 403 })
     );
     expect(err.code).toBe('not_eligible');
-    expect(err.message).toBe("Sorry, you're not eligible to use ASTRAPHE.");
+    expect(err.message).toBe("Sorry, you're not eligible to use Astraphe AI.");
   });
 });
 

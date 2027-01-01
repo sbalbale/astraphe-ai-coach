@@ -22,7 +22,7 @@ from typing import Optional
 SUBSCRIPTION_TERMS_URL = "https://astrapheai.com/subscription-terms"
 SUPPORT_EMAIL = "support@astrapheai.com"
 CANCEL_STEPS = (
-    "To cancel, open the Astraphe app or app.astrapheai.com and go to Profile → Subscription → "
+    "To cancel, open the Astraphe AI app or app.astrapheai.com and go to Profile → Subscription → "
     "Manage subscription, then choose Cancel plan. Cancelling online takes a few clicks; you keep "
     "Premium until the end of the period you've paid for and won't be charged again. You can also "
     f"email {SUPPORT_EMAIL} from your account email and we'll cancel for you."
@@ -68,7 +68,7 @@ def _render(subject: str, paragraphs: list[str], cancel_steps: bool = True) -> t
     footer = [
         *([CANCEL_STEPS] if cancel_steps else []),
         f"Subscription Terms: {SUBSCRIPTION_TERMS_URL}",
-        "You're receiving this because you have an Astraphe subscription. This is a transactional "
+        "You're receiving this because you have an Astraphe AI subscription. This is a transactional "
         "message about your account, not marketing.",
     ]
     text = "\n\n".join(paragraphs + footer)
@@ -112,7 +112,7 @@ def acknowledgment(
     name = plan_name(interval, plan)
     price = price_phrase(amount_cents, currency, interval)
     per = PERIOD_WORDS.get(interval or "", "billing period")
-    paras = [f"Thanks for subscribing to Astraphe {name}. Here are the terms you agreed to."]
+    paras = [f"Thanks for subscribing to Astraphe AI {name}. Here are the terms you agreed to."]
     if trial_end is not None:
         paras.append(
             f"Your free trial ends on {day(trial_end)}. Unless you cancel before then, your subscription "
@@ -126,7 +126,7 @@ def acknowledgment(
     )
     if plan == "founding":
         paras.append(FOUNDING_TERMS)
-    return _render(f"Your Astraphe {name} subscription", paras)
+    return _render(f"Your Astraphe AI {name} subscription", paras)
 
 
 def trial_ending(
@@ -134,29 +134,29 @@ def trial_ending(
 ) -> tuple[str, str, str]:
     price = price_phrase(amount_cents, currency, interval)
     paras = [
-        f"Your Astraphe free trial ends on {day(trial_end)}.",
+        f"Your Astraphe AI free trial ends on {day(trial_end)}.",
         f"Unless you cancel before then, your {plan_name(interval, plan)} subscription starts automatically and "
         f"we'll charge {price} on {day(trial_end)}, then again every {PERIOD_WORDS.get(interval or '', 'period')} "
         "until you cancel.",
     ]
-    return _render("Your Astraphe free trial is ending soon", paras)
+    return _render("Your Astraphe AI free trial is ending soon", paras)
 
 
 def annual_renewal(*, amount_cents, currency, renews_at: Optional[datetime]) -> tuple[str, str, str]:
     paras = [
-        f"Your Astraphe Premium Annual subscription renews automatically on {day(renews_at)}.",
+        f"Your Astraphe AI Premium Annual subscription renews automatically on {day(renews_at)}.",
         f"On that date we'll charge {price_phrase(amount_cents, currency, 'year')} for another year "
         "unless you cancel before then.",
     ]
-    return _render("Your Astraphe subscription renews soon", paras)
+    return _render("Your Astraphe AI subscription renews soon", paras)
 
 
 def yearly_reminder(*, amount_cents, currency, interval) -> tuple[str, str, str]:
     paras = [
-        f"This is your yearly reminder that your Astraphe {plan_name(interval)} subscription is active.",
+        f"This is your yearly reminder that your Astraphe AI {plan_name(interval)} subscription is active.",
         f"You're paying {price_phrase(amount_cents, currency, interval)}. It renews automatically until you cancel.",
     ]
-    return _render("Your Astraphe subscription is active", paras)
+    return _render("Your Astraphe AI subscription is active", paras)
 
 
 def price_change(
@@ -164,60 +164,60 @@ def price_change(
 ) -> tuple[str, str, str]:
     per = PERIOD_WORDS.get(interval or "", "billing period")
     paras = [
-        f"We're changing the price of Astraphe {plan_name(interval)} from {money(old_cents, currency)} to "
+        f"We're changing the price of Astraphe AI {plan_name(interval)} from {money(old_cents, currency)} to "
         f"{money(new_cents, currency)} per {per} (plus applicable tax).",
         f"The new price applies from your first renewal on or after {day(effective)}. Until then you pay "
         "your current price. If you don't want to pay the new price, cancel before it takes effect.",
     ]
     if details:
         paras.append(details)
-    return _render("A change to your Astraphe subscription price", paras)
+    return _render("A change to your Astraphe AI subscription price", paras)
 
 
 def receipt(*, amount_cents, currency, interval, period_end: Optional[datetime]) -> tuple[str, str, str]:
     paras = [
-        f"We charged {money(amount_cents, currency)} (including any tax) for Astraphe {plan_name(interval)}.",
+        f"We charged {money(amount_cents, currency)} (including any tax) for Astraphe AI {plan_name(interval)}.",
         f"This covers your subscription until {day(period_end)}. It renews automatically every "
         f"{PERIOD_WORDS.get(interval or '', 'period')} until you cancel.",
     ]
-    return _render("Your Astraphe receipt", paras)
+    return _render("Your Astraphe AI receipt", paras)
 
 
 def payment_failed(*, amount_cents, currency) -> tuple[str, str, str]:
     paras = [
-        f"We couldn't collect {money(amount_cents, currency)} for your Astraphe subscription.",
+        f"We couldn't collect {money(amount_cents, currency)} for your Astraphe AI subscription.",
         "We'll retry the charge over the next few days. To update your card, go to Profile → Subscription → "
         "Manage subscription. If payment can't be collected, your subscription ends and your account moves "
         "to the free plan. We don't charge late fees.",
     ]
-    return _render("Your Astraphe payment didn't go through", paras)
+    return _render("Your Astraphe AI payment didn't go through", paras)
 
 
 def cancellation(*, access_until: Optional[datetime]) -> tuple[str, str, str]:
     paras = [
-        "Your Astraphe subscription is cancelled and won't renew. You won't be charged again.",
+        "Your Astraphe AI subscription is cancelled and won't renew. You won't be charged again.",
         f"You keep Premium until {day(access_until)}. After that your account moves to the free plan; "
         "your data stays.",
     ]
     paras.append("Changed your mind? You can subscribe again at any time from Profile → Subscription.")
-    return _render("Your Astraphe subscription is cancelled", paras, cancel_steps=False)
+    return _render("Your Astraphe AI subscription is cancelled", paras, cancel_steps=False)
 
 
 def not_available(*, refunded: bool) -> tuple[str, str, str]:
     paras = [
-        "Astraphe subscriptions are available only to residents of the United States, and the billing "
+        "Astraphe AI subscriptions are available only to residents of the United States, and the billing "
         "address you entered is outside the US, so we cancelled the subscription straight away.",
         "Any payment you made has been refunded to your card." if refunded else
         f"If you were charged, email {SUPPORT_EMAIL} and we'll refund it.",
     ]
-    return _render("We couldn't start your Astraphe subscription", paras, cancel_steps=False)
+    return _render("We couldn't start your Astraphe AI subscription", paras, cancel_steps=False)
 
 
 def duplicate(*, refunded: bool) -> tuple[str, str, str]:
     paras = [
-        "You already have an Astraphe subscription, so we cancelled the second one you just started.",
+        "You already have an Astraphe AI subscription, so we cancelled the second one you just started.",
         "Its payment has been refunded to your card." if refunded else
         f"If you were charged for it, email {SUPPORT_EMAIL} and we'll refund it.",
         "Your existing subscription is unchanged.",
     ]
-    return _render("We cancelled a duplicate Astraphe subscription", paras)
+    return _render("We cancelled a duplicate Astraphe AI subscription", paras)

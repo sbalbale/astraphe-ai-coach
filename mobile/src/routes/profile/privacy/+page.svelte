@@ -96,7 +96,7 @@
 
 </script>
 
-<svelte:head><title>Privacy · Astraphe</title></svelte:head>
+<svelte:head><title>Privacy · Astraphe AI</title></svelte:head>
 
 <div class="flex flex-col gap-4 pb-6">
   <SubpageHeader title="Privacy" />
@@ -133,7 +133,7 @@
     <section aria-label="Coach memory" class="bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col">
       {@render toggleRows(COACH_MEMORY_ROWS)}
       <p class="m-0 py-3.5 border-t border-border text-[13px] leading-[1.45] text-text2">
-        The coach keeps these notes (“memories”) on ASTRAPHE’s servers and uses them to personalise replies.
+        The coach keeps these notes (“memories”) on Astraphe AI’s servers and uses them to personalise replies.
         To see or delete what it remembers, open <a href={MEMORIES_HREF} class="text-text0 underline">Coach memories</a>.
         Deleting your account deletes all of them.
       </p>

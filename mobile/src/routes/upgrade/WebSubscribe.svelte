@@ -94,7 +94,7 @@
       {/each}
       <p class="m-0 text-[14px] leading-[1.5] text-text1">
         Read the full <a href={LEGAL_URLS.subscription} target="_blank" rel="noopener noreferrer" class="text-blue underline underline-offset-2">Subscription Terms</a>.
-        Astraphe is for US residents only; checkout asks for a US billing address.
+        Astraphe AI is for US residents only; checkout asks for a US billing address.
       </p>
     </section>
 

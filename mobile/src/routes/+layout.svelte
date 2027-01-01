@@ -370,7 +370,7 @@
 <!-- Show loading state briefly while checking auth -->
 {#if authStore.loading}
   <div class="h-full flex items-center justify-center bg-bg0 text-text2 font-mono text-xs">
-    Astraphe
+    Astraphe AI
   </div>
 {:else if isNoShellRoute}
   <div bind:this={scroller} id="main-content" tabindex="-1" class="h-full bg-bg0 text-text0 font-sans overflow-y-auto outline-none">

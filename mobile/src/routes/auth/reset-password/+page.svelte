@@ -231,7 +231,7 @@
     'mt-3 inline-flex items-center justify-center w-full h-14 rounded-[18px] border border-border text-text0 text-[16px] font-medium no-underline hover:border-text2/60 transition-colors';
 </script>
 
-<svelte:head><title>Reset password · Astraphe</title></svelte:head>
+<svelte:head><title>Reset password · Astraphe AI</title></svelte:head>
 
 {#if pendingLink}
   {@const link = pendingLink}
@@ -286,7 +286,7 @@
     <h1 class="font-display text-[36px] leading-[1.1] text-text0 mt-8 mb-2">Verifying your link…</h1>
   </AuthShell>
 {:else}
-  <AuthShell title="Set a new password" subtitle="Choose a strong password for your Astraphe account.">
+  <AuthShell title="Set a new password" subtitle="Choose a strong password for your Astraphe AI account.">
     {#if errorMsg}
       <FormAlert class="mb-6">{errorMsg}</FormAlert>
     {/if}

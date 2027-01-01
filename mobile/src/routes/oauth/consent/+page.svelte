@@ -190,7 +190,7 @@
 {#if status === 'missing_id'}
   <AuthShell centered>
     <BrandMark size={56} class="mb-8" />
-    <h1 class="font-display text-[36px] leading-[1.1] text-text0 mb-4">Connect to Astraphe</h1>
+    <h1 class="font-display text-[36px] leading-[1.1] text-text0 mb-4">Connect to Astraphe AI</h1>
     <FormAlert>This link is missing its authorization request. Ask the app you're connecting to try again.</FormAlert>
   </AuthShell>
 {:else if authStore.loading || (authStore.session && status === 'loading')}
@@ -199,7 +199,7 @@
     <p class="text-[16px] text-text2 mt-6">{authStore.loading ? 'Checking your session…' : 'Loading request…'}</p>
   </AuthShell>
 {:else if !authStore.session}
-  <AuthShell brand title="Connect to Astraphe" subtitle="Sign in to Astraphe to approve this connection.">
+  <AuthShell brand title="Connect to Astraphe AI" subtitle="Sign in to Astraphe AI to approve this connection.">
     <a
       href={`/auth/signin?redirect=${encodeURIComponent($page.url.pathname + $page.url.search)}`}
       class="inline-flex items-center justify-center w-full h-14 rounded-[18px] bg-blue text-on-accent text-[16px] font-medium no-underline hover:bg-blue/90 transition-colors"
@@ -242,7 +242,7 @@
           {#if trust.malformedRedirect}
             Invalid request
           {:else if trust.impersonatesAstraphe}
-            Warning: this app is not Astraphe
+            Warning: this app is not Astraphe AI
           {:else if trust.verified}
             Insecure connection
           {:else}
@@ -254,12 +254,12 @@
         {:else if trust.impersonatesAstraphe}
           <p class="break-words">
             This app calls itself “{clientName}”, but it was registered by a third party, not by
-            Astraphe. Astraphe never asks you to approve access for itself. If you didn't start this
+            Astraphe AI. Astraphe AI never asks you to approve access for itself. If you didn't start this
             connection from an app you trust, deny it.
           </p>
         {:else if !trust.verified}
           <p>
-            Astraphe hasn't verified this app. Anyone can register an app with any name, so check the
+            Astraphe AI hasn't verified this app. Anyone can register an app with any name, so check the
             address below rather than the name.
           </p>
         {/if}
@@ -270,7 +270,7 @@
     {/if}
 
     <h1 class="font-display text-[40px] leading-[1.08] text-text0 mb-3">
-      <span class="break-words">{clientName}</span> wants to connect to Astraphe
+      <span class="break-words">{clientName}</span> wants to connect to Astraphe AI
     </h1>
     <p class="text-[16px] text-text2 mb-6">Signed in as {details.user.email}</p>
 

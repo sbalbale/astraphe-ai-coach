@@ -11,8 +11,8 @@ export default defineConfig({
 			srcDir: 'src',
 			filename: 'service-worker.ts',
 			manifest: {
-				name: 'AstrapheAI',
-				short_name: 'AstrapheAI',
+				name: 'Astraphe AI',
+				short_name: 'Astraphe AI',
 				description: 'AI endurance coaching',
 				start_url: '/dashboard',
 				scope: '/',

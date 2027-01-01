@@ -36,7 +36,7 @@ export function garminAttributionLabel(device: string | null | undefined): strin
   return /^garmin\b/i.test(name) ? name : `Garmin ${name}`;
 }
 
-/** What ASTRAPHE reads from Garmin, shown before the user is sent to Garmin's consent page. */
+/** What Astraphe AI reads from Garmin, shown before the user is sent to Garmin's consent page. */
 export const GARMIN_DATA_USED = [
   'Activities: sport, time, duration, distance, heart rate, pace, power and training load',
   'Daily summaries: resting heart rate, steps and stress',
@@ -45,13 +45,13 @@ export const GARMIN_DATA_USED = [
 ] as const;
 
 export const GARMIN_AI_STATEMENT =
-  "ASTRAPHE's AI coach analyses this data to give you training and recovery guidance. " +
-  'The AI model runs on servers operated by ASTRAPHE (self-hosted); your Garmin data is not ' +
+  "Astraphe AI's AI coach analyses this data to give you training and recovery guidance. " +
+  'The AI model runs on servers operated by Astraphe AI (self-hosted); your Garmin data is not ' +
   'sent to third-party AI providers. AI output can be wrong and is not medical advice.';
 
 export const GARMIN_DISCONNECT_NOTE =
   'You can disconnect at any time here or in Garmin Connect. Disconnecting deletes the data ' +
-  'ASTRAPHE received from Garmin.';
+  'Astraphe AI received from Garmin.';
 
 export const GARMIN_UNOFFICIAL_WARNING =
   "Unofficial: this sign-in uses a community library, not Garmin's official API. It is not " +
