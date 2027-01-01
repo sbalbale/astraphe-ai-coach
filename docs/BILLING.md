@@ -92,7 +92,7 @@ Account holders 13 to 17 may subscribe, but someone has to agree to pay.
 
 ### Setup: prices, products and settings
 
-1. **Stripe** (Products → "Astraphe Premium"): create three recurring USD prices, all
+1. **Stripe** (Products → "Astraphe AI Premium"): create three recurring USD prices, all
    `interval_count` 1, tax behavior *exclusive*:
    - $9.99 per month → `STRIPE_PRICE_MONTHLY`
    - $79.99 per year → `STRIPE_PRICE_ANNUAL`
@@ -131,7 +131,7 @@ Account holders 13 to 17 may subscribe, but someone has to agree to pay.
 | Upgrade page, plan picker, terms and consent box | `mobile/src/routes/upgrade/` |
 
 The official `stripe` Python package is not in `backend/requirements.lock`, so the client
-calls the REST API with `httpx` and pins `Stripe-Version: 2024-06-20`.
+calls the REST API with `httpx` and pins `Stripe-Version: 2025-03-31.basil`.
 
 ## How the tier is decided
 
@@ -148,21 +148,24 @@ runs after each subscription change:
 
 ## Stripe dashboard setup
 
-1. **Products and prices**: one product "Astraphe Premium" with a monthly ($9.99), a yearly
+1. **Products and prices**: one product "Astraphe AI Premium" with a monthly ($9.99), a yearly
    ($79.99) and, optionally, a founding yearly ($59.99) recurring USD price
    (`interval_count` 1). Put the price ids in `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_ANNUAL`
    and `STRIPE_PRICE_FOUNDING`. Set each price's tax behavior to *exclusive*. See
    [Setup: prices, products and settings](#setup-prices-products-and-settings).
-2. **Stripe Tax**: turn it on and add your origin address. Add a Massachusetts
-   registration, because MA taxes SaaS at 6.25%. Use product tax code `txcd_10103001`
-   (SaaS, business use) or `txcd_10103000` (personal use). Add other states as you cross
-   their thresholds.
+2. **Tax**: with [Managed Payments](#managed-payments-stripe-as-merchant-of-record) (what
+   production uses), Stripe collects and remits sales tax itself, so you register nowhere.
+   Give the product tax code `txcd_10105001` (AI as a Service, cloud-based, personal use),
+   which Managed Payments accepts. Without Managed Payments you'd turn on Stripe Tax, add a
+   Massachusetts registration (MA taxes SaaS at 6.25%) and more states as you cross their
+   thresholds.
 3. **Customer Portal** (Settings → Billing → Customer portal): allow cancelling
    subscriptions (at period end), updating payment methods and switching between the
    Monthly and Annual prices (never the founding price). Don't add a retention offer that blocks cancelling. Link the Terms and Privacy
    pages.
 4. **Webhook endpoint**: `https://<api host>/v1/billing/stripe/webhook`, API version
-   **2024-06-20**, with these events:
+   **2025-03-31.basil** (the same version `stripe_client.STRIPE_API_VERSION` pins, so event
+   payloads have the shape the code reads), with these events:
    `checkout.session.completed`, `customer.subscription.created`,
    `customer.subscription.updated`, `customer.subscription.deleted`,
    `customer.subscription.trial_will_end`, `invoice.paid`, `invoice.payment_failed`.
@@ -173,11 +176,49 @@ runs after each subscription change:
 6. **Smart Retries** (Billing → Revenue recovery): keep the default, then cancel the
    subscription if all retries fail. `past_due` keeps access while retries run.
 
+## Managed Payments (Stripe as merchant of record)
+
+With `STRIPE_MANAGED_PAYMENTS=true`, Stripe (through Link) is the seller of record. It
+calculates, collects and remits sales tax, screens fraud, handles disputes and answers
+payment questions. Astraphe AI still owns the product, the price and the app's own
+consent and reminder emails.
+
+**Turn it on**
+1. Stripe Dashboard → Settings → Managed Payments: enable it and accept the terms.
+2. Give every product an eligible tax code (`txcd_10105001`).
+3. Set `STRIPE_MANAGED_PAYMENTS=true` and restart the API. Only checkouts started after
+   that use it; older subscriptions stay as they were.
+
+**What changes in the code** (`stripe_billing.create_checkout`)
+- Checkout sends `managed_payments[enabled]=true`.
+- It leaves out what Stripe controls or refuses: `automatic_tax`, `customer_update` and
+  `custom_text`. Stripe refuses `custom_text` entirely, so the renewal terms appear only on
+  `/upgrade`, next to the consent checkbox. Stripe's page adds its own line under the
+  button: "By subscribing, you authorize Link to charge you until you cancel".
+- The `invoice.paid` receipt email is skipped, because Link emails every receipt. The
+  acknowledgment, cancellation, payment-failed and reminder emails are still sent.
+
+**What Stripe/Link does on its own**
+- Emails receipts, the trial-start and trial-ending notices, and a renewal notice before
+  each yearly anniversary.
+- Customers can also manage the subscription at link.com. The Customer Portal still works.
+- Card statements read `LINK.COM* <statement descriptor>`. Set the descriptor in Settings →
+  Public details.
+- Link may refund a customer within 60 days. Automatic approval is on by default; change it
+  in Settings → Managed Payments → Refunds.
+- Adaptive Pricing (local-currency display) is always on.
+
+**Tested in the sandbox (2027-01-01)**: checkout with a Massachusetts address charged
+$9.99 + $0.62 tax; the real events replayed through the signed webhook path made the
+account Premium and sent one acknowledgment; the portal session opened; cancel at period
+end kept Premium and sent the cancellation email; cancel-and-refund refunded the full
+$10.61 and moved the account back to free.
+
 ## Auto-renewal law checklist
 
 | Requirement | Where |
 | --- | --- |
-| Clear and conspicuous terms next to the button: price, frequency, renews until cancelled, how to cancel, trial end date and price (CA B&P 17602, NY GBL 527-a, ROSCA, 15 U.S.C. 8403) | `WebSubscribe.svelte`, `lib/utils/billing.ts`. Also shown on Stripe's page through `custom_text.submit` |
+| Clear and conspicuous terms next to the button: price, frequency, renews until cancelled, how to cancel, trial end date and price (CA B&P 17602, NY GBL 527-a, ROSCA, 15 U.S.C. 8403) | `WebSubscribe.svelte`, `lib/utils/billing.ts`. Without Managed Payments, also shown on Stripe's page through `custom_text.submit` |
 | Separate, unticked affirmative consent (CA B&P 17602, ROSCA, 15 U.S.C. 8403) | Checkbox in `WebSubscribe.svelte`. The server refuses checkout without `consent: true` and the current `BILLING_TERMS_VERSION`, and stores `consent_at` and the terms version on the subscription |
 | Payer acknowledgment: an adult, or the parent or guardian of a minor account holder, agrees to pay | Second checkbox in `WebSubscribe.svelte`. The server refuses checkout without `payer_ack: true` and stores `payer_ack_at` and `payer_ack_role`. See [Who pays (minors)](#who-pays-minors) |
 | Acknowledgment with terms and cancellation instructions (CA B&P 17602, NY GBL 527-a) | Email on `checkout.session.completed` |

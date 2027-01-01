@@ -2,7 +2,8 @@
 auto-renewal reminders.
 
 - Checkout is Stripe-hosted (card data never touches Astraphe AI: PCI DSS SAQ-A) with Stripe
-  Tax (automatic_tax) and a required billing address. Astraphe AI is US-only: a completed
+  Tax (automatic_tax), or with Managed Payments (STRIPE_MANAGED_PAYMENTS) Stripe as merchant
+  of record, and a required billing address. Astraphe AI is US-only: a completed
   checkout with a non-US billing address is cancelled and refunded at once.
 - Cancellation is one click in the Stripe Customer Portal.
 - Webhook events are deduplicated by event id (billing_events), and each subscription is
@@ -479,16 +480,23 @@ async def create_checkout(
             "metadata": sub_meta,
             "trial_period_days": trial_days or None,
         },
-        "automatic_tax": {"enabled": True},
         "billing_address_collection": "required",
-        "custom_text": {"submit": {"message": renewal_terms_text(price, trial_days)}},
         "success_url": f"{base}{sep}checkout=success",
         "cancel_url": f"{base}{sep}checkout=cancelled",
     }
+    if settings.STRIPE_MANAGED_PAYMENTS:
+        # Stripe is the merchant of record: it calculates tax, owns the customer's name and
+        # address, and shows its own standard payment terms. It refuses custom_text, so the
+        # renewal terms appear only on /upgrade, next to the consent checkbox.
+        params["managed_payments"] = {"enabled": True}
+    else:
+        params["automatic_tax"] = {"enabled": True}
+        params["custom_text"] = {"submit": {"message": renewal_terms_text(price, trial_days)}}
     if customer:
         params["customer"] = customer
-        # Stripe Tax needs the address Checkout collects saved on the existing customer.
-        params["customer_update"] = {"address": "auto", "name": "auto"}
+        if not settings.STRIPE_MANAGED_PAYMENTS:
+            # Stripe Tax needs the address Checkout collects saved on the existing customer.
+            params["customer_update"] = {"address": "auto", "name": "auto"}
     elif getattr(user, "email", None):
         params["customer_email"] = user.email
     session = await sc.request("POST", "/checkout/sessions", params)
@@ -515,14 +523,33 @@ async def create_portal(admin_db: Any, user: Any) -> str:
 
 # --- webhook events --------------------------------------------------------------------------------
 
+def invoice_subscription_id(inv: dict) -> Optional[str]:
+    """The invoice's subscription: parent.subscription_details.subscription since API
+    version basil, top-level subscription before it."""
+    details = ((inv.get("parent") or {}).get("subscription_details") or {})
+    return _id(details.get("subscription")) or _id(inv.get("subscription"))
+
+
+def invoice_payment_intent(inv: dict) -> Optional[str]:
+    """The paid payment intent of an invoice fetched with expand[]=payments (basil), or
+    the top-level payment_intent of older API versions."""
+    for p in ((inv.get("payments") or {}).get("data") or []):
+        pay = p.get("payment") or {}
+        if pay.get("type", "payment_intent") == "payment_intent" and p.get("status") in (None, "paid"):
+            pi = _id(pay.get("payment_intent"))
+            if pi:
+                return pi
+    return _id(inv.get("payment_intent"))
+
+
 async def _cancel_and_refund(sub_id: str) -> bool:
     """Cancel a subscription at once and refund its first payment. Returns refunded."""
     sub = await sc.request("DELETE", f"/subscriptions/{sub_id}", idempotency_key=f"reject-cancel-{sub_id}")
     inv_id = _id(sub.get("latest_invoice"))
     if not inv_id:
         return False
-    inv = await sc.request("GET", f"/invoices/{inv_id}")
-    pi = _id(inv.get("payment_intent"))
+    inv = await sc.request("GET", f"/invoices/{inv_id}", {"expand": ["payments"]})
+    pi = invoice_payment_intent(inv)
     if pi and (inv.get("amount_paid") or 0) > 0:
         await sc.request("POST", "/refunds", {"payment_intent": pi}, idempotency_key=f"reject-refund-{pi}")
         return True
@@ -618,14 +645,19 @@ async def handle_event(admin_db: Any, event: dict) -> None:
         if row and row.get("status") == "trialing":
             await _send_trial_reminder(admin_db, row, required=True)
     elif etype in ("invoice.paid", "invoice.payment_failed"):
-        sub_id = _id(obj.get("subscription"))
+        sub_id = invoice_subscription_id(obj)
         if not sub_id:
             return
         row, _prev = await sync_subscription(admin_db, sub_id)
         if not row:
             return
         if etype == "invoice.paid":
-            if obj.get("billing_reason") != "subscription_create" and (obj.get("amount_paid") or 0) > 0:
+            # With Managed Payments, Stripe (Link) always emails the receipt itself.
+            if (
+                not settings.STRIPE_MANAGED_PAYMENTS
+                and obj.get("billing_reason") != "subscription_create"
+                and (obj.get("amount_paid") or 0) > 0
+            ):
                 lines = ((obj.get("lines") or {}).get("data") or [])
                 period_end = ((lines[0].get("period") or {}).get("end")) if lines else None
                 msg = notices.receipt(

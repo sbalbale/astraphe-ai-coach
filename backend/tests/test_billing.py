@@ -780,3 +780,74 @@ def test_founding_acknowledgment_email_names_the_plan(founding_billing):
         amount_cents=5999, currency="usd", interval="year", trial_end=None, next_charge=NOW, plan="founding"
     )
     assert "Founding member" in text and "can't be restarted" in text
+
+
+# --- Managed Payments (Stripe as merchant of record) and API version basil shapes ---------
+
+def test_checkout_session_params_managed_payments(billing, monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_MANAGED_PAYMENTS", True)
+    r = billing.post("/v1/billing/checkout", json={"plan": "annual", "consent": True, "payer_ack": True, "terms_version": "2026-12"})
+    assert r.status_code == 200
+    params = next(c[2] for c in billing.stripe.calls if c[1] == "/checkout/sessions")
+    assert params["managed_payments"] == {"enabled": True}
+    # Parameters Stripe controls as merchant of record must not be sent.
+    assert "automatic_tax" not in params and "customer_update" not in params
+    assert "custom_text" not in params  # Stripe refuses it under Managed Payments
+    assert params["billing_address_collection"] == "required"
+
+
+def test_managed_payments_checkout_with_existing_customer_skips_customer_update(billing, monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_MANAGED_PAYMENTS", True)
+    billing.db.rows.setdefault("subscriptions", []).append(
+        {"user_id": "u1", "provider": "stripe", "provider_subscription_id": "sub_old", "provider_customer_id": "cus_1",
+         "status": "canceled", "plan": "monthly"})
+    r = billing.post("/v1/billing/checkout", json={"plan": "monthly", "consent": True, "payer_ack": True, "terms_version": "2026-12"})
+    assert r.status_code == 200, r.text
+    params = next(c[2] for c in billing.stripe.calls if c[1] == "/checkout/sessions")
+    assert params.get("customer") == "cus_1"
+    assert "customer_update" not in params
+
+
+def test_non_us_refund_uses_basil_invoice_payments(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    billing.stripe.invoices["in_1"] = {
+        "id": "in_1", "amount_paid": 999,
+        "payments": {"data": [{"status": "paid", "payment": {"type": "payment_intent", "payment_intent": "pi_9"}}]},
+    }
+    assert _post_event(billing, _checkout_done(country="CA")).status_code == 200
+    get = next(c for c in billing.stripe.calls if c[1] == "/invoices/in_1")
+    assert get[2] == {"expand": ["payments"]}
+    assert any(c[1] == "/refunds" and c[2] == {"payment_intent": "pi_9"} for c in billing.stripe.calls)
+
+
+def test_invoice_events_read_basil_parent_subscription(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    inv = {"id": "in_7", "parent": {"type": "subscription_details", "subscription_details": {"subscription": "sub_1"}},
+           "billing_reason": "subscription_cycle", "amount_paid": 999, "amount_due": 999, "currency": "usd",
+           "lines": {"data": []}}
+    _post_event(billing, _event("evt_b1", "invoice.paid", inv))
+    assert "receipt" in billing.mail.await_args.args[1]
+
+
+def test_managed_payments_leaves_receipts_to_stripe(billing, monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_MANAGED_PAYMENTS", True)
+    billing.stripe.subs["sub_1"] = _sub()
+    inv = {"id": "in_8", "parent": {"subscription_details": {"subscription": "sub_1"}},
+           "billing_reason": "subscription_cycle", "amount_paid": 999, "amount_due": 999, "currency": "usd",
+           "lines": {"data": []}}
+    n = billing.mail.await_count
+    _post_event(billing, _event("evt_b2", "invoice.paid", inv))
+    assert billing.mail.await_count == n
+    # A failed payment still gets our notice.
+    billing.stripe.subs["sub_1"] = _sub(status="past_due")
+    _post_event(billing, _event("evt_b3", "invoice.payment_failed", {**inv, "id": "in_9"}))
+    assert "didn't go through" in billing.mail.await_args.args[1]
+
+
+def test_basil_subscription_period_end_on_items(billing):
+    sub = _sub()
+    del sub["current_period_end"]
+    end = int((NOW + timedelta(days=365)).timestamp())
+    sub["items"]["data"][0]["current_period_end"] = end
+    row = sb.row_from_subscription(sub, "u1", None)
+    assert row["current_period_end"] is not None and row["current_period_end"].startswith(str((NOW + timedelta(days=365)).year))
