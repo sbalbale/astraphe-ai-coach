@@ -322,6 +322,27 @@ All applied by hand on the cluster, never by CI. Each has its own runbook:
 
 Suggested order, so nothing running breaks: off-site backups first (they're the safety net for the rest), then k3s secrets encryption, then the token key Secret, then the encrypted StorageClass, rehearsed on a small volume before the database is moved in a maintenance window.
 
+### Supabase Storage xattrs
+
+Self-hosted Storage uses the file backend (`STORAGE_BACKEND=file`, `/var/lib/storage` on PVC `supabase/supabase-storage-data`). The file's bytes are only half of an object: Storage keeps its Content-Type and Cache-Control in extended attributes on the file (`user.supabase.content-type`, `user.supabase.cache-control`) and answers 500 (`ENODATA` in its log) for any object without them. Any copy, restore or migration of that volume must keep xattrs (GNU `cp -a --preserve=xattr`, `rsync -aX`, `tar --xattrs`). BusyBox `cp -a` and checksum comparisons don't copy or check them.
+
+On 2027-01-01 the volume was moved to `longhorn-encrypted` with the copy Job, which then used an Alpine image. All 465 objects (activity streams, coach photos) lost their xattrs and returned 500 for about 17 hours. No file was lost. The xattrs were rebuilt from `storage.objects.metadata`, where Storage records the same values at upload, with no restart:
+
+```python
+# run with python3 inside the storage pod; objs.jsonl = one JSON row per object, from
+#   select json_build_object('b',bucket_id,'n',name,'v',version,'m',metadata) from storage.objects
+import os, json
+for line in open('/tmp/objs.jsonl'):
+    r = json.loads(line)
+    p = os.path.join('/var/lib/storage/stub/stub', r['b'], r['n'], r['v'])
+    have = set(os.listxattr(p))
+    for key, attr in (('mimetype', 'user.supabase.content-type'), ('cacheControl', 'user.supabase.cache-control')):
+        if attr not in have and r['m'].get(key):
+            os.setxattr(p, attr, r['m'][key].encode())
+```
+
+The copy Job now uses a Debian image and fails if it can't copy an xattr. See [Moving an existing volume](../infrastructure/encryption/README.md#volumes-whose-files-carry-extended-attributes) for the check to run after a move.
+
 ## Self-Hosting
 
 To run your own instance you need:
