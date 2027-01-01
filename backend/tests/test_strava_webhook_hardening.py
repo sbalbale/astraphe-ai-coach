@@ -269,6 +269,7 @@ def test_other_provider_webhooks_still_exempt(monkeypatch):
         mw = IPRateLimitMiddleware(app=MagicMock())
         request = MagicMock()
         request.url.path = "/v1/sync/whoop/webhook"
+        request.method = "POST"
         call_next = AsyncMock(return_value="ok")
         import asyncio
 

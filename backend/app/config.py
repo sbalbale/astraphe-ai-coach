@@ -68,6 +68,20 @@ class Settings(BaseSettings):
     # body before checking the signature. WHOOP and Strava send small id/type envelopes;
     # Garmin push batches activity summaries, roughly 1 KB each. 1 MB leaves ample room.
     WEBHOOK_MAX_BODY_BYTES: int = 1024 * 1024
+    # Default body cap for every other route (JSON bodies are parsed before auth runs, so
+    # without a cap anyone could make the server parse a huge document). Routes that
+    # legitimately send more have their own caps below; the rest send a few KB.
+    DEFAULT_MAX_BODY_BYTES: int = 1024 * 1024
+    # Coach chat: up to 3 attached documents of 30,000 characters each (file_parser's cap)
+    # ride along as JSON text, plus the legacy document_contents field. Worst case with
+    # JSON escaping is about 1.1 MB.
+    COACH_MAX_BODY_BYTES: int = 2 * 1024 * 1024
+    # Apple Health sync: up to 1,000 items in each of days/workouts/weigh_ins (about
+    # 300 bytes each), normally a few hundred in all.
+    HEALTHKIT_MAX_BODY_BYTES: int = 4 * 1024 * 1024
+    # Unauthenticated error reports from the app: up to 20 entries, each capped field by
+    # field (message 1,000 and stack 8,000 characters), so a full batch is ~200 KB.
+    CLIENT_LOG_MAX_BODY_BYTES: int = 256 * 1024
     # History import (routers/imports.py, services/history_import.py): a Garmin Connect
     # data export ZIP, or single FIT / GPX files. The official Garmin API is push-only, so
     # this is how users bring their past training in. The body cap sits under Cloudflare's
@@ -268,6 +282,12 @@ class Settings(BaseSettings):
     # registered with POST /v1/sync/garmin/webhook/<this token> (a long random secret in
     # the URL) instead of the X-Garmin-Signature-checked route. Unset: that route is 404.
     GARMIN_WEBHOOK_PATH_TOKEN: Optional[str] = None
+    # Path token for the lifecycle notification URLs (POST /v1/sync/garmin/webhook/
+    # deregistrations/<token> and .../user-permissions/<token>). Set it to a long random
+    # value, separate from GARMIN_WEBHOOK_SECRET (the push HMAC key, which then never
+    # appears in a URL or access log), and update both URLs in the Garmin developer
+    # portal. Unset: the lifecycle routes still accept GARMIN_WEBHOOK_SECRET (legacy).
+    GARMIN_LIFECYCLE_PATH_TOKEN: Optional[str] = None
     # Body cap for the Garmin webhook. activityDetails pushes carry per-second samples
     # inline (several MB for a long activity), well over WEBHOOK_MAX_BODY_BYTES.
     GARMIN_WEBHOOK_MAX_BODY_BYTES: int = 16 * 1024 * 1024

@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Literal, Optional
 
-from app.dependencies import get_admin_db, get_current_athlete, get_user_db
+from app.dependencies import action_rate_limit, get_admin_db, get_current_athlete, get_user_db
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,12 @@ class TokenPayload(BaseModel):
 _PLATFORM_PROVIDERS = {"ios": {"apns", "fcm"}, "android": {"fcm"}, "web": {"webpush"}}
 
 
-@router.post("/token")
+# The app registers its token at launch and when it changes, so a real device stays far
+# below this; the cap bounds the service-role writes (and token moves) one account can make.
+_token_register_limit = action_rate_limit("push_token_register", 30, 3600, "Too many attempts. Try again later.")
+
+
+@router.post("/token", dependencies=[Depends(_token_register_limit)])
 def register_token(
     payload: TokenPayload,
     athlete_id: str = Depends(get_current_athlete),

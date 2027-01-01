@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -275,3 +276,16 @@ def test_conversations_readable_but_not_creatable_without_premium(client, fake_d
 def test_conversation_routes_reject_malformed_ids(coach_client, method, url):
     # Was a 500 from Postgres' uuid cast.
     assert getattr(coach_client, method)(url).status_code == 422
+
+
+def test_upload_parse_failure_logs_extension_and_size_not_filename(coach_client, fake_db, test_athlete_id, caplog):
+    with caplog.at_level(logging.WARNING, logger="app.routers.coach"), \
+            patch("app.services.file_parser.parse_document", side_effect=RuntimeError("bad file")):
+        res = coach_client.post(
+            "/v1/coach/upload-document",
+            files={"file": ("Jane Doe medical history.csv", b"a,b\n1,2", "text/csv")},
+        )
+    assert res.status_code == 422
+    rec = next(r for r in caplog.records if "[coach.upload] parse failed" in r.getMessage())
+    assert rec.getMessage() == "[coach.upload] parse failed ext=.csv bytes=7"
+    assert "Jane" not in caplog.text

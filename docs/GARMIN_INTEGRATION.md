@@ -32,9 +32,13 @@ Backend settings (`backend/app/config.py`):
 # "consumer key"/"consumer secret". Leave unset to hide the official connect button.
 GARMIN_CONSUMER_KEY=
 GARMIN_CONSUMER_SECRET=
-# Secret last path segment of the lifecycle webhook URLs registered in the portal
-# (and the HMAC secret of the data webhook).
+# HMAC secret of the data webhook (X-Garmin-Signature).
 GARMIN_WEBHOOK_SECRET=
+# Secret last path segment of the lifecycle webhook URLs registered in the portal.
+# Set it (a long random value, separate from GARMIN_WEBHOOK_SECRET). Unset, the
+# lifecycle URLs fall back to GARMIN_WEBHOOK_SECRET (legacy; warned at startup in
+# production). python -c "import secrets; print(secrets.token_urlsafe(32))"
+GARMIN_LIFECYCLE_PATH_TOKEN=
 GARMIN_OAUTH2_AUTHORIZE_URL=https://connect.garmin.com/oauth2Confirm
 GARMIN_OAUTH2_TOKEN_URL=https://connectapi.garmin.com/di-oauth2-service/oauth/token
 GARMIN_API_BASE=https://apis.garmin.com
@@ -52,12 +56,26 @@ OAUTH_TOKEN_ENCRYPTION_KEY=
 Garmin developer portal setup:
 
 - **Redirect URI:** `{APP_BASE_URL}/v1/sync/oauth/garmin/callback`
-- **Deregistration endpoint:** `{APP_BASE_URL}/v1/sync/garmin/webhook/deregistrations/{GARMIN_WEBHOOK_SECRET}`
-- **User Permissions Change endpoint:** `{APP_BASE_URL}/v1/sync/garmin/webhook/user-permissions/{GARMIN_WEBHOOK_SECRET}`
+- **Deregistration endpoint:** `{APP_BASE_URL}/v1/sync/garmin/webhook/deregistrations/{GARMIN_LIFECYCLE_PATH_TOKEN}`
+- **User Permissions Change endpoint:** `{APP_BASE_URL}/v1/sync/garmin/webhook/user-permissions/{GARMIN_LIFECYCLE_PATH_TOKEN}`
 - **Data push endpoints:** see the `/garmin/webhook` ingest.
 
 The secret path segment is redacted from access logs (`SECRET_PATH_MARKERS` in
 `app/core/log_config.py`).
+
+**Lifecycle path token.** The lifecycle URLs used to carry `GARMIN_WEBHOOK_SECRET`, which is
+also the data webhook's HMAC signing key; a key that appears in URLs (portal config, proxy
+and CDN logs) should not also sign requests. With `GARMIN_LIFECYCLE_PATH_TOKEN` set, the
+lifecycle routes accept only that token (constant-time compare; 404 otherwise) and no longer
+accept `GARMIN_WEBHOOK_SECRET` in the path. Unset, they keep accepting
+`GARMIN_WEBHOOK_SECRET`, and production logs a startup warning.
+
+To switch an existing deployment: generate a token, then **update both lifecycle URLs in the
+Garmin developer portal** to end in the new token and set `GARMIN_LIFECYCLE_PATH_TOKEN` at
+about the same time (deploy right after saving the portal change). Until both are done,
+Garmin's deregistration and permission-change notifications get 404s; Garmin retries them,
+but check the portal's delivery log afterwards. Consider rotating `GARMIN_WEBHOOK_SECRET`
+afterwards, since it has been in URLs.
 
 ## Official Connect Flow (OAuth 2.0 PKCE)
 
@@ -147,7 +165,8 @@ HRV) are not recomputed until the next reprocess.
 
 The lifecycle webhooks accept Garmin's notification bodies (`{"deregistrations": [{"userId": ..}]}`,
 `{"userPermissionsChange": [{"userId": .., "permissions": [..]}]}`). Requests without the
-right secret path segment get 404. A processing error returns 500 so Garmin redelivers, and
+right secret path segment (`GARMIN_LIFECYCLE_PATH_TOKEN`, or `GARMIN_WEBHOOK_SECRET` while
+that is unset) get 404. A processing error returns 500 so Garmin redelivers, and
 the handlers are idempotent. `garmin_official.handle_lifecycle_payload(db, payload)` lets a
 combined webhook dispatch the same keys.
 
@@ -169,8 +188,8 @@ Official ([`backend/app/routers/garmin_sync.py`](../backend/app/routers/garmin_s
 - `GET /v1/sync/oauth/garmin/callback`
 - `POST /v1/sync/oauth/garmin/complete`
 - `DELETE /v1/sync/garmin` (either auth method)
-- `POST /v1/sync/garmin/webhook/deregistrations/{secret}`
-- `POST /v1/sync/garmin/webhook/user-permissions/{secret}`
+- `POST /v1/sync/garmin/webhook/deregistrations/{GARMIN_LIFECYCLE_PATH_TOKEN}`
+- `POST /v1/sync/garmin/webhook/user-permissions/{GARMIN_LIFECYCLE_PATH_TOKEN}`
 
 `garmin_sync.router` is included **before** `sync.router` (`main.py`), so these routes win over
 sync.py's generic `/oauth/{provider}/complete` and `DELETE /{provider}`.
@@ -289,6 +308,7 @@ automatically.
 
 ```bash
 GARMIN_WEBHOOK_SECRET=            # required; the endpoint 404s without it
+GARMIN_LIFECYCLE_PATH_TOKEN=      # lifecycle URL token; unset falls back to GARMIN_WEBHOOK_SECRET
 GARMIN_API_BASE=https://apis.garmin.com/wellness-api/rest
 GARMIN_CALLBACK_HOSTS=apis.garmin.com
 GARMIN_BACKFILL_ENABLED=false

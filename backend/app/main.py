@@ -289,6 +289,18 @@ async def validate_production_config():
             "[startup] WARNING: STRAVA_WEBHOOK_SUBSCRIPTION_ID is unset; every Strava webhook event will be rejected."
         )
 
+    if (
+        settings.APP_ENV == "production"
+        and (settings.GARMIN_WEBHOOK_SECRET or "").strip()
+        and not (settings.GARMIN_LIFECYCLE_PATH_TOKEN or "").strip()
+    ):
+        logger.warning(
+            "[startup] SECURITY: GARMIN_LIFECYCLE_PATH_TOKEN is unset; the Garmin deregistration and "
+            "user-permissions URLs carry GARMIN_WEBHOOK_SECRET (the push HMAC key) in their path. "
+            "Set a separate token and update both URLs in the Garmin developer portal "
+            "(docs/GARMIN_INTEGRATION.md)."
+        )
+
     # WHOOP uses the OAuth client secret as the HMAC key for webhook signatures.
     # WHOOP_WEBHOOK_SECRET must equal WHOOP_CLIENT_SECRET — this is correct by design.
     if settings.APP_ENV == "production" and not settings.WHOOP_WEBHOOK_SECRET:
@@ -420,6 +432,14 @@ def client_ip(request) -> str:
     return peer or "unknown"
 
 
+# Signed provider webhooks exempt from the per-IP limit. Exact paths only: a pattern such
+# as "/sync/*/webhook" also matched DELETE /v1/sync/{provider} with provider="webhook",
+# an unauthenticated route that then skipped the limit.
+_RATE_LIMIT_EXEMPT_WEBHOOKS = frozenset(
+    f"{settings.API_PREFIX}/sync/{p}/webhook" for p in ("garmin", "whoop")
+)
+
+
 class IPRateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         # /health is exempt — uptime monitors shouldn't consume quota. Provider webhooks
@@ -447,7 +467,7 @@ class IPRateLimitMiddleware(BaseHTTPMiddleware):
                 )
             return await call_next(request)
 
-        if path.startswith(f"{settings.API_PREFIX}/sync/") and path.endswith("/webhook"):
+        if path in _RATE_LIMIT_EXEMPT_WEBHOOKS and request.method == "POST":
             return await call_next(request)
         # Stripe's webhook: signed, from a few Stripe IPs, so its own generous bucket.
         if path == f"{billing.router.prefix}{billing.WEBHOOK_PATH}":
@@ -508,38 +528,38 @@ if _DEV_CORS:
 # are resolved by CORS before they ever reach the rate limiter. RequestContext sits
 # inside CORS so its last-resort 500 (with request_id) is still readable by the app.
 app.add_middleware(SecurityHeadersMiddleware)   # innermost
-# Upload body cap: rejects oversized multipart bodies before Starlette spools them (and
-# before auth runs). Inside IPRateLimit so rejected uploads still count against the IP.
-# Upload routes only: chat accepts inline images in JSON.
+# Body size caps (app/core/body_limit.py): oversized bodies are rejected with 413 on
+# Content-Length, or mid-stream for chunked bodies, before Starlette spools a multipart
+# form or FastAPI parses JSON, and so before auth runs. Inside IPRateLimit so rejected
+# requests still count against the IP. Every route gets DEFAULT_MAX_BODY_BYTES unless a
+# prefix below says otherwise (the longest matching prefix wins).
+# Prefixes are matched against scope["path"], which in Starlette 1.x includes root_path:
+# if the app is ever run with --root-path or mounted under a sub-path, update them to
+# match or the specific caps silently fall back to the default.
+_BODY_LIMITS = {
+    # Document upload: a little over the 10 MB document cap (multipart framing).
+    f"{coach.router.prefix}/upload-document": settings.UPLOAD_MAX_BODY_BYTES,
+    # Chat messages carry attached document text (and the legacy document_contents).
+    coach.router.prefix: settings.COACH_MAX_BODY_BYTES,
+    # History import (Garmin export ZIP / FIT / GPX), plus room for the multipart framing.
+    imports.router.prefix: settings.HISTORY_IMPORT_MAX_UPLOAD_BYTES + 1024 * 1024,
+    # Apple Health sync batches.
+    healthkit.router.prefix: settings.HEALTHKIT_MAX_BODY_BYTES,
+    # Unauthenticated app error reports.
+    client_log.router.prefix: settings.CLIENT_LOG_MAX_BODY_BYTES,
+    # Provider webhooks: unauthenticated until the signature check, which needs the
+    # whole body, and some are exempt from the per-IP limit (vendor bursts come from a
+    # few shared IPs).
+    **{f"{sync.router.prefix}/{p}/webhook": settings.WEBHOOK_MAX_BODY_BYTES for p in ("whoop", "strava")},
+    f"{billing.router.prefix}{billing.WEBHOOK_PATH}": settings.WEBHOOK_MAX_BODY_BYTES,
+    f"{billing_apple.router.prefix}{billing_apple.NOTIFICATION_PATH}": settings.WEBHOOK_MAX_BODY_BYTES,
+    # Garmin pushes activity details (per-second samples) inline, so its cap is larger.
+    f"{sync.router.prefix}/garmin/webhook": settings.GARMIN_WEBHOOK_MAX_BODY_BYTES,
+}
 app.add_middleware(
     BodySizeLimitMiddleware,
-    max_bytes=settings.UPLOAD_MAX_BODY_BYTES,
-    # Matched against scope["path"], which in Starlette 1.x includes root_path: if the app
-    # is ever run with --root-path or mounted under a sub-path, update this prefix to match
-    # or the cap silently stops applying.
-    path_prefixes=(f"{coach.router.prefix}/upload-document",),
-)
-# History import (Garmin export ZIP / FIT / GPX): its own, larger cap, plus room for the
-# multipart framing. Same root_path caveat as above.
-app.add_middleware(
-    BodySizeLimitMiddleware,
-    max_bytes=settings.HISTORY_IMPORT_MAX_UPLOAD_BYTES + 1024 * 1024,
-    path_prefixes=(imports.router.prefix,),
-)
-# Same cap for the provider webhooks: unauthenticated until the signature check, which
-# needs the whole body, and exempt from the per-IP limit below (vendor bursts come from
-# a few shared IPs). Same root_path caveat as above.
-app.add_middleware(
-    BodySizeLimitMiddleware,
-    max_bytes=settings.WEBHOOK_MAX_BODY_BYTES,
-    path_prefixes=tuple(f"{sync.router.prefix}/{p}/webhook" for p in ("whoop", "strava"))
-    + (f"{billing.router.prefix}{billing.WEBHOOK_PATH}", f"{billing_apple.router.prefix}{billing_apple.NOTIFICATION_PATH}"),
-)
-# Garmin pushes activity details (per-second samples) inline, so its cap is larger.
-app.add_middleware(
-    BodySizeLimitMiddleware,
-    max_bytes=settings.GARMIN_WEBHOOK_MAX_BODY_BYTES,
-    path_prefixes=(f"{sync.router.prefix}/garmin/webhook",),
+    limits=_BODY_LIMITS,
+    default_max_bytes=settings.DEFAULT_MAX_BODY_BYTES,
 )
 app.add_middleware(IPRateLimitMiddleware)        # middle
 app.add_middleware(RequestContextMiddleware, client_ip=client_ip)  # request_id, access log, 500s

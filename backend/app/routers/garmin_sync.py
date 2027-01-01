@@ -6,8 +6,8 @@ Two ways to connect (see ``docs/GARMIN_INTEGRATION.md``):
   (``app/services/garmin_official.py``): ``GET /oauth/garmin/authorize`` ->
   Garmin consent -> ``GET /oauth/garmin/callback`` -> ``POST /oauth/garmin/complete``
   from the signed-in app (same two-step binding as WHOOP/Strava). Lifecycle
-  notifications: ``POST /garmin/webhook/deregistrations/{secret}`` and
-  ``POST /garmin/webhook/user-permissions/{secret}``. ``DELETE /garmin`` deregisters
+  notifications: ``POST /garmin/webhook/deregistrations/{token}`` and
+  ``POST /garmin/webhook/user-permissions/{token}`` (``GARMIN_LIFECYCLE_PATH_TOKEN``). ``DELETE /garmin`` deregisters
   at Garmin and purges Garmin-sourced data.
 - **Unofficial** username/password login via the community ``garminconnect`` library
   (``/garmin/connect``, ``/garmin/connect/mfa``, ``/garmin/backfill``). Only when
@@ -365,7 +365,11 @@ async def garmin_disconnect(
 
 
 def _require_webhook_secret(secret: str) -> None:
-    expected = (settings.GARMIN_WEBHOOK_SECRET or "").strip()
+    """Path token for the lifecycle routes. GARMIN_LIFECYCLE_PATH_TOKEN when set (and
+    then only it: the HMAC signing key no longer works in a URL); otherwise, for
+    deployments that haven't switched yet, GARMIN_WEBHOOK_SECRET. 404 on a mismatch or
+    when neither is set, so the routes aren't discoverable."""
+    expected = (settings.GARMIN_LIFECYCLE_PATH_TOKEN or "").strip() or (settings.GARMIN_WEBHOOK_SECRET or "").strip()
     if not expected or not hmac.compare_digest(secret.encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(status_code=404, detail="Not found")
 
@@ -393,8 +397,8 @@ async def _lifecycle_webhook(request: Request, key: str, db) -> Response:
 @router.post("/garmin/webhook/deregistrations/{secret}", dependencies=[Depends(_require_webhook_secret)])
 async def garmin_deregistration_webhook(request: Request, db=Depends(get_admin_db)):
     """Garmin "Deregistrations" notification: the user removed Astraphe AI in Garmin Connect.
-    Configure this URL (with GARMIN_WEBHOOK_SECRET as the last path segment) in the Garmin
-    developer portal. Deletes the tokens and purges Garmin-sourced data."""
+    Configure this URL (with GARMIN_LIFECYCLE_PATH_TOKEN, or legacy GARMIN_WEBHOOK_SECRET,
+    as the last path segment) in the Garmin developer portal. Deletes the tokens and purges Garmin-sourced data."""
     return await _lifecycle_webhook(request, "deregistrations", db)
 
 
