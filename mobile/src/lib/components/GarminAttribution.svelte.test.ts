@@ -6,7 +6,7 @@ vi.mock('$lib/api', () => ({ api: { get: apiGet } }));
 
 import GarminAttribution from './GarminAttribution.svelte';
 import GarminDataNotes from './GarminDataNotes.svelte';
-import GarminHeaderLabel from './GarminHeaderLabel.svelte';
+import GarminSuffix from './GarminSuffix.svelte';
 import { garminConnection } from '$lib/stores/garminConnection.svelte';
 import { claimGarminHeader, garminHeader } from '$lib/stores/garminHeader.svelte';
 
@@ -69,22 +69,22 @@ describe('GarminAttribution', () => {
 
 describe('GarminDataNotes', () => {
   it('claims nothing and renders nothing without Garmin data', () => {
-    const { target } = render(GarminDataNotes, { source: false, derived: false });
+    const { target } = render(GarminDataNotes, { source: false });
     expect(target.innerHTML.replace(/<!---->/g, '').trim()).toBe('');
     expect(garminHeader.active).toBe(false);
   });
 
   it('puts the attribution in the page header by default, and takes it back on unmount', () => {
-    const { target, m } = render(GarminDataNotes, { source: true, derived: true, device: 'Edge 1050' });
+    const { target, m } = render(GarminDataNotes, { source: true, device: 'Edge 1050' });
     expect(target.querySelector('[data-testid="garmin-data-notes"]')).toBeNull();
-    expect(garminHeader).toEqual({ active: true, derivedOnly: false, device: 'Edge 1050' });
+    expect(garminHeader).toEqual({ active: true, device: 'Edge 1050' });
     unmount(m);
     mounted = mounted.filter((x) => x !== m);
     expect(garminHeader.active).toBe(false);
   });
 
-  it('shows nothing for views whose numbers only build on Garmin data', () => {
-    const { target } = render(GarminDataNotes, { derived: true, placement: 'inline' });
+  it('shows nothing for views without data straight from Garmin', () => {
+    const { target } = render(GarminDataNotes, { placement: 'inline' });
     expect(garminHeader.active).toBe(false);
     expect(target.querySelector('[data-testid="garmin-data-notes"]')).toBeNull();
   });
@@ -97,16 +97,24 @@ describe('GarminDataNotes', () => {
   });
 });
 
-describe('GarminHeaderLabel', () => {
-  it('names the device when the data came from Garmin', () => {
-    const { target } = render(GarminHeaderLabel, { source: true, device: 'Forerunner 965' });
-    expect(target.textContent?.trim()).toBe('Garmin Forerunner 965');
+describe('GarminSuffix', () => {
+  it('ends a title with a quiet " · Garmin [device]" when the data came from Garmin', () => {
+    const { target } = render(GarminSuffix, { show: true, device: 'Forerunner 965' });
+    const el = target.querySelector('[data-testid="garmin-suffix"]')!;
+    expect(el.textContent).toBe(' ·\u00a0Garmin Forerunner 965');
+    expect(el.tagName).toBe('SPAN');
+    expect(el.className).toContain('text-text2');
+    expect(el.className).toContain('text-[11px]');
   });
 
-  it('says the numbers are derived in part from Garmin data otherwise', () => {
-    const { target } = render(GarminHeaderLabel, { source: false, device: 'Forerunner 965' });
-    expect(target.textContent?.trim()).toBe('via Garmin');
-    expect(target.textContent).not.toContain('Forerunner');
+  it('says just Garmin when the device is unknown', () => {
+    const { target } = render(GarminSuffix, { show: true, device: null });
+    expect(target.textContent).toBe(' ·\u00a0Garmin');
+  });
+
+  it('renders nothing when the data did not come from Garmin', () => {
+    const { target } = render(GarminSuffix, { show: false, device: 'Forerunner 965' });
+    expect(target.querySelector('[data-testid="garmin-suffix"]')).toBeNull();
     expect(apiGet).not.toHaveBeenCalled();
   });
 });
@@ -114,9 +122,9 @@ describe('GarminHeaderLabel', () => {
 describe('claimGarminHeader', () => {
   it("doesn't let an old page's cleanup clear a newer page's claim", () => {
     const releaseOld = claimGarminHeader({ device: 'Forerunner 965' });
-    const releaseNew = claimGarminHeader({ derivedOnly: true });
+    const releaseNew = claimGarminHeader({ device: 'Edge 1050' });
     releaseOld();
-    expect(garminHeader).toEqual({ active: true, derivedOnly: true, device: undefined });
+    expect(garminHeader).toEqual({ active: true, device: 'Edge 1050' });
     releaseNew();
     expect(garminHeader.active).toBe(false);
   });

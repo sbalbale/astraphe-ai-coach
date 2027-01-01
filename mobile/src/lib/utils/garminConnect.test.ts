@@ -3,7 +3,6 @@ import {
   GARMIN_AI_STATEMENT,
   GARMIN_COACH_NOTE,
   GARMIN_DATA_USED,
-  GARMIN_DERIVED_LABEL,
   GARMIN_DISCONNECT_NOTE,
   GARMIN_UNOFFICIAL_WARNING,
   biometricFromGarmin,
@@ -112,7 +111,6 @@ describe('Garmin link state', () => {
   });
   it('names Garmin as a contributing source in the coach note', () => {
     expect(GARMIN_COACH_NOTE).toBe('uses Garmin data');
-    expect(GARMIN_DERIVED_LABEL).toBe('via Garmin');
   });
 });
 

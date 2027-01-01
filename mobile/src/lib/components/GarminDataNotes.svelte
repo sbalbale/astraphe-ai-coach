@@ -1,38 +1,34 @@
 <!--
-  Garmin attribution for a screen (Garmin brand guidelines), beside the screen's title:
-  "Garmin [device model]" when the data shown came from Garmin (`source`), else "Derived in part
-  from Garmin data" when its numbers (scores, load, trends) build on Garmin data (`derived`).
-  Shows nothing when neither applies.
+  Garmin attribution for a screen whose data came from Garmin (`source`; Garmin brand
+  guidelines): "Garmin [device model]" beside the screen's title. Shows nothing otherwise, and
+  nothing for numbers that only build on Garmin data (scores, load, trends).
 
-  `placement="header"` (default): puts it in the layout's page-header eyebrow
+  `placement="header"` (default): appends it to the layout's page-header eyebrow
   ("Fri 01 · Garmin Forerunner 965") for as long as this is mounted, and renders nothing here.
+  Only for pages that have an eyebrow: the layout never adds an eyebrow line just for Garmin,
+  so pages without one put it in their card titles (GarminSuffix).
   `placement="inline"`: renders it here, as a quiet line, for screens without that header.
 -->
 <script lang="ts">
-  import GarminHeaderLabel from './GarminHeaderLabel.svelte';
+  import GarminAttribution from './GarminAttribution.svelte';
   import { claimGarminHeader } from '$lib/stores/garminHeader.svelte';
 
   interface Props {
     source?: boolean;
-    derived?: boolean;
     /** The device name; undefined = the connection's device model. */
     device?: string | null;
     placement?: 'header' | 'inline';
     class?: string;
   }
 
-  let { source = false, derived: isDerived = false, device = undefined, placement = 'header', class: className = '' }: Props = $props();
-
-  // Only views showing data straight from Garmin get the label; views whose numbers merely
-  // build on Garmin data (scores, load, trends) show none (product decision, 2027-01-01).
-  const show = $derived(source);
+  let { source = false, device = undefined, placement = 'header', class: className = '' }: Props = $props();
 
   $effect(() => {
-    if (placement !== 'header' || !show) return;
-    return claimGarminHeader({ device, derivedOnly: !source });
+    if (placement !== 'header' || !source) return;
+    return claimGarminHeader({ device });
   });
 </script>
 
-{#if placement === 'inline' && show}
-  <p class="m-0 font-mono text-[11px] text-text2 {className}" data-testid="garmin-data-notes"><GarminHeaderLabel {source} {device} /></p>
+{#if placement === 'inline' && source}
+  <p class="m-0 font-mono text-[11px] text-text2 {className}" data-testid="garmin-data-notes"><GarminAttribution {device} /></p>
 {/if}
