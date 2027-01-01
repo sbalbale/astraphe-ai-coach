@@ -1,0 +1,52 @@
+# CodeRabbit AI review configuration. Free for public repositories.
+# Reference: https://docs.coderabbit.ai/reference/configuration
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+language: en-US
+tone_instructions: "Be concise. Lead with correctness, security and privacy bugs; skip style nits."
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+  path_filters:
+    - "!**/pnpm-lock.yaml"
+    - "!**/package-lock.json"
+    - "!**/*.lock"
+    - "!mobile/ios/App/App/public/**"
+    - "!mobile/static/**"
+    - "!**/*.svg"
+    - "!**/*.png"
+    - "!**/*.jpg"
+    - "!infrastructure/observability/grafana/dashboards/**"
+  path_instructions:
+    - path: "backend/**/*.py"
+      instructions: >-
+        FastAPI backend holding athletes' health data (including minors aged 13-17).
+        Check that every route enforces auth and scopes queries to the signed-in athlete,
+        that webhooks verify signatures, that rate limits and body-size limits apply,
+        and that logs never include health values, tokens, emails or file names.
+    - path: "supabase/migrations/**"
+      instructions: >-
+        Every new table needs RLS enabled with policies, ON DELETE CASCADE to the athlete or
+        auth user for user data, and a classification for MCP (connected-app) token access.
+        Migration timestamps must sort after every existing migration.
+    - path: "mobile/src/**"
+      instructions: >-
+        Svelte 5 + SvelteKit + Capacitor app. Watch for XSS (unsanitised HTML or markdown),
+        unsafe navigation to /_capacitor paths, secrets in client code, and accessibility
+        (labels, contrast, focus).
+    - path: "mcp-server/**"
+      instructions: >-
+        MCP server exposing athlete data to third-party AI apps. Reads must stay within the
+        token's athlete and the tables allowed for connected apps.
+    - path: "infrastructure/**"
+      instructions: >-
+        k3s manifests for production. Flag anything that exposes services publicly, drops
+        resource limits, runs as root without need, or would cause downtime on rollout.
+chat:
+  auto_reply: true
