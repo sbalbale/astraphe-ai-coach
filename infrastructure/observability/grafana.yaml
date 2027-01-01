@@ -24,9 +24,14 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: grafana-data
+  # Flux (clusters/prod/observability.yaml) must never delete this, even if it leaves the kustomization.
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: longhorn
+  # Moved to longhorn-encrypted by hand on 2026-12-31. A bound PVC spec is immutable,
+  # so this must match the live claim or every apply (and Flux reconcile) fails.
+  storageClassName: longhorn-encrypted
   resources:
     requests: { storage: 1Gi }
 ---

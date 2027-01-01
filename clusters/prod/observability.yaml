@@ -1,0 +1,24 @@
+# The observability stack (Loki, Tempo, Alloy, Grafana, exporters), applied from
+# infrastructure/observability. kustomize-controller uses server-side apply, which the
+# large dashboards ConfigMap needs anyway.
+#
+# prune: true deletes objects that leave the kustomization, including superseded
+# hash-suffixed ConfigMaps. The namespace and the two standalone PVCs carry
+# kustomize.toolkit.fluxcd.io/prune: disabled, so they are never deleted this way.
+# The Secrets grafana-admin, grafana-smtp, postgres-exporter and redis-exporter stay
+# hand-made (see infrastructure/observability/README.md) and are not touched.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: observability
+  namespace: flux-system
+spec:
+  interval: 10m0s
+  retryInterval: 2m0s
+  timeout: 5m0s
+  path: ./infrastructure/observability
+  prune: true
+  wait: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
