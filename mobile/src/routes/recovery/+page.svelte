@@ -310,7 +310,15 @@
   // Garmin attribution (brand guidelines): the wide header's eyebrow (a date) carries it; the
   // phone has no eyebrow here, so each card showing Garmin data says it in its title.
   const garminSource = $derived(biometricFromGarmin(headlineRow));
-  const garminTrend = $derived(days.some((day) => biometricFromGarmin(day.data)));
+  /** The inputs the baseline card shows (HRV, resting HR, sleep score). */
+  const garminBaseline = $derived(biometricFromGarmin(headlineRow, ['hrv_rmssd', 'resting_hr', 'sleep_score']));
+  /** The hero's SpO2 / skin-temperature line. */
+  const garminVitals = $derived(
+    (spo2Pct !== null && biometricFromGarmin(headlineRow, ['spo2_pct'])) ||
+      (bodyTempDeltaDisplay !== null && biometricFromGarmin(headlineRow, ['skin_temp', 'skin_temp_deviation_c']))
+  );
+  /** The week's recovery is built on overnight HRV and resting HR recorded by Garmin. */
+  const garminTrend = $derived(days.some((day) => biometricFromGarmin(day.data, ['hrv_rmssd', 'resting_hr'])));
 </script>
 
 {#if viewport.wide && !(showConnectPrompt || showRecoverySetup) && hasData}
@@ -379,7 +387,7 @@
         </div>
       </div>
       <div class="flex flex-col gap-1.5">
-        <span class="font-mono text-[11px]"><span style="color: {scoreColor}">{score >= 67 ? 'Recovered' : score >= 34 ? 'Moderate' : 'Fatigued'}</span><GarminSuffix show={garminSource} /></span>
+        <span class="font-mono text-[11px]"><span style="color: {scoreColor}">{score >= 67 ? 'Recovered' : score >= 34 ? 'Moderate' : 'Fatigued'}</span><GarminSuffix show={garminVitals} /></span>
         <p class="m-0 text-sm leading-[1.45] text-text1">
           {score >= 67 ? 'Your nervous system is well-rested and primed for quality effort.'
             : score >= 34 ? 'Moderate physiological state. Listen to your body during training.'
@@ -396,7 +404,7 @@
     <!-- Contributing factors -->
     <section aria-label="Contributing factors" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-1">
       <div class="flex justify-between items-baseline pb-1.5">
-        <h2 class="m-0 font-display font-normal text-[22px]">vs your baseline<GarminSuffix show={garminSource} /></h2>
+        <h2 class="m-0 font-display font-normal text-[22px]">vs your baseline<GarminSuffix show={garminBaseline} /></h2>
         <span class="font-mono text-[11px] text-text2">7-day</span>
       </div>
       {#each [

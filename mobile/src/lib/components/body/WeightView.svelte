@@ -123,7 +123,7 @@
   const projDays = $derived(!isFat && now != null ? daysToGoal(now, goal, perWk) : 0);
   const xEnd = $derived(projDays && range <= 90 ? Math.min(projDays, Math.round(range * 0.35)) : 0);
   const inR = $derived(entries.filter((e) => e.o >= from && (!isFat || e.body_fat_pct != null)));
-  /** The chart plots Garmin weigh-ins: the headline over it (its nearest label) names Garmin. */
+  /** The chart plots Garmin weigh-ins as points: the headline over it (the chart's nearest label) names Garmin. */
   const chartFromGarmin = $derived(inR.some((e) => e.source === 'garmin'));
   /** The readout and its hint only show when a chart is drawn. */
   const hasChart = $derived(!(loading && !data) && inR.length > 0);

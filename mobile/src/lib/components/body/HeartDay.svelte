@@ -276,7 +276,7 @@
     hover !== null && model ? (model.spans.find((s) => s.workoutId && hover! >= s.a && hover! < s.b) ?? null) : null
   );
 
-  /** The day's heart rate (and its resting-HR history) came from Garmin: its cards say so in their titles. */
+  /** The day's heart rate came from Garmin: the cards built from it say so in their titles. */
   const fromGarmin = $derived(data?.source === 'garmin');
   const rhrDelta = $derived(data ? restingVsAverage(data.resting_hr_history, day) : null);
   const rhrWeek = $derived.by(() => {

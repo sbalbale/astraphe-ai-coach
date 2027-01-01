@@ -378,11 +378,11 @@
 
   // Garmin attribution (brand guidelines): the day's workouts or all-day heart rate came
   // from Garmin. The wide header's eyebrow (a date) carries it. The phone has no eyebrow here:
-  // its strain score and load are our own numbers (no label), each Garmin workout row names
-  // its device, and the daily-activity row (all-day heart rate) says it in its title.
-  const garminDayHr = $derived(biometricFromGarmin(athleteStore.biometricsByDate.get(d?.date)));
+  // its strain score, load and daily-activity strain are our own numbers (no label), and each
+  // Garmin workout row names its device.
   const garminSource = $derived(
-    (athleteStore.workoutsByLocalDay.get(d?.date) ?? []).some((w: any) => workoutFromGarmin(w)) || garminDayHr
+    (athleteStore.workoutsByLocalDay.get(d?.date) ?? []).some((w: any) => workoutFromGarmin(w)) ||
+      biometricFromGarmin(athleteStore.biometricsByDate.get(d?.date))
   );
 </script>
 
@@ -503,7 +503,7 @@
         {#if d.strain.activity > 0}
           <div class="flex flex-col gap-2.5 px-4 py-3.5 rounded-[18px] bg-bg1 border border-border">
             <span class="flex justify-between items-baseline">
-              <span class="text-sm font-medium text-text0">Daily activity<GarminSuffix show={garminDayHr} /></span>
+              <span class="text-sm font-medium text-text0">Daily activity</span>
               <span class="font-mono text-xs text-text1">+{d.strain.activity}</span>
             </span>
             <span class="text-xs text-text2">Time active outside workouts, from your all-day heart rate</span>
