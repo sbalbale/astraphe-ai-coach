@@ -366,6 +366,14 @@ class Settings(BaseSettings):
     # Founding spots in total, across Stripe and Apple. A lapsed founding member keeps
     # their spot used and can't rejoin at the founding price.
     FOUNDING_MEMBER_LIMIT: int = 100
+    # Stripe Managed Payments: Stripe (through Link) is the merchant of record and handles
+    # sales tax, fraud, disputes and payment support. Checkout then sends
+    # managed_payments[enabled] and leaves out the parameters Stripe controls
+    # (automatic_tax, customer_update) and custom_text, which it refuses; the renewal
+    # terms then appear only on /upgrade. Turn it on in the Stripe
+    # Dashboard (Settings -> Managed Payments) first, and give every product an eligible
+    # tax code. Only new subscriptions use it. See docs/BILLING.md.
+    STRIPE_MANAGED_PAYMENTS: bool = False
     # Free trial before the first charge, for accounts that never had the app's own trial.
     # 0 = none (the default: every new account already gets the no-card 14-day trial).
     # Values from 1 to 7 are refused (treated as 0): the trial reminder goes out 5-7 days

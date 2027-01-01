@@ -24,8 +24,11 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 STRIPE_API_BASE = "https://api.stripe.com/v1"
-# Pinned: subscription.current_period_end and invoice.payment_intent are top-level here.
-STRIPE_API_VERSION = "2024-06-20"
+# Pinned. Basil (2025-03-31) or later is required for Managed Payments. In basil the
+# subscription period dates live on the subscription items, an invoice's subscription is
+# parent.subscription_details.subscription, and its payment intent is under payments.
+# The webhook endpoint must use the same version, so events have the same shape.
+STRIPE_API_VERSION = "2025-03-31.basil"
 SIGNATURE_TOLERANCE_SECONDS = 300
 
 
