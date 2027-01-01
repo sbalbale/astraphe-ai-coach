@@ -2,7 +2,7 @@
   import { navTo } from '$lib/nav';
   import { NAV_TABS, activeTabFor } from '$lib/navTabs';
 
-  let { currentPath } = $props<{ currentPath: string }>();
+  let { currentPath }: { currentPath: string } = $props();
 
   let activeTab = $derived(activeTabFor(currentPath));
 </script>
