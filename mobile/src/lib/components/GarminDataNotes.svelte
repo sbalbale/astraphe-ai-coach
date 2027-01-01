@@ -23,7 +23,9 @@
 
   let { source = false, derived: isDerived = false, device = undefined, placement = 'header', class: className = '' }: Props = $props();
 
-  const show = $derived(source || isDerived);
+  // Only views showing data straight from Garmin get the label; views whose numbers merely
+  // build on Garmin data (scores, load, trends) show none (product decision, 2027-01-01).
+  const show = $derived(source);
 
   $effect(() => {
     if (placement !== 'header' || !show) return;
