@@ -1026,7 +1026,7 @@
               <div class="flex flex-col gap-1.5 min-w-0">
                 <span class="font-mono text-[11px] text-blue">{getWorkoutLabel(sel.sport)} · {format(new Date(sel.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'EEE d MMM · HH:mm' : 'EEE d MMM · h:mm a')}</span>
                 <h1 class="m-0 font-display font-normal text-[32px] leading-[1.05]">{sel.title || (getWorkoutLabel(sel.sport) + ' Session')}</h1>
-                {#if workoutGarminLabel(sel)}<GarminAttribution device={sel.device_name ?? null} />{/if}
+                {#if workoutGarminLabel(sel)}<GarminAttribution class="text-[12px] text-text2" device={sel.device_name ?? null} />{/if}
               </div>
               <span class="shrink-0 flex gap-3 pt-5">
                 <span class="flex flex-col items-center"><span class="font-display text-[28px] leading-none">{selStrain ?? '--'}</span><span class="font-mono text-[11px] text-text2">Strain</span></span>
@@ -1273,7 +1273,7 @@
               <span class="text-[13px] leading-[1.45] text-text1">{loadInsight}</span>
             </div>
           {/if}
-          <!-- Training load is derived partly from Garmin data (Garmin brand guidelines). -->
+          <!-- Training load is derived partly from Garmin data: "Garmin" in the page header (Garmin brand guidelines). -->
           <GarminDataNotes derived={garminDerived} />
         </div>
       {/if}

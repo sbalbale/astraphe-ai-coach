@@ -429,8 +429,8 @@
 <svelte:head><title>Set up your profile · Astraphe AI</title></svelte:head>
 
 <div
-  class="min-h-full flex flex-col bg-bg0 px-6"
-  style="padding-top: max(24px, env(safe-area-inset-top, 0px)); padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));"
+  class="min-h-full flex flex-col bg-bg0 px-6 safe-top-gap"
+  style="padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));"
 >
   {#if !healthAck}
   <div class="w-full max-w-md mx-auto flex-1 flex flex-col">

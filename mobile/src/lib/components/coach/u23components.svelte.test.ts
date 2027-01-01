@@ -51,6 +51,19 @@ describe('AiDisclaimer', () => {
     const a = el.querySelector('a')!;
     expect(a.getAttribute('href')).toBe(LEGAL_URLS.aiTransparency);
     expect(a.getAttribute('rel')).toContain('noopener');
+    expect(el.querySelector('[data-testid="garmin-derived-note"]')).toBeNull();
+  });
+
+  it('ends the same line with Garmin as a contributing source when the athlete has Garmin data', () => {
+    const el = render(AiDisclaimer, { garmin: true });
+    const p = el.querySelector('[data-testid="ai-disclaimer"]')!;
+    const visible = p.cloneNode(true) as HTMLElement;
+    visible.querySelectorAll('.sr-only').forEach((n) => n.remove());
+    expect(visible.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'AI coach · can make mistakes · not medical advice · How the AI works · uses Garmin data'
+    );
+    // One line, not a second block under it.
+    expect(p.querySelector('[data-testid="garmin-derived-note"]')!.className).not.toContain('block');
   });
 });
 

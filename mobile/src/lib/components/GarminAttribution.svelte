@@ -1,34 +1,27 @@
 <!--
-  Attribution for data that came from Garmin (Garmin Connect Developer Program brand
-  guidelines). `source` (default): "Garmin [device model]" when the device is known, else
-  "Garmin". Pass `device` for a workout (its `device_name`); leave it out on health screens
-  to use the connection's device model (GET /v1/sync/garmin/connection). `derived`: the note
-  for scores and coach views built partly from Garmin data.
+  "Garmin [device model]" (or "Garmin" when the model isn't known), for data that came from
+  Garmin (Garmin Connect Developer Program brand guidelines). Plain text that takes the font
+  and colour of where it sits (a header eyebrow, an activity's meta line). Pass `device` for a
+  workout (its `device_name`); leave it out on health screens to use the connection's device
+  model (GET /v1/sync/garmin/connection).
 -->
 <script lang="ts">
   import { garminConnection } from '$lib/stores/garminConnection.svelte';
-  import { GARMIN_DERIVED_NOTE, garminAttributionLabel } from '$lib/utils/garminConnect';
+  import { garminAttributionLabel } from '$lib/utils/garminConnect';
 
   interface Props {
     /** The device name; undefined = the connection's device model. */
     device?: string | null;
-    variant?: 'source' | 'derived';
     class?: string;
   }
 
-  let { device = undefined, variant = 'source', class: className = '' }: Props = $props();
+  let { device = undefined, class: className = '' }: Props = $props();
 
-  const useConnection = $derived(variant === 'source' && device === undefined);
+  const useConnection = $derived(device === undefined);
   $effect(() => {
     if (useConnection) void garminConnection.load();
   });
-  const label = $derived(
-    variant === 'derived'
-      ? GARMIN_DERIVED_NOTE
-      : garminAttributionLabel(useConnection ? garminConnection.deviceModel : device)
-  );
+  const label = $derived(garminAttributionLabel(useConnection ? garminConnection.deviceModel : device));
 </script>
 
-<span class="inline-flex items-center gap-1 text-[12px] text-text2 {className}" data-testid={variant === 'derived' ? 'garmin-derived-note' : 'garmin-attribution'}>
-  <span aria-hidden="true" class="w-1.5 h-1.5 shrink-0 rounded-full bg-[#007AC3]"></span>{label}
-</span>
+<span class={className} data-testid="garmin-attribution">{label}</span>

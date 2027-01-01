@@ -478,7 +478,7 @@
         <span class="text-[13px] text-text2 truncate">{app.desc}</span>
         {#if app.id === 'garmin' && connected && garminInfo?.connected}
           <span class="flex items-center gap-2 flex-wrap">
-            <GarminAttribution device={garminInfo.device_model} />
+            <GarminAttribution class="text-[12px] text-text2" device={garminInfo.device_model} />
             {#if garminInfo.auth_method === 'credential'}
               <span class="text-[12px] text-amber">Unofficial sign-in</span>
             {:else if garminInfo.permissions.length}
