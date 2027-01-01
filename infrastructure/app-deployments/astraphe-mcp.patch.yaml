@@ -1,6 +1,12 @@
 # Strategic-merge patch for Deployment astraphe/astraphe-mcp (the manifest itself is not
 # in the repo; CI only runs `kubectl set image`). See README.md.
 spec:
+  # Zero-downtime rollouts: start the new pod, wait until it has been ready for 5 s, and
+  # only then stop an old one.
+  minReadySeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
   template:
     metadata:
       annotations:
@@ -8,12 +14,21 @@ spec:
         prometheus.io/port: "9464"
         prometheus.io/path: /metrics
     spec:
+      # 15 s preStop drain + uvicorn's own graceful shutdown.
+      terminationGracePeriodSeconds: 45
       containers:
         - name: astraphe-mcp
           # 7-day peak (2026-12): 130 Mi working set, 0.01 CPU; typical 67 Mi.
           resources:
             requests: { cpu: 20m, memory: 128Mi }
             limits: { memory: 384Mi }
+          # Keep serving for 15 s after the pod is marked for deletion. Removing a pod from
+          # the Service (ServiceLB rules, the Cloudflare tunnel's pooled connections) takes a
+          # few seconds; without this pause, requests in that window got a 502. Native sleep
+          # action (Kubernetes 1.30+), so the image needs no `sleep` binary.
+          lifecycle:
+            preStop:
+              sleep: { seconds: 15 }
           readinessProbe:
             tcpSocket: { port: 8090 }
             periodSeconds: 5

@@ -24,6 +24,7 @@ Each patch rolls its Deployment. The API has 2 replicas and surges one at a time
 
 ## Why these values
 
+- **Zero-downtime rollouts.** `maxUnavailable: 0` / `maxSurge: 1` and `minReadySeconds: 5` start a new pod and let it settle before an old one stops. Each container sleeps 15 s in `preStop` (the native sleep action, Kubernetes 1.30+) so it keeps serving while it's removed from the Service and the Cloudflare tunnel's pooled connections move off it; `terminationGracePeriodSeconds: 45` covers that plus uvicorn's shutdown. Before this, a rollout could return a 502 for a second or two. Measured 2027-01-01: 489 health checks during a full API + MCP rollout, 0 failures.
 - **Probes are TCP, not `/health`.** `/health` pings Supabase with a 10 s timeout. An HTTP probe would pull every replica out of the Service, or restart them, during a Supabase slowdown. uvicorn binds its port only after startup finishes, so a TCP check still keeps traffic off a pod that isn't ready.
 - **Memory limits** are about twice the 7-day peak working set: 528 Mi for the API, 130 Mi for MCP. A leak now OOM-kills one pod instead of starving the node. The Infra "Container OOM killed" alert reports it.
 - **No CPU limits.** Throttling an async server only adds latency. The requests are there so the scheduler accounts for the pods.
