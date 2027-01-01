@@ -14,6 +14,7 @@ const STATUS: AppleStatus = {
     { plan: 'monthly', product_id: 'p.monthly' },
     { plan: 'annual', product_id: 'p.annual' }
   ],
+  founding: null,
   app_account_token: '11111111-2222-4333-8444-555555555555',
   subscription: null,
   manage_url: 'https://apps.apple.com/account/subscriptions',
@@ -23,8 +24,8 @@ const STATUS: AppleStatus = {
 };
 
 const PRODUCTS = [
-  { identifier: 'p.monthly', title: 'Premium', priceString: '$9.99', price: 9.99, currencyCode: 'USD' },
-  { identifier: 'p.annual', title: 'Premium', priceString: '$99.99', price: 99.99, currencyCode: 'USD' }
+  { identifier: 'p.monthly', title: 'Premium', priceString: '$10.99', price: 10.99, currencyCode: 'USD' },
+  { identifier: 'p.annual', title: 'Premium', priceString: '$89.99', price: 89.99, currencyCode: 'USD' }
 ];
 
 function store(over: Record<string, unknown> = {}) {
@@ -73,7 +74,7 @@ describe('AppleSubscribe', () => {
   it('shows price, period, auto-renewal, how to cancel and the legal links next to the button', async () => {
     const el = await render({ status: STATUS, store: store(), sync: vi.fn() });
     const terms = el.querySelector('[data-testid="apple-renewal-terms"]')?.textContent ?? '';
-    expect(terms).toContain('Premium Monthly · $9.99/month · auto-renews');
+    expect(terms).toContain('Premium Monthly · $10.99/month · auto-renews');
     expect(terms).toContain('renews automatically every month');
     expect(terms).toContain('at least 24 hours before');
     expect(terms).toContain('Settings › Apple ID › Subscriptions');
@@ -82,7 +83,7 @@ describe('AppleSubscribe', () => {
     expect(hrefs).toEqual(expect.arrayContaining([LEGAL_URLS.terms, LEGAL_URLS.privacy, LEGAL_URLS.subscription]));
     const consent = el.querySelector<HTMLInputElement>('[data-testid="apple-renewal-consent"]')!;
     expect(consent.checked).toBe(false);
-    expect(button(el, 'Subscribe · $9.99/month').disabled).toBe(true);
+    expect(button(el, 'Subscribe · $10.99/month').disabled).toBe(true);
     expect(button(el, 'Restore Purchases')).toBeTruthy();
   });
 
@@ -95,7 +96,7 @@ describe('AppleSubscribe', () => {
     flushSync();
     el.querySelector<HTMLInputElement>('[data-testid="apple-renewal-consent"]')!.click();
     flushSync();
-    const buy = button(el, 'Subscribe · $99.99/year');
+    const buy = button(el, 'Subscribe · $89.99/year');
     expect(buy.disabled).toBe(false);
     buy.click();
     await settle();
@@ -142,5 +143,29 @@ describe('AppleSubscribe', () => {
     expect(other.querySelector('[data-testid="apple-web-link"]')).toBeNull();
     const off = await render({ status: { ...STATUS, web_subscribe_url: null }, store: store(), sync: vi.fn() });
     expect(off.querySelector('[data-testid="apple-web-link"]')).toBeNull();
+  });
+
+  it('says the web is cheaper, with the web price from Stripe when known', async () => {
+    const generic = await render({ status: STATUS, store: store(), sync: vi.fn() });
+    expect(generic.querySelector('[data-testid="apple-web-link"] a')?.textContent?.trim()).toBe('Subscribe on the web for a lower price');
+    const priced = await render({ status: STATUS, store: store(), sync: vi.fn(), webFromPrice: '$9.99/month' });
+    expect(priced.querySelector('[data-testid="apple-web-link"] a')?.textContent?.trim()).toBe('Save on the web — from $9.99/month');
+  });
+
+  it('lists the founding product with its spots left, priced by StoreKit', async () => {
+    const status: AppleStatus = {
+      ...STATUS,
+      products: [...STATUS.products, { plan: 'founding', product_id: 'p.founding' }],
+      founding: { limit: 100, spots_left: 1 }
+    };
+    const products = [...PRODUCTS, { identifier: 'p.founding', title: 'Founding', priceString: '$67.99', price: 67.99, currencyCode: 'USD' }];
+    const el = await render({ status, store: store({ loadProducts: vi.fn().mockResolvedValue(products) }), sync: vi.fn() });
+    const option = el.querySelector<HTMLInputElement>('input[value="founding"]')!;
+    expect(option.closest('label')!.textContent).toContain('Founding member');
+    expect(option.closest('label')!.textContent).toContain('$67.99/year');
+    expect(el.querySelector('[data-testid="apple-founding-note"]')?.textContent).toContain('1 spot left');
+    option.click();
+    flushSync();
+    expect(el.querySelector('[data-testid="apple-renewal-terms"]')?.textContent).toContain("founding price can't be restarted");
   });
 });

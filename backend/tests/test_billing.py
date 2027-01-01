@@ -68,6 +68,11 @@ class _Q:
         self.filters.append(lambda r: r.get(c) is None or _d(r[c]) < _d(v))
         return self
 
+    def is_(self, c, v):
+        assert v == "null"
+        self.filters.append(lambda r: r.get(c) is None)
+        return self
+
     def lte(self, c, v):
         self.filters.append(lambda r: r.get(c) is not None and _d(r[c]) <= _d(v))
         return self
@@ -150,8 +155,9 @@ class _Stripe:
         self.calls.append((method, path, params or {}))
         if path.startswith("/prices/"):
             pid = path.split("/")[-1]
-            interval = "year" if pid == "price_annual" else "month"
-            return {"id": pid, "unit_amount": 9900 if interval == "year" else 999, "currency": "usd",
+            interval = "year" if pid in ("price_annual", "price_founding") else "month"
+            amount = {"price_annual": 7999, "price_founding": 5999}.get(pid, 999)
+            return {"id": pid, "unit_amount": amount, "currency": "usd",
                     "recurring": {"interval": interval, "interval_count": 1}}
         if path == "/checkout/sessions":
             return {"id": "cs_1", "url": "https://checkout.stripe.com/c/pay/cs_1"}
@@ -187,7 +193,7 @@ def _sub(sid="sub_1", status="active", interval="month", user_id="u1", **kw):
         "latest_invoice": "in_1",
         "metadata": {"user_id": user_id, "consent_at": "2026-12-31T00:00:00Z", "terms_version": "2026-12"},
         "items": {"data": [{"price": {"id": f"price_{'annual' if interval == 'year' else 'monthly'}",
-                                      "unit_amount": 9900 if interval == "year" else 999, "currency": "usd",
+                                      "unit_amount": 7999 if interval == "year" else 999, "currency": "usd",
                                       "recurring": {"interval": interval}}}]},
         **kw,
     }
@@ -313,7 +319,7 @@ def test_disabled_status_and_routes(monkeypatch):
 def test_status_lists_live_prices(billing):
     r = billing.get("/v1/billing/status").json()
     assert r["enabled"] is True
-    assert {p["plan"]: p["amount_cents"] for p in r["plans"]} == {"monthly": 999, "annual": 9900}
+    assert {p["plan"]: p["amount_cents"] for p in r["plans"]} == {"monthly": 999, "annual": 7999}
     assert r["subscription"] is None and r["trial_days"] == 0
     assert r["terms_version"] == settings.BILLING_TERMS_VERSION
     assert r["terms_url"].endswith("/subscription-terms")
@@ -322,13 +328,13 @@ def test_status_lists_live_prices(billing):
 def test_checkout_requires_consent_and_current_terms(billing):
     r = billing.post("/v1/billing/checkout", json={"plan": "monthly", "consent": False, "terms_version": "2026-12"})
     assert r.status_code == 400
-    r = billing.post("/v1/billing/checkout", json={"plan": "monthly", "consent": True, "terms_version": "old"})
+    r = billing.post("/v1/billing/checkout", json={"plan": "monthly", "consent": True, "payer_ack": True, "terms_version": "old"})
     assert r.status_code == 409
     assert not [c for c in billing.stripe.calls if c[1] == "/checkout/sessions"]
 
 
 def test_checkout_session_params(billing):
-    r = billing.post("/v1/billing/checkout", json={"plan": "annual", "consent": True, "terms_version": "2026-12"})
+    r = billing.post("/v1/billing/checkout", json={"plan": "annual", "consent": True, "payer_ack": True, "terms_version": "2026-12"})
     assert r.status_code == 200
     assert r.json()["url"].startswith("https://checkout.stripe.com/")
     params = next(c[2] for c in billing.stripe.calls if c[1] == "/checkout/sessions")
@@ -340,13 +346,13 @@ def test_checkout_session_params(billing):
     assert params["subscription_data"]["metadata"]["user_id"] == "u1"
     assert params["subscription_data"]["metadata"]["consent_at"]
     assert params["subscription_data"]["trial_period_days"] is None  # trial already used
-    assert "Renews automatically every year at $99.00" in params["custom_text"]["submit"]["message"]
+    assert "Renews automatically every year at $79.99" in params["custom_text"]["submit"]["message"]
 
 
 def test_checkout_offers_card_trial_only_to_never_trialed(billing, monkeypatch):
     monkeypatch.setattr(settings, "STRIPE_TRIAL_DAYS", 8)
     billing.users["u1"].app_metadata = {"tier": "free"}
-    billing.post("/v1/billing/checkout", json={"plan": "monthly", "consent": True, "terms_version": "2026-12"})
+    billing.post("/v1/billing/checkout", json={"plan": "monthly", "consent": True, "payer_ack": True, "terms_version": "2026-12"})
     params = next(c[2] for c in billing.stripe.calls if c[1] == "/checkout/sessions")
     assert params["subscription_data"]["trial_period_days"] == 8
     monkeypatch.setattr(settings, "STRIPE_TRIAL_DAYS", 7)  # reminder would land on day 0: refused
@@ -356,7 +362,7 @@ def test_checkout_offers_card_trial_only_to_never_trialed(billing, monkeypatch):
 def test_checkout_refused_with_existing_subscription_or_admin_premium(billing):
     billing.db.rows["subscriptions"] = [{"user_id": "u1", "provider": "stripe", "status": "active",
                                          "provider_subscription_id": "sub_0", "provider_customer_id": "cus_1"}]
-    body = {"plan": "monthly", "consent": True, "terms_version": "2026-12"}
+    body = {"plan": "monthly", "consent": True, "payer_ack": True, "terms_version": "2026-12"}
     assert billing.post("/v1/billing/checkout", json=body).status_code == 409
     billing.db.rows["subscriptions"] = []
     billing.users["u1"].app_metadata = {"tier": "premium"}
@@ -495,7 +501,7 @@ def test_reminder_sweep(billing):
     billing.db.rows["subscriptions"] = [
         _row(provider_subscription_id="sub_t", status="trialing", trial_end=(NOW + timedelta(days=6)).isoformat()),
         _row(provider_subscription_id="sub_t_late", status="trialing", trial_end=(NOW + timedelta(days=12)).isoformat()),
-        _row(provider_subscription_id="sub_a", billing_interval="year", amount_cents=9900),
+        _row(provider_subscription_id="sub_a", billing_interval="year", amount_cents=7999),
         _row(provider_subscription_id="sub_a_far", billing_interval="year",
              current_period_end=(NOW + timedelta(days=60)).isoformat()),
         _row(provider_subscription_id="sub_a_cancelled", billing_interval="year", cancel_at_period_end=True),
@@ -613,3 +619,164 @@ def test_account_deletion_stops_when_stripe_is_down(billing):
 def test_account_deletion_noop_without_billing(monkeypatch):
     monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", None)
     assert asyncio.run(sb.stop_renewals_for_deletion(MagicMock(), "u1")) == []
+
+
+# --- pricing: payer acknowledgment, founding-member plan ----------------------------------------
+
+def _checkout(billing, plan="monthly", **kw):
+    body = {"plan": plan, "consent": True, "payer_ack": True, "terms_version": "2026-12", **kw}
+    return billing.post("/v1/billing/checkout", json=body)
+
+
+def _founding_sub(sid="sub_f", status="active", user_id="u1"):
+    sub = _sub(sid, status=status, interval="year", user_id=user_id)
+    sub["items"]["data"][0]["price"].update({"id": "price_founding", "unit_amount": 5999})
+    return sub
+
+
+def _founding_rows(n, **kw):
+    return [
+        {"user_id": f"other-{i}", "provider": "stripe", "provider_subscription_id": f"sub_x{i}",
+         "plan": "founding", "status": "active", "founding_paid_at": NOW.isoformat(), **kw}
+        for i in range(n)
+    ]
+
+
+@pytest.fixture
+def founding_billing(billing, monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_PRICE_FOUNDING", "price_founding")
+    monkeypatch.setattr(settings, "FOUNDING_MEMBER_LIMIT", 3)
+    return billing
+
+
+def test_checkout_requires_payer_acknowledgment(billing):
+    r = _checkout(billing, payer_ack=False)
+    assert r.status_code == 400 and "who is paying" in r.json()["detail"]
+    assert not [c for c in billing.stripe.calls if c[1] == "/checkout/sessions"]
+
+
+def test_payer_acknowledgment_wording_and_storage_adult(billing):
+    r = billing.get("/v1/billing/status").json()
+    assert r["payer_ack_role"] == "adult_or_guardian"
+    assert r["payer_ack_text"].startswith("I'm 18 or older, or I'm the parent or guardian")
+    assert _checkout(billing).status_code == 200
+    meta = next(c[2] for c in billing.stripe.calls if c[1] == "/checkout/sessions")["subscription_data"]["metadata"]
+    assert meta["payer_ack_role"] == "adult_or_guardian" and meta["payer_ack_at"] == meta["consent_at"]
+    # Stored with the subscription, like the renewal consent.
+    sub = _sub()
+    sub["metadata"].update({"payer_ack_at": meta["payer_ack_at"], "payer_ack_role": meta["payer_ack_role"]})
+    row = sb.row_from_subscription(sub, "u1", "ath-1")
+    assert row["payer_ack_role"] == "adult_or_guardian" and row["payer_ack_at"] == meta["payer_ack_at"]
+    assert row["consent_terms_version"] == "2026-12"
+
+
+def test_payer_acknowledgment_is_guardian_wording_for_minor(billing):
+    dob = NOW.date().replace(year=NOW.year - 15).isoformat()
+    billing.db.rows["athletes"][0]["date_of_birth"] = dob
+    r = billing.get("/v1/billing/status").json()
+    assert r["payer_ack_role"] == "guardian"
+    assert r["payer_ack_text"].startswith("I'm the parent or guardian of this account holder")
+    assert _checkout(billing).status_code == 200
+    meta = next(c[2] for c in billing.stripe.calls if c[1] == "/checkout/sessions")["subscription_data"]["metadata"]
+    assert meta["payer_ack_role"] == "guardian"
+
+
+def test_founding_plan_offered_with_spots_left(founding_billing):
+    founding_billing.db.rows["subscriptions"] = _founding_rows(1)
+    r = founding_billing.get("/v1/billing/status").json()
+    assert {p["plan"]: p["amount_cents"] for p in r["plans"]} == {"monthly": 999, "annual": 7999, "founding": 5999}
+    assert r["founding"] == {"limit": 3, "spots_left": 2}
+
+
+def test_founding_plan_hidden_and_refused_when_sold_out(founding_billing):
+    # Lapsed founding members keep their spot; a never-paid checkout doesn't take one.
+    founding_billing.db.rows["subscriptions"] = [
+        *_founding_rows(2),
+        *_founding_rows(1, provider_subscription_id="sub_lapsed", status="canceled"),
+        {"user_id": "x", "provider": "stripe", "provider_subscription_id": "sub_inc", "plan": "founding",
+         "status": "incomplete_expired", "founding_paid_at": None},
+    ]
+    r = founding_billing.get("/v1/billing/status").json()
+    assert "founding" not in {p["plan"] for p in r["plans"]} and r["founding"] is None
+    res = _checkout(founding_billing, "founding")
+    assert res.status_code == 409 and "sold out" in res.json()["detail"]
+    assert not [c for c in founding_billing.stripe.calls if c[1] == "/checkout/sessions"]
+
+
+def test_founding_counts_apple_and_unpaid_trials(founding_billing):
+    founding_billing.db.rows["subscriptions"] = [
+        *_founding_rows(1, provider="apple", provider_subscription_id="2000001"),
+        *_founding_rows(1, status="trialing", founding_paid_at=None),  # holds a spot while it lasts
+        *_founding_rows(1, provider_subscription_id="sub_trial_gone", status="canceled", founding_paid_at=None),
+    ]
+    assert founding_billing.get("/v1/billing/status").json()["founding"] == {"limit": 3, "spots_left": 1}
+
+
+def test_founding_checkout_uses_founding_price(founding_billing):
+    assert _checkout(founding_billing, "founding").status_code == 200
+    params = next(c[2] for c in founding_billing.stripe.calls if c[1] == "/checkout/sessions")
+    assert params["line_items"] == [{"price": "price_founding", "quantity": 1}]
+    assert params["subscription_data"]["metadata"]["plan"] == "founding"
+    assert "every year at $59.99" in params["custom_text"]["submit"]["message"]
+
+
+def test_lapsed_founding_member_cannot_rejoin_at_founding_price(founding_billing):
+    founding_billing.db.rows["subscriptions"] = [
+        {"user_id": "u1", "provider": "stripe", "provider_subscription_id": "sub_old", "plan": "founding",
+         "status": "canceled", "founding_paid_at": NOW.isoformat()},
+    ]
+    r = founding_billing.get("/v1/billing/status").json()
+    assert "founding" not in {p["plan"] for p in r["plans"]} and r["founding"] is None
+    res = _checkout(founding_billing, "founding")
+    assert res.status_code == 409 and "first founding membership" in res.json()["detail"]
+    assert _checkout(founding_billing, "annual").status_code == 200
+
+
+def test_founding_webhook_stores_plan_and_marks_spot_paid(founding_billing):
+    founding_billing.stripe.subs["sub_f"] = _founding_sub()
+    asyncio.run(sb.sync_subscription(founding_billing.db, "sub_f", "u1"))
+    row = next(r for r in founding_billing.db.rows["subscriptions"] if r["provider_subscription_id"] == "sub_f")
+    assert row["plan"] == "founding" and row["billing_interval"] == "year" and row["amount_cents"] == 5999
+    assert row["founding_paid_at"]
+    first = row["founding_paid_at"]
+    # Switched to monthly in the Portal, then cancelled: the spot stays used.
+    founding_billing.stripe.subs["sub_f"] = _sub("sub_f", status="canceled")
+    asyncio.run(sb.sync_subscription(founding_billing.db, "sub_f", "u1"))
+    row = next(r for r in founding_billing.db.rows["subscriptions"] if r["provider_subscription_id"] == "sub_f")
+    assert row["plan"] == "monthly" and row["founding_paid_at"] == first
+    assert founding_billing.get("/v1/billing/status").json()["founding"] is None  # u1 can't rejoin
+
+
+def test_founding_trial_or_failed_first_charge_does_not_mark_paid(founding_billing):
+    for status in ("trialing", "past_due"):
+        founding_billing.stripe.subs["sub_f"] = _founding_sub(status=status)
+        asyncio.run(sb.sync_subscription(founding_billing.db, "sub_f", "u1"))
+        row = next(r for r in founding_billing.db.rows["subscriptions"] if r["provider_subscription_id"] == "sub_f")
+        assert row["plan"] == "founding" and not row.get("founding_paid_at")
+
+
+def test_unpaid_founding_checkout_does_not_block_a_later_one(founding_billing):
+    founding_billing.db.rows["subscriptions"] = [
+        {"user_id": "u1", "provider": "stripe", "provider_subscription_id": "sub_3ds", "plan": "founding",
+         "status": "incomplete_expired", "founding_paid_at": None},
+    ]
+    assert founding_billing.get("/v1/billing/status").json()["founding"] == {"limit": 3, "spots_left": 3}
+    assert _checkout(founding_billing, "founding").status_code == 200
+
+
+def test_status_falls_back_to_adult_or_guardian_wording_when_dob_read_fails(billing, monkeypatch):
+    async def boom(*_a):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(sb, "payer_role", boom)
+    r = billing.get("/v1/billing/status")
+    assert r.status_code == 200 and r.json()["payer_ack_role"] == "adult_or_guardian"
+
+
+def test_founding_acknowledgment_email_names_the_plan(founding_billing):
+    from app.services import billing_notices as notices
+
+    _subject, text, _html = notices.acknowledgment(
+        amount_cents=5999, currency="usd", interval="year", trial_end=None, next_charge=NOW, plan="founding"
+    )
+    assert "Founding member" in text and "can't be restarted" in text

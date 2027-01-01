@@ -35,10 +35,13 @@ vi.mock('$lib/iap/appleIap', () => iap);
 
 import Page from './+page.svelte';
 
-const OFF = { enabled: false, plans: [], trial_days: 0, subscription: null, terms_version: '', terms_url: '' };
+const OFF = { enabled: false, plans: [], founding: null, payer_ack_role: 'adult_or_guardian', payer_ack_text: '', trial_days: 0, subscription: null, terms_version: '', terms_url: '' };
 const ON = {
   enabled: true,
   plans: [{ plan: 'monthly', amount_cents: 999, currency: 'usd', interval: 'month' }],
+  founding: null,
+  payer_ack_role: 'adult_or_guardian',
+  payer_ack_text: "I'm 18 or older, or I'm the parent or guardian of this account holder and I agree to the Subscription Terms on their behalf.",
   trial_days: 0,
   subscription: null,
   terms_version: '2026-12',
@@ -62,6 +65,7 @@ async function render() {
 const APPLE_ON = {
   enabled: true,
   products: [{ plan: 'monthly', product_id: 'com.astraphe.premium.monthly' }],
+  founding: null,
   app_account_token: 'u1',
   subscription: null,
   manage_url: 'https://apps.apple.com/account/subscriptions',
@@ -159,6 +163,8 @@ describe('/upgrade with and without web billing', () => {
     expect(el.querySelector('[data-testid="web-subscribe"]')).toBeNull();
     expect(el.querySelector('form[aria-label="Request Premium"]')).toBeNull();
     expect(iap.currentEntitlements).toHaveBeenCalled();
+    // US storefront: the web link says it's cheaper, with the web monthly price from Stripe.
+    expect(el.querySelector('[data-testid="apple-web-link"] a')?.textContent?.trim()).toBe('Save on the web — from $9.99/month');
   });
 
   it('keeps Request Premium in the iOS app when Apple IAP is off', async () => {
