@@ -6,7 +6,8 @@
 
 <script lang="ts">
   import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
-  import { biometricFromGarmin, hasGarminLink, workoutFromGarmin } from '$lib/utils/garminConnect';
+  import GarminSuffix from '$lib/components/GarminSuffix.svelte';
+  import { biometricFromGarmin, workoutFromGarmin, workoutGarminLabel } from '$lib/utils/garminConnect';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { untrack } from 'svelte';
   import Card from '$lib/components/Card.svelte';
@@ -376,12 +377,13 @@
   // costing an LLM generation per view. Removed.)
 
   // Garmin attribution (brand guidelines): the day's workouts or all-day heart rate came
-  // from Garmin; strain and load are derived from it.
+  // from Garmin. The wide header's eyebrow (a date) carries it. The phone has no eyebrow here:
+  // its strain score and load are our own numbers (no label), each Garmin workout row names
+  // its device, and the daily-activity row (all-day heart rate) says it in its title.
+  const garminDayHr = $derived(biometricFromGarmin(athleteStore.biometricsByDate.get(d?.date)));
   const garminSource = $derived(
-    (athleteStore.workoutsByLocalDay.get(d?.date) ?? []).some((w: any) => workoutFromGarmin(w)) ||
-      biometricFromGarmin(athleteStore.biometricsByDate.get(d?.date))
+    (athleteStore.workoutsByLocalDay.get(d?.date) ?? []).some((w: any) => workoutFromGarmin(w)) || garminDayHr
   );
-  const garminDerived = $derived(garminSource || hasGarminLink(athleteStore.syncStatus));
 </script>
 
 {#if viewport.wide && !showConnectPrompt && hasData}
@@ -397,7 +399,7 @@
       selected={dayIndex}
       onSelect={(i) => (dayIndex = i)}
     />
-    <GarminDataNotes source={garminSource} derived={garminDerived} />
+    <GarminDataNotes source={garminSource} />
   </div>
 {:else}
 <div class="flex flex-col gap-3.5">
@@ -494,14 +496,14 @@
               </span>
             {/if}
             <span class="text-xs text-text2">
-              {formatMinutes(getDurationSecs(w))}{#if w.avg_hr}{` · ${w.avg_hr} bpm avg`}{/if}{#if tssVal !== null}{` · ${tssVal} TSS`}{/if}{#if part && part.muscular > 0}{` · Heart rate ${part.cardio} · Muscular ${part.muscular}`}{/if}{#if part && ownStrainNote(part)}{` · ${ownStrainNote(part)}`}{/if}
+              {formatMinutes(getDurationSecs(w))}{#if w.avg_hr}{` · ${w.avg_hr} bpm avg`}{/if}{#if tssVal !== null}{` · ${tssVal} TSS`}{/if}{#if part && part.muscular > 0}{` · Heart rate ${part.cardio} · Muscular ${part.muscular}`}{/if}{#if part && ownStrainNote(part)}{` · ${ownStrainNote(part)}`}{/if}{#if workoutGarminLabel(w)}{` · ${workoutGarminLabel(w)}`}{/if}
             </span>
           </button>
         {/each}
         {#if d.strain.activity > 0}
           <div class="flex flex-col gap-2.5 px-4 py-3.5 rounded-[18px] bg-bg1 border border-border">
             <span class="flex justify-between items-baseline">
-              <span class="text-sm font-medium text-text0">Daily activity</span>
+              <span class="text-sm font-medium text-text0">Daily activity<GarminSuffix show={garminDayHr} /></span>
               <span class="font-mono text-xs text-text1">+{d.strain.activity}</span>
             </span>
             <span class="text-xs text-text2">Time active outside workouts, from your all-day heart rate</span>
@@ -515,7 +517,6 @@
       </div>
     {/if}
     <AnalysisTip kind="strain" day={d?.date} />
-    <GarminDataNotes source={garminSource} derived={garminDerived} />
   {/if}
 </div>
 {/if}
@@ -544,7 +545,7 @@
     <div class="flex flex-col gap-4">
       <div class="flex flex-col gap-1">
         <span class="font-mono text-[11px] text-blue">
-          {getWorkoutLabel(w.sport)} · {format(new Date(w.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'HH:mm' : 'h:mm a')}
+          {getWorkoutLabel(w.sport)} · {format(new Date(w.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'HH:mm' : 'h:mm a')}<GarminSuffix show={workoutFromGarmin(w)} device={w.device_name ?? null} />
         </span>
         <h3 class="m-0 font-display font-normal text-[32px] leading-[1.05] text-text0">{w.title || `${getWorkoutLabel(w.sport)} session`}</h3>
       </div>

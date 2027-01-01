@@ -1,7 +1,5 @@
 <script lang="ts">
   import AnalysisTip from '$lib/components/ui/AnalysisTip.svelte';
-  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
-  import { hasGarminLink, workoutFromGarmin } from '$lib/utils/garminConnect';
   import { WEEK_STARTS_ON } from '$lib/utils/week';
   import { onMount } from 'svelte';
   import { addDays, differenceInCalendarDays, format, startOfWeek, subDays } from 'date-fns';
@@ -333,6 +331,5 @@
     </section>
   {/if}
   <AnalysisTip kind="training-load" day={currentDay.str} />
-  <GarminDataNotes derived={hasGarminLink(athleteStore.syncStatus) || (athleteStore.workouts ?? []).some((w: any) => workoutFromGarmin(w))} />
 </div>
 {/if}

@@ -20,7 +20,7 @@
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import GetSetUpCard, { type SetupStep } from '$lib/components/dashboard/GetSetUpCard.svelte';
   import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
-  import { biometricFromGarmin, garminNeedsReconnect, hasGarminLink, workoutFromGarmin } from '$lib/utils/garminConnect';
+  import { biometricFromGarmin, garminNeedsReconnect, workoutFromGarmin } from '$lib/utils/garminConnect';
   import { pageHeader } from '$lib/stores/pageHeader.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import WideToday from '$lib/components/wide/today/WideToday.svelte';
@@ -225,13 +225,12 @@
 
   const currentRow = $derived(current.row);
 
-  // Garmin attribution (brand guidelines): the readiness inputs shown came from Garmin, and
-  // the scores are derived partly from Garmin data.
+  // Garmin attribution (brand guidelines): the readiness inputs shown came from Garmin. It goes
+  // on the end of the header's date eyebrow.
   const garminSource = $derived(
     biometricFromGarmin(currentRow) ||
       (athleteStore.workoutsByLocalDay.get(todayIso) ?? []).some((w: any) => workoutFromGarmin(w))
   );
-  const garminDerived = $derived(garminSource || hasGarminLink(athleteStore.syncStatus));
   const garminReconnect = $derived(garminNeedsReconnect(athleteStore.syncStatus));
 
   // --- Waiting for last night's sleep (design: empty states, page 2) ---
@@ -691,7 +690,7 @@
         Your Garmin connection has stopped syncing. <span class="text-blue">Reconnect with Garmin</span>
       </a>
     {/if}
-    <GarminDataNotes source={garminSource} derived={garminDerived} />
+    <GarminDataNotes source={garminSource} />
   {/if}
 </div>
 
