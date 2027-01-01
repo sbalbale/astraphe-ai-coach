@@ -573,3 +573,188 @@ def test_path_token_route_gates_on_the_configured_token(monkeypatch, stubs):
     assert unset.status_code == 404 and wrong.status_code == 404
     assert right.status_code == 200
     assert any(c.args[0].hrv_rmssd == 62 for c in stubs.bio.call_args_list)
+
+
+# ---------------------------------------------------------------------------
+# skinTemp / pulseOx (the poll read both from get_sleep_data; the Health API splits them)
+
+SKIN_TEMP = {
+    "userId": "g-user-1",
+    "summaryId": "x3a4f-65f83c38",
+    "calendarDate": "2025-12-29",
+    "avgDeviationCelsius": -0.4,
+    "durationInSeconds": 25200,
+    "startTimeInSeconds": T0 - 30000,
+    "startTimeOffsetInSeconds": -18000,
+}
+
+# The SLEEP window above: T0-30000 .. T0-3600 (440 min). One sample a minute across it
+# (alternating 94 / 96), plus a low reading before bedtime and a 0 that must not count.
+_BED, _WAKE = T0 - 30000, T0 - 3600
+_POX_START = _BED - 600
+_NIGHT_SAMPLES = {str(600 + 60 * i): (94 if i % 2 else 96) for i in range((_WAKE - _BED) // 60)}
+PULSE_OX = {
+    "userId": "g-user-1",
+    "summaryId": "x3a4f-pox-1",
+    "calendarDate": "2025-12-29",
+    "startTimeInSeconds": _POX_START,
+    "durationInSeconds": 86400,
+    "startTimeOffsetInSeconds": -18000,
+    "timeOffsetSpo2Values": {"0": 88, **_NIGHT_SAMPLES, "1830": 0},
+    "onDemand": False,
+}
+
+_PERIOD_ROW = {
+    "date": "2025-12-29",
+    "started_at": datetime.fromtimestamp(_BED, tz=timezone.utc).isoformat(),
+    "ended_at": datetime.fromtimestamp(_WAKE, tz=timezone.utc).isoformat(),
+    "is_nap": False,
+}
+_NAP_ROW = {
+    "date": "2025-12-29",
+    "started_at": datetime.fromtimestamp(T0 + 20000, tz=timezone.utc).isoformat(),
+    "ended_at": datetime.fromtimestamp(T0 + 21800, tz=timezone.utc).isoformat(),
+    "is_nap": True,
+}
+_BIO_ROW = {"date": "2025-12-29", "spo2_pct": None, "metric_sources": {"sleep_duration_min": "garmin"}}
+
+
+def _db_with_nights(periods, bios=(_BIO_ROW,)):
+    db = _db_with_user()
+    sel = db.table.return_value.select.return_value
+    # sleep_periods: .eq(athlete).eq(source).in_(date); biometrics: .eq(athlete).in_(date)
+    sel.eq.return_value.eq.return_value.in_.return_value.execute.return_value = SimpleNamespace(data=list(periods))
+    sel.eq.return_value.in_.return_value.execute.return_value = SimpleNamespace(data=list(bios))
+    return db
+
+
+def test_skin_temp_maps_to_skin_temp_deviation_like_the_poll():
+    sleep = ing.skin_temp_sleep_shape(SKIN_TEMP)
+    bio = ing.garmin_svc._daily_biometrics_from_garmin(date(2025, 12, 29), sleep, None, None)
+    assert bio.source == "garmin" and bio.external_id == "garmin:2025-12-29"
+    assert bio.skin_temp_deviation_c == -0.4
+    assert bio.skin_temp is None and bio.spo2_pct is None and bio.sleep_duration_min is None
+    # 0.0 is a real "no change" reading (Garmin sends the summary only once calibrated).
+    zero = ing.garmin_svc._daily_biometrics_from_garmin(
+        date(2025, 12, 29), ing.skin_temp_sleep_shape({**SKIN_TEMP, "avgDeviationCelsius": 0.0}), None, None
+    )
+    assert zero.skin_temp_deviation_c == 0.0
+    assert ing.skin_temp_sleep_shape({**SKIN_TEMP, "avgDeviationCelsius": None}) is None
+    assert ing.skin_temp_sleep_shape({k: v for k, v in SKIN_TEMP.items() if k != "avgDeviationCelsius"}) is None
+    assert ing.skin_temp_sleep_shape({**SKIN_TEMP, "avgDeviationCelsius": "n/a"}) is None
+
+
+def test_skin_temp_push_saves_deviation(stubs):
+    stats = _run(ing.process_notification({"skinTemp": [SKIN_TEMP]}, _db_with_user()))
+    assert stats == {"saved": 1, "skipped": 0, "failed": 0}
+    bio = stubs.bio.call_args.args[0]
+    assert (bio.date, bio.source, bio.skin_temp_deviation_c) == (date(2025, 12, 29), "garmin", -0.4)
+    assert stubs.bio.call_args.kwargs == {"skip_pmc_recalc": True}
+
+
+@pytest.mark.parametrize("dev", [None, 42.0])
+def test_skin_temp_missing_or_implausible_is_skipped(stubs, dev):
+    stats = _run(ing.process_notification({"skinTemp": [{**SKIN_TEMP, "avgDeviationCelsius": dev}]}, _db_with_user()))
+    assert stats == {"saved": 0, "skipped": 1, "failed": 0}
+    stubs.bio.assert_not_called()
+    stubs.pmc.assert_not_awaited()
+
+
+def test_pulse_ox_sleep_average_ignores_zero_and_out_of_window():
+    samples = ing._spo2_samples(PULSE_OX)
+    assert all(pct > 0 for _, pct in samples)
+    bed = datetime.fromtimestamp(_BED, tz=timezone.utc)
+    wake = datetime.fromtimestamp(_WAKE, tz=timezone.utc)
+    assert ing.sleep_spo2_from_pulse_ox(samples, bed, wake) == 95.0  # not pulled down by 88 or 0
+    # Too few samples in the window -> no value.
+    late = datetime.fromtimestamp(_WAKE - 5 * 60, tz=timezone.utc)
+    assert ing.sleep_spo2_from_pulse_ox(samples, late, wake) is None
+    # Samples covering only part of the night (a summary that ends at midnight) -> no value.
+    first_hour = [(ts, pct) for ts, pct in samples if ts < _BED + 3600]
+    assert len(first_hour) >= ing.MIN_SLEEP_SPO2_SAMPLES
+    assert ing.sleep_spo2_from_pulse_ox(first_hour, bed, wake) is None
+    assert ing._spo2_samples({**PULSE_OX, "timeOffsetSpo2Values": {"0": 0, "60": None}}) == []
+    assert ing._spo2_samples({**PULSE_OX, "timeOffsetSpo2Values": None}) == []
+
+
+@pytest.mark.parametrize("key", ["pulseOx", "pulseox"])
+def test_pulse_ox_fills_spo2_for_night_without_sleep_spo2(stubs, key):
+    db = _db_with_nights([_PERIOD_ROW, _NAP_ROW])
+    stats = _run(ing.process_notification({key: [PULSE_OX]}, db))
+    assert stats == {"saved": 1, "skipped": 0, "failed": 0}
+    bio = stubs.bio.call_args.args[0]
+    assert (bio.date, bio.source, bio.external_id, bio.spo2_pct) == (
+        date(2025, 12, 29), "garmin", "garmin:2025-12-29", 95.0
+    )
+    # Only SpO2: nothing else on the day is overwritten.
+    assert bio.sleep_duration_min is None and bio.sleep_bedtime is None and bio.hrv_rmssd is None
+    # Checks Garmin's own night ending on calendarDate and the next one (summary spans midnight).
+    sel = db.table.return_value.select.return_value
+    sel.eq.return_value.eq.assert_any_call("source", "garmin")
+    sel.eq.return_value.eq.return_value.in_.assert_called_with("date", ["2025-12-29", "2025-12-30"])
+    db.table.assert_any_call("sleep_periods")
+
+
+@pytest.mark.parametrize("sources", [{"spo2_pct": "garmin"}, {}, None])
+def test_pulse_ox_leaves_garmin_or_unattributed_spo2_alone(stubs, sources):
+    bio = {**_BIO_ROW, "spo2_pct": 96.0, "metric_sources": sources}
+    stats = _run(ing.process_notification({"pulseOx": [PULSE_OX]}, _db_with_nights([_PERIOD_ROW], [bio])))
+    assert stats == {"saved": 0, "skipped": 1, "failed": 0}
+    stubs.bio.assert_not_called()
+
+
+def test_pulse_ox_over_other_provider_spo2_goes_to_source_priority(stubs):
+    bio = {**_BIO_ROW, "spo2_pct": 97.0, "metric_sources": {"spo2_pct": "whoop"}}
+    stats = _run(ing.process_notification({"pulseOx": [PULSE_OX]}, _db_with_nights([_PERIOD_ROW], [bio])))
+    assert stats["saved"] == 1
+    assert stubs.bio.call_args.args[0].spo2_pct == 95.0  # the merge decides which wins
+
+
+@pytest.mark.parametrize("change", [
+    {"onDemand": True},
+    {"timeOffsetSpo2Values": {}},
+    {"timeOffsetSpo2Values": {k: 0 for k in _NIGHT_SAMPLES}},
+    {"timeOffsetSpo2Values": dict(list(_NIGHT_SAMPLES.items())[:60])},  # first hour only
+    {"calendarDate": None},
+])
+def test_pulse_ox_spot_check_empty_zero_or_partial_is_skipped(stubs, change):
+    stats = _run(ing.process_notification({"pulseOx": [{**PULSE_OX, **change}]}, _db_with_nights([_PERIOD_ROW])))
+    assert stats == {"saved": 0, "skipped": 1, "failed": 0}
+    stubs.bio.assert_not_called()
+
+
+def test_pulse_ox_before_its_sleep_is_skipped(stubs):
+    for rows in ([], [_NAP_ROW], [{**_PERIOD_ROW, "ended_at": None}]):
+        stubs.bio.reset_mock()
+        stats = _run(ing.process_notification({"pulseOx": [PULSE_OX]}, _db_with_nights(rows)))
+        assert stats == {"saved": 0, "skipped": 1, "failed": 0}
+        stubs.bio.assert_not_called()
+
+
+def test_respiration_and_user_metrics_are_still_acknowledged_only(stubs):
+    payload = {
+        "respiration": [{"userId": "g-user-1", "summaryId": "r1", "timeOffsetEpochToBreaths": {"0": 14.6}}],
+        "allDayRespiration": [{"userId": "g-user-1", "summaryId": "r2"}],
+        "userMetrics": [{"userId": "g-user-1", "summaryId": "u1", "calendarDate": "2025-12-29", "vo2Max": 48.0}],
+    }
+    assert ing.summary_types_in(payload) == []
+    assert ing.summary_types_in({**payload, "skinTemp": [SKIN_TEMP]}) == ["skinTemp"]
+
+
+def test_purge_clears_new_garmin_fields():
+    """skin_temp_deviation_c / spo2_pct written from skinTemp / pulseOx carry
+    metric_sources='garmin', so the official purge (HEALTH_EXPORT withdrawn) removes them."""
+    from app.services import garmin_official
+
+    db = MagicMock()
+    db.table.return_value.select.return_value.eq.return_value.execute.return_value = SimpleNamespace(data=[{
+        "id": "b-1",
+        "metric_sources": {"skin_temp_deviation_c": "garmin", "spo2_pct": "garmin", "hrv_rmssd": "whoop"},
+        "hrv_source": "whoop",
+    }])
+    garmin_official._purge_health(db, "ath-1")
+    db.table.return_value.update.assert_called_once_with({
+        "skin_temp_deviation_c": None,
+        "spo2_pct": None,
+        "metric_sources": {"hrv_rmssd": "whoop"},
+    })
