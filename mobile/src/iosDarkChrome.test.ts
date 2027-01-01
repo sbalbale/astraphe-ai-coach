@@ -27,3 +27,14 @@ describe('iOS dark chrome', () => {
     expect(read('./app.css').replace(/\/\*[\s\S]*?\*\//g, '')).toMatch(/:root\s*\{[^}]*color-scheme:\s*dark/);
   });
 });
+
+describe('iPhone orientation', () => {
+  it('is portrait only on iPhone (landscape switched to the desktop sidebar layout at 402pt tall)', () => {
+    const plist = read('../ios/App/App/Info.plist');
+    const phone = plist.match(/<key>UISupportedInterfaceOrientations<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1] ?? '';
+    expect(phone).toContain('UIInterfaceOrientationPortrait');
+    expect(phone).not.toMatch(/Landscape/);
+    // iPad keeps every orientation.
+    expect(plist).toMatch(/UISupportedInterfaceOrientations~ipad<\/key>\s*<array>[\s\S]*?Landscape/);
+  });
+});
