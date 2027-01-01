@@ -20,6 +20,25 @@ _ATHLETE_ID_CACHE_TTL_SECONDS = 300
 _athlete_id_cache: dict[str, tuple[str, float]] = {}
 
 
+# Tables the MCP server reads through a narrower view. athletes -> mcp_athlete_profile
+# (supabase/migrations/20270101170617_mcp_client_read_gaps.sql): training fields only,
+# birth year instead of the exact date of birth, no display name or privacy settings.
+# The shared backend handlers keep calling db.table("athletes"); this keeps what a
+# connected app's tool calls pull out of the database to what those tools need.
+TABLE_VIEWS: dict[str, str] = {"athletes": "mcp_athlete_profile"}
+
+
+def _read_through_views(db: Client) -> Client:
+    original_from = db.from_
+
+    def from_(table_name: str):
+        return original_from(TABLE_VIEWS.get(table_name, table_name))
+
+    db.from_ = from_  # type: ignore[method-assign]
+    db.table = from_  # type: ignore[method-assign]
+    return db
+
+
 class AthleteProfileNotFound(RuntimeError):
     """Raised when the authenticated Supabase user has no matching athletes row."""
 
@@ -35,7 +54,7 @@ def get_scoped_db(access_token: str) -> Client:
         db.postgrest.auth(access_token)
     except Exception:  # expected: older postgrest clients lack .auth(); set the header directly
         db.postgrest.session.headers.update({"Authorization": f"Bearer {access_token}"})
-    return db
+    return _read_through_views(db)
 
 
 def _prune_expired_athlete_id_cache_entries(now: float) -> None:

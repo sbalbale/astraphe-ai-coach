@@ -73,6 +73,21 @@ _AFFIRM_RE = re.compile(
 )
 
 
+# Tools whose results carry text written by third parties (anyone on the web), which may hold
+# injected requests. Once one has returned content, the rest of the turn counts as having
+# untrusted text in view, like an attached document. Synced workout titles/notes are not here:
+# they come from the athlete's own connected accounts and are already in every turn's context,
+# so tainting on them would gate every memory save; the model is told they are data instead.
+UNTRUSTED_RESULT_TOOLS = frozenset({"web_search"})
+
+
+def result_taints_turn(name: str, result: Any) -> bool:
+    """True when this tool result put third-party text in front of the model."""
+    if name not in UNTRUSTED_RESULT_TOOLS or not isinstance(result, dict) or result.get("error"):
+        return False
+    return bool(result.get("results"))
+
+
 def is_affirmative(text: str) -> bool:
     """A standalone yes. "ok thanks, what's on tomorrow?" is not one."""
     t = (text or "").strip()
@@ -245,7 +260,8 @@ def _memory_edit_in_text(args: dict[str, Any], text: str) -> bool:
 
 
 # Guarded tools: writes the athlete has to have asked for. save_memory, schedule_workout(s)
-# are guarded only on turns that carry untrusted document/photo text; see confirmation_needed.
+# are guarded only on turns that carry untrusted text (a document or photo, or a tool result
+# with third-party text such as web search results); see confirmation_needed.
 # Settings like units, time format and notifications aren't guarded: a mistaken change costs
 # nothing.
 GUARDED_TOOLS = frozenset({
@@ -468,8 +484,8 @@ def _summary_if_unasked(name: str, args: dict[str, Any], text: str, has_document
         end = str(args.get("end_date") or "")[:10]
         return f"replace the planned sessions from {start} to {end} with new ones"
     if name in ("schedule_workout", "schedule_workouts"):
-        # Proposing and scheduling sessions is the coach's everyday job; only a turn with a
-        # document or photo in view needs the athlete to have asked for sessions.
+        # Proposing and scheduling sessions is the coach's everyday job; only a turn with
+        # untrusted text in view (document, photo, web search results) needs the athlete to have asked for sessions.
         if not has_documents or _SCHEDULE_INTENT.search(text) or _UPDATE_PLAN_INTENT.search(text):
             return None
         return _schedule_summary(name, args)
@@ -495,8 +511,9 @@ def _summary_if_unasked(name: str, args: dict[str, Any], text: str, has_document
         what = _describe(args, ("content", "event_date", "memory_type", "entity_key")) or "a saved note"
         return f"change a saved note ({what})"
     if name == "save_memory":
-        # Facts the athlete tells the coach are saved without asking; on a turn with a document
-        # or photo in view, the fact may come from it instead, so it waits for an OK.
+        # Facts the athlete tells the coach are saved without asking; on a turn with untrusted
+        # text in view (document, photo, web search results), the fact may come from it
+        # instead, so it waits for an OK.
         if not has_documents:
             return None
         return f"save a note about you: \"{str(args.get('content') or '')[:120]}\""

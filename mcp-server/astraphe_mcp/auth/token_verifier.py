@@ -126,6 +126,41 @@ async def verify_oauth_jwt_locally(token: str) -> dict | None:
     return claims
 
 
+# What a token with no `scope` claim is treated as having. Supabase's OAuth server doesn't
+# put one in the access tokens it issues today (its documented claims are sub, role, aud,
+# client_id, session_id, aal, amr, ...), and the only scopes it supports are openid/
+# profile/email/phone, of which the MCP's protected-resource metadata asks for "openid".
+# So every token issued through the consent flow today carries exactly this grant.
+_DEFAULT_SCOPES = ("openid",)
+# App-level marker for "may use the read tools"; granted only alongside openid. Nothing
+# enforces it yet; Phase 3 write tools need their own gate (GoTrue can't grant custom scopes).
+_READ_MARKER = "astraphe:read"
+# Scopes Supabase's OAuth server can grant. Anything else in a claim is dropped, so no
+# token can carry an app-level scope (astraphe:*) a later gate might trust.
+_GRANTABLE_SCOPES = frozenset({"openid", "profile", "email", "phone"})
+
+
+def token_scopes(claims: dict) -> list[str]:
+    """The scopes an AccessToken carries, from the token's own `scope` claim (an OAuth
+    space-separated string, or a list of strings). No claim: the grant every Supabase
+    OAuth token has today (see _DEFAULT_SCOPES). A claim of any other shape grants
+    nothing, so the SDK's required_scopes check turns the token away."""
+    raw = claims.get("scope", None)
+    if raw is None:
+        granted = list(_DEFAULT_SCOPES)
+    elif isinstance(raw, str):
+        granted = raw.split()
+    elif isinstance(raw, list) and all(isinstance(x, str) for x in raw):
+        granted = [x.strip() for x in raw if x.strip()]
+    else:
+        return []
+    # Only scopes GoTrue can grant; the app-level marker follows openid.
+    granted = list(dict.fromkeys(x for x in granted if x in _GRANTABLE_SCOPES))
+    if "openid" in granted:
+        granted.append(_READ_MARKER)
+    return granted
+
+
 class AstrapheTokenVerifier(TokenVerifier):
     """Verifies a Supabase-OAuth-Server-issued access token for the MCP resource server."""
 
@@ -151,12 +186,7 @@ class AstrapheTokenVerifier(TokenVerifier):
         return AccessToken(
             token=token,
             client_id=claims["client_id"],
-            # "openid" is the real GoTrue-granted scope this must match (see server.py's
-            # required_scopes — GoTrue's OAuth Server only supports openid/profile/email/
-            # phone). "astraphe:read" is an app-level marker only, not enforced by
-            # anything yet — Phase 3 write tools will need a real gating mechanism since
-            # GoTrue can't grant a custom "astraphe:write" scope either.
-            scopes=["openid", "astraphe:read"],
+            scopes=token_scopes(claims),
             resource=str(settings.MCP_RESOURCE_URL),
             subject=user.id,
         )

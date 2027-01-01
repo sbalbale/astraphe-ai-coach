@@ -181,3 +181,37 @@ async def test_jwks_unreachable_fails_closed(monkeypatch):
     with _gotrue_returns() as get_user:
         assert await AstrapheTokenVerifier().verify_token(_token()) is None
     get_user.assert_not_awaited()
+
+
+# --- scopes come from the token ---------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "scope, expected",
+    [
+        (None, ["openid", "astraphe:read"]),  # Supabase's tokens today carry no scope claim
+        ("openid", ["openid", "astraphe:read"]),
+        ("openid email profile", ["openid", "email", "profile", "astraphe:read"]),
+        (["openid", "email"], ["openid", "email", "astraphe:read"]),
+        ("email profile", ["email", "profile"]),
+        ("", []),
+        ("astraphe:read", []),  # the marker can't be self-granted; it follows openid
+        ("openid astraphe:write offline_access", ["openid", "astraphe:read"]),  # not GoTrue scopes
+        ("openid openid", ["openid", "astraphe:read"]),
+        (42, []),
+        (["openid", 1], []),
+    ],
+)
+def test_token_scopes_follow_the_scope_claim(scope, expected):
+    claims = {"sub": "u", "client_id": "c"}
+    if scope is not None:
+        claims["scope"] = scope
+    assert tv.token_scopes(claims) == expected
+
+
+@pytest.mark.asyncio
+async def test_verify_token_uses_the_tokens_scope_claim():
+    with _gotrue_returns():
+        narrow = await AstrapheTokenVerifier().verify_token(_token(scope="email"))
+        today = await AstrapheTokenVerifier().verify_token(_token())
+    assert narrow is not None and narrow.scopes == ["email"]
+    assert today is not None and today.scopes == ["openid", "astraphe:read"]
