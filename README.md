@@ -9,7 +9,7 @@ ASTRAPHE is a multi-source, AI-driven endurance coaching platform. It pulls work
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688?logo=fastapi&logoColor=white)
 ![Google Gemini](https://img.shields.io/badge/Google_Gemini-AI-886FBF?logo=googlegemini&logoColor=white)
 ![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL-3ECF8E?logo=supabase&logoColor=white)
-![License](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-blue)
+![License](https://img.shields.io/badge/License-Apache_2.0-blue)
 
 ---
 
@@ -193,14 +193,12 @@ Review each provider's terms before running a public-facing deployment.
 
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md) for the dev workflow, PR process and [Contributor License Agreement](./docs/CLA.md), and [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) for community guidelines. Found a security issue? See [SECURITY.md](./SECURITY.md) — please don't file it as a public issue.
+Contributions are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md) for the dev workflow, PR process and contribution license terms, and [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) for community guidelines. Found a security issue? See [SECURITY.md](./SECURITY.md) — please don't file it as a public issue.
 
 ---
 
 ## License
 
-ASTRAPHE is **source-available, free for personal and noncommercial use**, under the [PolyForm Noncommercial License 1.0.0](./LICENSE). Self-hosting for yourself, hobby projects, research and use by noncommercial organizations are allowed. Commercial use, including running it as a paid service, needs a separate license.
-
-Everything up to the [`apache-2.0-final`](https://github.com/sbalbale/astraphe-ai-coach/tree/apache-2.0-final) tag stays available under the Apache License 2.0. See [LICENSING.md](./LICENSING.md) for details and [TRADEMARKS.md](./TRADEMARKS.md) for the name and logo.
+ASTRAPHE is open source under the [Apache License 2.0](./LICENSE). See [LICENSING.md](./LICENSING.md) for details and [TRADEMARKS.md](./TRADEMARKS.md) for the name and logo, which the license doesn't cover.
 
 Copyright © 2026 Sean Balbale.

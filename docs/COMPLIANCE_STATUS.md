@@ -11,7 +11,7 @@ Last updated: 2027-01-01.
 - **Local AI only, for now.** Chat, vision and embeddings run on our own hardware, and Gemini is fully off. The rules for moving to a hosted provider are in [BUSINESS_PLAN.md](BUSINESS_PLAN.md#ai-provider-rules).
 - **Strava disabled** until Strava gives written permission. Its 2026 API Policy bans AI use, embeddings, MCP exposure and caching for more than 7 days. Existing Strava data was purged on 2027-01-01.
 - **Garmin through the official API only** (Connect Developer Program, Starter tier, push only). The password-based login is for self-hosters only, behind `GARMIN_CREDENTIAL_LOGIN_ENABLED`.
-- **License: PolyForm Noncommercial 1.0.0** for new code. Everything up to tag `apache-2.0-final` stays Apache-2.0. See `LICENSING.md`.
+- **License: Apache 2.0** (January 2027). The project used PolyForm Noncommercial briefly after tag `apache-2.0-final`; those versions are now also offered under Apache-2.0. The name and logo stay reserved (`TRADEMARKS.md`). See `LICENSING.md`.
 - **Governing law and venue: Massachusetts.** No LLC yet; if one is formed, it's a Massachusetts LLC.
 - **No lawyer or insurance budget yet**, so the Terms of Service, in-app flows and disclaimers carry as much liability protection as possible.
 
@@ -52,7 +52,6 @@ Last updated: 2027-01-01.
 - [ ] Garmin: confirm whether push notifications are signed and register the webhook, then set `GARMIN_CREDENTIAL_LOGIN_ENABLED=false`. It's still `true` in production so existing users keep syncing.
 - [ ] Enroll admin TOTP, then set `ADMIN_REQUIRE_MFA=true`.
 - [ ] Revoke the old Gemini API key, then delete the pre-change `astraphe-env` backup on the cluster node.
-- [ ] Licensing contact email in `LICENSING.md` and `TRADEMARKS.md`.
 - [ ] Website: fill in the placeholders in the legal-pages PRs and merge them, then the pricing page.
 - [ ] Mac/Xcode build and device tests for the iOS work (#163, #171, #172, #178, #179).
 - [ ] Stripe prices and App Store Connect products (see [BUSINESS_PLAN.md](BUSINESS_PLAN.md#plans) and [BILLING.md](BILLING.md)).

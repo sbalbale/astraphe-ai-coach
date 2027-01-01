@@ -4,7 +4,7 @@
 
 ## The code license doesn't cover the name or logo
 
-Neither the [PolyForm Noncommercial License](./LICENSE) nor the Apache License 2.0 that covers earlier versions (see [LICENSING.md](./LICENSING.md)) grants any right to use the ASTRAPHE name or logo. Apache-2.0 says so in section 6, and PolyForm Noncommercial grants copyright and patent licenses only.
+The [Apache License 2.0](./LICENSE) covers the code only. It doesn't grant any right to use the ASTRAPHE name or logo; section 6 of the license says so. Some versions from late December 2026 were published under the PolyForm Noncommercial License, which doesn't grant that right either (see [LICENSING.md](./LICENSING.md)).
 
 ## What's fine without asking
 
@@ -20,7 +20,7 @@ Neither the [PolyForm Noncommercial License](./LICENSE) nor the Apache License 2
 
 If you run a fork, give it a different name and replace the logo and app icons before you distribute or host it for anyone else.
 
-To ask for permission, contact **[LICENSING CONTACT EMAIL]**.
+To ask for permission, email [legal@astrapheai.com](mailto:legal@astrapheai.com).
 
 ## Other companies' marks
 
