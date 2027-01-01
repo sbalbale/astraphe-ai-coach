@@ -33,6 +33,7 @@
   import CoachThreadHeader from '$lib/components/coach/CoachThreadHeader.svelte';
   import QuickReplies from '$lib/components/coach/QuickReplies.svelte';
   import AiDisclaimer from '$lib/components/coach/AiDisclaimer.svelte';
+  import { LEGAL_URLS } from '$lib/legalLinks';
   import ReportReplyButton from '$lib/components/coach/ReportReplyButton.svelte';
   import { isReportableMessageId } from '$lib/api/coachReports';
   import {
@@ -1090,7 +1091,7 @@
     </div>
   {/if}
 
-  <div class="flex-1 overflow-y-auto flex flex-col min-h-0 {wide ? 'px-12 pt-10 pb-5' : 'px-5 pt-2 pb-4'}" bind:this={chatContainer} onscroll={onChatScroll} aria-live={wide ? 'polite' : undefined}>
+  <div class="flex-1 overflow-y-auto flex flex-col min-h-0 {wide ? 'px-12 pt-10 pb-5' : 'px-5 pt-2 pb-7'}" bind:this={chatContainer} onscroll={onChatScroll} aria-live={wide ? 'polite' : undefined}>
     <div class="flex flex-col {wide ? 'w-full max-w-[680px] mx-auto gap-4' : 'gap-3.5'}">
     {#if locked && isFreshChat}
       <section aria-label="Coach" class="flex flex-col gap-6 {wide ? 'pt-[60px]' : 'pt-4'}">
@@ -1112,6 +1113,12 @@
         <h2 id="coach-intro-title" class="m-0 font-display font-normal text-[34px] leading-[1.1] text-text0">Ask about your workouts, plan, recovery or sleep</h2>
         <p class="m-0 mt-3 text-[16px] leading-relaxed text-text1">
           I'm an AI coach, not a person. I can see your workouts, plan, recovery and sleep, so you don't need to paste numbers in. I'll show you what I checked before I answer.
+          <a
+            href={LEGAL_URLS.aiTransparency}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-text1 underline underline-offset-2 hover:text-text0"
+          >How the AI works<span class="sr-only"> (opens in a new tab)</span></a>
         </p>
         <div aria-label="Suggested questions" class="flex flex-col gap-2.5 mt-6">
           {#each STARTER_PROMPTS as s (s)}
@@ -1203,7 +1210,13 @@
     </div>
   </div>
 
-  <div class="shrink-0 {wide ? 'w-[calc(100%-96px)] max-w-[680px] self-center flex flex-col gap-2.5 mb-8' : 'px-4 pt-1'}" style={wide ? undefined : 'padding-bottom: 12px;'}>
+  <div class="shrink-0 {wide ? 'w-[calc(100%-96px)] max-w-[680px] self-center flex flex-col gap-2.5 mb-8' : 'relative bg-bg0 px-4 pt-1'}" style={wide ? undefined : 'padding-bottom: 12px;'}>
+    {#if !wide}
+      <!-- The thread scrolls up under the composer: fade it out just above, so a card passing
+           behind isn't cut off by a hard edge. The list's bottom padding (pb-7) is taller than
+           the fade, so at the end of the scroll nothing sits under it. -->
+      <div aria-hidden="true" data-testid="composer-fade" class="pointer-events-none absolute inset-x-0 bottom-full h-5 bg-gradient-to-t from-bg0 to-transparent"></div>
+    {/if}
     {#if locked}
       <!-- Free (or the trial ended mid-chat): no composer. The big note covers a fresh chat. -->
       {#if !isFreshChat}<div class={wide ? '' : 'pb-2'}><PremiumNote feature="coach" compact /></div>{/if}
