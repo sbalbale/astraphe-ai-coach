@@ -556,10 +556,21 @@ def link_row(athlete_id: str, data: dict[str, Any]) -> dict[str, Any]:
     return encrypt_oauth_fields(row)
 
 
+def clean_device_name(device_name: Any) -> str | None:
+    """A device model for "Garmin [device]" attribution, or None. Garmin reports
+    ``unknown`` for manually entered activities; that is treated as no device."""
+    if not isinstance(device_name, str):
+        return None
+    name = device_name.strip()[:80]
+    if not name or name.lower() == "unknown":
+        return None
+    return name
+
+
 def record_device_model(db: Any, garmin_user_id: str, device_name: str | None) -> None:
     """For the push ingest: remember the reporting device ("Forerunner 965") so the app
     can show "Garmin Forerunner 965" next to Garmin data (Garmin brand guidelines)."""
-    name = (device_name or "").strip()[:80]
+    name = clean_device_name(device_name)
     if not garmin_user_id or not name:
         return
     db.table("oauth_tokens").update({"device_model": name}).eq("provider", PROVIDER).eq(
@@ -812,7 +823,7 @@ def connection_summary(row: dict[str, Any] | None) -> dict[str, Any]:
         "connected": True,
         "auth_method": row.get("auth_method") or AUTH_METHOD_CREDENTIAL,
         "permissions": list(row.get("granted_permissions") or []),
-        "device_model": row.get("device_model"),
+        "device_model": clean_device_name(row.get("device_model")),
     }
 
 

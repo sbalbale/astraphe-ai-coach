@@ -3,6 +3,8 @@
 </script>
 
 <script lang="ts">
+  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
+  import { biometricFromGarmin, hasGarminLink } from '$lib/utils/garminConnect';
   import HealthEstimateNote from '$lib/components/HealthEstimateNote.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
   import BaselineBar from '$lib/components/BaselineBar.svelte';
@@ -303,6 +305,10 @@
 
   // (An AI analysis used to be requested here on every day change and never shown,
   // costing an LLM generation per view. Removed; the dashboard summary covers it.)
+
+  // Garmin attribution (brand guidelines).
+  const garminSource = $derived(biometricFromGarmin(headlineRow));
+  const garminDerived = $derived(garminSource || hasGarminLink(athleteStore.syncStatus));
 </script>
 
 {#if viewport.wide && !(showConnectPrompt || showRecoverySetup) && hasData}
@@ -317,6 +323,7 @@
       onSelect={(i) => (dayIndex = i)}
       {isImperial}
     />
+    <GarminDataNotes source={garminSource} derived={garminDerived} />
   </div>
 {:else}
 <div class="flex flex-col gap-3.5">
@@ -427,6 +434,7 @@
       </div>
     </section>
     <AnalysisTip kind="recovery" day={d?.date} />
+    <GarminDataNotes source={garminSource} derived={garminDerived} />
   {/if}
   <HealthEstimateNote />
 </div>

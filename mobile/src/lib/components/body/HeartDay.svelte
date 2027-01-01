@@ -4,6 +4,8 @@
 </script>
 
 <script lang="ts">
+  import { garminConnection } from '$lib/stores/garminConnection.svelte';
+  import { garminAttributionLabel } from '$lib/utils/garminConnect';
   /**
    * Full-day heart rate (design: HeartDay; phone PHeart, wide WHeart). Chart of the
    * athlete's all-day series with sleep / workouts / detected activities shaded,
@@ -158,9 +160,15 @@
   );
 
   $effect(() => {
+    if (data?.source === 'garmin') void garminConnection.load();
+  });
+
+  $effect(() => {
     const iv = data?.interval_sec;
     const src = data?.source;
-    sourceLabel = src && iv ? `${src.charAt(0).toUpperCase()}${src.slice(1)} ${Math.round(iv / 60)}-minute heart rate` : 'All-day heart rate';
+    // Garmin data reads "Garmin [device model]" (Garmin brand guidelines).
+    const name = src === 'garmin' ? garminAttributionLabel(garminConnection.deviceModel) : src ? `${src.charAt(0).toUpperCase()}${src.slice(1)}` : '';
+    sourceLabel = src && iv ? `${name} ${Math.round(iv / 60)}-minute heart rate` : src === 'garmin' ? `${name} all-day heart rate` : 'All-day heart rate';
   });
 
   const a = $derived(zoom ? zoom[0] : 0);

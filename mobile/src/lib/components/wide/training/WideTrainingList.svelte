@@ -3,6 +3,9 @@
    * Wide Training log, master pane (design: WTraining list): title + log button, the week
    * summary with its navigator, the week's activities, and the load note.
    */
+  import { hasGarminLink, workoutFromGarmin, workoutGarminLabel } from '$lib/utils/garminConnect';
+  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
+  import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { format } from 'date-fns';
   import WeekNavigator from '$lib/components/WeekNavigator.svelte';
   import type { Units } from '$lib/utils/units';
@@ -104,7 +107,7 @@
             <span aria-hidden="true" class="flex-none w-10 h-10 rounded-xl flex items-center justify-center {on ? 'bg-accent-surface text-blue' : 'bg-bg3 text-text1'}"><UiIcon name={sportIcon(w?.sport)} size={18} /></span>
             <span class="flex-1 min-w-0 flex flex-col gap-0.5">
               <span class="text-[14px] font-medium truncate">{w?.title || `${getWorkoutLabel(w?.sport)} session`}</span>
-              <span class="text-[12px] text-text2 tabular-nums truncate">{[activityMeta(w, units), rpe != null ? `RPE ${formatRpe(rpe)}` : null].filter(Boolean).join(' · ')}</span>
+              <span class="text-[12px] text-text2 tabular-nums truncate">{[activityMeta(w, units), rpe != null ? `RPE ${formatRpe(rpe)}` : null, workoutGarminLabel(w)].filter(Boolean).join(' · ')}</span>
             </span>
             <span class="flex flex-col items-end gap-0.5">
               <span class="font-mono text-[13px]">{tss ?? '—'}</span>
@@ -126,4 +129,6 @@
       <span class="text-[13px] leading-[1.45] text-text1">{loadInsight}</span>
     </div>
   {/if}
+  <!-- Training load is derived partly from Garmin data (Garmin brand guidelines). -->
+  <GarminDataNotes derived={hasGarminLink(athleteStore.syncStatus) || workouts.some((w: any) => workoutFromGarmin(w))} />
 </section>

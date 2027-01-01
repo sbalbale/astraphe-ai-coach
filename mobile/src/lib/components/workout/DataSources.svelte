@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { garminAttributionLabel } from '$lib/utils/garminConnect';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
 
   let {
@@ -84,8 +85,10 @@
     {#if merged}<span class="font-mono text-[11px] text-text2">Merged</span>{/if}
   </div>
 
+  <!-- Garmin reads "Garmin [device model]" (Garmin brand guidelines). -->
   {#each sources as source (source)}
-    {@const meta = SOURCE_META[source] ?? { label: source, mono: source.charAt(0).toUpperCase() }}
+    {@const base = SOURCE_META[source] ?? { label: source, mono: source.charAt(0).toUpperCase() }}
+    {@const meta = source === 'garmin' ? { ...base, label: garminAttributionLabel(workout?.device_name) } : base}
     <div class="flex items-center gap-3 border-t border-border py-3">
       <span aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-bg3 font-mono text-sm text-text1">{#if source === 'healthkit' || source === 'hr_detected'}<UiIcon name={source === 'hr_detected' ? 'pulse' : 'heart'} size={16} />{:else}{meta.mono}{/if}</span>
       <div class="flex min-w-0 flex-col gap-0.5">

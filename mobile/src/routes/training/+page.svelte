@@ -6,6 +6,9 @@
 </script>
 
 <script lang="ts">
+  import GarminAttribution from '$lib/components/GarminAttribution.svelte';
+  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
+  import { hasGarminLink, workoutFromGarmin, workoutGarminLabel } from '$lib/utils/garminConnect';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
@@ -740,6 +743,10 @@
       distanceUnit: dist.unit
     };
   });
+  /** Load, form and strain here are derived partly from Garmin data when Garmin is linked or supplied workouts. */
+  const garminDerived = $derived(
+    hasGarminLink(athleteStore.syncStatus) || (athleteStore.workouts ?? []).some((w: any) => workoutFromGarmin(w))
+  );
   const activityMeta = (w: any) => formatActivityMeta(w, measurementUnits);
   // A trailing 7-day window ending now, so it's labelled as such and only shown on the
   // current week (it read "This week is X TSS" next to a different week total, and
@@ -1019,6 +1026,7 @@
               <div class="flex flex-col gap-1.5 min-w-0">
                 <span class="font-mono text-[11px] text-blue">{getWorkoutLabel(sel.sport)} · {format(new Date(sel.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'EEE d MMM · HH:mm' : 'EEE d MMM · h:mm a')}</span>
                 <h1 class="m-0 font-display font-normal text-[32px] leading-[1.05]">{sel.title || (getWorkoutLabel(sel.sport) + ' Session')}</h1>
+                {#if workoutGarminLabel(sel)}<GarminAttribution device={sel.device_name ?? null} />{/if}
               </div>
               <span class="shrink-0 flex gap-3 pt-5">
                 <span class="flex flex-col items-center"><span class="font-display text-[28px] leading-none">{selStrain ?? '--'}</span><span class="font-mono text-[11px] text-text2">Strain</span></span>
@@ -1249,7 +1257,7 @@
                 <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl flex items-center justify-center {i === 0 && isCurrentWeek ? 'bg-blue-dim text-blue' : 'bg-bg3 text-text1'}"><UiIcon name={sportIcon(w.sport)} size={18} /></span>
                 <span class="flex-1 min-w-0 flex flex-col gap-0.5">
                   <span class="text-sm font-medium truncate">{w.title || (getWorkoutLabel(w.sport) + ' Session')}</span>
-                  <span class="text-xs text-text2 tabular-nums truncate">{[activityMeta(w), rpe != null ? `RPE ${formatRpe(rpe)}` : null].filter(Boolean).join(' · ')}</span>
+                  <span class="text-xs text-text2 tabular-nums truncate">{[activityMeta(w), rpe != null ? `RPE ${formatRpe(rpe)}` : null, workoutGarminLabel(w)].filter(Boolean).join(' · ')}</span>
                 </span>
                 <span class="flex flex-col items-end gap-0.5">
                   <span class="font-mono text-[13px]">{tssVal ?? '—'}</span>
@@ -1265,6 +1273,8 @@
               <span class="text-[13px] leading-[1.45] text-text1">{loadInsight}</span>
             </div>
           {/if}
+          <!-- Training load is derived partly from Garmin data (Garmin brand guidelines). -->
+          <GarminDataNotes derived={garminDerived} />
         </div>
       {/if}
     {/if}

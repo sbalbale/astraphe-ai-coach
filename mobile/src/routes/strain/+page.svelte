@@ -5,6 +5,8 @@
 </script>
 
 <script lang="ts">
+  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
+  import { biometricFromGarmin, hasGarminLink, workoutFromGarmin } from '$lib/utils/garminConnect';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { untrack } from 'svelte';
   import Card from '$lib/components/Card.svelte';
@@ -372,6 +374,14 @@
 
   // (An AI analysis used to be requested here on every change and never shown,
   // costing an LLM generation per view. Removed.)
+
+  // Garmin attribution (brand guidelines): the day's workouts or all-day heart rate came
+  // from Garmin; strain and load are derived from it.
+  const garminSource = $derived(
+    (athleteStore.workoutsByLocalDay.get(d?.date) ?? []).some((w: any) => workoutFromGarmin(w)) ||
+      biometricFromGarmin(athleteStore.biometricsByDate.get(d?.date))
+  );
+  const garminDerived = $derived(garminSource || hasGarminLink(athleteStore.syncStatus));
 </script>
 
 {#if viewport.wide && !showConnectPrompt && hasData}
@@ -387,6 +397,7 @@
       selected={dayIndex}
       onSelect={(i) => (dayIndex = i)}
     />
+    <GarminDataNotes source={garminSource} derived={garminDerived} />
   </div>
 {:else}
 <div class="flex flex-col gap-3.5">
@@ -504,6 +515,7 @@
       </div>
     {/if}
     <AnalysisTip kind="strain" day={d?.date} />
+    <GarminDataNotes source={garminSource} derived={garminDerived} />
   {/if}
 </div>
 {/if}

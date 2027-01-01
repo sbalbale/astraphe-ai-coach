@@ -29,6 +29,7 @@
     garminPermissionLabels,
     type GarminConnectionInfo
   } from '$lib/utils/garminConnect';
+  import { garminConnection } from '$lib/stores/garminConnection.svelte';
   import { onMount } from 'svelte';
   import { connectBadge, unlinkMessage, type ConnectableAppId } from '$lib/utils/connectionAvailability';
   // The HealthKit plugin itself loads only when Apple Health is connected (iOS).
@@ -66,10 +67,13 @@
   let garminConsentChecked = $state(false);
 
   async function loadGarminInfo(): Promise<GarminConnectionInfo | null> {
-    const info = await api.get<GarminConnectionInfo>('/v1/sync/garmin/connection');
+    // Shared with the screens that attribute Garmin data ("Garmin [device model]").
+    const info = await garminConnection.load({ force: true });
     if (info) garminInfo = info;
     return info;
   }
+  // Show the shared answer at once when another screen already loaded it.
+  if (garminConnection.info) garminInfo = garminConnection.info;
 
   function openGarminConsent() {
     garminConsentChecked = false;
@@ -463,7 +467,12 @@
     {@const connected = integrations[app.id].connected}
     {@const badge = connectBadge(app.id, connected, (integrations[app.id] as { available?: boolean }).available, onIos)}
     <div class="flex items-center gap-3 p-3.5 rounded-[20px] bg-bg2 border border-border">
-      <span aria-hidden="true" class="shrink-0 w-11 h-11 rounded-xl bg-bg3 flex items-center justify-center font-mono text-[13px] text-text1">{app.mono}</span>
+      {#if app.id === 'garmin'}
+        <!-- The official Garmin Connect app tile (Garmin brand guidelines), not a monogram. -->
+        <img src="/garmin-connect-tile.png" alt="" aria-hidden="true" width="44" height="44" class="shrink-0 w-11 h-11 rounded-xl" />
+      {:else}
+        <span aria-hidden="true" class="shrink-0 w-11 h-11 rounded-xl bg-bg3 flex items-center justify-center font-mono text-[13px] text-text1">{app.mono}</span>
+      {/if}
       <span class="flex-1 min-w-0 flex flex-col gap-0.5">
         <span class="text-base font-medium">{app.name}</span>
         <span class="text-[13px] text-text2 truncate">{app.desc}</span>
