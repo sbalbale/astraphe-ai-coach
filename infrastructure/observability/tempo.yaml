@@ -55,10 +55,10 @@ spec:
           # restart then died replaying the WAL. GOMEMLIMIT makes the Go GC work harder
           # near the limit instead of letting the kernel OOM-kill the process.
           env:
-            - { name: GOMEMLIMIT, value: 800MiB }
+            - { name: GOMEMLIMIT, value: 1600MiB }
           resources:
-            requests: { cpu: 50m, memory: 256Mi }
-            limits: { memory: 1Gi }
+            requests: { cpu: 50m, memory: 512Mi }
+            limits: { memory: 2Gi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
