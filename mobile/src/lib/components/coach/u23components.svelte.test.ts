@@ -63,7 +63,11 @@ describe('AiDisclaimer', () => {
     const a = el.querySelector('a')!;
     expect(visibleText(a)).toBe('AI · can make mistakes · not medical advice');
     expect(a.textContent).toContain('How the AI works (opens in a new tab)');
-    expect(a.getAttribute('title')).toBe('How the AI works');
+    // Named once: no `title` repeating it as the description.
+    expect(a.hasAttribute('title')).toBe(false);
+    // A visible cue that it's a link: brighter than the plain text after it, and underlined.
+    expect(a.className).toContain('text-text1');
+    expect(a.className).toContain('underline');
     // The Garmin note is plain text after the link, not part of it.
     expect(a.querySelector('[data-testid="garmin-derived-note"]')).toBeNull();
   });
