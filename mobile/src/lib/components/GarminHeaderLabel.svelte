@@ -1,6 +1,6 @@
 <!--
   The Garmin part of a header eyebrow: "Garmin [device]" when the view's data came from Garmin
-  (`source`), else "Derived in part from Garmin data" when its numbers only build on Garmin data.
+  (`source`), else "via Garmin" when its numbers only build on Garmin data.
 -->
 <script lang="ts">
   import GarminAttribution from './GarminAttribution.svelte';

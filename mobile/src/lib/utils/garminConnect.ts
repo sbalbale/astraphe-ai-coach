@@ -48,7 +48,7 @@ export function garminAttributionLabel(device: string | null | undefined): strin
  * data but whose data didn't come from Garmin directly: names Garmin as a contributing source
  * without crediting a Garmin device with numbers it didn't record (Garmin brand guidelines).
  */
-export const GARMIN_DERIVED_LABEL = 'Derived in part from Garmin data';
+export const GARMIN_DERIVED_LABEL = 'via Garmin';
 
 /**
  * Ends the coach's disclaimer line when the athlete has Garmin data: the AI's insights are
