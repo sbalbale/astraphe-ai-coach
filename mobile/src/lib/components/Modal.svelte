@@ -38,7 +38,7 @@
       aria-modal="true"
       aria-labelledby={titleId}
       use:modalDialog={{ onEscape: onClose }}
-      class="relative w-full max-w-lg outline-none bg-bg1 border-t sm:border border-border rounded-t-[24px] sm:rounded-[24px] overflow-hidden max-h-[90vh] flex flex-col"
+      class="relative w-full max-w-lg outline-none bg-bg1 border-t sm:border border-border rounded-t-[24px] sm:rounded-[24px] overflow-hidden max-h-[90dvh] flex flex-col"
       transition:slide={{ axis: 'y', duration: 300 }}
     >
       <!-- Header -->
@@ -46,7 +46,7 @@
         <h2 id={titleId} class="text-[17px] font-medium">{title || 'Details'}</h2>
         <button 
           type="button" 
-          class="w-8 h-8 rounded-full bg-bg2 border border-border flex items-center justify-center text-text2 hover:text-text0 hover:bg-bg3 transition-colors"
+          class="relative w-8 h-8 rounded-full bg-bg2 border border-border before:absolute before:-inset-1.5 before:content-[''] flex items-center justify-center text-text2 hover:text-text0 hover:bg-bg3 transition-colors"
           onclick={onClose}
           aria-label="Close"
         >
@@ -55,7 +55,8 @@
       </div>
 
       <!-- Body -->
-      <div class="p-6 overflow-y-auto">
+      <!-- Phone: a bottom sheet, so its last row clears the home indicator. -->
+      <div class="p-6 overflow-y-auto pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] sm:pb-6">
         {@render children()}
       </div>
     </div>

@@ -3,6 +3,7 @@
   import { errorMessage, readableDetail } from '$lib/apiError';
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import DatePicker from '$lib/components/DatePicker.svelte';
+  import { format, isValid, parseISO } from 'date-fns';
   import SelectMenu from '$lib/components/SelectMenu.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
@@ -31,6 +32,11 @@
   // Empty until set: a made-up birth date / gender used to be saved with any edit
   // (age and gender feed HR estimates and TRIMP).
   let dob = $state('');
+  // Short form ("1 Jan 1990"): DatePicker's "Mon 1 Jan 1990" was cut off in the half-width field.
+  const dobLabel = $derived.by(() => {
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(dob) ? parseISO(dob) : null;
+    return d && isValid(d) ? format(d, 'd MMM yyyy') : '';
+  });
   let gender = $state<'' | Gender>('');
 
   // canonical fields (what the backend expects); NaN = unknown, shown as an empty field
@@ -227,6 +233,7 @@
         id="dob"
         bind:value={dob}
         ariaLabel="Date of birth"
+        label={dobLabel}
         max={localToday()}
         placeholder="YYYY-MM-DD"
         buttonClass="w-full h-14 px-4 pr-3 bg-bg2 border {errors.dob ? 'border-red' : 'border-border'} rounded-[14px] text-base text-text0 outline-none focus:border-blue"

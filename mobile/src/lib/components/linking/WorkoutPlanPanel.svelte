@@ -281,7 +281,7 @@
   </section>
 
   {#if toast}
-    <div role="status" class="fixed left-4 right-4 bottom-24 z-[65] mx-auto max-w-[480px] flex items-center gap-2.5 min-h-12 pl-4 pr-2 rounded-[14px] bg-border shadow-[0_8px_24px_rgba(0,0,0,0.45)] text-[14px] text-text0">
+    <div role="status" class="fixed left-4 right-4 bottom-[calc(5.5rem+max(12px,env(safe-area-inset-bottom,0px)))] z-[65] mx-auto max-w-[480px] flex items-center gap-2.5 min-h-12 pl-4 pr-2 rounded-[14px] bg-border shadow-[0_8px_24px_rgba(0,0,0,0.45)] text-[14px] text-text0">
       <span class="flex-1">{toast.text}</span>
       {#if toast.undo}
         <button

@@ -519,7 +519,7 @@
       {/if}
       <span class="flex-1 min-w-0 flex flex-col gap-0.5">
         <span class="text-base font-medium">{app.name}</span>
-        <span class="text-[13px] text-text2 truncate">{app.desc}</span>
+        <span class="text-[13px] leading-snug text-text2 line-clamp-2">{app.desc}</span>
         {#if app.id === 'garmin' && garminReconnect && !connected}
           <span class="text-[12px] text-amber" data-testid="garmin-reconnect-note">This Garmin connection has stopped syncing. Reconnect to keep receiving new data.</span>
         {:else if app.id === 'garmin' && connected && garminInfo?.connected}
@@ -579,7 +579,7 @@
       <span aria-hidden="true" class="shrink-0 w-11 h-11 rounded-xl bg-blue-dim flex items-center justify-center font-mono text-[13px] text-blue">IC</span>
       <span class="flex-1 min-w-0 flex flex-col gap-0.5">
         <span class="text-base font-medium">Intervals.icu</span>
-        <span class="text-[13px] text-text2 truncate">Workouts & recovery · plan sync</span>
+        <span class="text-[13px] leading-snug text-text2 line-clamp-2">Workouts & recovery · plan sync</span>
       </span>
       {#if integrations.intervals_icu.connected}
         <button
@@ -624,7 +624,7 @@
     <span aria-hidden="true" class="shrink-0 w-11 h-11 rounded-xl bg-bg3 flex items-center justify-center font-mono text-[13px] text-text1">↑</span>
     <span class="flex-1 min-w-0 flex flex-col gap-0.5">
       <span class="text-base font-medium">Import history</span>
-      <span class="text-[13px] text-text2 truncate">Garmin export (.zip), FIT or GPX files</span>
+      <span class="text-[13px] leading-snug text-text2 line-clamp-2">Garmin export (.zip), FIT or GPX files</span>
     </span>
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" class="shrink-0 text-text2"><path d="m9 6 6 6-6 6"></path></svg>
   </a>

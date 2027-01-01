@@ -33,7 +33,6 @@
   import CoachThreadHeader from '$lib/components/coach/CoachThreadHeader.svelte';
   import QuickReplies from '$lib/components/coach/QuickReplies.svelte';
   import AiDisclaimer from '$lib/components/coach/AiDisclaimer.svelte';
-  import { hasGarminLink } from '$lib/utils/garminConnect';
   import ReportReplyButton from '$lib/components/coach/ReportReplyButton.svelte';
   import { isReportableMessageId } from '$lib/api/coachReports';
   import {
@@ -1330,7 +1329,7 @@
       <p class="m-0 px-2 text-[11px] text-text3">Enter to send · Shift + Enter for a new line</p>
     {/if}
     {/if}
-    <AiDisclaimer class={wide ? '' : 'pt-1.5'} garmin={hasGarminLink(athleteStore.syncStatus)} />
+    <AiDisclaimer class={wide ? '' : 'pt-1.5'} />
   </div>
 </div>
 {/snippet}

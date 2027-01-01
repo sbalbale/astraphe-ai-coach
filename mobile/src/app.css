@@ -5,6 +5,9 @@
 
 @layer base {
   :root {
+    /* Dark-only app: native controls (checkboxes, date/time pickers, selects, scrollbars) and
+       WKWebView's form accessories render in their dark variant instead of bright white. */
+    color-scheme: dark;
     /* Graphite + Sky (keep in sync with tailwind.config.js) */
     --bg0: #0E0E10;
     --bg1: #141416;

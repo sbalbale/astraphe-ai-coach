@@ -106,14 +106,14 @@
     <a
       href="/upgrade"
       aria-label="Plan: {tierLabel}. {authStore.tier === 'premium' ? 'See what Premium includes' : 'Upgrade to premium'}"
-      class="shrink-0 min-h-8 inline-flex items-center gap-1 font-mono text-[11px] px-2 py-1.5 rounded-lg border border-blue/30 text-blue no-underline hover:bg-blue-dim"
+      class="relative shrink-0 min-h-8 inline-flex items-center gap-1 font-mono text-[11px] px-2 py-1.5 rounded-lg border border-blue/30 text-blue no-underline hover:bg-blue-dim before:absolute before:-inset-1.5 before:content-['']"
     >{tierLabel}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></a>
   </header>
 
   <section aria-label="Physiological profile" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3">
     <div class="flex justify-between items-baseline">
       <h2 class="m-0 font-display font-normal text-[22px]">Physiology</h2>
-      <button type="button" class="min-h-8 border-0 bg-transparent p-0 text-xs text-blue cursor-pointer" onclick={() => navTo('/profile/training-settings')}>Edit</button>
+      <button type="button" class="min-h-11 -my-2 -mr-3 px-3 border-0 bg-transparent text-xs text-blue cursor-pointer" onclick={() => navTo('/profile/training-settings')}>Edit</button>
     </div>
     <dl class="m-0 grid grid-cols-2 gap-x-3 gap-y-3.5">
       <div><dt class="text-[11px] text-text2">FTP</dt><dd class="m-0 text-xl font-medium">{ftp || '--'} <span class="text-xs text-text2 font-normal">W{wPerKg ? ` · ${wPerKg} W/kg` : ''}</span></dd></div>
