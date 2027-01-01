@@ -19,6 +19,10 @@ renewal and price-increase notices, and handles cancellation (Settings → Apple
 Subscriptions). Astraphe AI can't cancel or refund an Apple subscription and sends no
 billing email for it.
 
+Sandbox transactions (App Review, TestFlight) are stored like production ones, with
+environment = 'Sandbox', so the purchase flow works for review; entitlements.py lets them
+grant Premium only to APPLE_IAP_SANDBOX_USER_IDS and founding.py never counts them.
+
 Nothing here runs unless `enabled()` (APPLE_IAP_BUNDLE_ID plus a product id).
 """
 
@@ -218,7 +222,7 @@ def _owner_for(prev: Optional[dict], token_user: Optional[str], claim_user: Opti
     if prev is None:
         return token_user or claim_user
     linked = prev.get("user_id")
-    if token_user and token_user != linked and not entitlements.subscription_grants_premium(prev):
+    if token_user and token_user != linked and not entitlements.has_paid_status(prev):
         return token_user
     return linked
 

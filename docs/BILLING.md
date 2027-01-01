@@ -43,7 +43,10 @@ uses `tiers.has_premium_access`, which is true for `premium` and an unexpired `t
   (`subscriptions.founding_paid_at`, set the first time it's `active` and never cleared; a
   failed first charge after a card trial, `past_due`, doesn't count on its own), plus any founding subscription that grants access but hasn't been charged yet (a
   card trial), so a spot can't be sold twice meanwhile. A checkout that was never paid
-  (`incomplete`, `incomplete_expired`) doesn't take one. Code: `backend/app/services/founding.py`.
+  (`incomplete`, `incomplete_expired`) doesn't take one. An App Store **Sandbox** purchase
+  (App Review, TestFlight; `environment = 'Sandbox'`) never takes a spot, never sets
+  `founding_paid_at` and doesn't stop that account buying a real one later. Code:
+  `backend/app/services/founding.py`.
 - **A lapsed founding member doesn't free their spot and can't rejoin at the founding
   price.** An account that ever had a founding subscription (web or Apple) isn't offered the
   plan again, and web checkout refuses it. They can subscribe at the regular prices.
@@ -140,7 +143,10 @@ premium gate still uses `tiers.has_premium_access`. `entitlements.sync_user_enti
 runs after each subscription change:
 
 - A subscription in `active`, `trialing` or `past_due` makes the account `premium` and
-  sets `app_metadata.premium_source` to the provider (`stripe`, later `apple`).
+  sets `app_metadata.premium_source` to the provider (`stripe` or `apple`). An App Store
+  Sandbox subscription (`environment = 'Sandbox'`) counts only for the accounts in
+  `APPLE_IAP_SANDBOX_USER_IDS`; see [Sandbox](#signature-verification). Stripe rows have
+  no `environment` and aren't affected.
 - When no subscription grants access, only premium with a `premium_source` is removed. The
   account goes back to its no-card trial if `trial_ends_at` is still ahead, else to free.
 - Premium granted by an admin (no `premium_source`) is never removed by billing. Existing
@@ -168,13 +174,46 @@ runs after each subscription change:
    payloads have the shape the code reads), with these events:
    `checkout.session.completed`, `customer.subscription.created`,
    `customer.subscription.updated`, `customer.subscription.deleted`,
-   `customer.subscription.trial_will_end`, `invoice.paid`, `invoice.payment_failed`.
-   Put its signing secret in `STRIPE_WEBHOOK_SECRET`.
+   `customer.subscription.trial_will_end`, `invoice.paid`, `invoice.payment_failed`,
+   `charge.dispute.created`, `charge.refunded`.
+   Put its signing secret in `STRIPE_WEBHOOK_SECRET`. An endpoint created before the last
+   two were handled must have them added (Workbench → Webhooks → the endpoint → Edit
+   events), or chargebacks and refunds won't end Premium.
+   **API key**: a restricted key with Checkout Sessions (write), Customer Portal (write),
+   Subscriptions (write), Charges and Refunds (write), Invoices (read; also covers listing
+   invoice payments), Payment Intents (read), Prices (read), Customers (read).
 5. **US only**: Checkout requires a billing address. A completed checkout whose billing
    country isn't `US` is cancelled and refunded right away, and the user gets an email.
    Also add a Radar rule, `Block if :card_country: != 'US'`, so it rarely gets that far.
 6. **Smart Retries** (Billing → Revenue recovery): keep the default, then cancel the
    subscription if all retries fail. `past_due` keeps access while retries run.
+
+### Chargebacks and refunds
+
+A chargeback or a full refund ends Premium at once, instead of at the end of the paid
+period:
+
+- **`charge.dispute.created`**: the subscription the disputed payment was for is cancelled
+  immediately, without a refund (the dispute already takes the money back), and re-synced,
+  so the tier drops.
+- **`charge.refunded`** with the charge fully refunded (`refunded: true`): the same. That
+  covers a refund made in the Dashboard, the app's own non-US / duplicate refunds (those
+  subscriptions are already cancelled, so they're only re-synced) and, with
+  [Managed Payments](#managed-payments-stripe-as-merchant-of-record), a refund Link grants
+  on its own within 60 days. A partial refund keeps the subscription.
+- **Finding the subscription** (API version basil): Charge and PaymentIntent no longer
+  have an `invoice` field, and Invoice no longer has `payment_intent`. The link is the
+  InvoicePayment object. The handler takes the charge's (or dispute's) `payment_intent`
+  (a dispute without one is looked up with `GET /v1/charges/:id`), lists
+  `GET /v1/invoice_payments?payment[type]=payment_intent&payment[payment_intent]=pi_…`,
+  reads each invoice and takes `parent.subscription_details.subscription`. A payment that
+  isn't an invoice's (no invoice payment) is ignored.
+- **Idempotent**: the event is claimed as `evt:<id>` like every other; an already ended
+  subscription (`canceled`, `incomplete_expired`) is only re-synced; the cancel call has
+  the idempotency key `dispute-cancel-<sub>` / `refund-cancel-<sub>`. A failure releases
+  the claim and Stripe retries.
+- No email is sent: the customer started the dispute or got the refund, and Stripe/Link
+  (the merchant of record under Managed Payments) tells them about it.
 
 ## Managed Payments (Stripe as merchant of record)
 
@@ -205,7 +244,9 @@ consent and reminder emails.
 - Card statements read `LINK.COM* <statement descriptor>`. Set the descriptor in Settings →
   Public details.
 - Link may refund a customer within 60 days. Automatic approval is on by default; change it
-  in Settings → Managed Payments → Refunds.
+  in Settings → Managed Payments → Refunds. A full refund fires `charge.refunded`, which
+  ends the subscription and Premium at once (see
+  [Chargebacks and refunds](#chargebacks-and-refunds)).
 - Adaptive Pricing (local-currency display) is always on.
 
 **Tested in the sandbox (2027-01-01)**: checkout with a Massachusetts address charged
@@ -375,8 +416,23 @@ otherwise retry it for days. A bad signature gets a 400. Tests sign their fixtur
 (`backend/tests/test_billing_apple.py`).
 
 **Sandbox.** App Review and TestFlight buy in the sandbox even when the app talks to the
-production server, so `APPLE_IAP_ALLOW_SANDBOX` defaults to on. Sandbox rows have
-`environment = 'Sandbox'`, so you can list or remove them.
+production server, so `APPLE_IAP_ALLOW_SANDBOX` defaults to on, and Sandbox purchases are
+stored like real ones (with `environment = 'Sandbox'`, so you can list or remove them) so
+the purchase flow works for review. But nobody paid for them, and any TestFlight tester
+can buy one for free, so:
+
+- A Sandbox subscription grants Premium **only** to the Astraphe AI user ids in
+  `APPLE_IAP_SANDBOX_USER_IDS` (comma-separated UUIDs, default empty). Put the **App Review
+  demo account** and the **internal testers** there. For anyone else the row is stored,
+  `/v1/billing/apple/status` shows it, and the tier doesn't change. Removing an id takes
+  effect at that account's next subscription sync.
+- A Sandbox subscription never takes a founding spot and never sets `founding_paid_at`,
+  even for a listed account (`founding.py`).
+- Stripe rows have `environment` null and are unaffected.
+
+The demo account usually has admin-granted Premium already (no `premium_source`), which
+billing never removes, so it keeps Premium whether or not it's listed. List it anyway, so a
+reviewer who buys in the sandbox sees the same result as a real purchase.
 
 ### App Store Connect setup
 

@@ -402,7 +402,14 @@ class Settings(BaseSettings):
     APPLE_IAP_APP_APPLE_ID: Optional[int] = None
     # Accept Sandbox transactions too. App Review and TestFlight buy in the sandbox even
     # against the production server, so keep this on unless you never submit builds.
+    # Sandbox rows are stored (App Review needs the purchase flow to work) but never count
+    # toward founding spots, and grant Premium only to APPLE_IAP_SANDBOX_USER_IDS.
     APPLE_IAP_ALLOW_SANDBOX: bool = True
+    # Comma-separated Astraphe AI user ids (UUIDs) whose Sandbox (App Review / TestFlight)
+    # purchases grant Premium: the App Review demo account and internal testers. Empty
+    # (the default): a Sandbox purchase is stored but grants nothing, so a free TestFlight
+    # purchase can't unlock real Premium. See docs/BILLING.md, "Sandbox".
+    APPLE_IAP_SANDBOX_USER_IDS: str = ""
     # Show "Subscribe on the web" in the iOS app, only on the US storefront (App Review
     # Guidelines 3.1.1(a)/3.1.3 allow US link-outs) and only if web billing is on.
     APPLE_IAP_WEB_LINK_ENABLED: bool = True

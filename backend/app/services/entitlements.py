@@ -5,8 +5,10 @@ reads it through tiers.has_premium_access / user_effective_tier. Billing never g
 anything itself: it writes the tier here, so the existing trial and premium logic keeps
 working unchanged:
 
-- An active, trialing or past_due subscription (any provider: 'stripe' now, 'apple'
-  later) makes the account premium and records app_metadata.premium_source = provider.
+- An active, trialing or past_due subscription (any provider: 'stripe' or 'apple') makes
+  the account premium and records app_metadata.premium_source = provider. An App Store
+  Sandbox subscription (environment 'Sandbox': App Review, TestFlight) counts only for the
+  accounts listed in APPLE_IAP_SANDBOX_USER_IDS, because nobody paid for it.
 - When no subscription grants access any more, only premium that billing granted
   (premium_source set) is taken away. Premium an admin approved (no premium_source) is
   never touched, so existing premium users keep exactly the access they had.
@@ -23,6 +25,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from app.config import settings
 from app.services.tiers import _parse_ts, stored_tier, user_effective_tier
 
 logger = logging.getLogger(__name__)
@@ -35,8 +38,32 @@ PAID_STATUSES = frozenset({"active", "trialing", "past_due"})
 SOURCE_KEY = "premium_source"
 
 
-def subscription_grants_premium(row: Optional[dict]) -> bool:
+SANDBOX = "Sandbox"
+
+
+def is_sandbox(row: Optional[dict]) -> bool:
+    """An App Store Sandbox purchase (App Review, TestFlight, sandbox testers): nobody paid.
+    `environment` is null for Stripe rows and 'Production' / 'Sandbox' for Apple rows."""
+    return bool(row) and row.get("environment") == SANDBOX
+
+
+def sandbox_user_ids() -> frozenset[str]:
+    raw = settings.APPLE_IAP_SANDBOX_USER_IDS or ""
+    return frozenset(u.strip().lower() for u in raw.split(",") if u.strip())
+
+
+def has_paid_status(row: Optional[dict]) -> bool:
+    """The row's status is a paying one, whatever environment it came from."""
     return bool(row) and str(row.get("status") or "") in PAID_STATUSES
+
+
+def subscription_grants_premium(row: Optional[dict]) -> bool:
+    """A paying status, and, for a Sandbox row, an account on APPLE_IAP_SANDBOX_USER_IDS."""
+    if not has_paid_status(row):
+        return False
+    if is_sandbox(row):
+        return str(row.get("user_id") or "").lower() in sandbox_user_ids()
+    return True
 
 
 def decide_tier_update(app_meta: Optional[dict], subs: list[dict], now: Optional[datetime] = None) -> Optional[dict]:
