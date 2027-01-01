@@ -52,8 +52,16 @@ def day(ts: Optional[datetime]) -> str:
     return ts.astimezone(timezone.utc).strftime("%B %-d, %Y")
 
 
-def plan_name(interval: Optional[str]) -> str:
+def plan_name(interval: Optional[str], plan: Optional[str] = None) -> str:
+    if plan == "founding":
+        return "Premium Founding member"
     return PLAN_NAMES.get(interval or "", "Premium")
+
+
+FOUNDING_TERMS = (
+    "As a founding member, you keep this price for as long as this subscription stays active. "
+    "If it ends, the founding price can't be restarted."
+)
 
 
 def _render(subject: str, paragraphs: list[str], cancel_steps: bool = True) -> tuple[str, str, str]:
@@ -99,8 +107,9 @@ def acknowledgment(
     interval: Optional[str],
     trial_end: Optional[datetime],
     next_charge: Optional[datetime],
+    plan: Optional[str] = None,
 ) -> tuple[str, str, str]:
-    name = plan_name(interval)
+    name = plan_name(interval, plan)
     price = price_phrase(amount_cents, currency, interval)
     per = PERIOD_WORDS.get(interval or "", "billing period")
     paras = [f"Thanks for subscribing to Astraphe {name}. Here are the terms you agreed to."]
@@ -115,14 +124,18 @@ def acknowledgment(
         f"Your subscription renews automatically every {per} at the then-current price until you cancel. "
         "We'll email you before any price change takes effect."
     )
+    if plan == "founding":
+        paras.append(FOUNDING_TERMS)
     return _render(f"Your Astraphe {name} subscription", paras)
 
 
-def trial_ending(*, amount_cents, currency, interval, trial_end: Optional[datetime]) -> tuple[str, str, str]:
+def trial_ending(
+    *, amount_cents, currency, interval, trial_end: Optional[datetime], plan: Optional[str] = None
+) -> tuple[str, str, str]:
     price = price_phrase(amount_cents, currency, interval)
     paras = [
         f"Your Astraphe free trial ends on {day(trial_end)}.",
-        f"Unless you cancel before then, your {plan_name(interval)} subscription starts automatically and "
+        f"Unless you cancel before then, your {plan_name(interval, plan)} subscription starts automatically and "
         f"we'll charge {price} on {day(trial_end)}, then again every {PERIOD_WORDS.get(interval or '', 'period')} "
         "until you cancel.",
     ]

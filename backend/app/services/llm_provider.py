@@ -23,6 +23,7 @@ _gemini_tools_to_openai drops any google_search tool. Embeddings are a separate 
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import logging
 import time
@@ -33,6 +34,7 @@ from google.genai import types
 
 from app.config import settings
 from app.core import metrics, tracing
+from app.services import identifier_scrub
 
 logger = logging.getLogger(__name__)
 
@@ -330,9 +332,88 @@ class _OpenAICompatModels:
         return _wrap_chat_completion(resp)
 
 
+# ---------------------------------------------------------------------------
+# Identifier scrub at the provider boundary (LLM_SCRUB_IDENTIFIERS)
+# ---------------------------------------------------------------------------
+# Every generate call goes through _MeteredModels, so scrubbing its Gemini-shaped request there
+# covers chat, analysis, memory extraction, titles, debriefs, notifications and plan import,
+# whichever provider serves it. Only the outgoing copy is scrubbed: the caller's contents (the
+# stored chat history, what safety checks read) are never mutated. Text of system, user and
+# model turns and function *responses* is scrubbed; function calls (names and arguments the
+# model emitted) and images are passed through untouched.
+
+def _replace(obj: Any, **fields: Any) -> Any:
+    if isinstance(obj, dict):
+        return {**obj, **fields}
+    if hasattr(obj, "model_copy"):
+        return obj.model_copy(update=fields)
+    new = copy.copy(obj)
+    for k, v in fields.items():
+        setattr(new, k, v)
+    return new
+
+
+def _field(obj: Any, name: str) -> Any:
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def _scrub_part(part: Any, terms: tuple[str, ...]) -> Any:
+    if isinstance(part, str):
+        return identifier_scrub.scrub_text_terms(part, terms)
+    if _field(part, "function_call") is not None:
+        return part
+    fr = _field(part, "function_response")
+    if fr is not None:
+        resp = _field(fr, "response")
+        if resp is None:
+            return part
+        return _replace(part, function_response=_replace(fr, response=identifier_scrub.scrub_value_terms(resp, terms)))
+    text = _field(part, "text")
+    if isinstance(text, str) and text:
+        clean = identifier_scrub.scrub_text_terms(text, terms)
+        return part if clean == text else _replace(part, text=clean)
+    return part
+
+
+def _scrub_content(content: Any, terms: tuple[str, ...]) -> Any:
+    if isinstance(content, str):
+        return identifier_scrub.scrub_text_terms(content, terms)
+    parts = _field(content, "parts")
+    if not isinstance(parts, (list, tuple)):
+        return _scrub_part(content, terms)  # a bare Part in the contents list
+    return _replace(content, parts=[_scrub_part(p, terms) for p in parts])
+
+
+def _scrub_contents(contents: Any, terms: tuple[str, ...]) -> Any:
+    if isinstance(contents, (list, tuple)):
+        return [_scrub_content(c, terms) for c in contents]
+    return _scrub_content(contents, terms)
+
+
+def scrub_generate_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """A copy of generate_content(**kwargs) with identifiers scrubbed from `contents` and
+    `config.system_instruction`; kwargs itself when LLM_SCRUB_IDENTIFIERS is off."""
+    if not identifier_scrub.scrub_enabled():
+        return kwargs
+    terms = identifier_scrub.current_athlete_names()
+    out = dict(kwargs)
+    if "contents" in out:
+        out["contents"] = _scrub_contents(out["contents"], terms)
+    config = out.get("config")
+    system = _field(config, "system_instruction") if config is not None else None
+    if isinstance(system, str):
+        clean = identifier_scrub.scrub_text_terms(system, terms)
+        if clean != system:
+            out["config"] = _replace(config, system_instruction=clean)
+    elif system is not None and (isinstance(system, (list, tuple)) or _field(system, "parts") is not None):
+        out["config"] = _replace(config, system_instruction=_scrub_contents(system, terms))
+    return out
+
+
 class _MeteredModels:
     """Wraps a client's ``.models`` so every generate call records the astraphe_llm_* metrics
-    (app/core/metrics.py). Everything else (embed_content, ...) passes straight through."""
+    (app/core/metrics.py) and sends a scrubbed copy of its request (scrub_generate_kwargs).
+    Everything else (embed_content, ...) passes straight through."""
 
     def __init__(self, inner: Any, provider: str):
         self._inner = inner
@@ -350,7 +431,7 @@ class _MeteredModels:
         span = tracing.start_llm_span(self._provider, model)
         try:
             with tracing.use_llm_span(span):
-                resp = self._inner.generate_content(*args, **kwargs)
+                resp = self._inner.generate_content(*args, **scrub_generate_kwargs(kwargs))
         except Exception as exc:
             metrics.record_llm_call(self._provider, model, time.perf_counter() - started, ok=False)
             tracing.finish_llm_span(span, error=exc)
@@ -373,7 +454,7 @@ class _MeteredModels:
             # The span is current only while the SDK produces a chunk, never across a yield
             # (the consumer's code between chunks isn't part of the call).
             with tracing.use_llm_span(span):
-                chunks = iter(self._inner.generate_content_stream(*args, **kwargs))
+                chunks = iter(self._inner.generate_content_stream(*args, **scrub_generate_kwargs(kwargs)))
             while True:
                 with tracing.use_llm_span(span):
                     try:

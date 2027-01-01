@@ -519,3 +519,53 @@ def test_insert_race_rechecks_owner(apple, monkeypatch):
     r = apple.post("/v1/billing/apple/transactions", json={"signed_transactions": [CA.sign(_txn(token=None, signed=NOW + timedelta(seconds=5)))]})
     assert r.status_code == 409
     assert _subs(apple)[0]["user_id"] == OTHER
+
+
+# --- founding-member product -----------------------------------------------------------------------
+
+FOUNDING = "com.astraphe.premium.founding"
+
+
+@pytest.fixture
+def apple_founding(apple, monkeypatch):
+    monkeypatch.setattr(settings, "APPLE_IAP_PRODUCT_FOUNDING", FOUNDING)
+    monkeypatch.setattr(settings, "FOUNDING_MEMBER_LIMIT", 2)
+    return apple
+
+
+def test_status_offers_founding_product_while_spots_left(apple_founding):
+    r = apple_founding.get("/v1/billing/apple/status").json()
+    assert {p["product_id"]: p["plan"] for p in r["products"]} == {MONTHLY: "monthly", ANNUAL: "annual", FOUNDING: "founding"}
+    assert r["founding"] == {"limit": 2, "spots_left": 2}
+
+
+def test_founding_purchase_is_stored_and_takes_a_spot_for_good(apple_founding):
+    txn = _txn("2000000000000077", product=FOUNDING, price=59990)
+    r = apple_founding.post("/v1/billing/apple/transactions", json={"signed_transactions": [CA.sign(txn)]})
+    assert r.status_code == 200 and r.json()["tier"] == "premium"
+    (row,) = _subs(apple_founding)
+    assert row["plan"] == "founding" and row["billing_interval"] == "year" and row["amount_cents"] == 5999
+    assert row["founding_paid_at"]
+    # This account can't buy it again; one spot is left for others.
+    r = apple_founding.get("/v1/billing/apple/status").json()
+    assert FOUNDING not in {p["product_id"] for p in r["products"]} and r["founding"] is None
+    from app.services import founding
+
+    assert founding.availability_sync(apple_founding.db, OTHER)["spots_left"] == 1
+    # Expired: still counted.
+    row["status"] = "expired"
+    assert founding.availability_sync(apple_founding.db, OTHER)["spots_left"] == 1
+
+
+def test_founding_product_hidden_when_sold_out_but_purchase_still_honored(apple_founding):
+    apple_founding.db.rows["subscriptions"] = [
+        {"user_id": f"x{i}", "provider": "stripe", "provider_subscription_id": f"sub_{i}", "plan": "founding",
+         "status": "canceled", "founding_paid_at": NOW.isoformat()}
+        for i in range(2)
+    ]
+    r = apple_founding.get("/v1/billing/apple/status").json()
+    assert FOUNDING not in {p["product_id"] for p in r["products"]} and r["founding"] is None
+    # Apple already charged: the purchase still unlocks Premium.
+    txn = _txn("2000000000000078", product=FOUNDING, price=59990)
+    r = apple_founding.post("/v1/billing/apple/transactions", json={"signed_transactions": [CA.sign(txn)]})
+    assert r.status_code == 200 and r.json()["tier"] == "premium"

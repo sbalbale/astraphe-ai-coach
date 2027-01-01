@@ -4,7 +4,7 @@
  * the date and amount of the first charge. Wording matches astrapheai.com/subscription-terms.
  */
 import { format } from 'date-fns';
-import type { BillingInterval, BillingPlan } from '$lib/api/billing';
+import type { BillingInterval, BillingPlan, BillingPlanId, FoundingInfo } from '$lib/api/billing';
 
 export const CANCEL_PATH = 'Profile → Subscription → Manage subscription';
 
@@ -16,6 +16,18 @@ export function formatMoney(cents: number | null | undefined, currency = 'usd'):
 
 export function planName(interval: BillingInterval | null | undefined): string {
   return interval === 'year' ? 'Premium Annual' : interval === 'month' ? 'Premium Monthly' : 'Premium';
+}
+
+/** The plan's name on /upgrade: the founding plan by name, the others by billing period. */
+export function planLabel(p: Pick<BillingPlan, 'plan' | 'interval'>): string {
+  return p.plan === 'founding' ? 'Founding member' : planName(p.interval);
+}
+
+/** "Locked in while you stay subscribed · 37 spots left" under the founding plan. */
+export function foundingNote(plan: BillingPlanId, founding: FoundingInfo | null | undefined): string {
+  if (plan !== 'founding' || !founding) return '';
+  const spots = founding.spots_left === 1 ? '1 spot left' : `${founding.spots_left} spots left`;
+  return `Locked in while you stay subscribed · ${spots}`;
 }
 
 export function perPeriod(interval: BillingInterval | null | undefined): string {

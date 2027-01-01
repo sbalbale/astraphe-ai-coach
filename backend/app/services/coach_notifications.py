@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from app.config import settings
 from app.core.executors import run_llm_blocking
+from app.services import identifier_scrub
 from app.services import notification_prefs
 from app.services import tiers
 from app.services.time_utils import fetch_athlete_timezone_offset_min, local_datetime_from_timezone_offset
@@ -304,6 +305,7 @@ async def _compose_debrief(db: Any, athlete_id: str, w: dict, context: dict) -> 
     return reply.strip()
 
 
+@identifier_scrub.scoped_to_athlete
 async def post_workout_debrief(db: Any, athlete_id: str, workout_id: str) -> Optional[str]:
     """Coach debrief thread (+ push) for a just-synced workout.
     Never raises; returns the conversation id when a thread was created."""

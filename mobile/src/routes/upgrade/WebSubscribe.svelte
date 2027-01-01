@@ -3,13 +3,16 @@
    * Subscribe on the web (Stripe Checkout). The auto-renewal terms sit right above the
    * button, and a separate, unticked checkbox records consent to them; the button stays
    * disabled until it is ticked (CA Bus. & Prof. Code 17602, NY GBL 527-a, ROSCA).
+   * A second required box records who pays: an adult, or the parent or guardian of the
+   * account holder (the only wording offered when the account holder is under 18).
+   * The founding-member plan is listed only while the server says spots are left.
    */
   import Button from '$lib/components/ui/Button.svelte';
   import FormAlert from '$lib/components/ui/FormAlert.svelte';
   import { errorMessage } from '$lib/apiError';
   import { LEGAL_URLS } from '$lib/legalLinks';
   import { startCheckout, type BillingPlanId, type BillingStatus } from '$lib/api/billing';
-  import { consentLabel, planName, renewalTerms, shortPrice } from '$lib/utils/billing';
+  import { consentLabel, foundingNote, planLabel, renewalTerms, shortPrice } from '$lib/utils/billing';
 
   let {
     status,
@@ -23,6 +26,7 @@
 
   let selected = $state<BillingPlanId | null>(null);
   let consent = $state(false);
+  let payerAck = $state(false);
   let busy = $state(false);
   let error = $state('');
 
@@ -37,11 +41,11 @@
 
   async function submit(e: Event) {
     e.preventDefault();
-    if (!plan || !consent || busy) return;
+    if (!plan || !consent || !payerAck || busy) return;
     busy = true;
     error = '';
     try {
-      navigate(await checkout(plan.plan, consent, status.terms_version));
+      navigate(await checkout(plan.plan, consent, status.terms_version, payerAck));
     } catch (err) {
       error = errorMessage(err, "Couldn't start checkout. Try again.");
       busy = false;
@@ -66,7 +70,12 @@
               onchange={() => choose(p.plan)}
               class="w-5 h-5 shrink-0 accent-[var(--blue)]"
             />
-            <span class="flex-1 text-[15px] text-text0">{planName(p.interval)}</span>
+            <span class="flex-1 flex flex-col">
+              <span class="text-[15px] text-text0">{planLabel(p)}</span>
+              {#if foundingNote(p.plan, status.founding)}
+                <span class="text-[13px] text-text2" data-testid="founding-note">{foundingNote(p.plan, status.founding)}</span>
+              {/if}
+            </span>
             <span class="text-[15px] font-medium text-text0">{shortPrice(p)}</span>
           </label>
         {/each}
@@ -74,7 +83,12 @@
     {/if}
 
     <section aria-label="Subscription terms" class="px-4 py-4 rounded-[18px] bg-bg2 border border-border flex flex-col gap-2" data-testid="renewal-terms">
-      <p class="m-0 text-[16px] font-medium text-text0">{planName(plan.interval)} · {shortPrice(plan)} plus tax</p>
+      <p class="m-0 text-[16px] font-medium text-text0">{planLabel(plan)} · {shortPrice(plan)} plus tax</p>
+      {#if foundingNote(plan.plan, status.founding)}
+        <p class="m-0 text-[14px] leading-[1.5] text-text0">
+          Founding price, locked in for as long as this subscription stays active. If it ends, the founding price can't be restarted.
+        </p>
+      {/if}
       {#each terms as line, i (i)}
         <p class="m-0 text-[14px] leading-[1.5] {i < 2 ? 'text-text0' : 'text-text1'}">{line}</p>
       {/each}
@@ -92,8 +106,13 @@
       </span>
     </label>
 
+    <label class="flex items-start gap-3 px-4 py-4 rounded-[18px] bg-bg2 border border-border cursor-pointer">
+      <input type="checkbox" bind:checked={payerAck} disabled={busy} class="mt-1 w-5 h-5 shrink-0 accent-[var(--blue)]" data-testid="payer-ack" />
+      <span class="text-[15px] leading-relaxed text-text0">{status.payer_ack_text}</span>
+    </label>
+
     {#if error}<FormAlert>{error}</FormAlert>{/if}
-    <Button type="submit" disabled={!consent || busy}>
+    <Button type="submit" disabled={!consent || !payerAck || busy}>
       {busy
         ? 'Opening checkout…'
         : status.trial_days > 0

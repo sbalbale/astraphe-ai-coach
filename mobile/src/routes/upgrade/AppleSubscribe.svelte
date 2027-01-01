@@ -5,7 +5,9 @@
    * (App Review Guideline 3.1.2), and a separate unticked box records consent to automatic
    * renewal (CA Bus. & Prof. Code 17602). Restore Purchases is always here (3.1.1). On the
    * US storefront only, and only if the server allows it, a link to subscribe on the web
-   * (3.1.1(a)/3.1.3, US storefront). Stripe Checkout never opens in the app.
+   * (3.1.1(a)/3.1.3, US storefront). Stripe Checkout never opens in the app. App Store
+   * prices are higher than the web's (they cover Apple's fee), so the link says it's cheaper
+   * there, with the web's monthly price (`webFromPrice`, from Stripe) when known.
    */
   import { onMount } from 'svelte';
   import Button from '$lib/components/ui/Button.svelte';
@@ -16,17 +18,21 @@
   import { syncAppleTransactions, type AppleStatus, type AppleSyncResult } from '$lib/api/billingApple';
   import * as iap from '$lib/iap/appleIap';
   import { appleConsentLabel, applePlanName, appleRenewalTerms, applePeriod } from '$lib/utils/appleBilling';
+  import { foundingNote } from '$lib/utils/billing';
 
   let {
     status,
     store = iap,
     sync = syncAppleTransactions,
-    onsynced
+    onsynced,
+    webFromPrice = null
   }: {
     status: AppleStatus;
     store?: Pick<typeof iap, 'loadProducts' | 'purchase' | 'restore' | 'isUSStorefront'>;
     sync?: typeof syncAppleTransactions;
     onsynced?: (r: AppleSyncResult) => void;
+    /** The web's monthly price ("$9.99/month") from /v1/billing/status, when available. */
+    webFromPrice?: string | null;
   } = $props();
 
   type Offer = { plan: BillingPlanId; productId: string; price: string };
@@ -123,7 +129,12 @@
                 onchange={() => choose(o.plan)}
                 class="w-5 h-5 shrink-0 accent-[var(--blue)]"
               />
-              <span class="flex-1 text-[15px] text-text0">{applePlanName(o.plan)}</span>
+              <span class="flex-1 flex flex-col">
+                <span class="text-[15px] text-text0">{applePlanName(o.plan)}</span>
+                {#if foundingNote(o.plan, status.founding)}
+                  <span class="text-[13px] text-text2" data-testid="apple-founding-note">{foundingNote(o.plan, status.founding)}</span>
+                {/if}
+              </span>
               <span class="text-[15px] font-medium text-text0">{o.price}/{applePeriod(o.plan)}</span>
             </label>
           {/each}
@@ -164,8 +175,9 @@
 
   {#if usStorefront && status.web_subscribe_url}
     <p class="m-0 px-1 text-[13px] leading-[1.45] text-text2" data-testid="apple-web-link">
-      You can also
-      <a href={status.web_subscribe_url} target="_blank" rel="noopener noreferrer" class="text-blue underline underline-offset-2">subscribe on the web</a>
+      <a href={status.web_subscribe_url} target="_blank" rel="noopener noreferrer" class="text-blue underline underline-offset-2">{webFromPrice
+          ? `Save on the web — from ${webFromPrice}`
+          : 'Subscribe on the web for a lower price'}</a>
       at astrapheai.com. That purchase is made with Astraphe, not Apple, on a website outside the app.
     </p>
   {/if}

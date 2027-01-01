@@ -9,16 +9,125 @@ no-card 14-day trial and "Request Premium" flow.
 The iOS app never shows Stripe Checkout. It sells Premium through Apple in-app purchase
 instead; see [Apple in-app purchase (iOS)](#apple-in-app-purchase-ios).
 
+## Plans and pricing rules
+
+| Plan | Web (Stripe) | iOS (App Store) | Notes |
+| --- | --- | --- | --- |
+| Free | $0 | $0 | Data sync, dashboards, readiness, history import, data export and account deletion. **No AI coach.** |
+| 14-day trial | $0, no card | $0, no card | Every new account. Everything in Premium, AI coach included. Becomes Free when it ends. |
+| Premium Monthly | $9.99/month | $10.99/month | |
+| Premium Annual | $79.99/year | $89.99/year | About 33% off twelve months of Monthly. |
+| Founding member | $59.99/year | $67.99/year | Annual, first `FOUNDING_MEMBER_LIMIT` (100) subscribers only, price kept while the subscription stays active. |
+
+**iOS prices are higher than web prices** to cover Apple's commission (15% under the Small
+Business Program). Both give exactly the same Premium. On the US storefront the iOS app's
+"Subscribe on the web" link says so: "Save on the web — from $9.99/month", with the web
+monthly price taken from `/v1/billing/status` (Stripe), or "Subscribe on the web for a lower
+price" when the web price isn't available. That link relies on the US link-out rules (App
+Review Guidelines 3.1.1(a) and 3.1.3, after the *Epic v. Apple* injunction); re-check them
+before each App Review submission.
+
+The amounts above live in Stripe and App Store Connect, not in the code. The server reads
+price and product ids from its settings, and the app shows the amount Stripe or StoreKit
+reports. To change a price, see "Changing a price" below.
+
+**The AI coach is Premium-only.** Free accounts can read and delete their existing chats
+(access and deletion rights) but can't start a chat or send a message. Every premium gate
+uses `tiers.has_premium_access`, which is true for `premium` and an unexpired `trial`.
+
+### Founding-member plan
+
+- Off unless `STRIPE_PRICE_FOUNDING` (web) and/or `APPLE_IAP_PRODUCT_FOUNDING` (iOS) is set.
+  `FOUNDING_MEMBER_LIMIT` (default 100) is one shared count across web and App Store.
+- **What takes a spot**: every subscription ever paid on the founding plan
+  (`subscriptions.founding_paid_at`, set the first time it's `active` and never cleared; a
+  failed first charge after a card trial, `past_due`, doesn't count on its own), plus any founding subscription that grants access but hasn't been charged yet (a
+  card trial), so a spot can't be sold twice meanwhile. A checkout that was never paid
+  (`incomplete`, `incomplete_expired`) doesn't take one. Code: `backend/app/services/founding.py`.
+- **A lapsed founding member doesn't free their spot and can't rejoin at the founding
+  price.** An account that ever had a founding subscription (web or Apple) isn't offered the
+  plan again, and web checkout refuses it. They can subscribe at the regular prices.
+- **Switching plans**: a founding member who moves to Monthly or Annual (Customer Portal, or
+  a crossgrade in the same Apple subscription group) keeps their spot used and loses the
+  founding price for good.
+- **Where it's offered**: `/v1/billing/status` and `/v1/billing/apple/status` list the
+  founding plan, with `founding: {limit, spots_left}`, only while spots are left and this
+  account never had one. `/upgrade` then shows a third option, "Founding member", with
+  "Locked in while you stay subscribed · N spots left" and the price from Stripe / StoreKit.
+- **Checkout re-checks** availability and eligibility on the server (409 when sold out or
+  already used). Stripe Checkout and the App Store sheet aren't reservations, so two people
+  buying the last spot at the same moment can both get it: the count can end a few over the
+  limit, never under.
+- **Apple can't be refused at purchase time.** A founding purchase that reaches the server
+  after the limit (someone who had the sheet open, or a crossgrade from iOS Settings, which
+  lists every product in the group) is still honored: Apple has already charged. The same
+  goes for a lapsed Apple founding member who resubscribes to the founding product from iOS
+  Settings while it's still on sale: the "can't rejoin" rule is enforced on the web and in
+  the app's own purchase screen, not in Apple's sheets. Such purchases are logged as
+  warnings (`founding: ... already had founding pricing` / `paid past the limit`). Once the
+  spots are gone, take the founding product off sale in App Store Connect (see setup below).
+- **Stopping early / keeping the ids.** Keep `STRIPE_PRICE_FOUNDING` and
+  `APPLE_IAP_PRODUCT_FOUNDING` set for as long as any founding subscriber exists: they're
+  how their renewals, cancellations and refunds are recognized (an unknown Apple product's
+  notifications are ignored). To stop selling before the limit, set
+  `FOUNDING_MEMBER_LIMIT=0`. The Apple founding product is sold alongside the monthly /
+  annual products; on its own it doesn't turn Apple billing on.
+
+### Who pays (minors)
+
+Account holders 13 to 17 may subscribe, but someone has to agree to pay.
+
+- **Web**: next to the auto-renewal consent box, a second required, unticked box:
+  "I'm 18 or older, or I'm the parent or guardian of this account holder and I agree to the
+  Subscription Terms on their behalf." When the account holder is under 18 (from the date of
+  birth, the same `age_band` the consent gate uses), the box reads only "I'm the parent or
+  guardian of this account holder and I agree to the Subscription Terms on their behalf."
+  The server returns the wording (`payer_ack_role`, `payer_ack_text` in `/v1/billing/status`),
+  refuses checkout without `payer_ack: true`, and stores `payer_ack_at` and `payer_ack_role`
+  (`adult_or_guardian` or `guardian`) on the subscription row, next to `consent_at` and
+  `consent_terms_version` (carried in the Stripe subscription metadata, like consent).
+- **Apple**: no extra screen. Apple's own payment rules apply: a child's Apple ID in Family
+  Sharing with **Ask to Buy** sends the purchase to the parent or guardian to approve, and
+  Apple charges the family organizer's payment method.
+
+### Setup: prices, products and settings
+
+1. **Stripe** (Products → "Astraphe Premium"): create three recurring USD prices, all
+   `interval_count` 1, tax behavior *exclusive*:
+   - $9.99 per month → `STRIPE_PRICE_MONTHLY`
+   - $79.99 per year → `STRIPE_PRICE_ANNUAL`
+   - $59.99 per year, nickname "Founding member" → `STRIPE_PRICE_FOUNDING`
+
+   In the **Customer Portal**, allow switching between the Monthly and Annual prices only.
+   Don't add the founding price to the portal's plan switching, or anyone could switch to it
+   without the spot check.
+2. **App Store Connect**: in the one "Astraphe Premium" subscription group, three
+   auto-renewable subscriptions:
+   - `com.astraphe.premium.monthly`, 1 month, $10.99 → `APPLE_IAP_PRODUCT_MONTHLY`
+   - `com.astraphe.premium.annual`, 1 year, $89.99 → `APPLE_IAP_PRODUCT_ANNUAL`
+   - `com.astraphe.premium.founding`, 1 year, $67.99, display name "Founding member" →
+     `APPLE_IAP_PRODUCT_FOUNDING`
+
+   These are higher than the web prices on purpose (Apple's fee); see the table above.
+   Rank the founding product at the same level as Annual. When the founding spots run out,
+   remove the founding product from sale (Pricing and Availability → remove from all
+   territories). Existing founding subscribers keep renewing at their price; new people can't
+   buy or crossgrade to it.
+3. **Server settings**: set the ids above, and `FOUNDING_MEMBER_LIMIT` if it isn't 100.
+   Restart the API. `/upgrade` shows the founding option only while spots are left.
+
 ## Code
 
 | Piece | File |
 | --- | --- |
 | Routes: status, checkout, portal, webhook, admin price-change notice | `backend/app/routers/billing.py` |
+| Founding-member spots (count, eligibility, first charge) | `backend/app/services/founding.py` |
 | Checkout, portal, webhook handling, reminders, deletion | `backend/app/services/stripe_billing.py` |
 | Stripe REST client (httpx) and webhook signature check | `backend/app/services/stripe_client.py` |
 | Subscriptions → account tier (the only writer of billing premium) | `backend/app/services/entitlements.py` |
 | Emails (acknowledgment, reminders, receipts, notices) | `backend/app/services/billing_notices.py`, sent with `resend_service.send_email` |
 | Tables `subscriptions`, `billing_events` | `supabase/migrations/20261231232004_subscriptions.sql` |
+| Founding plan, `founding_paid_at`, payer acknowledgment columns | `supabase/migrations/20270101023336_pricing_founding_payer_ack.sql` |
 | Upgrade page, plan picker, terms and consent box | `mobile/src/routes/upgrade/` |
 
 The official `stripe` Python package is not in `backend/requirements.lock`, so the client
@@ -39,16 +148,18 @@ runs after each subscription change:
 
 ## Stripe dashboard setup
 
-1. **Products and prices**: one product "Astraphe Premium" with a monthly and a yearly
-   recurring USD price (`interval_count` 1). Put the price ids in `STRIPE_PRICE_MONTHLY`
-   and `STRIPE_PRICE_ANNUAL`. Set each price's tax behavior to *exclusive*.
+1. **Products and prices**: one product "Astraphe Premium" with a monthly ($9.99), a yearly
+   ($79.99) and, optionally, a founding yearly ($59.99) recurring USD price
+   (`interval_count` 1). Put the price ids in `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_ANNUAL`
+   and `STRIPE_PRICE_FOUNDING`. Set each price's tax behavior to *exclusive*. See
+   [Setup: prices, products and settings](#setup-prices-products-and-settings).
 2. **Stripe Tax**: turn it on and add your origin address. Add a Massachusetts
    registration, because MA taxes SaaS at 6.25%. Use product tax code `txcd_10103001`
    (SaaS, business use) or `txcd_10103000` (personal use). Add other states as you cross
    their thresholds.
 3. **Customer Portal** (Settings → Billing → Customer portal): allow cancelling
-   subscriptions (at period end), updating payment methods and switching between the two
-   prices. Don't add a retention offer that blocks cancelling. Link the Terms and Privacy
+   subscriptions (at period end), updating payment methods and switching between the
+   Monthly and Annual prices (never the founding price). Don't add a retention offer that blocks cancelling. Link the Terms and Privacy
    pages.
 4. **Webhook endpoint**: `https://<api host>/v1/billing/stripe/webhook`, API version
    **2024-06-20**, with these events:
@@ -68,6 +179,7 @@ runs after each subscription change:
 | --- | --- |
 | Clear and conspicuous terms next to the button: price, frequency, renews until cancelled, how to cancel, trial end date and price (CA B&P 17602, NY GBL 527-a, ROSCA, 15 U.S.C. 8403) | `WebSubscribe.svelte`, `lib/utils/billing.ts`. Also shown on Stripe's page through `custom_text.submit` |
 | Separate, unticked affirmative consent (CA B&P 17602, ROSCA, 15 U.S.C. 8403) | Checkbox in `WebSubscribe.svelte`. The server refuses checkout without `consent: true` and the current `BILLING_TERMS_VERSION`, and stores `consent_at` and the terms version on the subscription |
+| Payer acknowledgment: an adult, or the parent or guardian of a minor account holder, agrees to pay | Second checkbox in `WebSubscribe.svelte`. The server refuses checkout without `payer_ack: true` and stores `payer_ack_at` and `payer_ack_role`. See [Who pays (minors)](#who-pays-minors) |
 | Acknowledgment with terms and cancellation instructions (CA B&P 17602, NY GBL 527-a) | Email on `checkout.session.completed` |
 | Online, one-click cancellation (CA B&P 17602, ROSCA, 15 U.S.C. 8403, FTC) | Customer Portal through "Manage subscription" (Profile → Subscription) |
 | Trial-ending reminder | Sweep sends it 5–7 days before `trial_end`. Stripe's `trial_will_end` event (3 days before) is a fallback that sends only if the sweep didn't |
@@ -125,7 +237,8 @@ event, and a reminder is sent by the next sweep. If email delivery is off
 
 ## Apple in-app purchase (iOS)
 
-The iOS app sells the same Premium through StoreKit 2 auto-renewable subscriptions. It is
+The iOS app sells the same Premium, at higher App Store prices (see
+[Plans and pricing rules](#plans-and-pricing-rules)), through StoreKit 2 auto-renewable subscriptions. It is
 **off** unless the server has `APPLE_IAP_BUNDLE_ID` and at least one of
 `APPLE_IAP_PRODUCT_MONTHLY` / `APPLE_IAP_PRODUCT_ANNUAL`. With it off,
 `/v1/billing/apple/status` returns `{"enabled": false}`, every other Apple route returns 404,
@@ -228,10 +341,12 @@ production server, so `APPLE_IAP_ALLOW_SANDBOX` defaults to on. Sandbox rows hav
 
 1. **Agreements**: accept the Paid Apps agreement and fill in banking and tax. Enroll in the
    **App Store Small Business Program** (15% commission).
-2. **Subscription group**: create one group, "Astraphe Premium", with two auto-renewable
-   subscriptions, for example `com.astraphe.premium.monthly` (1 month) and
-   `com.astraphe.premium.annual` (1 year). Put their ids in `APPLE_IAP_PRODUCT_MONTHLY` and
-   `APPLE_IAP_PRODUCT_ANNUAL`. Give each a display name, a description and a review
+2. **Subscription group**: create one group, "Astraphe Premium", with the auto-renewable
+   subscriptions `com.astraphe.premium.monthly` (1 month, $10.99),
+   `com.astraphe.premium.annual` (1 year, $89.99) and, optionally,
+   `com.astraphe.premium.founding` (1 year, $67.99), priced above the web to cover Apple's fee. Put their ids in
+   `APPLE_IAP_PRODUCT_MONTHLY`, `APPLE_IAP_PRODUCT_ANNUAL` and `APPLE_IAP_PRODUCT_FOUNDING`
+   (founding rules: [Founding-member plan](#founding-member-plan)). Give each a display name, a description and a review
    screenshot of the purchase screen. Availability: **United States only**, which matches the
    US-only Terms. Pick the prices. Apple adds US sales tax itself.
 3. **Introductory offer**: none by default, because every account already gets the no-card
@@ -278,7 +393,9 @@ to a web purchase without an entitlement. The app shows the link only when all o
 - `APPLE_IAP_WEB_LINK_ENABLED` is on (the default). The link goes to
   `APPLE_IAP_WEB_SUBSCRIBE_URL`.
 
-The link always sits next to the in-app purchase, never in place of it. It opens the web
+The link text says the web is cheaper ("Save on the web — from $9.99/month", using the web
+monthly price from `/v1/billing/status`; otherwise "Subscribe on the web for a lower
+price"), since App Store prices are higher to cover Apple's fee. The link always sits next to the in-app purchase, never in place of it. It opens the web
 page, and Stripe Checkout never opens inside the app. If Apple's US rules change, set
 `APPLE_IAP_WEB_LINK_ENABLED=false`, and the link disappears without a new build.
 

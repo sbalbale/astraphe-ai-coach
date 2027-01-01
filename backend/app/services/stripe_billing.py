@@ -25,7 +25,8 @@ from typing import Any, Optional
 
 from app.config import settings
 from app.services import billing_notices as notices
-from app.services import entitlements
+from app.models.consent import age_band, parse_dob
+from app.services import entitlements, founding
 from app.services import stripe_client as sc
 from app.services.resend_service import email_delivery, send_email
 from app.services.tiers import stored_tier, trial_used
@@ -34,9 +35,21 @@ logger = logging.getLogger(__name__)
 
 EVENTS_TABLE = "billing_events"
 SUBS_TABLE = entitlements.TABLE
-PLANS = ("monthly", "annual")
-PLAN_INTERVAL = {"monthly": "month", "annual": "year"}
-INTERVAL_PLAN = {v: k for k, v in PLAN_INTERVAL.items()}
+PLANS = ("monthly", "annual", "founding")
+PLAN_INTERVAL = {"monthly": "month", "annual": "year", "founding": "year"}
+INTERVAL_PLAN = {"month": "monthly", "year": "annual"}
+# The payer acknowledgment next to the renewal consent box (docs/BILLING.md, "Who pays").
+# A minor account holder (13-17, from the date of birth) gets the parent / guardian wording.
+PAYER_ACK_TEXT = {
+    "adult_or_guardian": (
+        "I'm 18 or older, or I'm the parent or guardian of this account holder and I agree to "
+        "the Subscription Terms on their behalf."
+    ),
+    "guardian": (
+        "I'm the parent or guardian of this account holder and I agree to the Subscription "
+        "Terms on their behalf."
+    ),
+}
 # Above the trial reminder window's upper bound, so the reminder never goes out on day 0.
 MIN_TRIAL_DAYS = 8
 # Reminder windows, in days before the event (Subscription Terms Sections 3 and 4).
@@ -102,7 +115,27 @@ def configured_prices() -> dict[str, str]:
         out["monthly"] = settings.STRIPE_PRICE_MONTHLY
     if settings.STRIPE_PRICE_ANNUAL:
         out["annual"] = settings.STRIPE_PRICE_ANNUAL
+    if settings.STRIPE_PRICE_FOUNDING:
+        out["founding"] = settings.STRIPE_PRICE_FOUNDING
     return out
+
+
+def plan_for_price(price_id: Optional[str], interval: Optional[str]) -> Optional[str]:
+    if price_id and settings.STRIPE_PRICE_FOUNDING and price_id == settings.STRIPE_PRICE_FOUNDING:
+        return founding.PLAN
+    return INTERVAL_PLAN.get(interval or "")
+
+
+def _payer_role_sync(admin_db: Any, user_id: str) -> str:
+    """'guardian' when the account holder is a minor (13-17), else 'adult_or_guardian'."""
+    res = admin_db.table("athletes").select("date_of_birth").eq("user_id", user_id).limit(1).execute()
+    rows = res.data or []
+    dob = parse_dob(rows[0].get("date_of_birth")) if rows else None
+    return "guardian" if age_band(dob) == "minor" else "adult_or_guardian"
+
+
+async def payer_role(admin_db: Any, user_id: str) -> str:
+    return await asyncio.to_thread(_payer_role_sync, admin_db, user_id)
 
 
 def configured_trial_days() -> int:
@@ -261,7 +294,7 @@ def row_from_subscription(sub: dict, user_id: str, athlete_id: Optional[str]) ->
         "provider_customer_id": _id(sub.get("customer")),
         "status": sub.get("status") or "incomplete",
         "price_id": price.get("id"),
-        "plan": INTERVAL_PLAN.get(interval or ""),
+        "plan": plan_for_price(price.get("id"), interval),
         "billing_interval": interval,
         "amount_cents": price.get("unit_amount"),
         "currency": price.get("currency"),
@@ -276,6 +309,9 @@ def row_from_subscription(sub: dict, user_id: str, athlete_id: Optional[str]) ->
     if meta.get("consent_at"):
         row["consent_at"] = meta.get("consent_at")
         row["consent_terms_version"] = meta.get("terms_version")
+    if meta.get("payer_ack_at") and meta.get("payer_ack_role") in PAYER_ACK_TEXT:
+        row["payer_ack_at"] = meta.get("payer_ack_at")
+        row["payer_ack_role"] = meta.get("payer_ack_role")
     return row
 
 
@@ -371,6 +407,7 @@ async def sync_subscription(
     sub = await sc.request("GET", f"/subscriptions/{subscription_id}")
     row, prev = await asyncio.to_thread(_store_sync, admin_db, sub, fallback_user_id, fetched_at)
     if row:
+        await founding.mark_paid(admin_db, row, (prev or {}).get("founding_paid_at"))
         await entitlements.sync_user_entitlement(admin_db, row["user_id"])
     return row, prev
 
@@ -392,7 +429,9 @@ def renewal_terms_text(price: dict, trial_days: int) -> str:
     )
 
 
-async def create_checkout(admin_db: Any, user: Any, plan: str, consent: bool, terms_version: str) -> str:
+async def create_checkout(
+    admin_db: Any, user: Any, plan: str, consent: bool, terms_version: str, payer_ack: bool = False
+) -> str:
     if plan not in PLANS:
         raise BillingError(400, "Choose a plan.")
     price_id = configured_prices().get(plan)
@@ -400,6 +439,8 @@ async def create_checkout(admin_db: Any, user: Any, plan: str, consent: bool, te
         raise BillingError(400, "That plan isn't available.")
     if consent is not True:
         raise BillingError(400, "Please confirm you agree to the automatic renewal terms.")
+    if payer_ack is not True:
+        raise BillingError(400, "Please confirm who is paying for this subscription.")
     if terms_version != settings.BILLING_TERMS_VERSION:
         raise BillingError(409, "The subscription terms have changed. Reload the page and review them.")
     meta = getattr(user, "app_metadata", None) or {}
@@ -408,10 +449,24 @@ async def create_checkout(admin_db: Any, user: Any, plan: str, consent: bool, te
         raise BillingError(409, "You already have a subscription. Use Manage subscription to change it.")
     if stored_tier(meta) == "premium":
         raise BillingError(409, "You already have Premium.")
+    if plan == founding.PLAN:
+        spots = await founding.availability(admin_db, user.id)
+        if not spots["available"]:
+            raise BillingError(409, "Founding memberships are sold out. Choose another plan.")
+        if not spots["eligible"]:
+            raise BillingError(409, "Founding pricing is only for a first founding membership. Choose another plan.")
     price = await get_price(price_id)
     trial_days = trial_days_for(meta)
+    role = await payer_role(admin_db, user.id)
     consent_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    sub_meta = {"user_id": user.id, "plan": plan, "consent_at": consent_at, "terms_version": terms_version}
+    sub_meta = {
+        "user_id": user.id,
+        "plan": plan,
+        "consent_at": consent_at,
+        "terms_version": terms_version,
+        "payer_ack_at": consent_at,
+        "payer_ack_role": role,
+    }
     customer = next((r.get("provider_customer_id") for r in rows if r.get("provider_customer_id")), None)
     base = settings.BILLING_RETURN_URL
     sep = "&" if "?" in base else "?"
@@ -523,6 +578,7 @@ async def _on_checkout_completed(admin_db: Any, session: dict) -> None:
         interval=row.get("billing_interval"),
         trial_end=_dt(row.get("trial_end")) if row.get("status") == "trialing" else None,
         next_charge=_dt(row.get("current_period_end")),
+        plan=row.get("plan"),
     )
     await _email_user(admin_db, row["user_id"], f"mail:ack:{sub_id}", msg, required=True)
 
@@ -533,6 +589,7 @@ async def _send_trial_reminder(admin_db: Any, row: dict, required: bool = False)
         currency=row.get("currency"),
         interval=row.get("billing_interval"),
         trial_end=_dt(row.get("trial_end")),
+        plan=row.get("plan"),
     )
     key = f"mail:trial:{row['provider_subscription_id']}:{row.get('trial_end')}"
     return await _email_user(admin_db, row["user_id"], key, msg, required=required)
