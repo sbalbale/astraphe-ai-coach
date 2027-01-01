@@ -9,6 +9,11 @@
   Redis for ``WEBHOOK_DONE_TTL_S`` so Garmin's redelivery of it is skipped.
   Its own table, not ``account_cleanup_jobs``: replicas running the previous release
   delete any account_cleanup_jobs kind they don't know.
+* **Delayed jobs** in the same table (inserted with a future ``next_attempt_at``, claimed
+  the same way): the second pass of every Garmin purge (``purge_followup``, about five
+  minutes later, for a write that was in flight during the purge) and the debrief of a
+  device activity whose details / file never came (``debrief``, two minutes later). A kind
+  this code doesn't know is left queued, never deleted.
 * **Activity file downloads.** One client-wide download budget per minute, shared by every
   replica through Redis (this process only, without Redis): ``acquire_file_download_slot``.
 * **Activity file retries.** An activity file ping whose activity isn't stored yet, or whose
@@ -233,12 +238,24 @@ WEBHOOK_LEASE_S = 600  # a claimed (or just received) job isn't run again for th
 WEBHOOK_CLAIM_BATCH = 10
 KIND_NOTIFICATION = "notification"  # {"body": <notification>, "received_at"}
 KIND_LIFECYCLE = "lifecycle"  # {"key", "entries", "received_at"}
+# Delayed jobs (inserted with next_attempt_at in the future; migration 20270101200400):
+# the second pass of a Garmin purge (garmin_official.enqueue_purge_followup) and
+# the post-workout debrief fallback for a device activity whose details / file never came.
+KIND_PURGE_FOLLOWUP = "purge_followup"  # {"athlete_id", "connection_id", "since", "activities", "health", "reason"}
+KIND_DEBRIEF = "debrief"  # {"athlete_id", "workout_id"}
+KNOWN_KINDS = frozenset({KIND_NOTIFICATION, KIND_LIFECYCLE, KIND_PURGE_FOLLOWUP, KIND_DEBRIEF})
 # Retry schedule per kind: (first delay s, max delay s, attempts). Data: about six hours.
-# Lifecycle events decide what must be deleted: about a week, like account_cleanup_jobs.
+# Lifecycle events and purges decide what must be deleted: about a week, like
+# account_cleanup_jobs. A debrief never raises; a retry is only for a crash mid-run.
 _WEBHOOK_RETRY = {
     KIND_NOTIFICATION: (60, 2 * 3600, 8),
     KIND_LIFECYCLE: (300, 24 * 3600, 15),
+    KIND_PURGE_FOLLOWUP: (300, 24 * 3600, 15),
+    KIND_DEBRIEF: (60, 600, 3),
 }
+# A device activity's debrief waits this long for its details / file (which send it at
+# once); then this job sends it anyway.
+DEBRIEF_FALLBACK_DELAY_S = 120
 # Same Redis key as the previous release's receipt-time dedupe, so the two recognise each
 # other's bodies during a rolling deploy. Set here only once a body's job is done.
 WEBHOOK_DONE_TTL_S = 7 * 24 * 3600
@@ -295,19 +312,22 @@ def _clean_body(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def enqueue_webhook_job(
-    db: Any, kind: str, payload: dict[str, Any], *, dedupe_key: str | None = None
+    db: Any, kind: str, payload: dict[str, Any], *, dedupe_key: str | None = None,
+    delay_s: float | None = None,
 ) -> dict[str, Any] | str | None:
     """Store a notification before it is acknowledged. Returns the stored job (hand it to
     ``run_webhook_job_now``), ALREADY_QUEUED when a job for the same body (``dedupe_key``)
     is still queued, or None when it couldn't be stored (the caller must not acknowledge
     it as done). The job's first retry waits a full lease: the webhook's own background
-    run normally finishes (and deletes it) first."""
+    run normally finishes (and deletes it) first. ``delay_s``: a delayed job, first run by
+    ``webhook_jobs_tick`` once this many seconds have passed (not run now)."""
+    wait = WEBHOOK_LEASE_S if delay_s is None else max(0.0, float(delay_s))
     row: dict[str, Any] = {
         "id": str(uuid.uuid4()),
         "kind": kind,
         # received_at: a retry after the user reconnected must leave the new connection alone.
         "payload": {**payload, "received_at": datetime.now(timezone.utc).isoformat()},
-        "next_attempt_at": (datetime.now(timezone.utc) + timedelta(seconds=WEBHOOK_LEASE_S)).isoformat(),
+        "next_attempt_at": (datetime.now(timezone.utc) + timedelta(seconds=wait)).isoformat(),
     }
     if dedupe_key:
         row["dedupe_key"] = dedupe_key
@@ -330,6 +350,27 @@ def enqueue_lifecycle(db: Any, key: str, entries: list[dict[str, Any]]) -> dict[
     """A lifecycle-URL notification (deregistrations / userPermissionsChange)."""
     job = enqueue_webhook_job(db, KIND_LIFECYCLE, {"key": key, "entries": _clean_lifecycle_entries(entries)})
     return job if isinstance(job, dict) else None
+
+
+def enqueue_debrief(db: Any, athlete_id: str, workout_id: str) -> bool:
+    """Queue the delayed debrief of a device activity (kind debrief, due in
+    DEBRIEF_FALLBACK_DELAY_S). One per workout while queued. False when it couldn't be
+    stored (the caller falls back to an in-process timer)."""
+    job = enqueue_webhook_job(
+        db, KIND_DEBRIEF, {"athlete_id": athlete_id, "workout_id": str(workout_id)},
+        dedupe_key=f"debrief:{athlete_id}:{workout_id}", delay_s=DEBRIEF_FALLBACK_DELAY_S,
+    )
+    return job is not None
+
+
+async def _run_debrief(db: Any, payload: dict[str, Any]) -> None:
+    """post_workout_debrief claims each workout once (notification_log), so this is a no-op
+    when the details / file already sent it, or on a second run. It never raises."""
+    from app.services.coach_notifications import post_workout_debrief
+
+    athlete_id, workout_id = payload.get("athlete_id"), payload.get("workout_id")
+    if athlete_id and workout_id:
+        await post_workout_debrief(db, str(athlete_id), str(workout_id))
 
 
 async def run_lifecycle(db: Any, key: Any, entries: list[dict[str, Any]], received_at: Any = None) -> None:
@@ -382,8 +423,15 @@ async def _run_webhook_job(db: Any, job: dict[str, Any]) -> dict[str, Any] | Non
         entries = [e for e in (payload.get("entries") or []) if isinstance(e, dict)]
         await run_lifecycle(db, payload.get("key"), entries, payload.get("received_at"))
         return None
-    logger.warning("[garmin.webhook] unknown job kind %r; dropped", kind)
-    return None
+    if kind == KIND_PURGE_FOLLOWUP:
+        from app.services import garmin_official
+
+        await garmin_official.run_purge_followup(db, payload)
+        return None
+    if kind == KIND_DEBRIEF:
+        await _run_debrief(db, payload)
+        return None
+    raise AssertionError(f"unhandled job kind {kind!r}")  # _run_and_finish filters kinds
 
 
 def _webhook_backoff_s(kind: Any, attempts: int) -> int:
@@ -418,6 +466,11 @@ def _finish_webhook_job_sync(
 
 
 async def _run_and_finish(db: Any, job: dict[str, Any]) -> str:
+    if job.get("kind") not in KNOWN_KINDS:
+        # A kind from a newer release: leave it queued (the claim leased it) for a replica
+        # that knows it, rather than delete work this code can't do.
+        logger.warning("[garmin.webhook] unknown job kind %r; left queued", job.get("kind"))
+        return "unknown"
     left: dict[str, Any] | None = None
     error: str | None = None
     try:

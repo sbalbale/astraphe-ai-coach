@@ -724,7 +724,8 @@ def test_lifecycle_webhook_queues_before_processing_and_clears_the_job():
         res = client.post(f"/v1/sync/garmin/webhook/deregistrations/{SECRET}", json={"deregistrations": [{"userId": "gu-1"}]})
     assert res.status_code == 200
     assert queued_when_processed == [1]
-    assert db.tables["garmin_webhook_jobs"] == []  # deleted once it succeeded
+    # Deleted once it succeeded; the purge queued its delayed second pass.
+    assert [j["kind"] for j in db.tables["garmin_webhook_jobs"]] == ["purge_followup"]
     assert db.tables["oauth_tokens"] == []
 
 
@@ -1832,3 +1833,172 @@ def test_consent_withdrawal_keeps_blanked_garmin_row_when_the_purge_fails():
     dereg.assert_not_awaited()
     assert db.tables["oauth_tokens"] == []
     assert "b1" not in {b["id"] for b in db.tables["biometrics"]}
+
+
+# ---------------------------------------------------------------------------
+# Purge vs in-flight writes: scoped purge and the delayed follow-up pass
+# ---------------------------------------------------------------------------
+
+
+def _late_rows(athlete_id="ath-1") -> dict[str, list[dict]]:
+    """Rows an in-flight ingest write left behind after the purge ran (API-marked)."""
+    return {
+        "workouts": [
+            {"id": "w-late", "athlete_id": athlete_id, "source": "garmin", "source_ids": {"garmin": "9"},
+             "garmin_activity_id": 9, "created_at": _AFTER, "via_garmin_api": True},
+            {"id": "w-old", "athlete_id": athlete_id, "source": "garmin", "source_ids": {"garmin": "1"},
+             "garmin_activity_id": 1, "created_at": _BEFORE},
+        ],
+        "biometrics": [
+            {"id": "b-late", "athlete_id": athlete_id, "date": "2026-12-26", "resting_hr": 50,
+             "metric_sources": {"resting_hr": "garmin"}, "via_garmin_api": True},
+        ],
+        "sleep_periods": [
+            {"id": "s-late", "athlete_id": athlete_id, "source": "garmin", "date": "2026-12-26",
+             "created_at": _AFTER, "via_garmin_api": True},
+            {"id": "s-other-day", "athlete_id": athlete_id, "source": "garmin", "date": "2026-12-27",
+             "created_at": _AFTER, "via_garmin_api": True},
+        ],
+        "sleep_stage_segments": [],
+        "heart_rate_series": [],
+        "weigh_ins": [],
+    }
+
+
+def _followup_jobs(db):
+    return [j for j in db.tables.get("garmin_webhook_jobs", []) if j["kind"] == "purge_followup"]
+
+
+def _run_followup(db, job):
+    from app.services import garmin_official_jobs as jobs
+
+    return asyncio.run(jobs._run_and_finish(db, {**job, "attempts": 1}))
+
+
+def test_scoped_purge_touches_only_the_given_workouts_and_days():
+    """The ingest's undo of a write that raced a purge: only what that write stored."""
+    db = FakeDB(**_late_rows())
+    garmin_official.purge_garmin_data(
+        db, "ath-1", activities=True, health=False, since=_CONNECTED_AT, workout_ids=["w-late"], dates=[],
+    )
+    assert {w["id"] for w in db.tables["workouts"]} == {"w-old"}
+    garmin_official.purge_garmin_data(
+        db, "ath-1", activities=False, health=True, since=_CONNECTED_AT, workout_ids=[], dates=["2026-12-26"],
+    )
+    assert [r["id"] for r in db.tables["sleep_periods"]] == ["s-other-day"]
+    assert db.tables["biometrics"] == []
+    # An empty scope is nothing, not everything.
+    assert garmin_official.purge_garmin_data(db, "ath-1", since=_CONNECTED_AT, workout_ids=[], dates=[]) == {}
+    assert len(db.tables["sleep_periods"]) == 1
+
+
+def test_disconnect_queues_a_delayed_followup_purge_with_what_it_needs():
+    db = FakeDB(oauth_tokens=[_official_row(connection_id="gen-1", consented_at=_CONNECTED_AT)], **_garmin_data())
+    asyncio.run(garmin_official.disconnect(db, "ath-1", call_garmin=False, reason="garmin_deregistration"))
+    assert db.tables["oauth_tokens"] == []
+    [job] = _followup_jobs(db)
+    p = job["payload"]
+    assert (p["athlete_id"], p["connection_id"], p["since"]) == ("ath-1", "gen-1", _CONNECTED_AT)
+    assert p["activities"] is True and p["health"] is True and p["reason"] == "garmin_deregistration"
+    due = (datetime.fromisoformat(job["next_attempt_at"]) - datetime.now(timezone.utc)).total_seconds()
+    assert garmin_official.PURGE_FOLLOWUP_DELAY_S - 30 < due <= garmin_official.PURGE_FOLLOWUP_DELAY_S
+
+
+def test_followup_purge_removes_a_write_that_landed_after_the_purge():
+    """The race: an ingest write passed its connection check just before the purge and
+    landed after it. The delayed pass (oauth row already gone) removes it, keeps
+    password-login history, and its job is deleted once done."""
+    db = FakeDB(oauth_tokens=[_official_row(connection_id="gen-1", consented_at=_CONNECTED_AT)])
+    asyncio.run(garmin_official.disconnect(db, "ath-1", call_garmin=False))
+    [job] = _followup_jobs(db)
+    for table, rows in _late_rows().items():
+        db.tables.setdefault(table, []).extend(rows)  # the in-flight write lands now
+    assert _run_followup(db, job) == "done"
+    assert {w["id"] for w in db.tables["workouts"]} == {"w-old"}  # credential era kept
+    assert db.tables["sleep_periods"] == [] and db.tables["biometrics"] == []
+    assert db.tables["garmin_webhook_jobs"] == []
+    # Idempotent: a second run (lease ran out mid-way) changes nothing and succeeds.
+    assert asyncio.run(garmin_official.run_purge_followup(db, job["payload"])) == {
+        "purged": {"workouts": 0, "health_rows": 0}
+    }
+
+
+def test_followup_purge_skips_a_newer_connection():
+    """Reconnected before the pass ran: the old connection's late rows can't be told apart
+    from the new one's, so nothing is deleted on a guess."""
+    db = FakeDB(oauth_tokens=[_official_row(connection_id="gen-1", consented_at=_CONNECTED_AT)])
+    asyncio.run(garmin_official.disconnect(db, "ath-1", call_garmin=False))
+    [job] = _followup_jobs(db)
+    db.tables["oauth_tokens"] = [_official_row(connection_id="gen-2", consented_at=_AFTER)]
+    for table, rows in _late_rows().items():
+        db.tables.setdefault(table, []).extend(rows)
+    assert asyncio.run(garmin_official.run_purge_followup(db, job["payload"])) == {"skipped": "reconnected"}
+    assert {w["id"] for w in db.tables["workouts"]} == {"w-late", "w-old"}
+    # A password login linked meanwhile is another connection too.
+    db.tables["oauth_tokens"] = [_official_row(auth_method="credential", connection_id=None)]
+    assert asyncio.run(garmin_official.run_purge_followup(db, job["payload"])) == {"skipped": "reconnected"}
+
+
+def test_followup_purge_finishes_a_stuck_disconnect_of_the_same_connection():
+    db = FakeDB(oauth_tokens=[_official_row(connection_id="gen-1", access_token="", refresh_token=None)], **_late_rows())
+    payload = {"athlete_id": "ath-1", "connection_id": "gen-1", "since": _CONNECTED_AT, "activities": True, "health": True}
+    out = asyncio.run(garmin_official.run_purge_followup(db, payload))
+    assert out["purged"]["workouts"] == 1
+    assert {w["id"] for w in db.tables["workouts"]} == {"w-old"}
+
+
+def test_permission_narrowing_queues_a_followup_for_the_withdrawn_kind_only():
+    db = FakeDB(oauth_tokens=[_official_row(connection_id="gen-1", consented_at=_CONNECTED_AT)])
+    body = {"userPermissionsChange": [{"userId": "gu-1", "permissions": ["ACTIVITY_EXPORT"]}]}
+    with patch.object(garmin_official, "fetch_permissions", AsyncMock(return_value=["ACTIVITY_EXPORT"])):
+        asyncio.run(garmin_official.handle_lifecycle_payload(db, body))
+    [job] = _followup_jobs(db)
+    assert job["payload"]["activities"] is False and job["payload"]["health"] is True
+    for table, rows in _late_rows().items():
+        db.tables.setdefault(table, []).extend(rows)
+    assert _run_followup(db, job) == "done"
+    assert db.tables["sleep_periods"] == [] and db.tables["biometrics"] == []  # health: late rows gone
+    assert {w["id"] for w in db.tables["workouts"]} == {"w-late", "w-old"}  # activities still shared
+
+
+def test_followup_purge_leaves_a_kind_shared_again():
+    db = FakeDB(oauth_tokens=[_official_row(connection_id="gen-1")], **_late_rows())
+    payload = {"athlete_id": "ath-1", "connection_id": "gen-1", "since": _CONNECTED_AT, "activities": False, "health": True}
+    assert asyncio.run(garmin_official.run_purge_followup(db, payload)) == {"skipped": "granted_again"}
+    assert len(db.tables["sleep_periods"]) == 2
+    # Permissions unknown (NULL = allowed): never purged on a guess.
+    db.tables["oauth_tokens"][0]["granted_permissions"] = None
+    assert asyncio.run(garmin_official.run_purge_followup(db, payload)) == {"skipped": "granted_again"}
+
+
+def test_followup_purge_failure_is_retried():
+    from app.services import garmin_official_jobs as jobs
+
+    db = FakeDB(garmin_webhook_jobs=[])
+    assert garmin_official.enqueue_purge_followup(
+        db, "ath-1", "gen-1", _CONNECTED_AT, activities=True, health=True, reason="user"
+    )
+    [job] = db.tables["garmin_webhook_jobs"]
+    db.fail_tables["oauth_tokens"] = "db down"
+    assert asyncio.run(jobs._run_and_finish(db, {**job, "attempts": 1})) == "retry"
+    assert db.tables["garmin_webhook_jobs"][0]["last_error"] == "RuntimeError"
+
+
+def test_disconnect_still_purges_when_the_followup_cant_be_queued():
+    db = FakeDB(oauth_tokens=[_official_row()], **_garmin_data())
+    db.fail_tables["garmin_webhook_jobs"] = "queue down"
+    asyncio.run(garmin_official.disconnect(db, "ath-1", call_garmin=False))
+    assert db.tables["oauth_tokens"] == []
+    assert not any(w["source"] == "garmin" and w["athlete_id"] == "ath-1" for w in db.tables["workouts"])
+
+
+def test_connection_state_tells_a_failed_read_from_gone():
+    db = FakeDB(oauth_tokens=[_official_row(connection_id="gen-1", granted_permissions=["ACTIVITY_EXPORT"])])
+    cs = garmin_official.connection_state
+    assert cs(db, "ath-1", "gen-1", "ACTIVITY_EXPORT") is True
+    assert cs(db, "ath-1", "gen-1", "HEALTH_EXPORT") is False
+    assert cs(db, "ath-1", "gen-2", None) is False
+    assert cs(db, "ath-1", garmin_official.ANY_CONNECTION, "ACTIVITY_EXPORT") is True
+    db.fail_tables["oauth_tokens"] = "db down"
+    assert cs(db, "ath-1", "gen-1", None) is None
+    assert garmin_official.still_connected(db, "ath-1", "gen-1") is False  # pre-write: unknown = don't write

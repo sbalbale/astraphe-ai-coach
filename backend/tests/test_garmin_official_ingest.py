@@ -170,6 +170,19 @@ def stubs(monkeypatch):
         return s.connected(athlete_id, connection_id, permission) if callable(s.connected) else s.connected
 
     monkeypatch.setattr(ing.garmin_official, "still_connected", _still_connected)
+    # Post-write check (garmin_official.connection_state): still connected unless a test
+    # says otherwise. Calls recorded as (athlete_id, connection_id, permission).
+    s.after_write = True
+    s.post_checks = []
+
+    def _connection_state(db, athlete_id, connection_id, permission=None):
+        s.post_checks.append((athlete_id, connection_id, permission))
+        return s.after_write(athlete_id, connection_id, permission) if callable(s.after_write) else s.after_write
+
+    monkeypatch.setattr(ing.garmin_official, "connection_state", _connection_state)
+    s.undo = MagicMock(return_value={})
+    monkeypatch.setattr(ing.garmin_official, "purge_garmin_data", s.undo)
+    monkeypatch.setattr(ing.garmin_official, "_after_purge", AsyncMock())
     monkeypatch.setattr(ing.garmin_official, "record_device_model", s.device_model)
     import app.services.garmin_official_jobs as jobs
 
@@ -661,7 +674,9 @@ def test_webhook_push_end_to_end_with_dedupe(monkeypatch, stubs):
     assert first.status_code == 200 and again.status_code == 200
     assert stubs.workout.await_count == 1  # the duplicate body was not processed again
     stubs.weigh.assert_called_once()
-    assert db.jobs.rows == []  # done: the job is gone, the body is remembered in Redis
+    # Done: the job is gone, the body is remembered in Redis. What is left is the device
+    # activity's delayed debrief (its details / file may still come).
+    assert [(j["kind"], j["payload"]["workout_id"]) for j in db.jobs.rows] == [("debrief", "w-1")]
     assert list(redis.store) == [f"garmin_webhook_seen:{jobs.body_digest(body)}"]
 
 

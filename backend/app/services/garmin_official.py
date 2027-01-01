@@ -403,6 +403,15 @@ def still_connected(
     (tokens blanked), and, when ``permission`` is given (ACTIVITY_EXPORT / HEALTH_EXPORT),
     still grants it (granted_permissions NULL = unknown = allowed). Sync; a failed read
     is False (don't write what may have to be purged)."""
+    return connection_state(db, athlete_id, connection_id, permission) is True
+
+
+def connection_state(
+    db: Any, athlete_id: str, connection_id: Any, permission: str | None = None
+) -> bool | None:
+    """``still_connected`` with a third answer: None when the read failed. For the ingest's
+    check right *after* a write, where False undoes the write (a failed read must not).
+    ``connection_id`` may be ANY_CONNECTION: whichever connection the athlete has now."""
     if not athlete_id:
         return False
     try:
@@ -416,7 +425,7 @@ def still_connected(
         rows = getattr(match_connection(q, connection_id).limit(1).execute(), "data", None) or []
     except Exception:  # noqa: BLE001
         logger.warning("[garmin_official] connection check failed athlete_id=%s", athlete_id, exc_info=True)
-        return False
+        return None
     if not rows or _is_blanked(rows[0]):
         return False
     granted = rows[0].get("granted_permissions")
@@ -903,11 +912,14 @@ def _from_api(row: dict[str, Any], since: datetime | None, *, marker_only: bool 
     return created is None or created >= since
 
 
-def _purge_activities(db: Any, athlete_id: str, since: datetime | None) -> int:
+def _purge_activities(
+    db: Any, athlete_id: str, since: datetime | None, workout_ids: list[str] | None = None
+) -> int:
     """Garmin's contribution to workouts that came through the API. provider_purge does
     the work: a Garmin-only workout is deleted (stream blob too); a workout merged with
     Strava/WHOOP/... loses Garmin's ids and, where Garmin was the primary source, the
-    metrics it supplied. Credential-era workouts the API never touched are kept."""
+    metrics it supplied. Credential-era workouts the API never touched are kept.
+    ``workout_ids``: only these workouts."""
     from app.services import provider_purge
 
     report = provider_purge.ProviderPurgeReport(provider=PROVIDER)
@@ -915,12 +927,18 @@ def _purge_activities(db: Any, athlete_id: str, since: datetime | None) -> int:
         db, athlete_id, PROVIDER, report,
         row_filter=lambda row: _from_api(row, since),
         extra_columns=f"created_at, {API_MARKER}",
+        workout_ids=workout_ids,
     )
     return report.workouts_deleted + report.workouts_stripped
 
 
-def _delete_api_rows(db: Any, table: str, athlete_id: str, since: datetime | None) -> int:
-    base = lambda: db.table(table).delete().eq("athlete_id", athlete_id).eq("source", PROVIDER)  # noqa: E731
+def _delete_api_rows(
+    db: Any, table: str, athlete_id: str, since: datetime | None, dates: list[str] | None = None
+) -> int:
+    def base() -> Any:
+        q = db.table(table).delete().eq("athlete_id", athlete_id).eq("source", PROVIDER)
+        return q.in_("date", dates) if dates is not None else q
+
     if since is None:
         return len(getattr(base().execute(), "data", None) or [])
     removed = len(getattr(base().eq(API_MARKER, True).execute(), "data", None) or [])
@@ -928,14 +946,17 @@ def _delete_api_rows(db: Any, table: str, athlete_id: str, since: datetime | Non
     return removed
 
 
-def _purge_health(db: Any, athlete_id: str, since: datetime | None) -> int:
+def _purge_health(
+    db: Any, athlete_id: str, since: datetime | None, dates: list[str] | None = None
+) -> int:
+    """``dates`` (ISO days): only rows of those days."""
     from app.services import provider_purge
 
     removed = 0
     # Errors propagate: disconnect() keeps the token row until the purge succeeds, so a
     # retry (the user, or Garmin redelivering the notification) finishes the job.
     for table in _HEALTH_SOURCE_TABLES:
-        removed += _delete_api_rows(db, table, athlete_id, since)
+        removed += _delete_api_rows(db, table, athlete_id, since, dates)
     # Daily biometrics are merged across sources; metric_sources says which value came
     # from where. provider_purge.strip_biometrics_row clears Garmin's values and the scores
     # computed from them, and says when nothing measured is left (delete the row).
@@ -944,6 +965,8 @@ def _purge_health(db: Any, athlete_id: str, since: datetime | None) -> int:
     last_id: str | None = None
     while True:
         q = db.table("biometrics").select(cols).eq("athlete_id", athlete_id)
+        if dates is not None:
+            q = q.in_("date", dates)
         if last_id is not None:
             q = q.gt("id", last_id)
         rows = getattr(q.order("id").limit(_BIO_PAGE).execute(), "data", None) or []
@@ -971,18 +994,25 @@ def purge_garmin_data(
     activities: bool = True,
     health: bool = True,
     since: Any = None,
+    workout_ids: Any = None,
+    dates: Any = None,
 ) -> dict[str, int]:
     """Delete data that came from Garmin's API (Garmin's terms require it once the user
     withdraws consent; it is what the app tells the user will happen). ``since`` is when
     the official connection started (``consented_at``): Garmin rows from before it that
     the API never touched came from the user's own earlier password login and are kept.
-    None = unknown: every Garmin row goes."""
+    None = unknown: every Garmin row goes.
+
+    ``workout_ids`` / ``dates`` (ISO days) narrow the activity / health purge to those
+    workouts / days (the ingest undoing a write that raced a purge); None = all."""
     start = _since(since)
+    ids = None if workout_ids is None else sorted({str(w) for w in workout_ids})
+    days = None if dates is None else sorted({str(d)[:10] for d in dates})
     out: dict[str, int] = {}
-    if activities:
-        out["workouts"] = _purge_activities(db, athlete_id, start)
-    if health:
-        out["health_rows"] = _purge_health(db, athlete_id, start)
+    if activities and ids != []:
+        out["workouts"] = _purge_activities(db, athlete_id, start, ids)
+    if health and days != []:
+        out["health_rows"] = _purge_health(db, athlete_id, start, days)
     return out
 
 
@@ -1009,6 +1039,91 @@ async def _after_purge(db: Any, athlete_id: str) -> None:
         await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
     except Exception:  # noqa: BLE001
         logger.warning("[garmin_official] cache invalidation after purge failed", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Follow-up purge (in-flight writes)
+# ---------------------------------------------------------------------------
+#
+# The ingest checks the connection right before each write and again right after it
+# (garmin_official_ingest._confirm_write: a write that raced a purge undoes itself). What
+# that can miss (the replica died between the write and its second check, the check's read
+# failed, or a replica still on the previous release, which has no second check) is caught
+# by a second purge pass a few minutes later, longer than any single write takes.
+
+PURGE_FOLLOWUP_DELAY_S = 300
+
+
+def enqueue_purge_followup(
+    db: Any, athlete_id: str, connection_id: Any, since: Any, *,
+    activities: bool, health: bool, reason: str,
+) -> bool:
+    """Queue the delayed second pass of a purge (garmin_webhook_jobs, kind purge_followup).
+    The payload carries what the pass needs once the oauth row is gone. Never raises: a
+    failure is logged (the ingest's own post-write check still covers the race)."""
+    from app.services import garmin_official_jobs as jobs
+
+    payload = {
+        "athlete_id": athlete_id,
+        "connection_id": None if connection_id in (None, ANY_CONNECTION) else str(connection_id),
+        "since": None if since is None else str(since),
+        "activities": bool(activities),
+        "health": bool(health),
+        "reason": reason,
+    }
+    try:
+        job = jobs.enqueue_webhook_job(db, jobs.KIND_PURGE_FOLLOWUP, payload, delay_s=PURGE_FOLLOWUP_DELAY_S)
+    except Exception:  # noqa: BLE001
+        job = None
+    if not isinstance(job, dict):
+        logger.error("[garmin_official] couldn't queue the follow-up purge athlete_id=%s reason=%s", athlete_id, reason)
+        return False
+    return True
+
+
+async def run_purge_followup(db: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    """The delayed second pass of a purge: the same purge (kinds, ``since``) again, for
+    rows written after the first pass by a write already in flight. Idempotent. Raises on
+    a database error (the job is retried).
+
+    * No Garmin row any more (disconnected): purge the kinds again.
+    * The same connection generation, being torn down (tokens blanked): purge again.
+    * The same generation, still connected (a permission narrowing): purge only the kinds
+      still not granted; a kind shared again since is left alone.
+    * Any other row (the athlete reconnected, or linked another way): skipped. Rows the old
+      connection wrote late can't be told apart from the new connection's (same days, same
+      upsert keys, the marker set by both), so nothing is deleted on a guess."""
+    athlete_id = str(payload.get("athlete_id") or "")
+    if not athlete_id:
+        return {"skipped": "no_athlete"}
+    connection_id = payload.get("connection_id")
+    activities = bool(payload.get("activities"))
+    health = bool(payload.get("health"))
+    row = await asyncio.to_thread(load_connection, db, athlete_id)
+    if row is not None:
+        if row.get("auth_method") != AUTH_METHOD_OAUTH2 or row.get("connection_id") != connection_id:
+            logger.info("[garmin_official] follow-up purge skipped: athlete reconnected athlete_id=%s", athlete_id)
+            return {"skipped": "reconnected"}
+        if not _is_blanked(row):
+            granted = row.get("granted_permissions")
+            if granted is None:  # unknown = allowed: never purge on a guess
+                activities = health = False
+            else:
+                activities = activities and PERMISSION_ACTIVITY not in granted
+                health = health and PERMISSION_HEALTH not in granted
+            if not (activities or health):
+                logger.info("[garmin_official] follow-up purge skipped: shared again athlete_id=%s", athlete_id)
+                return {"skipped": "granted_again"}
+    purged = await asyncio.to_thread(
+        purge_garmin_data, db, athlete_id, activities=activities, health=health, since=payload.get("since"),
+    )
+    if any(purged.values()):
+        logger.warning(
+            "[garmin_official] follow-up purge removed late rows athlete_id=%s reason=%s purged=%s",
+            athlete_id, payload.get("reason"), purged,
+        )
+        await _after_purge(db, athlete_id)
+    return {"purged": purged}
 
 
 def _skipped(reason: str) -> dict[str, Any]:
@@ -1069,6 +1184,11 @@ async def disconnect(
     purged: dict[str, int] = {}
     kept_history = False
     if purge and official:
+        # Queued before the purge: it also catches a write that lands during it.
+        await asyncio.to_thread(
+            enqueue_purge_followup, db, athlete_id, generation, row.get("consented_at"),
+            activities=True, health=True, reason=reason,
+        )
         purged = await asyncio.to_thread(purge_garmin_data, db, athlete_id, since=row.get("consented_at"))
         await _after_purge(db, athlete_id)
         try:
@@ -1199,6 +1319,10 @@ async def handle_permission_changes(
         lost_activity = PERMISSION_ACTIVITY not in granted
         lost_health = PERMISSION_HEALTH not in granted
         if lost_activity or lost_health:  # idempotent: re-purging an empty kind is a no-op
+            await asyncio.to_thread(
+                enqueue_purge_followup, db, athlete_id, generation, row.get("consented_at"),
+                activities=lost_activity, health=lost_health, reason="permission_change",
+            )
             purged = await asyncio.to_thread(
                 purge_garmin_data, db, athlete_id,
                 activities=lost_activity, health=lost_health, since=row.get("consented_at"),

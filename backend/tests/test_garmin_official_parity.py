@@ -217,7 +217,25 @@ def test_daily_with_only_heart_rate_bumps_the_body_cache(stubs, monkeypatch):
 
 
 def test_device_activity_summary_alone_debriefs_after_a_delay(stubs):
-    _run(ing.process_notification({"activities": [ACTIVITY]}, _db_with_user()))
+    """The delayed debrief is a durable job (survives a restart), not an in-process timer."""
+    from tests.test_garmin_official_ingest import _db_with_jobs
+
+    db = _db_with_jobs()
+    _run(ing.process_notification({"activities": [ACTIVITY]}, db))
+    assert stubs.spawned == []
+    [job] = db.jobs.rows
+    assert job["kind"] == "debrief" and job["payload"]["workout_id"] == "w-1"
+    assert job["payload"]["athlete_id"] == "ath-1"
+    due = datetime.fromisoformat(job["next_attempt_at"]) - datetime.now(timezone.utc)
+    assert 100 < due.total_seconds() <= 120
+
+
+def test_delayed_debrief_falls_back_to_a_timer_when_the_queue_is_down(stubs):
+    from tests.test_garmin_official_ingest import _db_with_jobs
+
+    db = _db_with_jobs()
+    db.jobs.fail = True
+    _run(ing.process_notification({"activities": [ACTIVITY]}, db))
     assert stubs.spawned == ["_debrief_after_delay"]
 
 

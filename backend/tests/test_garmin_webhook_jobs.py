@@ -115,7 +115,7 @@ def test_account_event_on_the_data_url_is_run_from_the_job_and_retried(monkeypat
     body = {"deregistrations": [{"userId": "g-user-1", "userAccessToken": "secret"}], "activities": [ACTIVITY]}
     assert _post(db, json.dumps(body).encode(), monkeypatch).status_code == 200
     assert seen == [("deregistrations", [{"userId": "g-user-1"}], True)]  # token never stored
-    [job] = db.jobs.rows
+    [job] = [j for j in db.jobs.rows if j["kind"] == "notification"]
     assert job["payload"]["body"] == {"deregistrations": [{"userId": "g-user-1"}]}  # activities done
 
 
@@ -276,3 +276,146 @@ def test_file_retry_stops_when_the_budget_runs_out(stubs, mock_http, monkeypatch
     assert stats["skipped"] == 1
     assert len(mock_http.calls) == 1  # the second try had no slot: not sent
     stubs.enqueue.assert_awaited_once_with(FILE_ENTRY, connection_id="gen-1")
+
+
+# ---------------------------------------------------------------------------
+# A write that races a purge undoes itself (checked again right after the write)
+
+
+def _gone_after_write(stubs, *, newer=False):
+    """The connection the batch was read against is gone by the post-write check; with
+    ``newer`` the athlete has reconnected (a newer connection shares everything)."""
+    from app.services import garmin_official
+
+    def state(athlete_id, connection_id, permission):
+        return bool(newer) if connection_id is garmin_official.ANY_CONNECTION else False
+
+    stubs.after_write = state
+
+
+def test_write_that_raced_a_purge_is_undone_scoped_to_what_it_wrote(stubs):
+    _user(stubs, consented_at="2025-12-01T00:00:00+00:00")
+    _gone_after_write(stubs)
+    db = _db_with_jobs()
+    stats = _run(ing.process_notification({"activities": [ACTIVITY], "dailies": [DAILY]}, db))
+    assert stats == {"saved": 0, "skipped": 2, "failed": 0}
+    calls = [c.kwargs for c in stubs.undo.call_args_list]
+    assert calls == [
+        {"activities": True, "health": False, "since": "2025-12-01T00:00:00+00:00",
+         "workout_ids": ["w-1"], "dates": []},
+        {"activities": False, "health": True, "since": "2025-12-01T00:00:00+00:00",
+         "workout_ids": [], "dates": [DAILY["calendarDate"]]},
+    ]
+    assert stubs.post_checks[:2] == [("ath-1", "gen-1", "ACTIVITY_EXPORT"), ("ath-1", ing.garmin_official.ANY_CONNECTION, "ACTIVITY_EXPORT")]
+    # Nothing counts as stored: no "last data" stamp, no debrief for the undone workout.
+    stubs.mark_push.assert_not_called()
+    assert stubs.spawned == [] and db.jobs.rows == []
+
+
+def test_write_kept_when_a_newer_connection_covers_it(stubs):
+    _user(stubs)
+    _gone_after_write(stubs, newer=True)
+    stats = _run(ing.process_notification({"hrv": [HRV]}, _db_with_jobs()))
+    assert stats["saved"] == 1
+    stubs.undo.assert_not_called()
+
+
+def test_failed_post_write_read_is_not_undone(stubs):
+    """Unknown is not gone: the purge's delayed second pass decides instead."""
+    _user(stubs)
+    stubs.after_write = None
+    stats = _run(ing.process_notification({"hrv": [HRV]}, _db_with_jobs()))
+    assert stats["saved"] == 1
+    stubs.undo.assert_not_called()
+    assert stubs.post_checks == [("ath-1", "gen-1", "HEALTH_EXPORT")]
+
+
+def test_permission_withdrawn_during_a_health_write_undoes_those_days(stubs):
+    _user(stubs)
+    stubs.after_write = lambda a, c, p: p != "HEALTH_EXPORT"
+    stats = _run(ing.process_notification({"sleeps": [{**DAILY, "calendarDate": "2025-12-29"}], "activities": [ACTIVITY]}, _db_with_jobs()))
+    assert stats["saved"] == 1  # the activity stands
+    [call] = stubs.undo.call_args_list
+    assert call.kwargs["health"] is True and call.kwargs["dates"] == ["2025-12-29"]
+
+
+def test_a_save_that_fails_part_way_is_still_checked(stubs, monkeypatch):
+    _user(stubs)
+    _gone_after_write(stubs)
+
+    def bio(*a, **k):
+        raise RuntimeError("db blip after the heart rate went in")
+
+    monkeypatch.setattr(ing, "process_and_save_biometrics", bio)
+    stats = _run(ing.process_notification({"dailies": [DAILY]}, _db_with_jobs()))
+    assert stats["failed"] == 1
+    assert stubs.undo.call_args.kwargs["dates"] == [DAILY["calendarDate"]]
+
+
+def test_activity_file_written_after_the_connection_went_is_undone(stubs, mock_http, monkeypatch):
+    _user(stubs)
+    mock_http.routes[FILE_URL] = httpx.Response(200, content=FIT)
+    monkeypatch.setattr(ing.garmin_svc, "_parse_fit", lambda data, aid: _parsed())
+    _gone_after_write(stubs)
+    db = _db_with_user()
+    _stored(db, {"id": "w-9", "started_at": "2025-12-29T09:20:00+00:00", "duration_seconds": 3, "sport": "bike"})
+    stats = _run(ing.process_notification({"activityFiles": [FILE_ENTRY]}, db))
+    assert stats["skipped"] == 1
+    stubs.streams.assert_called_once()  # it was written ...
+    assert stubs.undo.call_args.kwargs["workout_ids"] == ["w-9"]  # ... and undone
+    stubs.enqueue.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Delayed jobs: debrief and unknown kinds
+
+
+def test_debrief_job_runs_the_claiming_debrief_and_is_deleted(monkeypatch):
+    import app.services.coach_notifications as cn
+
+    debrief = AsyncMock(return_value=None)
+    monkeypatch.setattr(cn, "post_workout_debrief", debrief)
+    db = _db_with_jobs()
+    assert jobs.enqueue_debrief(db, "ath-1", "w-1") is True
+    # A redelivered summary while it is queued doesn't queue a second one.
+    assert jobs.enqueue_debrief(db, "ath-1", "w-1") is True
+    [job] = db.jobs.rows
+    assert job["kind"] == "debrief" and job["dedupe_key"] == "debrief:ath-1:w-1"
+    claimed = {**job, "attempts": 1}
+    db.rpc = lambda name, params: SimpleNamespace(execute=lambda: SimpleNamespace(data=[claimed]))
+    assert _run(jobs.webhook_jobs_tick(db))["done"] == 1
+    debrief.assert_awaited_once_with(db, "ath-1", "w-1")
+    assert db.jobs.rows == []
+
+
+def test_debrief_job_is_a_no_op_once_the_workout_was_debriefed(monkeypatch):
+    """post_workout_debrief claims each workout once: the delayed job after the details
+    already sent it (or a second run of the job) sends nothing."""
+    import app.services.coach_notifications as cn
+
+    monkeypatch.setattr(cn, "load_prefs", lambda db, a: {"types": {"debrief": {"on": True}}})
+    claims = []
+    monkeypatch.setattr(cn, "claim", lambda a, k, key: claims.append(key))
+    db = _db_with_user()
+    db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = (
+        SimpleNamespace(data=[{"id": "w-1", "notified_at": "2025-12-29T10:00:00+00:00"}])
+    )
+    read = db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute
+    _run(jobs._run_debrief(db, {"athlete_id": "ath-1", "workout_id": "w-1"}))
+    assert read.called and claims == []  # it looked, saw notified_at, sent nothing
+
+
+def test_unknown_job_kind_is_left_queued_not_deleted():
+    db = _db_with_jobs()
+    db.jobs.rows.append({"id": "j-new", "kind": "from_a_newer_release", "payload": {}, "attempts": 1})
+    assert _run(jobs._run_and_finish(db, dict(db.jobs.rows[0]))) == "unknown"
+    assert [r["id"] for r in db.jobs.rows] == ["j-new"]
+
+
+def test_delayed_job_is_due_later_not_now():
+    db = _db_with_jobs()
+    job = jobs.enqueue_webhook_job(db, jobs.KIND_DEBRIEF, {"athlete_id": "a", "workout_id": "w"}, delay_s=120)
+    from datetime import datetime, timezone
+
+    due = (datetime.fromisoformat(job["next_attempt_at"]) - datetime.now(timezone.utc)).total_seconds()
+    assert 100 < due <= 120

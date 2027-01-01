@@ -273,9 +273,14 @@ def purge_provider_workouts(
     *,
     row_filter: Callable[[dict[str, Any]], bool] | None = None,
     extra_columns: str | None = None,
+    workout_ids: Any = None,
 ) -> None:
     """Purge ``provider`` from every workout it touched; ``row_filter`` (given the row with
-    ``extra_columns`` selected too) limits it to some of them."""
+    ``extra_columns`` selected too) limits it to some of them. ``workout_ids`` (an
+    iterable of ids): only those workouts are read (empty: nothing to do)."""
+    ids = None if workout_ids is None else sorted({str(w) for w in workout_ids})
+    if ids is not None and not ids:
+        return
     touched = f"source.eq.{provider},primary_source.eq.{provider},source_ids->{provider}.not.is.null"
     if provider == "garmin":
         touched += ",garmin_activity_id.not.is.null"
@@ -283,6 +288,8 @@ def purge_provider_workouts(
     last_id: str | None = None
     while True:
         q = db.table("workouts").select(cols).eq("athlete_id", athlete_id).or_(touched)
+        if ids is not None:
+            q = q.in_("id", ids)
         if last_id is not None:
             q = q.gt("id", last_id)
         rows = _data(q.order("id").limit(_PAGE).execute())

@@ -84,7 +84,9 @@ FILE_WAIT = "wait"  # the activity isn't stored yet: kept and retried
 FILE_RETRY = "retry"  # download failed for a passing reason (or no download slot): retried
 
 # A device activity's debrief waits for its details / file (zones, TSS, laps); if neither
-# comes, it goes out this long after the summary anyway.
+# comes, a durable delayed job (garmin_official_jobs, kind debrief) sends it this long
+# after the summary anyway. The in-process timer is only the fallback when that job
+# couldn't be stored.
 DEBRIEF_FALLBACK_DELAY_S = 120.0
 
 # Power samples: each value holds until the next sample; a longer gap (a pause) adds 1 s.
@@ -150,6 +152,8 @@ async def get_garmin_user(db: Any, garmin_user_id: Any) -> dict[str, Any] | None
         "access_token": token,
         "connection_id": row.get("connection_id"),
         "granted_permissions": row.get("granted_permissions"),
+        # When the connection started: scopes the undo of a write that raced a purge.
+        "consented_at": row.get("consented_at"),
     }
 
 
@@ -179,6 +183,77 @@ async def _may_write(db: Any, athlete_id: str, connection_id: Any, permission: s
             "[garmin.ingest] connection gone or %s withdrawn; not written athlete_id=%s", permission, athlete_id
         )
     return bool(ok)
+
+
+def _new_write_scope(ctx: dict[str, Any] | None) -> dict[str, set[str]]:
+    """Start recording what one save writes (workout ids, ISO days) for _confirm_write."""
+    scope: dict[str, set[str]] = {"workouts": set(), "days": set()}
+    if ctx is not None:
+        ctx["_written"] = scope
+    return scope
+
+
+def _note_days(ctx: dict[str, Any] | None, *days: Any) -> None:
+    scope = (ctx or {}).get("_written")
+    if scope is not None:
+        scope["days"].update(str(d.isoformat() if isinstance(d, date) else d)[:10] for d in days if d)
+
+
+async def _confirm_write(
+    db: Any, athlete_id: str, ctx: dict[str, Any] | None, permission: str, written: dict[str, set[str]]
+) -> bool:
+    """Right after a write: is its connection still there (same generation, not being torn
+    down) and still sharing ``permission``? A purge that started between the check before
+    the write and the write itself has already run past this data, so when the answer is
+    no, the write undoes itself: the same purge, scoped to the workouts / days it just
+    wrote. Returns True when the write stands.
+
+    Not undone (left to the purge's delayed second pass, garmin_official.run_purge_followup):
+    a failed read (unknown is not "gone"), and a write whose athlete has meanwhile
+    reconnected with a newer connection that shares this kind: that connection covers the
+    data, and its own rows for the same days can't be told apart. Never raises."""
+    ctx = ctx or {}
+    connection_id = ctx.get("connection_id", garmin_official.ANY_CONNECTION)
+    try:
+        state = await asyncio.to_thread(garmin_official.connection_state, db, athlete_id, connection_id, permission)
+        if state is not False:
+            if state is None:
+                logger.warning("[garmin.ingest] post-write connection check failed; left to the purge follow-up athlete_id=%s", athlete_id)
+            return True
+        workouts = sorted(written.get("workouts") or ())
+        days = sorted(written.get("days") or ())
+        if not workouts and not days:
+            return False
+        current = await asyncio.to_thread(
+            garmin_official.connection_state, db, athlete_id, garmin_official.ANY_CONNECTION, permission
+        )
+        if current is not False:
+            logger.info(
+                "[garmin.ingest] connection replaced during a write; %s athlete_id=%s",
+                "kept under the new connection" if current else "left to the purge follow-up", athlete_id,
+            )
+            return True
+        activities = permission == garmin_official.PERMISSION_ACTIVITY
+        purged = await asyncio.to_thread(
+            lambda: garmin_official.purge_garmin_data(
+                db, athlete_id, activities=activities, health=not activities,
+                since=ctx.get("consented_at"), workout_ids=workouts, dates=days,
+            )
+        )
+        logger.info(
+            "[garmin.ingest] connection gone or %s withdrawn during a write; undone athlete_id=%s purged=%s",
+            permission, athlete_id, purged,
+        )
+        for key in ("debrief_now", "debrief_later"):
+            if isinstance(ctx.get(key), set):
+                ctx[key].difference_update(workouts)
+        await garmin_official._after_purge(db, athlete_id)
+    except Exception as exc:  # noqa: BLE001 - the purge's delayed second pass catches it
+        logger.error(
+            "[garmin.ingest] undoing a write that raced a purge failed athlete_id=%s error=%s",
+            athlete_id, type(exc).__name__,
+        )
+    return False
 
 
 def _mark_push(db: Any, athlete_id: str, connection_id: Any = garmin_official.ANY_CONNECTION) -> None:
@@ -843,6 +918,8 @@ def _note_workout(
     """
     if ctx is None:
         return
+    if ctx.get("_written") is not None:
+        ctx["_written"]["workouts"].add(workout_id)
     ctx.setdefault("workouts", {})[workout_id] = started
     if debrief == "now":
         ctx.setdefault("debrief_now", set()).add(workout_id)
@@ -1183,6 +1260,9 @@ async def save_activity_file(
             await asyncio.to_thread(garmin_svc._persist_activity_laps, db, workout_id, athlete_id, laps)
         await _rescore_from_file(db, athlete_id, activity_id, workout_id, session)
         await asyncio.to_thread(_mark_workout, db, workout_id, device_name_of(entry))
+        file_ctx = {**(ctx or {}), "connection_id": connection_id}
+        if not await _confirm_write(db, athlete_id, file_ctx, permission, {"workouts": {workout_id}}):
+            return FILE_DROPPED
     started = _utc(workout.get("started_at")) or _epoch(entry.get("startTimeInSeconds")) or datetime.now(timezone.utc)
     # Day strain and the PMC follow the new zones / TSS; the debrief claims each workout
     # once, so a debrief already sent after the details isn't repeated.
@@ -1195,6 +1275,7 @@ async def save_daily(db: Any, athlete_id: str, summary: dict[str, Any], ctx: dic
     if day is None:
         return False
     heart_rates = heart_rates_from_daily(summary)
+    _note_days(ctx, day)
     await garmin_svc.store_heart_rate_series_and_detect(athlete_id, db, day, heart_rates)
     has_hr = bool(heart_rates["heartRateValues"])
     if has_hr:
@@ -1217,6 +1298,7 @@ async def save_sleep(db: Any, athlete_id: str, summary: dict[str, Any], ctx: dic
     if day is None:
         return False
     wrote = False
+    _note_days(ctx, day)
     segments = sleep_stage_segments(summary)
     if segments:
         await asyncio.to_thread(garmin_svc.save_sleep_stage_segments, athlete_id, db, day, segments)
@@ -1228,6 +1310,7 @@ async def save_sleep(db: Any, athlete_id: str, summary: dict[str, Any], ctx: dic
         offset_min = await asyncio.to_thread(garmin_svc._athlete_offset_min, db, athlete_id)
         nap_days = await asyncio.to_thread(garmin_svc.save_garmin_naps, athlete_id, db, naps, offset_min)
         period_days.update(d for d in (nap_days or []) if isinstance(d, str))
+        _note_days(ctx, *period_days)
         wrote = True
     payload = garmin_svc._daily_biometrics_from_garmin(day, shape_sleep(summary), None, None)
     if payload is not None:
@@ -1248,6 +1331,7 @@ async def save_hrv(db: Any, athlete_id: str, summary: dict[str, Any], ctx: dict[
     )
     if payload is None:
         return False
+    _note_days(ctx, day)
     await asyncio.to_thread(lambda: process_and_save_biometrics(payload, athlete_id, db, skip_pmc_recalc=True, via_garmin_api=True))
     return True
 
@@ -1258,6 +1342,7 @@ async def save_body_comp(db: Any, athlete_id: str, summary: dict[str, Any], ctx:
     row = weigh_in_from_body_comp(summary)  # carries the via_garmin_api marker
     if row is None:
         return False
+    _note_days(ctx, row["date"])
     n = await asyncio.to_thread(save_garmin_weigh_ins, db, athlete_id, [row])
     if n:
         from app.core.cache_invalidation import invalidate_athlete_caches
@@ -1274,6 +1359,7 @@ async def save_skin_temp(db: Any, athlete_id: str, summary: dict[str, Any], ctx:
     payload = garmin_svc._daily_biometrics_from_garmin(day, sleep, None, None)
     if payload is None or payload.skin_temp_deviation_c is None:  # out of bounds
         return False
+    _note_days(ctx, day)
     await asyncio.to_thread(lambda: process_and_save_biometrics(payload, athlete_id, db, skip_pmc_recalc=True, via_garmin_api=True))
     return True
 
@@ -1366,6 +1452,7 @@ async def save_pulse_ox(db: Any, athlete_id: str, summary: dict[str, Any], ctx: 
         )
         if payload is None or payload.spo2_pct is None:  # out of bounds
             continue
+        _note_days(ctx, night["date"])
         await asyncio.to_thread(lambda p=payload: process_and_save_biometrics(p, athlete_id, db, skip_pmc_recalc=True, via_garmin_api=True))
         wrote = True
     return wrote
@@ -1447,9 +1534,9 @@ async def _save_with_retry(saver, *args) -> Any:
 
 
 async def _debrief_after_delay(db: Any, athlete_id: str, workout_id: str) -> None:
-    """Fallback debrief for a device activity whose details / file haven't come (or came in
-    a notification this process didn't handle). post_workout_debrief claims each workout once,
-    so it is a no-op when the details already sent it."""
+    """In-process fallback when the delayed debrief job couldn't be stored: the debrief of a
+    device activity whose details / file haven't come. post_workout_debrief claims each
+    workout once, so it is a no-op when the details already sent it."""
     from app.services.coach_notifications import post_workout_debrief
 
     await asyncio.sleep(DEBRIEF_FALLBACK_DELAY_S)
@@ -1506,8 +1593,13 @@ async def _finish_athlete(db: Any, athlete_id: str, ctx: dict[str, Any]) -> None
         # Checks recency and claims each workout once, so a redelivery never re-notifies.
         for workout_id in sorted(now):
             spawn_background(post_workout_debrief(db, athlete_id, workout_id))
-        for workout_id in sorted(later):
-            spawn_background(_debrief_after_delay(db, athlete_id, workout_id))
+        if later:
+            from app.services import garmin_official_jobs as jobs
+
+            for workout_id in sorted(later):
+                # Durable: a restart before it is due doesn't lose it.
+                if not await asyncio.to_thread(jobs.enqueue_debrief, db, athlete_id, workout_id):
+                    spawn_background(_debrief_after_delay(db, athlete_id, workout_id))
 
 
 async def _keep_activity_file(entry: dict[str, Any], connection_id: Any = None) -> None:
@@ -1558,7 +1650,10 @@ async def process_notification(
                 if not _granted(user, permission):
                     stats["skipped"] += 1
                     continue
-                ctx = ctxs.setdefault(athlete_id, {"garmin_user_id": uid, "connection_id": connection_id})
+                ctx = ctxs.setdefault(
+                    athlete_id,
+                    {"garmin_user_id": uid, "connection_id": connection_id, "consented_at": user.get("consented_at")},
+                )
                 token = user.get("access_token")
                 if summary_type == FILE_TYPE:
                     # Takes the athlete lock itself, only around its writes (not the download).
@@ -1576,7 +1671,19 @@ async def process_notification(
                         if not await _may_write(db, athlete_id, connection_id, permission):
                             ok = False
                         else:
-                            ok = await _save_with_retry(saver, db, athlete_id, summary, ctx)
+                            written = _new_write_scope(ctx)
+                            try:
+                                ok = await _save_with_retry(saver, db, athlete_id, summary, ctx)
+                            except Exception:
+                                # Part of it may be stored: the same check (and undo).
+                                if written["workouts"] or written["days"]:
+                                    await _confirm_write(db, athlete_id, ctx, permission, written)
+                                raise
+                            finally:
+                                ctx.pop("_written", None)
+                            # Re-checked after the write: a purge may have run meanwhile.
+                            if ok and not await _confirm_write(db, athlete_id, ctx, permission, written):
+                                ok = False
                     stats["saved" if ok else "skipped"] += 1
                     ctx["touched"] = ctx.get("touched") or bool(ok)
             except Exception as exc:
@@ -1616,7 +1723,9 @@ async def retry_activity_file(db: Any, entry: dict[str, Any], connection_id: Any
         logger.info("[garmin.ingest] kept activity file from an older connection or withdrawn permission; dropped")
         return FILE_DROPPED
     athlete_id = user["athlete_id"]
-    ctx: dict[str, Any] = {"garmin_user_id": uid, "connection_id": connection_id}
+    ctx: dict[str, Any] = {
+        "garmin_user_id": uid, "connection_id": connection_id, "consented_at": user.get("consented_at"),
+    }
     outcome = await save_activity_file(
         db, athlete_id, user.get("access_token"), entry, ctx, connection_id=connection_id
     )
