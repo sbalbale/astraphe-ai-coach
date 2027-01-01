@@ -76,7 +76,7 @@
 	},
 	"dependencies": {
 		"@aparajita/capacitor-secure-storage": "8.0.1",
-		"@capacitor/app": "8.1.0",
+		"@capacitor/app": "9.0.3",
 		"@capacitor/browser": "8.0.3",
 		"@capacitor/core": "8.7.2",
 		"@capacitor/ios": "8.7.2",
