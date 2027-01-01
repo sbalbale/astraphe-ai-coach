@@ -8,6 +8,7 @@
   import { biometricFromGarmin } from '$lib/utils/garminConnect';
   import HealthEstimateNote from '$lib/components/HealthEstimateNote.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import BaselineBar from '$lib/components/BaselineBar.svelte';
   import DashedNote from '$lib/components/ui/DashedNote.svelte';
   import { afterNavigate, goto, replaceState } from '$app/navigation';
@@ -307,6 +308,11 @@
   // (An AI analysis used to be requested here on every day change and never shown,
   // costing an LLM generation per view. Removed; the dashboard summary covers it.)
 
+  // The series hasn't loaded (first start, nothing cached) or its request failed: that is
+  // not "last night hasn't synced" (AST-33), so say it's loading or didn't load.
+  const recoveryUnloaded = $derived(athleteStore.biometrics == null && athleteStore.initialLoadDone);
+  const recoveryLoadFailed = $derived(recoveryUnloaded && athleteStore.biometricsLoadFailed);
+
   // Garmin attribution (brand guidelines): the wide header's eyebrow (a date) carries it; the
   // phone has no eyebrow here, so each card showing Garmin data says it in its title.
   const garminSource = $derived(biometricFromGarmin(headlineRow));
@@ -321,7 +327,7 @@
   const garminTrend = $derived(days.some((day) => biometricFromGarmin(day.data, ['hrv_rmssd', 'resting_hr'])));
 </script>
 
-{#if viewport.wide && !(showConnectPrompt || showRecoverySetup) && hasData}
+{#if viewport.wide && !(showConnectPrompt || showRecoverySetup) && hasData && !recoveryUnloaded}
   <div class="flex-1 flex flex-col gap-6">
     <BodyScoreTabs active="recovery" day={d.date} />
     <RecoveryWide
@@ -352,6 +358,10 @@
     <DashedNote label="Meanwhile" layout="inline">
       Strain still works from your workouts, and training load — fitness, fatigue and form — doesn't need a wearable.
     </DashedNote>
+  {:else if recoveryLoadFailed}
+    <LoadErrorCard title="Couldn't load recovery" retrying={checking} onretry={checkSync} />
+  {:else if recoveryUnloaded}
+    <div aria-busy="true" aria-label="Loading recovery" class="h-[240px] rounded-[24px] bg-bg2 animate-pulse"></div>
   {:else if !hasData}
     <EmptyStateCard
       icon="refresh"
