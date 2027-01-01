@@ -15,6 +15,12 @@ describe('navTo', () => {
     navTo('/dashboard');
     expect(gotoMock).toHaveBeenCalledWith('/dashboard', { keepFocus: true, noScroll: true });
   });
+
+  it('refuses Capacitor internal paths', () => {
+    navTo('/%5Fcapacitor_file_/x');
+    navTo('/_Capacitor_file_/x');
+    expect(gotoMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('installInAppLinkInterceptor', () => {
@@ -35,6 +41,19 @@ describe('installInAppLinkInterceptor', () => {
     uninstall();
     anchor.remove();
   });
+
+  it.each(['/_capacitor_file_/private/db.sqlite', '/_CAPACITOR_FILE_/x', '/%5Fcapacitor_file_/x', '/a/../_capacitor_file_/x'])(
+    'blocks same-origin links into Capacitor internals (%s)',
+    (href) => {
+      const uninstall = installInAppLinkInterceptor();
+      const { anchor, event } = makeAnchorClickEvent(href);
+      anchor.dispatchEvent(event);
+      expect(gotoMock).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(true);
+      uninstall();
+      anchor.remove();
+    }
+  );
 
   it('ignores clicks with modifier keys / non-left button', () => {
     const uninstall = installInAppLinkInterceptor();

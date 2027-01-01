@@ -336,6 +336,74 @@ function toVersionConfig(hostingConfig) {
   return config;
 }
 
+/**
+ * The Content-Security-Policy header in firebase.json carries `script-src 'self'
+ * {INDEX_SCRIPT_HASHES}`. SvelteKit's index.html has an inline bootstrap script whose hash
+ * changes every build (svelte.config.js puts it in a <meta> CSP), so the header's hashes are
+ * filled in here from that meta tag. Only well-formed hash sources are copied. The deploy
+ * fails, rather than shipping a site whose header blocks its own bootstrap or API calls, if
+ * the meta tag or its hashes are missing, or if the meta policy allows a source the header
+ * does not.
+ */
+const INDEX_SCRIPT_HASHES = "{INDEX_SCRIPT_HASHES}";
+const HASH_SOURCE_RE = /^'sha(?:256|384|512)-[A-Za-z0-9+/]+={0,2}'$/;
+
+function parseCsp(policy) {
+  const directives = new Map();
+  for (const part of policy.split(";")) {
+    const [name, ...sources] = part.trim().split(/\s+/);
+    if (name) directives.set(name.toLowerCase(), sources);
+  }
+  return directives;
+}
+
+function decodeHtmlAttr(value) {
+  return value
+    .replaceAll("&#39;", "'")
+    .replaceAll("&apos;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&");
+}
+
+async function fillCspScriptHashes(versionConfig, publicDir) {
+  const cspHeaders = (versionConfig.headers ?? []).filter((entry) =>
+    Object.values(entry.headers).some((value) => value.includes(INDEX_SCRIPT_HASHES))
+  );
+  if (!cspHeaders.length) return;
+
+  const indexHtml = await readFile(path.join(publicDir, "index.html"), "utf8");
+  const meta = indexHtml.match(/<meta\s+http-equiv=["']?content-security-policy["']?\s+content="([^"]*)"/i);
+  if (!meta) {
+    throw new Error("index.html has no Content-Security-Policy <meta> tag to take script hashes from.");
+  }
+  const metaCsp = parseCsp(decodeHtmlAttr(meta[1]));
+  const hashes = (metaCsp.get("script-src") ?? []).filter((source) => HASH_SOURCE_RE.test(source));
+  if (!hashes.length) {
+    throw new Error("index.html's CSP <meta> tag has no script-src hashes.");
+  }
+
+  for (const entry of cspHeaders) {
+    for (const [key, value] of Object.entries(entry.headers)) {
+      if (!value.includes(INDEX_SCRIPT_HASHES)) continue;
+      const filled = value.replace(INDEX_SCRIPT_HASHES, hashes.join(" "));
+      const headerCsp = parseCsp(filled);
+      for (const [directive, sources] of metaCsp) {
+        const allowed = headerCsp.get(directive);
+        if (!allowed) continue;
+        const missing = sources.filter((source) => !allowed.includes(source));
+        if (missing.length) {
+          throw new Error(
+            `firebase.json ${key} ${directive} is missing ${missing.join(" ")}, which the build's <meta> CSP allows; ` +
+              "update firebase.json so the header doesn't block the app."
+          );
+        }
+      }
+      entry.headers[key] = filled;
+    }
+  }
+  console.log(`Filled ${hashes.length} index.html script hash(es) into the CSP header.`);
+}
+
 function shouldIgnore(relativePath) {
   const normalized = relativePath.replaceAll(path.sep, "/");
   const parts = normalized.split("/");
@@ -434,6 +502,7 @@ async function main() {
   }
 
   const versionConfig = toVersionConfig(hostingConfig);
+  await fillCspScriptHashes(versionConfig, publicDir);
   const { files, compressedByHash } = await collectFiles(publicDir);
   const fileCount = Object.keys(files).length;
 
