@@ -668,7 +668,7 @@
       <p class="m-0 text-[13px] text-text1 leading-relaxed">Enter the verification code from your Garmin MFA method to finish connecting.</p>
       <label class="flex flex-col gap-1.5">
         <span class="text-xs text-text2">Verification code</span>
-        <input class="{field} font-mono" bind:value={garminMfaCode} inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" enterkeyhint="done" />
+        <input class="{field} font-mono" bind:value={garminMfaCode} inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go" />
       </label>
       {#if garminError}<p class="m-0 text-xs text-red">{garminError}</p>{/if}
       <div class="flex gap-2">

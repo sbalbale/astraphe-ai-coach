@@ -54,8 +54,10 @@ export function isTextEntry(el: Element | null | undefined): el is HTMLElement {
  */
 export function keyboardInsetFromViewport(
   layoutHeight: number,
-  vv: { height: number; offsetTop: number }
+  vv: { height: number; offsetTop: number; scale?: number }
 ): number {
+  // Pinch-zoomed in, the visual viewport is smaller too: that is not a keyboard.
+  if (vv.scale != null && Math.abs(vv.scale - 1) > 0.01) return 0;
   const inset = Math.round(layoutHeight - vv.height - vv.offsetTop);
   return inset >= MIN_KEYBOARD_PX ? inset : 0;
 }
@@ -184,7 +186,9 @@ export function wantsAccessoryBar(el: Element | null): boolean {
 export function applyKeyboardInset(px: number, root: HTMLElement = document.documentElement): void {
   const inset = Math.max(0, Math.round(px));
   root.style.setProperty('--keyboard-inset', `${inset}px`);
-  root.classList.toggle('keyboard-open', inset > 0);
+  // iPad with a hardware keyboard still reports the shortcut bar (~55px): lift the page by it,
+  // but it covers no tab bar.
+  root.classList.toggle('keyboard-open', inset >= MIN_KEYBOARD_PX);
 }
 
 function currentInset(): number {
@@ -240,18 +244,22 @@ export function initKeyboard(): () => void {
     cleanups.push(() => document.removeEventListener(type, fn, opts));
   };
 
-  // Return = next field.
-  on('keydown', (e) => void handleEnterKey(e));
+  const native = Capacitor.isNativePlatform();
+  const touch = native || !!window.matchMedia?.('(pointer: coarse)').matches;
+
+  // Return = next field / close the keyboard. Only for on-screen keyboards: with a hardware
+  // keyboard on a desktop, Enter keeps submitting the form as it always has.
+  if (touch) on('keydown', (e) => void handleEnterKey(e));
 
   // Tap outside a field: close the keyboard. A tap, not a drag: scrolling a form keeps it open.
-  let touch: { x: number; y: number; t: number } | null = null;
+  let tap: { x: number; y: number; t: number } | null = null;
   on('touchstart', (e) => {
     const t = e.touches[0];
-    touch = e.touches.length === 1 && t ? { x: t.clientX, y: t.clientY, t: Date.now() } : null;
+    tap = e.touches.length === 1 && t ? { x: t.clientX, y: t.clientY, t: Date.now() } : null;
   }, { passive: true, capture: true });
   on('touchend', (e) => {
-    const start = touch;
-    touch = null;
+    const start = tap;
+    tap = null;
     const t = e.changedTouches[0];
     if (!start || !t) return;
     if (Math.hypot(t.clientX - start.x, t.clientY - start.y) > 10 || Date.now() - start.t > 600) return;
@@ -265,7 +273,7 @@ export function initKeyboard(): () => void {
     requestAnimationFrame(() => revealFocusedField());
   });
 
-  if (Capacitor.isNativePlatform()) {
+  if (native) {
     const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
     if (meta) meta.content = nativeViewportContent(meta.content);
     document.documentElement.classList.add('native-keyboard');
@@ -283,7 +291,10 @@ export function initKeyboard(): () => void {
           Keyboard.addListener('keyboardWillHide', () => applyKeyboardInset(0))
         ]);
         cleanups.push(() => handles.forEach((h) => void h.remove()));
-        if (disposed) handles.forEach((h) => void h.remove());
+        if (disposed) {
+          handles.forEach((h) => void h.remove());
+          return;
+        }
         installAccessoryBar(Keyboard, on);
       })
       .catch(() => {
@@ -292,7 +303,7 @@ export function initKeyboard(): () => void {
     cleanups.push(() => {
       disposed = true;
     });
-  } else if (window.visualViewport && window.matchMedia?.('(pointer: coarse)').matches) {
+  } else if (window.visualViewport && touch) {
     const vv = window.visualViewport;
     let frame = 0;
     let wasOpen = false;

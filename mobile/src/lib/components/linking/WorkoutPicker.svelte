@@ -87,7 +87,7 @@
     aria-modal="true"
     aria-labelledby="link-picker-title"
     class="keyboard-fit relative flex flex-col gap-3 bg-popover border-popover-border text-text0 {wide ? 'w-full max-w-[520px] max-h-[80dvh] rounded-[24px] border p-5' : 'h-[min(640px,88dvh)] rounded-t-[28px] border-t px-4 pt-2.5'}"
-    style={wide ? undefined : 'padding-bottom: max(20px, env(safe-area-inset-bottom, 0px));'}
+    style={wide ? undefined : 'padding-bottom: max(20px, calc(env(safe-area-inset-bottom, 0px) - var(--keyboard-inset, 0px)));'}
   >
     {#if !wide}<span aria-hidden="true" class="self-center w-10 h-1 rounded-sm bg-border"></span>{/if}
     <div class="flex justify-between items-start gap-3">

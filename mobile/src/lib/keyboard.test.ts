@@ -59,6 +59,11 @@ describe('keyboardInsetFromViewport', () => {
     expect(keyboardInsetFromViewport(874, { height: 538, offsetTop: 120 })).toBe(216);
   });
 
+  it('ignores a pinch-zoomed visual viewport', () => {
+    expect(keyboardInsetFromViewport(800, { height: 400, offsetTop: 0, scale: 2 })).toBe(0);
+    expect(keyboardInsetFromViewport(874, { height: 538, offsetTop: 0, scale: 1 })).toBe(336);
+  });
+
   it('ignores small gaps (browser toolbars), so the tab bar does not flicker', () => {
     expect(keyboardInsetFromViewport(874, { height: 874 - MIN_KEYBOARD_PX + 1, offsetTop: 0 })).toBe(0);
     expect(keyboardInsetFromViewport(874, { height: 874, offsetTop: 0 })).toBe(0);
@@ -240,6 +245,9 @@ describe('applyKeyboardInset', () => {
     applyKeyboardInset(336.4);
     expect(root.style.getPropertyValue('--keyboard-inset')).toBe('336px');
     expect(root.classList.contains('keyboard-open')).toBe(true);
+    applyKeyboardInset(55); // iPad shortcut bar over a hardware keyboard
+    expect(root.style.getPropertyValue('--keyboard-inset')).toBe('55px');
+    expect(root.classList.contains('keyboard-open')).toBe(false);
     applyKeyboardInset(-5);
     expect(root.style.getPropertyValue('--keyboard-inset')).toBe('0px');
     expect(root.classList.contains('keyboard-open')).toBe(false);
@@ -269,7 +277,22 @@ describe('dismissKeyboardOnDrag', () => {
 });
 
 describe('initKeyboard (browser)', () => {
+  const coarse = () => vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('coarse') }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('leaves Enter alone on a desktop with a hardware keyboard', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    html('<form><input id="a" enterkeyhint="next"><input id="b"></form>');
+    const cleanup = initKeyboard();
+    const a = document.getElementById('a') as HTMLInputElement;
+    a.focus();
+    a.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(document.activeElement?.id).toBe('a');
+    cleanup();
+  });
+
   it('moves the focus on Return in a next field and cleans up after itself', () => {
+    coarse();
     html('<form><input id="a" enterkeyhint="next"><input id="b"></form>');
     const cleanup = initKeyboard();
     const a = document.getElementById('a') as HTMLInputElement;
