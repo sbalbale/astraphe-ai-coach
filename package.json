@@ -9,7 +9,7 @@
     "supabase:db:push": "supabase db push --yes"
   },
   "devDependencies": {
-    "supabase": "^2.95.5"
+    "supabase": "^2.122.1"
   },
   "overrides": {
     "tar": "^7.5.24"
