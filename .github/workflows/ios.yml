@@ -1,0 +1,123 @@
+# iOS build on GitHub's macOS runners (free and unmetered for this public repo).
+#
+# Builds the web app, syncs it into the Capacitor iOS project, compiles the app for the
+# iOS Simulator (no signing), then boots a simulator, installs and launches the app, and
+# uploads a screenshot plus the .app as artifacts. No secrets: only the public build
+# config the web deploy also ships.
+#
+# TestFlight upload (signing + App Store Connect API key) is a later, separate job.
+
+name: iOS build
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/ios.yml"
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/ios.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.32.1  # pinned; bump deliberately (matches local dev)
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
+
+      - name: Xcode version
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      - name: Build web app and sync into iOS
+        working-directory: mobile
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL || secrets.VITE_API_URL }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_KEY: ${{ vars.VITE_SUPABASE_KEY || secrets.VITE_SUPABASE_KEY }}
+          VITE_VAPID_PUBLIC_KEY: ${{ vars.VITE_VAPID_PUBLIC_KEY || secrets.VITE_VAPID_PUBLIC_KEY }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm exec cap sync ios
+
+      - name: Build for the iOS Simulator
+        working-directory: mobile/ios/App
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
+          test -d "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app"
+
+      - name: Run in a simulator and take a screenshot
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devs = json.load(sys.stdin)["devices"]
+          ios = sorted((k for k in devs if "iOS" in k), reverse=True)
+          for rt in ios:
+              for d in devs[rt]:
+                  if d["name"].startswith("iPhone") and "Pro" in d["name"]:
+                      print(d["udid"]); sys.exit()
+          for rt in ios:
+              for d in devs[rt]:
+                  if d["name"].startswith("iPhone"):
+                      print(d["udid"]); sys.exit()
+          ')
+          echo "Simulator: $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app"
+          xcrun simctl launch "$UDID" com.astraphe.coach
+          sleep 20
+          mkdir -p "$RUNNER_TEMP/out"
+          xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/out/launch.png"
+          # Fail if the app crashed right after launch.
+          xcrun simctl spawn "$UDID" launchctl list | grep -q com.astraphe.coach
+
+      - name: Package the simulator app
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP/xcodebuild.log" "$RUNNER_TEMP/out/" 2>/dev/null || true
+          if [ -d "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app" ]; then
+            (cd "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator" && zip -qry "$RUNNER_TEMP/out/App-simulator.zip" App.app)
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ios-simulator
+          path: ${{ runner.temp }}/out
+          retention-days: 7
