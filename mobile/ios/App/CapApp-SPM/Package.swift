@@ -18,7 +18,7 @@ let package = Package(
         .package(name: "CapacitorPreferences", path: "../../../node_modules/.pnpm/@capacitor+preferences@8.0.1_@capacitor+core@8.3.1/node_modules/@capacitor/preferences"),
         .package(name: "CapacitorPushNotifications", path: "../../../node_modules/.pnpm/@capacitor+push-notifications@8.1.0_@capacitor+core@8.3.1/node_modules/@capacitor/push-notifications"),
         .package(name: "CapgoNativePurchases", path: "../../../node_modules/.pnpm/@capgo+native-purchases@8.11.2_@capacitor+core@8.3.1/node_modules/@capgo/native-purchases"),
-        .package(name: "IntervalHealthCapacitorHealth", path: "../../../node_modules/.pnpm/@interval-health+capacitor-health@2.0.0_@capacitor+core@8.3.1/node_modules/@interval-health/capacitor-health")
+        .package(name: "IntervalHealthCapacitorHealth", path: "../../../node_modules/.pnpm/@interval-health+capacitor-health@2.0.0_patch_hash=8adc6e4da9dabbcfdadcdeaaab743ecb474f_504e738984e9ed67b35e671605df3369/node_modules/@interval-health/capacitor-health")
     ],
     targets: [
         .target(

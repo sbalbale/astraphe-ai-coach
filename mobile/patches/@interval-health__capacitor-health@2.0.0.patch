@@ -1,3 +1,21 @@
+diff --git a/Package.swift b/Package.swift
+index 1d196c4ec48baa5cd4d40b16cfe2016129b3dad0..4a8d3e2a3b455dc635e528a856423e3224698dd8 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -2,11 +2,11 @@
+ import PackageDescription
+ 
+ let package = Package(
+-    name: "CapgoCapacitorHealth",
++    name: "IntervalHealthCapacitorHealth",
+     platforms: [.iOS(.v15)],
+     products: [
+         .library(
+-            name: "CapgoCapacitorHealth",
++            name: "IntervalHealthCapacitorHealth",
+             targets: ["HealthPlugin"])
+     ],
+     dependencies: [
 diff --git a/ios/Sources/HealthPlugin/Health.swift b/ios/Sources/HealthPlugin/Health.swift
 index b004bfef75a4c2b45153dc2b46dc4c5f7faf3e3e..80b350c6a82435255754a9f2dfde90765539825e 100644
 --- a/ios/Sources/HealthPlugin/Health.swift
