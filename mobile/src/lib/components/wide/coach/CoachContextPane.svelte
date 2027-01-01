@@ -79,6 +79,6 @@
     <span class="text-[11px] text-text3">{sources ? 'Read-only' : 'Connect an app so I can see your training'}</span>
   </a>
   {#if hasGarminLink(athleteStore.syncStatus)}
-    <GarminDataNotes source derived class="!px-0" />
+    <GarminDataNotes source placement="inline" class="px-1" />
   {/if}
 </aside>

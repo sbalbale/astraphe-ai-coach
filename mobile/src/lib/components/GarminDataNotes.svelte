@@ -1,26 +1,35 @@
 <!--
-  The Garmin attribution line a screen shows under Garmin data (Garmin brand guidelines):
-  "Garmin [device model]" when the data shown came from Garmin (`source`), and "Insights
-  derived in part from Garmin device-sourced data" on derived scores and coach views
-  (`derived`). Renders nothing when neither applies.
+  Garmin attribution for a screen (Garmin brand guidelines): "Garmin [device model]" beside the
+  screen's title when the data shown came from Garmin (`source`) or is derived partly from it
+  (`derived`: scores, load, AI insights). Shows nothing when neither applies.
+
+  `placement="header"` (default): puts it in the layout's page-header eyebrow
+  ("Fri 01 · Garmin Forerunner 965") for as long as this is mounted, and renders nothing here.
+  `placement="inline"`: renders it here, as a quiet line, for screens without that header.
 -->
 <script lang="ts">
   import GarminAttribution from './GarminAttribution.svelte';
+  import { claimGarminHeader } from '$lib/stores/garminHeader.svelte';
 
   interface Props {
     source?: boolean;
     derived?: boolean;
     /** The device name; undefined = the connection's device model. */
     device?: string | null;
+    placement?: 'header' | 'inline';
     class?: string;
   }
 
-  let { source = false, derived = false, device = undefined, class: className = '' }: Props = $props();
+  let { source = false, derived: isDerived = false, device = undefined, placement = 'header', class: className = '' }: Props = $props();
+
+  const show = $derived(source || isDerived);
+
+  $effect(() => {
+    if (placement !== 'header' || !show) return;
+    return claimGarminHeader(device);
+  });
 </script>
 
-{#if source || derived}
-  <p class="m-0 px-1 flex flex-wrap items-center gap-x-3 gap-y-1 {className}" data-testid="garmin-data-notes">
-    {#if source}<GarminAttribution {device} />{/if}
-    {#if derived}<GarminAttribution variant="derived" />{/if}
-  </p>
+{#if placement === 'inline' && show}
+  <p class="m-0 font-mono text-[11px] text-text2 {className}" data-testid="garmin-data-notes"><GarminAttribution {device} /></p>
 {/if}

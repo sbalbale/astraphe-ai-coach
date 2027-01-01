@@ -43,8 +43,11 @@ export function garminAttributionLabel(device: string | null | undefined): strin
   return /^garmin\b/i.test(name) ? name : `Garmin ${name}`;
 }
 
-/** Shown on scores and coach views built partly from Garmin data (Garmin brand guidelines). */
-export const GARMIN_DERIVED_NOTE = 'Insights derived in part from Garmin device-sourced data';
+/**
+ * Ends the coach's disclaimer line when the athlete has Garmin data: the AI's insights are
+ * derived partly from it, so Garmin is named as a contributing source (Garmin brand guidelines).
+ */
+export const GARMIN_COACH_NOTE = 'uses Garmin data';
 
 type WorkoutLike = {
   [key: string]: unknown;

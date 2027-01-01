@@ -47,11 +47,30 @@
     min-height: 100dvh;
   }
 
-  /* Installed PWA: top inset only — BottomNav owns bottom safe-area padding */
-  html.pwa-standalone body {
+  /*
+   * Keep the app out of the status bar / Dynamic Island / notch (viewport-fit=cover in
+   * app.html). Applied in every display mode, with no class to wait for, so it is right from
+   * the first paint: an installed PWA and the Capacitor iOS app get the real inset, and a
+   * browser tab gets 0 (the browser chrome already sits outside the page). Left/right cover
+   * the notch in landscape. BottomNav owns the bottom inset; full-screen `fixed` overlays
+   * (sheets, the map, notices) add their own, since body padding doesn't move them.
+   * In-flow screens that want a minimum top gap use `--safe-top-gap` (see .safe-top-gap).
+   */
+  body {
     padding-top: env(safe-area-inset-top, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
     box-sizing: border-box;
   }
+}
+
+/*
+ * Top padding for in-flow full-page screens (AuthShell, onboarding): at least `--safe-top-gap`
+ * from the screen's top edge. The body already pads by the inset, so only the rest is added
+ * here; padding by the inset again would double it.
+ */
+.safe-top-gap {
+  padding-top: max(0px, calc(var(--safe-top-gap, 24px) - env(safe-area-inset-top, 0px)));
 }
 
 #svelte, .app-root {

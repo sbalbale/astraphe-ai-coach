@@ -189,7 +189,7 @@
       <div class="flex flex-col gap-1.5 min-w-0">
         <span class="font-mono text-[11px] text-blue">{kicker}</span>
         <h2 class="m-0 font-display font-normal text-[40px] leading-[1.05] break-words">{title}</h2>
-        {#if workoutGarminLabel(workout)}<GarminAttribution device={workout?.device_name ?? null} />{/if}
+        {#if workoutGarminLabel(workout)}<GarminAttribution class="text-[12px] text-text2" device={workout?.device_name ?? null} />{/if}
       </div>
       <div class="flex-none flex gap-4 items-start">
         <span class="flex flex-col items-center"><span class="font-display text-[34px] leading-none">{strain ?? '--'}</span><span class="font-mono text-[11px] text-text2">Strain</span></span>

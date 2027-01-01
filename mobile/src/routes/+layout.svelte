@@ -11,7 +11,6 @@
   import { resolve } from '$app/paths';
   import { installInAppLinkInterceptor, navTo, recordHistoryEntry } from '$lib/nav';
   import { safeRedirectPath, signInPathFor } from '$lib/utils/safeRedirect';
-  import { isStandaloneDisplayMode } from '$lib/utils/pwa';
   import WideNav from '$lib/components/WideNav.svelte';
   import CommandPalette from '$lib/components/CommandPalette.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
@@ -20,6 +19,8 @@
   import BottomNav from '$lib/components/BottomNav.svelte';
   import { format } from 'date-fns';
   import { pageHeader } from '$lib/stores/pageHeader.svelte';
+  import { garminHeader } from '$lib/stores/garminHeader.svelte';
+  import GarminAttribution from '$lib/components/GarminAttribution.svelte';
   import { isProfileComplete } from '$lib/utils/profile';
   import DatePicker from '$lib/components/DatePicker.svelte';
   import { subtabsFor, titleFor } from '$lib/navTabs';
@@ -129,6 +130,7 @@
   let mobileSubtabs = $derived(subtabsFor($page.url.pathname));
   /** Wide layouts: pages with their own header (workout detail, Me, Readiness, Coach, …) opt out. */
   let showWideHeader = $derived(!hidePageHeader && !pageHeader.hideOnWide && $page.url.pathname !== '/chat');
+  let mobileEyebrow = $derived($page.url.pathname === '/dashboard' ? format(new Date(), 'EEE dd MMM') : pageHeader.eyebrow);
   let wideEyebrow = $derived(
     pageHeader.wideEyebrow ||
       pageHeader.eyebrow ||
@@ -198,9 +200,6 @@
     // A reload with a modal or sheet open left its Back entry behind: drop it.
     initOverlayHistory();
 
-    if (isStandaloneDisplayMode()) {
-      document.documentElement.classList.add('pwa-standalone');
-    }
     const removeLinkInterceptor = installInAppLinkInterceptor();
 
     // A notification tapped while the app is open: the service worker posts the page to open
@@ -386,13 +385,17 @@
     <div class="flex-1 flex flex-col overflow-hidden relative bg-bg0">
       {#if !wide && !hidePageHeader}
       <!-- Mobile Header: serif page title + avatar (Me) -->
-      <div class="px-5 pt-4 {mobileSubtabs ? 'pb-3' : 'pb-2'} flex {pageHeader.dateMax ? 'items-center' : 'items-end'} justify-between shrink-0">
-        <div class="flex flex-col gap-1">
-          {#if $page.url.pathname === '/dashboard'}
-            <span class="font-mono text-[11px] text-text2">{format(new Date(), 'EEE dd MMM')}</span>
-          {:else if pageHeader.eyebrow}
-            <span class="font-mono text-[11px] text-text2">{pageHeader.eyebrow}</span>
-          {/if}
+      <!--
+        The eyebrow carries the Garmin attribution beside the title (Garmin brand guidelines), so
+        it wraps rather than truncates. Beside the wide day picker (Body) it takes its own line.
+      -->
+      {#snippet mobileEyebrowLine(cls: string)}
+        <span class="font-mono text-[11px] text-text2 break-words {cls}" data-testid="page-eyebrow">{mobileEyebrow}{#if garminHeader.active}{mobileEyebrow ? ' · ' : ''}<GarminAttribution device={garminHeader.device} />{/if}</span>
+      {/snippet}
+      <div class="px-5 pt-4 {mobileSubtabs ? 'pb-3' : 'pb-2'} flex flex-wrap gap-y-1 {pageHeader.dateMax ? 'items-center' : 'items-end'} justify-between shrink-0">
+        {#if (mobileEyebrow || garminHeader.active) && pageHeader.dateMax}{@render mobileEyebrowLine('w-full')}{/if}
+        <div class="flex flex-col gap-1 min-w-0">
+          {#if (mobileEyebrow || garminHeader.active) && !pageHeader.dateMax}{@render mobileEyebrowLine('')}{/if}
           <h1 class="font-display text-[36px] leading-none text-text0">{pageHeader.title || headerTitle}</h1>
         </div>
         {@render headerControls(false)}
@@ -444,8 +447,8 @@
       <!-- Wide header (design: 44 px serif title, 12 px mono eyebrow, controls on the right) -->
       <header class="relative z-20 px-10 pt-8 pb-6 flex justify-between items-end gap-6 shrink-0">
         <div class="flex flex-col gap-2 min-w-0">
-          {#if wideEyebrow}
-            <span class="font-mono text-[12px] text-text2 truncate">{wideEyebrow}</span>
+          {#if wideEyebrow || garminHeader.active}
+            <span class="font-mono text-[12px] text-text2 break-words" data-testid="page-eyebrow">{wideEyebrow}{#if garminHeader.active}{wideEyebrow ? ' · ' : ''}<GarminAttribution device={garminHeader.device} />{/if}</span>
           {/if}
           <h1 class="m-0 font-display font-normal text-[44px] leading-none text-text0 truncate">{pageHeader.wideTitle || pageHeader.title || headerTitle}</h1>
         </div>
