@@ -12,9 +12,10 @@ Layout of the zip:
   files/coach-uploads/     photos attached to coach chats
   recipients.json          third parties that receive or send this account's data
 
-The zip streams to the client while it is built (write_export writes to any
-non-seekable file object), so nothing is held whole in memory or on disk and the first
-bytes go out long before a large account finishes. Rows are read page by page with the service role, always filtered
+write_export writes to any file object, seekable or not. The app's emailed export
+(account_export_jobs.py) writes it to a temp file and stores it for a download link; the
+deprecated GET /v1/account/export streams it to the client while it is built, so the
+first bytes go out long before a large account finishes. Rows are read page by page with the service role, always filtered
 to this athlete (or this auth user for premium_requests).
 
 Kept out on purpose: provider OAuth tokens, API keys and Garmin sessions (credentials,
@@ -40,7 +41,8 @@ logger = logging.getLogger(__name__)
 
 # Uncompressed bytes the export may hold. Past this, remaining files are listed in the
 # manifest (with how to ask for them) instead of included. Tables are always included.
-# The app holds the download in memory before saving it, so this stays phone-sized.
+# Kept phone-sized: the file is downloaded to a phone, and the deprecated streaming GET
+# is still used by clients that hold the whole download in memory.
 MAX_EXPORT_BYTES = 512 * 1024 * 1024
 # A single stored object larger than this is listed, not included (uploads are capped
 # at 10 MB and stream files are far smaller, so this only trips on something odd).
@@ -110,6 +112,7 @@ _TABLES: tuple[TableSpec, ...] = (
     TableSpec("history_import_jobs"),
     TableSpec("mcp_connection_settings", key="user_id"),
     TableSpec("subscriptions", key="user_id"),
+    TableSpec("account_export_jobs", key="user_id"),
 )
 
 EXPORTED_TABLES = tuple(t.name for t in _TABLES)

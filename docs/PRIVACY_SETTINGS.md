@@ -46,6 +46,20 @@ The old "Anonymous AI training" toggle was removed: nothing ever read it, and no
 
 When the saved payload contains `marketing`, the backend syncs the user's email to the configured Resend audience: subscribed when `true`, marked `unsubscribed` when `false` (the contact is kept).
 
+## Your data: Download my data
+
+**Profile -> Privacy -> Download my data** (`mobile/src/routes/profile/privacy/export/+page.svelte`) emails the export instead of downloading it in the app. In-app browsers, and the iPhone app's web view most of all, handle a large zip download badly.
+
+1. **Email me my data** calls `POST /v1/account/export`. It needs a recent sign-in, like account deletion: if the session is older than 10 minutes the page asks for the password or an emailed code, then retries. The page says "On its way. We'll email s•••@example.com when it's ready." (the address masked). One export at a time (`409`, shown as "already putting your data together") and one a day unless the last one failed (`429`, shown with when to ask again).
+2. A background job on the API pod (`backend/app/services/account_export_jobs.py`) builds the zip with the same builder as before (`account_export.write_export`), stores it in the private `account-exports` bucket at `<user_id>/<job_id>.zip`, records it in `account_export_jobs`, and emails a link to `{WEB_APP_URL}/profile/privacy/export?job=<job_id>` with the expiry time through Resend. The email holds no data and no attachment.
+3. Opening the link shows a **Download** button. It calls `GET /v1/account/export/{job_id}/download` (signed in as the owner; no fresh sign-in), which returns a Storage link valid for about 5 minutes. The app opens it in the system browser sheet on iPhone; the web app lets the browser download it. An expired link (`410`), one not ready yet (`409`) or one for another account (`404`) says so, with a way to ask for a new copy.
+
+Exports expire 7 days after the request. The daily retention job (`backend/app/services/retention.py`) removes expired files and marks the rows `expired` (an old link keeps answering "expired"), deletes the rows 30 days later, and fails jobs a restarted pod left in progress (2 hours after they started, or 6 hours after the request if they never started). Stored files past `ACCOUNT_EXPORT_MAX_BYTES` (default 512 MB) are listed in the manifest instead of included; keep it under the Storage server's upload limit. Account deletion removes the account's export files (`account_deletion.delete_storage_objects`, with its retry queue); the rows go with the auth user (`ON DELETE CASCADE`).
+
+The `account_export_jobs` table (migration `20270101025601_account_export_jobs.sql`) is readable by its owner and written only by the service role. The bucket is private, zip only, and restrictive policies refuse all direct client access, the owner included: downloads go through the API's signed URL.
+
+The older `GET /v1/account/export`, which streams the zip in the response, still works for API clients but is deprecated.
+
 ## Save Behavior
 
 Each toggle saves immediately; there is no Save button. The page flips the toggle, disables the toggles while saving, sends the full `privacy_settings` object through `athleteStore.updateProfile()`, and reverts the toggle if the save fails. On success the store reloads the profile.

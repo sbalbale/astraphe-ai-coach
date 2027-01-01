@@ -9,6 +9,10 @@
 * Location fields (start/end coordinates, map polyline, city/state/country) in stored
   raw provider payloads (``workouts.raw_strava_payload``, ``activity_laps.raw_lap``).
   Routes shown in the app come from ``activity_streams`` and are not touched.
+* "Download my data" exports (``account_export_jobs``, bucket ``account-exports``): files
+  of exports past their 7-day expiry are removed and the rows marked expired, jobs a dead
+  pod left in progress are failed, and rows are deleted 30 days after expiry
+  (``account_export_jobs.prune_account_exports``).
 
 The SQL work is done by service-role-only functions from migration
 20261231221855_retention_minimization.sql. ``retention_loop`` checks once an hour; a Redis
@@ -108,6 +112,12 @@ def strip_raw_payload_locations(db: Any) -> int:
     return total
 
 
+def prune_account_exports(db: Any, now: datetime) -> int:
+    from app.services.account_export_jobs import prune_account_exports as prune
+
+    return prune(db, now)
+
+
 def run_retention(db: Any, now: Optional[datetime] = None) -> dict[str, Optional[int]]:
     """One pass. Returns rows affected per step (None for a step that failed)."""
     from app.config import settings
@@ -117,6 +127,7 @@ def run_retention(db: Any, now: Optional[datetime] = None) -> dict[str, Optional
         "push_tokens": lambda: prune_push_tokens(db, now, settings.RETENTION_PUSH_TOKEN_STALE_DAYS),
         "auth_audit_log": lambda: prune_auth_audit_log(db, settings.RETENTION_AUTH_AUDIT_DAYS),
         "raw_payload_locations": lambda: strip_raw_payload_locations(db),
+        "account_exports": lambda: prune_account_exports(db, now),
     }
     out: dict[str, Optional[int]] = {}
     for name, step in steps.items():

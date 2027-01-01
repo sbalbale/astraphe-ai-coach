@@ -187,7 +187,7 @@
     <span class="font-mono text-[11px] text-text2">Your data</span>
     <section aria-label="Your data" class="bg-bg2 border border-border rounded-[24px] px-5 py-1 flex flex-col">
       {#each [
-        { href: '/profile/privacy/export', title: 'Download my data', desc: 'A copy of everything we hold about you, including the companies we share it with.' },
+        { href: '/profile/privacy/export', title: 'Download my data', desc: "We'll email you a link to a copy of everything we hold about you, including the companies we share it with." },
         { href: '/profile/privacy/chats', title: 'Coach chats', desc: 'Read and delete your past conversations with the coach.' },
         { href: '/profile/privacy/memories', title: 'Coach memories', desc: 'See and delete what the AI coach remembers about you.' }
       ] as row, i (row.href)}

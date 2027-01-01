@@ -1,11 +1,21 @@
 <script lang="ts">
   /**
-   * Download my data (Profile → Privacy → Download my data). GET /v1/account/export needs
-   * a session that signed in within the last few minutes, like account deletion. A recent
-   * session downloads at once; otherwise the person confirms with their password or an
-   * emailed code (which signs in again) and the download is retried. Two a day.
+   * Download my data (Profile → Privacy → Download my data). The export is emailed, not
+   * downloaded here: in-app browsers (the iPhone app's web view most of all) handle a large
+   * zip badly.
+   *
+   * Without ?job: "Email me my data" asks for one (POST /v1/account/export). That needs a
+   * session that signed in within the last few minutes, like account deletion: otherwise
+   * the person confirms with their password or an emailed code (which signs in again) and
+   * the request is retried. One a day; one at a time.
+   *
+   * With ?job=<id> (the link in the email): a Download button fetches a short-lived link
+   * (GET /v1/account/export/<id>/download; any signed-in session of the owner) and opens
+   * it. Expired (7 days), not-ready and not-found links say so.
    */
   import { onMount } from 'svelte';
+  import { page } from '$app/state';
+  import { navTo } from '$lib/nav';
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import TextField from '$lib/components/ui/TextField.svelte';
   import FormAlert from '$lib/components/ui/FormAlert.svelte';
@@ -16,7 +26,8 @@
   import { errorMessage } from '$lib/apiError';
   import { authRedirectUrl } from '$lib/utils/redirectUrl';
   import { authErrorMessage, hasPassword, isWrongPassword, resendWaitSeconds, retryAfterSeconds, RESEND_COOLDOWN_S } from '$lib/utils/accountAuth';
-  import { downloadAccountExport, saveExport } from '$lib/api/accountData';
+  import { ApiError } from '$lib/apiError';
+  import { getExportDownload, maskEmail, openExportDownload, requestAccountExport } from '$lib/api/accountData';
   import { LEGAL_URLS } from '$lib/legalLinks';
   import { initialProof, isReauthRequired } from '../../delete-account/reauth';
 
@@ -31,9 +42,15 @@
   let code = $state('');
   let busy = $state(false);
   let error = $state('');
-  let done = $state('');
-  /** The last zip, kept so saving it again (after closing the share sheet) doesn't use up a download. */
-  let ready: { blob: Blob; filename: string } | null = null;
+  /** After asking: 'queued' (on its way), 'in-progress' (one already being prepared), 'limited' (asked in the last 24 hours). */
+  let requested = $state<'' | 'queued' | 'in-progress' | 'limited'>('');
+  let requestNote = $state('');
+
+  /** The job id from the emailed link, when the page was opened from it. */
+  const jobId = $derived((page.url.searchParams.get('job') ?? '').trim());
+  /** After tapping Download: 'started', or why it couldn't. */
+  let downloadState = $state<'' | 'started' | 'expired' | 'not-ready' | 'not-found'>('');
+  let downloadNote = $state('');
   let passwordError = $state('');
   let codeError = $state('');
   let codeMsg = $state('');
@@ -81,9 +98,10 @@
 
   async function submit(e: Event) {
     e.preventDefault();
-    if (busy || (!ready && !proved)) return;
+    if (busy || !proved) return;
     error = '';
-    done = '';
+    requested = '';
+    requestNote = '';
     passwordError = '';
     codeError = '';
     busy = true;
@@ -102,18 +120,11 @@
           return;
         }
       }
-      ready ??= await downloadAccountExport();
-      const { blob, filename } = ready;
-      const how = await saveExport(blob, filename);
+      await requestAccountExport();
       needsProof = false;
       password = '';
       code = '';
-      done =
-        how === 'cancelled'
-          ? 'Your data is ready. Tap Download my data to save it.'
-          : how === 'shared'
-            ? `Your data is ready: ${filename}.`
-            : `Downloading ${filename}.`;
+      requested = 'queued';
     } catch (err) {
       if (isReauthRequired(err)) {
         const wasAsked = needsProof;
@@ -122,13 +133,45 @@
         code = '';
         error =
           proof === 'none'
-            ? 'For your security, sign out and sign in again, then download your data.'
+            ? 'For your security, sign out and sign in again, then ask for your data.'
             : wasAsked
               ? "Confirm it's you again with your password or a new code."
               : "For your security, confirm it's you first.";
         return;
       }
-      error = errorMessage(err, "Couldn't prepare your data. Try again later.");
+      if (err instanceof ApiError && err.status === 409) {
+        requested = 'in-progress';
+        requestNote = err.message;
+        return;
+      }
+      if (err instanceof ApiError && err.status === 429) {
+        requested = 'limited';
+        requestNote = err.message;
+        return;
+      }
+      error = errorMessage(err, "Couldn't start preparing your data. Try again later.");
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function download() {
+    if (busy || !jobId) return;
+    busy = true;
+    error = '';
+    downloadState = '';
+    downloadNote = '';
+    try {
+      const { url } = await getExportDownload(jobId);
+      await openExportDownload(url);
+      downloadState = 'started';
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      if (status === 410) downloadState = 'expired';
+      else if (status === 409) downloadState = 'not-ready';
+      else if (status === 404) downloadState = 'not-found';
+      else error = errorMessage(err, "Couldn't get your download. Try again in a minute.");
+      if (downloadState) downloadNote = errorMessage(err, '');
     } finally {
       busy = false;
     }
@@ -140,17 +183,67 @@
 
 <svelte:head><title>Download my data · Astraphe</title></svelte:head>
 
+{#if jobId}
+  <div class="flex flex-col gap-5 pb-6">
+    <SubpageHeader title="Download my data" backLabel="Privacy" backHref="/profile/privacy" />
+
+    <section aria-labelledby="your-download" class="flex flex-col gap-3 p-5 rounded-[24px] bg-bg2 border border-border">
+      <h2 id="your-download" class="m-0 text-[15px] font-medium text-text0">Your copy of your data</h2>
+      <p class="m-0 text-[14px] leading-[1.45] text-text1">
+        It's a .zip of JSON files with everything we hold about you, plus the list of companies we share it with.
+        It holds health data, so keep it somewhere safe.
+      </p>
+    </section>
+
+    {#if error}
+      <FormAlert>{error}</FormAlert>
+    {/if}
+    {#if downloadState === 'started'}
+      <FormAlert tone="success">Your download has started. If nothing happens, tap Download again.</FormAlert>
+    {:else if downloadState === 'expired'}
+      <FormAlert tone="info">{downloadNote || 'This download has expired. Ask for your data again.'}</FormAlert>
+    {:else if downloadState === 'not-ready'}
+      <FormAlert tone="info">{downloadNote || "Your data isn't ready yet. We'll email you when it is."}</FormAlert>
+    {:else if downloadState === 'not-found'}
+      <FormAlert tone="info">
+        {downloadNote || "We couldn't find that download."} Make sure you're signed in to the account that asked for it.
+      </FormAlert>
+    {/if}
+
+    {#if downloadState === 'expired' || downloadState === 'not-found'}
+      <button
+        type="button"
+        onclick={() => navTo('/profile/privacy/export')}
+        class="h-14 rounded-[16px] border-0 bg-text0 text-bg0 text-base font-medium cursor-pointer inline-flex items-center justify-center"
+      >Ask for a new copy</button>
+    {:else}
+      <button
+        type="button"
+        onclick={download}
+        disabled={busy}
+        class="h-14 rounded-[16px] border-0 bg-text0 text-bg0 text-base font-medium cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+      >
+        {#if busy}<Spinner size={18} label="Getting your download" />Getting your download…{:else}Download{/if}
+      </button>
+    {/if}
+  </div>
+{:else}
 <form onsubmit={submit} novalidate class="flex flex-col gap-5 pb-6">
   <SubpageHeader title="Download my data" backLabel="Privacy" backHref="/profile/privacy" />
 
   <section aria-labelledby="whats-in-it" class="flex flex-col gap-3 p-5 rounded-[24px] bg-bg2 border border-border">
     <h2 id="whats-in-it" class="m-0 text-[15px] font-medium text-text0">A copy of everything we hold about {email || 'your account'}</h2>
+    <p class="m-0 text-[14px] leading-[1.45] text-text1">
+      We'll put together a copy of everything we hold about you, plus the list of companies we share it with, and
+      email you a download link, usually within a few minutes. The link works for 7 days and you'll need to be
+      signed in to use it.
+    </p>
     <ul class="m-0 pl-5 flex flex-col gap-1.5 text-[14px] leading-[1.45] text-text1">
       {#each WHAT_IS_IN_IT as item (item)}<li>{item}</li>{/each}
     </ul>
     <p class="m-0 text-[13px] leading-[1.45] text-text2">
       It's a .zip of JSON files you can open in any text editor or import elsewhere. It holds health data, so keep
-      it somewhere safe. You can download it twice a day. See the
+      it somewhere safe. You can ask for one copy a day. See the
       <a href={LEGAL_URLS.privacy} target="_blank" rel="noopener noreferrer" class="text-text0 underline">Privacy Policy</a>.
     </p>
   </section>
@@ -201,15 +294,20 @@
   {#if error}
     <FormAlert>{error}</FormAlert>
   {/if}
-  {#if done}
-    <p role="status" class="m-0 px-4 py-3 rounded-[14px] bg-bg2 border border-border text-[13px] text-text1">{done}</p>
+  {#if requested === 'queued'}
+    <FormAlert tone="success">On its way. We'll email {maskEmail(email)} when it's ready.</FormAlert>
+  {:else if requested === 'in-progress'}
+    <FormAlert tone="info">We're already putting your data together. We'll email {maskEmail(email)} when it's ready.</FormAlert>
+  {:else if requested === 'limited'}
+    <FormAlert tone="info">{requestNote}</FormAlert>
   {/if}
 
   <button
     type="submit"
-    disabled={busy || !proved || (needsProof && proof === 'none')}
+    disabled={busy || !proved || (needsProof && proof === 'none') || requested !== ''}
     class="h-14 rounded-[16px] border-0 bg-text0 text-bg0 text-base font-medium cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
   >
-    {#if busy}<Spinner size={18} label="Preparing" />Preparing your data…{:else}Download my data{/if}
+    {#if busy}<Spinner size={18} label="Sending your request" />Sending your request…{:else}Email me my data{/if}
   </button>
 </form>
+{/if}
