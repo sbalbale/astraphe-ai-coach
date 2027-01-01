@@ -16,7 +16,7 @@
           },
           {
             "key": "Content-Security-Policy",
-            "value": "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+            "value": "default-src 'self'; script-src 'self' {INDEX_SCRIPT_HASHES}; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://supabase.astrapheai.com https://tiles.openfreemap.org; connect-src 'self' https://api.astrapheai.com https://supabase.astrapheai.com wss://supabase.astrapheai.com https://tiles.openfreemap.org; worker-src 'self' blob:; manifest-src 'self'; media-src 'self'; frame-src 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
           },
           {
             "key": "X-Content-Type-Options",

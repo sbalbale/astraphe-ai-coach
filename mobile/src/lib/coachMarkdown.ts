@@ -4,6 +4,7 @@ import markedKatex from 'marked-katex-extension';
 import 'katex/dist/katex.min.css';
 import { externalLinkTargetAttr } from '$lib/utils/pwa';
 import { isGfmDelimiterRow } from './coachMarkdownText';
+import { isCapacitorInternalPath } from './capacitorPaths';
 export { extractFirstGfmPipeTable, normalizeMarkdownSource } from './coachMarkdownText';
 
 /**
@@ -191,8 +192,17 @@ for (const ext of katexExt.extensions ?? []) {
 }
 coachMd.use(katexExt);
 
+/**
+ * http(s)/mailto/tel, or a same-origin path. Never protocol-relative (`//host`, `/\host`) and
+ * never Capacitor's reserved `/_capacitor…` prefix (the native file server), in any case or
+ * percent-encoding.
+ */
+const SAFE_URI_RE = /^(?:(?:https?|mailto|tel):|\/(?![/\\])(?!(?:_|%5f|%255f)capacitor))/i;
+
 function isSafeLinkHref(href: string): boolean {
-  return /^(?:(?:https?|mailto|tel):|\/(?![/\\]))/i.test(href.trim());
+  const h = href.trim();
+  if (!SAFE_URI_RE.test(h)) return false;
+  return !(h.startsWith('/') && isCapacitorInternalPath(h));
 }
 
 const mdRenderer = new coachMd.Renderer();
@@ -297,8 +307,9 @@ const PURIFY_MATH: Parameters<typeof DOMPurify.sanitize>[1] = {
 
 const PURIFY_COACH: Parameters<typeof DOMPurify.sanitize>[1] = {
   ...PURIFY_MATH,
-  // No protocol-relative `//host` (or `/\host`, which browsers read the same way).
-  ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|\/(?![/\\]))/i,
+  // No protocol-relative `//host` (or `/\host`, which browsers read the same way), and no
+  // `/_capacitor…` (the afterSanitizeAttributes hook also catches `/./_capacitor` etc.).
+  ALLOWED_URI_REGEXP: SAFE_URI_RE,
   // Nothing that loads media, embeds a page, takes input, or wraps content in a block the
   // app doesn't style. Forbidden wrappers keep their text (KEEP_CONTENT).
   FORBID_TAGS: [
@@ -355,6 +366,10 @@ function installPurifyHooks() {
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     if (node.tagName !== 'A') return;
     const href = node.getAttribute('href') ?? '';
+    if (sanitizingCoach && href && !isSafeLinkHref(href)) {
+      node.removeAttribute('href');
+      return;
+    }
     if (/^https?:/i.test(href)) {
       if (externalLinkTargetAttr()) node.setAttribute('target', '_blank');
       node.setAttribute('rel', 'noopener noreferrer');
