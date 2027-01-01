@@ -4,6 +4,7 @@ import {
   clearDashboardSummaryCache,
   deleteCachedSummary,
   getCachedSummary,
+  getCachedSummaryEntry,
   isCachedSummaryFresh,
   SUMMARY_FRESH_MS,
   setCachedSummary
@@ -19,7 +20,7 @@ describe('dashboard AI summary cache', () => {
   it('stores and returns a summary for the current user', () => {
     setCachedSummary('2026-12-08', 'HRV is up, go easy.');
     expect(getCachedSummary('2026-12-08')).toBe('HRV is up, go easy.');
-    expect(localStorage.getItem('astraphe:dashboard-ai-summary:v4:user-a')).toContain('HRV is up');
+    expect(localStorage.getItem('astraphe:dashboard-ai-summary:v5:user-a')).toContain('HRV is up');
   });
 
   it('never shows one user the summary of another (memo and storage)', () => {
@@ -87,5 +88,25 @@ describe('isCachedSummaryFresh vs in-flight requests (PR #126 review)', () => {
     expect(isCachedSummaryFresh('2026-12-08', { now: 4_000, notBefore: dataChangedAt })).toBe(false);
     setCachedSummary('2026-12-08', 'Post-workout summary', 2_000);
     expect(isCachedSummaryFresh('2026-12-08', { now: 4_000, notBefore: dataChangedAt })).toBe(true);
+  });
+});
+
+describe('the recovery row a cached summary quotes (AST-33)', () => {
+  it('keeps the basis with the text, in memory and across a reload of storage', () => {
+    setCachedSummary('2027-01-01', 'Recovery 76, HRV 77.', Date.now(), '2027-01-01');
+    setCachedSummary('2027-01-02', 'Form is high.', Date.now(), null);
+    expect(getCachedSummaryEntry('2027-01-01')).toEqual({ content: 'Recovery 76, HRV 77.', basis: '2027-01-01' });
+    setCacheOwner('user-b');
+    setCacheOwner('user-a');
+    expect(getCachedSummaryEntry('2027-01-01')).toEqual({ content: 'Recovery 76, HRV 77.', basis: '2027-01-01' });
+    expect(getCachedSummaryEntry('2027-01-02')).toEqual({ content: 'Form is high.', basis: null });
+    expect(getCachedSummary('2027-01-01')).toBe('Recovery 76, HRV 77.');
+  });
+
+  it('reads a summary stored without a basis as of unknown basis', () => {
+    clearDashboardSummaryCache(); // drop the memo, so it's rebuilt from storage
+    localStorage.setItem('astraphe:dashboard-ai-summary:v5:user-a', JSON.stringify({ '2027-01-01': 'Old text' }));
+    setCacheOwner('user-a');
+    expect(getCachedSummaryEntry('2027-01-01')).toEqual({ content: 'Old text', basis: undefined });
   });
 });
