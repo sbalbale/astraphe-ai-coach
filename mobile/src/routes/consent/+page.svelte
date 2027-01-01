@@ -173,8 +173,8 @@
 
   {#snippet footer()}
     <p class="text-[15px] text-text2 flex flex-wrap gap-x-4 gap-y-2">
-      <button type="button" class="bg-transparent border-none p-0 text-text0 font-medium cursor-pointer" onclick={signOut}>Sign out</button>
-      <button type="button" class="bg-transparent border-none p-0 text-red font-medium cursor-pointer" onclick={() => navTo('/profile/delete-account')}>Delete my account</button>
+      <button type="button" class="bg-transparent border-none min-h-11 p-0 text-text0 font-medium cursor-pointer" onclick={signOut}>Sign out</button>
+      <button type="button" class="bg-transparent border-none min-h-11 p-0 text-red font-medium cursor-pointer" onclick={() => navTo('/profile/delete-account')}>Delete my account</button>
     </p>
   {/snippet}
 </AuthShell>

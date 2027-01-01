@@ -150,7 +150,7 @@
       {needsCurrent ? "Don't know your current password?" : 'Prefer to set it from an email?'}
       <button
         type="button"
-        class="p-0 border-0 bg-transparent text-blue text-[13px] font-medium cursor-pointer disabled:opacity-60"
+        class="py-3 -my-3 px-0 border-0 bg-transparent text-blue text-[13px] font-medium cursor-pointer disabled:opacity-60"
         disabled={resetSending}
         onclick={sendReset}
       >{resetSending ? 'Sending…' : 'Email me a reset link'}</button>

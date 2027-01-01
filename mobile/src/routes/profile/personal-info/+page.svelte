@@ -3,6 +3,7 @@
   import { errorMessage, readableDetail } from '$lib/apiError';
   import SubpageHeader from '$lib/components/SubpageHeader.svelte';
   import DatePicker from '$lib/components/DatePicker.svelte';
+  import { format, parseISO } from 'date-fns';
   import SelectMenu from '$lib/components/SelectMenu.svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
@@ -227,6 +228,7 @@
         id="dob"
         bind:value={dob}
         ariaLabel="Date of birth"
+        label={/^\d{4}-\d{2}-\d{2}$/.test(dob) ? format(parseISO(dob), 'd MMM yyyy') : ''}
         max={localToday()}
         placeholder="YYYY-MM-DD"
         buttonClass="w-full h-14 px-4 pr-3 bg-bg2 border {errors.dob ? 'border-red' : 'border-border'} rounded-[14px] text-base text-text0 outline-none focus:border-blue"
