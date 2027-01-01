@@ -174,7 +174,7 @@ The layout initializes push once per session after the profile has loaded. See [
 
 The app uses `@vite-pwa/sveltekit` in `injectManifest` mode with `src/service-worker.ts`. The service worker is push-only: it caches nothing, and on activate it deletes any precache an older worker left behind. The web app manifest (`start_url: /dashboard`, `display: standalone`) is generated from `vite.config.ts`.
 
-`mobile/firebase.json` serves `build/`, sets security headers (`X-Frame-Options: DENY`, a `frame-ancestors 'none'` CSP, `nosniff`, referrer policy), no-cache headers for the service worker, workbox files and manifest, immutable caching for `_app/immutable/**`, and rewrites all routes to `/index.html`.
+`mobile/firebase.json` serves `build/`, sets security headers (`X-Frame-Options: DENY`, a full Content-Security-Policy matching the `<meta>` CSP from `svelte.config.js` plus `frame-ancestors 'none'`, with the build's inline-script hashes filled in by `scripts/deploy-firebase-hosting-rest.mjs`, `nosniff`, referrer policy), no-cache headers for the service worker, workbox files and manifest, immutable caching for `_app/immutable/**`, and rewrites all routes to `/index.html`.
 
 GitHub Actions workflows:
 

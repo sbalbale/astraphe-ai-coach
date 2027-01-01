@@ -272,3 +272,94 @@ def test_normal_webhook_payload_reaches_the_handler():
         real_app.dependency_overrides = {}
     assert r.status_code == 200
     assert len(ingest.await_args.args[0]["activities"]) == 200  # the whole body was parsed
+
+
+# --- Per-prefix limits and the default cap --------------------------------------
+
+
+def _limits_app():
+    async def echo(scope, receive, send):
+        total = 0
+        while True:
+            m = await receive()
+            total += len(m.get("body", b""))
+            if not m.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": str(total).encode()})
+
+    return BodySizeLimitMiddleware(
+        echo,
+        limits={"/a": 500, "/a/big": 5000},
+        default_max_bytes=100,
+    )
+
+
+@pytest.mark.parametrize(
+    "path,size,status",
+    [
+        ("/a", 500, 200),
+        ("/a/x", 501, 413),
+        ("/a/big", 5000, 200),  # the longer prefix wins over /a
+        ("/a/big/y", 5001, 413),
+        ("/other", 100, 200),  # default cap
+        ("/other", 101, 413),
+        ("/abig", 101, 413),  # not under /a: a prefix match needs a path boundary
+    ],
+)
+def test_longest_prefix_sets_the_limit_and_the_default_covers_the_rest(path, size, status):
+    app = _limits_app()
+    # Chunked (no Content-Length) ...
+    sent, _ = _drive(app, path, [b"x"] * size)
+    assert sent[0]["status"] == status
+    # ... and declared.
+    sent, consumed = _drive(app, path, [b"x" * size], headers=[(b"content-length", str(size).encode())])
+    assert sent[0]["status"] == status
+    if status == 413:
+        assert consumed == 0
+
+
+def _real_cap(path):
+    from app.config import settings
+
+    return {
+        "/v1/notifications/token": settings.DEFAULT_MAX_BODY_BYTES,
+        "/v1/workouts": settings.DEFAULT_MAX_BODY_BYTES,
+        "/v1/coach/message": settings.COACH_MAX_BODY_BYTES,
+        "/v1/healthkit/sync": settings.HEALTHKIT_MAX_BODY_BYTES,
+        "/v1/client-log": settings.CLIENT_LOG_MAX_BODY_BYTES,
+        "/v1/coach/upload-document": settings.UPLOAD_MAX_BODY_BYTES,
+    }[path]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/v1/notifications/token", "/v1/workouts", "/v1/coach/message", "/v1/healthkit/sync", "/v1/client-log"],
+)
+def test_real_app_caps_json_bodies_before_auth(path):
+    """Every route has a cap now, not only uploads and webhooks: JSON is otherwise parsed
+    before auth runs."""
+    from app.main import app as real_app
+
+    cap = _real_cap(path)
+    json_ct = (b"content-type", b"application/json")
+    sent, consumed = _drive(real_app, path, [b"{}"], headers=[(b"content-length", str(cap + 1).encode()), json_ct])
+    assert sent[0]["status"] == 413 and consumed == 0
+    chunk = b" " * (64 * 1024)
+    sent, consumed = _drive(real_app, path, [b"{"] + [chunk] * (cap // len(chunk) + 4), headers=[json_ct])
+    assert next(m for m in sent if m["type"] == "http.response.start")["status"] == 413
+    assert consumed <= cap // len(chunk) + 2
+
+
+def test_real_app_default_cap_leaves_room_for_the_larger_routes():
+    """A body over the default but under the route's own cap reaches the route (which then
+    answers 401/403 for the missing token, not 413)."""
+    from app.config import settings
+    from app.main import app as real_app
+
+    size = settings.DEFAULT_MAX_BODY_BYTES + 1
+    for path in ("/v1/coach/message", "/v1/healthkit/sync", "/v1/coach/upload-document"):
+        assert _real_cap(path) > size
+        sent, _ = _drive(real_app, path, [b" " * size],
+                         headers=[(b"content-length", str(size).encode()), (b"content-type", b"application/json")])
+        assert sent[0]["status"] != 413, path

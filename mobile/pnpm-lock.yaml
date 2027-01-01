@@ -27,25 +27,25 @@ importers:
         version: 8.0.1
       '@capacitor/app':
         specifier: 8.1.0
-        version: 8.1.0(@capacitor/core@8.3.1)
+        version: 8.1.0(@capacitor/core@8.7.2)
       '@capacitor/browser':
         specifier: 8.0.3
-        version: 8.0.3(@capacitor/core@8.3.1)
+        version: 8.0.3(@capacitor/core@8.7.2)
       '@capacitor/core':
-        specifier: 8.3.1
-        version: 8.3.1
+        specifier: 8.7.2
+        version: 8.7.2
       '@capacitor/ios':
-        specifier: 8.3.1
-        version: 8.3.1(@capacitor/core@8.3.1)
+        specifier: 8.7.2
+        version: 8.7.2(@capacitor/core@8.7.2)
       '@capacitor/preferences':
         specifier: 8.0.1
-        version: 8.0.1(@capacitor/core@8.3.1)
+        version: 8.0.1(@capacitor/core@8.7.2)
       '@capacitor/push-notifications':
         specifier: 8.1.0
-        version: 8.1.0(@capacitor/core@8.3.1)
+        version: 8.1.0(@capacitor/core@8.7.2)
       '@capgo/native-purchases':
         specifier: 8.11.2
-        version: 8.11.2(@capacitor/core@8.3.1)
+        version: 8.11.2(@capacitor/core@8.7.2)
       '@fontsource/instrument-serif':
         specifier: 6.0.1
         version: 6.0.1
@@ -57,7 +57,7 @@ importers:
         version: 6.0.2
       '@interval-health/capacitor-health':
         specifier: 2.0.0
-        version: 2.0.0(patch_hash=8adc6e4da9dabbcfdadcdeaaab743ecb474fa5cce649974f2f5273776031a3aa)(@capacitor/core@8.3.1)
+        version: 2.0.0(patch_hash=8adc6e4da9dabbcfdadcdeaaab743ecb474fa5cce649974f2f5273776031a3aa)(@capacitor/core@8.7.2)
       '@supabase/supabase-js':
         specifier: 2.105.0
         version: 2.105.0
@@ -738,13 +738,13 @@ packages:
     engines: {node: '>=22.0.0'}
     hasBin: true
 
-  '@capacitor/core@8.3.1':
-    resolution: {integrity: sha512-UF8ItlHguU1Z6GXfPTeT2gakf+ctNI8pAS1kwSBQlsJMlfD4OPoto/SmKnOxKCQvnF4WRcdWeg6C0zREUNaAQg==}
+  '@capacitor/core@8.7.2':
+    resolution: {integrity: sha512-0cVoop+A1cvGwkKUnZRAeqUHgNXXkwFfYTNQR+51Ar037+2M4GOq0dCeLOL7iqRHABogwsBaVDoMpJIn1knJHw==}
 
-  '@capacitor/ios@8.3.1':
-    resolution: {integrity: sha512-BEhLyYYHWJLib4mpaPMaaylbC8meqgxbNYwQJH2svsSLW7yo/hFie+Zoo66a44XnqcMd2tvmAuzimWunXZi/xA==}
+  '@capacitor/ios@8.7.2':
+    resolution: {integrity: sha512-N4xZ+yfH97ASNHBj7FzDlnDlKzQ9PPuoJ/8xNlCe79LtseIeQVwg31nxftYvV/6VNC8LbbBo89smoPTpnj4qig==}
     peerDependencies:
-      '@capacitor/core': ^8.3.0
+      '@capacitor/core': ^8.7.0
 
   '@capacitor/keyboard@8.0.7':
     resolution: {integrity: sha512-FRNTa327FMv2BGxnXTjoIv5LBI5N0ITsFTGG53yF90zC+TdUBPUsB5IyH/73+Du4Xq0Xn42y5AbZ8FllshLiNg==}
@@ -6082,11 +6082,11 @@ snapshots:
 
   '@aparajita/capacitor-secure-storage@8.0.1':
     dependencies:
-      '@capacitor/android': 8.7.2(@capacitor/core@8.3.1)
-      '@capacitor/app': 8.1.0(@capacitor/core@8.3.1)
-      '@capacitor/core': 8.3.1
-      '@capacitor/ios': 8.3.1(@capacitor/core@8.3.1)
-      '@capacitor/keyboard': 8.0.7(@capacitor/core@8.3.1)
+      '@capacitor/android': 8.7.2(@capacitor/core@8.7.2)
+      '@capacitor/app': 8.1.0(@capacitor/core@8.7.2)
+      '@capacitor/core': 8.7.2
+      '@capacitor/ios': 8.7.2(@capacitor/core@8.7.2)
+      '@capacitor/keyboard': 8.0.7(@capacitor/core@8.7.2)
 
   '@apideck/better-ajv-errors@0.3.7(ajv@8.20.0)':
     dependencies:
@@ -6792,17 +6792,17 @@ snapshots:
     dependencies:
       css-tree: 3.2.1
 
-  '@capacitor/android@8.7.2(@capacitor/core@8.3.1)':
+  '@capacitor/android@8.7.2(@capacitor/core@8.7.2)':
     dependencies:
-      '@capacitor/core': 8.3.1
+      '@capacitor/core': 8.7.2
 
-  '@capacitor/app@8.1.0(@capacitor/core@8.3.1)':
+  '@capacitor/app@8.1.0(@capacitor/core@8.7.2)':
     dependencies:
-      '@capacitor/core': 8.3.1
+      '@capacitor/core': 8.7.2
 
-  '@capacitor/browser@8.0.3(@capacitor/core@8.3.1)':
+  '@capacitor/browser@8.0.3(@capacitor/core@8.7.2)':
     dependencies:
-      '@capacitor/core': 8.3.1
+      '@capacitor/core': 8.7.2
 
   '@capacitor/cli@8.7.2':
     dependencies:
@@ -6827,29 +6827,29 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@capacitor/core@8.3.1':
+  '@capacitor/core@8.7.2':
     dependencies:
       tslib: 2.8.1
 
-  '@capacitor/ios@8.3.1(@capacitor/core@8.3.1)':
+  '@capacitor/ios@8.7.2(@capacitor/core@8.7.2)':
     dependencies:
-      '@capacitor/core': 8.3.1
+      '@capacitor/core': 8.7.2
 
-  '@capacitor/keyboard@8.0.7(@capacitor/core@8.3.1)':
+  '@capacitor/keyboard@8.0.7(@capacitor/core@8.7.2)':
     dependencies:
-      '@capacitor/core': 8.3.1
+      '@capacitor/core': 8.7.2
 
-  '@capacitor/preferences@8.0.1(@capacitor/core@8.3.1)':
+  '@capacitor/preferences@8.0.1(@capacitor/core@8.7.2)':
     dependencies:
-      '@capacitor/core': 8.3.1
+      '@capacitor/core': 8.7.2
 
-  '@capacitor/push-notifications@8.1.0(@capacitor/core@8.3.1)':
+  '@capacitor/push-notifications@8.1.0(@capacitor/core@8.7.2)':
     dependencies:
-      '@capacitor/core': 8.3.1
+      '@capacitor/core': 8.7.2
 
-  '@capgo/native-purchases@8.11.2(@capacitor/core@8.3.1)':
+  '@capgo/native-purchases@8.11.2(@capacitor/core@8.7.2)':
     dependencies:
-      '@capacitor/core': 8.3.1
+      '@capacitor/core': 8.7.2
 
   '@colors/colors@1.5.0':
     optional: true
@@ -7166,9 +7166,9 @@ snapshots:
     optionalDependencies:
       '@types/node': 22.19.19
 
-  '@interval-health/capacitor-health@2.0.0(patch_hash=8adc6e4da9dabbcfdadcdeaaab743ecb474fa5cce649974f2f5273776031a3aa)(@capacitor/core@8.3.1)':
+  '@interval-health/capacitor-health@2.0.0(patch_hash=8adc6e4da9dabbcfdadcdeaaab743ecb474fa5cce649974f2f5273776031a3aa)(@capacitor/core@8.7.2)':
     dependencies:
-      '@capacitor/core': 8.3.1
+      '@capacitor/core': 8.7.2
 
   '@ionic/cli-framework-output@2.2.8':
     dependencies:

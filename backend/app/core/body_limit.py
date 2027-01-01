@@ -1,10 +1,12 @@
-"""Request body size cap for upload routes, enforced before anything parses the body.
+"""Request body size caps, enforced before anything parses the body.
 
 Starlette spools a multipart body to disk while it parses the form, and FastAPI does
 that before the route's dependencies (auth included) run. A route-level size check
 therefore comes too late: an unauthenticated client can make the server write up to
 whatever the proxy allows (Cloudflare: ~100 MB) per request. This pure ASGI middleware
-sits in front of the app and, for the configured path prefixes:
+sits in front of the app and, for every request whose path matches a configured prefix
+(the longest matching prefix sets the limit) or, when ``default_max_bytes`` is set, for
+every other request too:
 
 - rejects with 413 at once when Content-Length is over the limit, without reading the body;
 - otherwise (chunked or missing Content-Length, or a client that sends more than it
@@ -17,7 +19,7 @@ longer be sent; the middleware then raises so the server drops the connection.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -60,31 +62,56 @@ class _PrefixRoute:
 
 
 class BodySizeLimitMiddleware:
-    def __init__(self, app: ASGIApp, *, max_bytes: int, path_prefixes: Iterable[str]) -> None:
-        self.app = app
-        self.max_bytes = max_bytes
-        self.path_prefixes = tuple(path_prefixes)
+    """``max_bytes`` + ``path_prefixes`` cap a set of prefixes at one limit; ``limits``
+    maps prefixes to their own limits; ``default_max_bytes`` (optional) caps every other
+    request. A path under several prefixes gets the longest (most specific) one's limit."""
 
-    def _matched_prefix(self, scope: Scope) -> str | None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        max_bytes: int | None = None,
+        path_prefixes: Iterable[str] = (),
+        limits: Mapping[str, int] | None = None,
+        default_max_bytes: int | None = None,
+    ) -> None:
+        self.app = app
+        merged: dict[str, int] = {}
+        prefixes = tuple(path_prefixes)
+        if prefixes and max_bytes is None:
+            raise ValueError("path_prefixes needs max_bytes")
+        for p in prefixes:
+            merged[p] = max_bytes  # type: ignore[assignment]
+        merged.update(limits or {})
+        # Longest first, so the first match is the most specific prefix.
+        self.limits = tuple(sorted(merged.items(), key=lambda kv: len(kv[0].rstrip("/")), reverse=True))
+        self.default_max_bytes = default_max_bytes
+
+    def _match(self, scope: Scope) -> tuple[str | None, int] | None:
+        """(matched prefix or None for the default, limit), or None when uncapped."""
         if scope["type"] != "http":
             return None
         path = scope.get("path", "")
-        for p in self.path_prefixes:
+        for p, limit in self.limits:
             if path == p or path.startswith(p.rstrip("/") + "/"):
-                return p
+                return p, limit
+        if self.default_max_bytes is not None:
+            return None, self.default_max_bytes
         return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        prefix = self._matched_prefix(scope)
-        if prefix is None:
+        match = self._match(scope)
+        if match is None:
             await self.app(scope, receive, send)
             return
+        prefix, limit = match
 
         def label_route() -> None:
-            # Mid-stream the router has already set scope["route"]; keep that one.
-            scope.setdefault("route", _PrefixRoute(prefix))
+            # Mid-stream the router has already set scope["route"]; keep that one. The
+            # default cap has no prefix: such a 413 stays "unmatched" (bounded label).
+            if prefix is not None:
+                scope.setdefault("route", _PrefixRoute(prefix))
 
-        limit = self.max_bytes
         for name, value in scope.get("headers", []):
             if name == b"content-length":
                 try:

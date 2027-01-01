@@ -33,6 +33,14 @@ _limiter = RateLimiter()
 # 20 entries per session, so a real client stays far below this.
 CLIENT_LOG_LIMIT_PER_MINUTE = 10
 MAX_ENTRIES = 20
+# Per-IP byte budget for what gets written to the log, in KB per minute. The request cap
+# above alone would still let one IP write ~10 x 20 x 9 KB a minute. Entries past the
+# budget are dropped (the batch is still accepted); an IP already over it gets a 429.
+CLIENT_LOG_KB_PER_MINUTE = 64
+# What is logged of each long field (the request may carry more, up to the model caps:
+# older app builds clip stacks at 8000 characters, so longer input is cut, not rejected).
+LOGGED_MESSAGE_CHARS = 500
+LOGGED_STACK_CHARS = 2000
 
 Short = Annotated[str, StringConstraints(max_length=200)]
 Medium = Annotated[str, StringConstraints(max_length=1000)]
@@ -68,6 +76,12 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]{1,64}(?:@|%40)[A-Za-z0-9\-]{1,63}(?:\
 EMAIL_PLACEHOLDER = "[email]"
 
 
+def _clip(value: Optional[str], n: int) -> Optional[str]:
+    if value is None or len(value) <= n:
+        return value
+    return value[: n - 1] + "…"
+
+
 def scrub_emails(value: Optional[str]) -> Optional[str]:
     if not value or ("@" not in value and "%40" not in value):
         return value
@@ -96,11 +110,34 @@ async def client_log(
         if claims and claims.get("sub"):
             bind(user_id=claims["sub"])
 
+    # Clip first, then charge what will actually be logged against the byte budget.
+    batch_meta = sum(len(v or "") for v in (batch.app_version, batch.platform, batch.user_agent))
+    entries: list[tuple[ClientLogEntry, str, Optional[str]]] = []
+    budget = CLIENT_LOG_KB_PER_MINUTE * 1024
+    used = 0
     for entry in batch.entries:
+        # Scrub before clipping, so a cut can't leave half an address unscrubbed.
+        message = _clip(scrub_emails(entry.message), LOGGED_MESSAGE_CHARS)
+        stack = _clip(scrub_emails(entry.stack), LOGGED_STACK_CHARS)
+        size = batch_meta + len(message) + len(stack or "") + sum(
+            len(v or "") for v in (entry.source, entry.route, entry.request_id, entry.ts)
+        )
+        if used + size > budget:
+            break
+        used += size
+        entries.append((entry, message, stack))
+    dropped = len(batch.entries) - len(entries)
+    cost_kb = max(1, -(-used // 1024))
+    if not entries or not await _limiter.check(f"client-log-bytes:{ip}", CLIENT_LOG_KB_PER_MINUTE, 60, cost=cost_kb):
+        raise HTTPException(status_code=429, detail="Too many error reports.")
+    if dropped:
+        logger.info("[client-log] dropped %d entries over the per-IP byte budget", dropped)
+
+    for entry, message, stack in entries:
         client_logger.log(
             _LEVELS[entry.level],
             "%s",
-            scrub_emails(entry.message),
+            message,
             extra={
                 "client_source": scrub_emails(entry.source),
                 "client_route": scrub_emails(entry.route),
@@ -108,7 +145,7 @@ async def client_log(
                 "client_status": entry.status,
                 "client_count": entry.count,
                 "client_ts": scrub_emails(entry.ts),
-                "client_stack": scrub_emails(entry.stack),
+                "client_stack": stack,
                 "app_version": scrub_emails(batch.app_version),
                 "platform": scrub_emails(batch.platform),
                 "user_agent": scrub_emails(batch.user_agent),

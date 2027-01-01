@@ -224,3 +224,18 @@ def test_require_fresh_admin_rejects_third_party_tokens(monkeypatch):
 def test_is_admin_is_not_in_the_cached_fields():
     assert "is_admin" not in deps._USER_CONFIG_META_KEYS
     assert "is_admin" not in deps._cacheable_meta({"is_admin": True, "tier": "premium"})
+
+
+def test_production_garmin_lifecycle_token_unset_warns(production, monkeypatch, caplog):
+    """The lifecycle URLs then carry the push HMAC key; say so at startup."""
+    monkeypatch.setattr(settings, "GARMIN_WEBHOOK_SECRET", "hmac-key")
+    monkeypatch.setattr(settings, "GARMIN_LIFECYCLE_PATH_TOKEN", None)
+    with caplog.at_level(logging.WARNING):
+        _startup()
+    assert any("GARMIN_LIFECYCLE_PATH_TOKEN is unset" in r.getMessage() for r in caplog.records)
+
+    caplog.clear()
+    monkeypatch.setattr(settings, "GARMIN_LIFECYCLE_PATH_TOKEN", "lifecycle-token")
+    with caplog.at_level(logging.WARNING):
+        _startup()
+    assert not any("GARMIN_LIFECYCLE_PATH_TOKEN" in r.getMessage() for r in caplog.records)

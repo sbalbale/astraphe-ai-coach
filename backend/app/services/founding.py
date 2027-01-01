@@ -12,6 +12,10 @@ The limit is checked when /upgrade loads and again when checkout starts. Two peo
 buying the last spot at the same moment can both get it (Stripe Checkout and the App
 Store sheet aren't reservations); the count can end a few over, never lower.
 
+App Store Sandbox purchases (App Review, TestFlight; environment 'Sandbox') are never
+a sale: they don't take a spot, don't block a later real founding purchase, and never set
+founding_paid_at.
+
 Apple purchases can't be refused: the App Store charges before the server hears of it,
 and iOS Settings lists every product in the group. A founding purchase past the limit or
 by an account that already had one is still stored and honored, and logged as a warning.
@@ -36,7 +40,7 @@ PLAN = "founding"
 # Status that means a founding charge went through (past_due can follow a failed first
 # charge after a trial, so it doesn't count on its own).
 CHARGED_STATUSES = frozenset({"active"})
-_COLS = "provider,provider_subscription_id,user_id,status,plan,founding_paid_at"
+_COLS = "provider,provider_subscription_id,user_id,status,plan,founding_paid_at,environment"
 _EPOCH = "1970-01-01T00:00:00+00:00"
 
 
@@ -45,6 +49,8 @@ def limit() -> int:
 
 
 def _counts(row: dict) -> bool:
+    if entitlements.is_sandbox(row):
+        return False  # an App Store Sandbox purchase (App Review, TestFlight) isn't a sale
     return bool(row.get("founding_paid_at")) or (
         row.get("plan") == PLAN and entitlements.subscription_grants_premium(row)
     )
@@ -92,6 +98,8 @@ def mark_paid_sync(admin_db: Any, row: Optional[dict], already_paid: Any = None)
     """Record the first charge of a founding subscription (the spot is then used for good)."""
     if not row or row.get("plan") != PLAN or str(row.get("status") or "") not in CHARGED_STATUSES:
         return
+    if entitlements.is_sandbox(row):
+        return  # nobody was charged: a Sandbox purchase never takes a spot
     if already_paid or row.get("founding_paid_at"):
         return
     key = (row.get("provider"), row.get("provider_subscription_id"))
