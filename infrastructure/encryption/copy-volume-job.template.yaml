@@ -1,5 +1,5 @@
-# One-off Job that copies every file from one PVC to another, preserving owners, modes and
-# timestamps. Used to move a volume onto the longhorn-encrypted StorageClass (README.md
+# One-off Job that copies every file from one PVC to another, preserving owners, modes,
+# timestamps and extended attributes (xattrs). Used to move a volume onto the longhorn-encrypted StorageClass (README.md
 # "Moving an existing volume"). Run it only while the workload that owns SRC_PVC is
 # scaled to zero: a live Postgres data directory must not be copied.
 #
@@ -24,9 +24,11 @@ spec:
       restartPolicy: Never
       containers:
         - name: copy
-          # Any image with a POSIX shell, cp, find and wc works; this reuses the pinned
-          # image the backup CronJob already pulls (infrastructure/backups).
-          image: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+          # Needs GNU coreutils cp, which Alpine/BusyBox images don't have: BusyBox `cp -a`
+          # silently drops extended attributes. Supabase Storage's file backend keeps each
+          # object's Content-Type and Cache-Control in xattrs, so the 2027-01-01 move of
+          # supabase-storage-data with the old Alpine image made every object return 500.
+          image: postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
           command: ["/bin/sh", "-euc"]
           args:
             - |
@@ -34,7 +36,9 @@ spec:
               if [ -n "$(ls -A /dst | grep -vx 'lost+found' || true)" ]; then
                 echo "refusing: destination volume is not empty"; ls -la /dst; exit 1
               fi
-              cp -a /src/. /dst/
+              # --preserve=xattr on top of -a makes a failure to copy an xattr an error
+              # (plain GNU `cp -a` ignores it).
+              cp -a --preserve=xattr /src/. /dst/
               sync
               s=$(find /src | wc -l); d=$(find /dst | wc -l)
               echo "entries: src=$s dst=$d"

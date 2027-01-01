@@ -1,12 +1,12 @@
 <script lang="ts">
-  let { value, max = 100, size = 56, color = 'var(--sky)', label, sub } = $props<{
+  let { value, max = 100, size = 56, color = 'var(--sky)', label, sub }: {
     value: number;
     max?: number;
     size?: number;
     color?: string;
     label?: string | number;
     sub?: string;
-  }>();
+  } = $props();
 
   const radius = $derived(size / 2 - 5);
   const circumference = $derived(2 * Math.PI * radius);

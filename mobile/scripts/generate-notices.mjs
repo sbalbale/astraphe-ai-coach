@@ -30,7 +30,6 @@ const MOBILE_ROOT = resolve(HERE, '..');
 export const BUNDLED_DEV_DEPENDENCIES = [
 	{ name: 'svelte', deep: false },
 	{ name: '@sveltejs/kit', deep: false },
-	{ name: 'clsx', from: 'svelte', deep: false },
 	{ name: 'esm-env', from: 'svelte', deep: false },
 	{ name: 'devalue', from: '@sveltejs/kit', deep: false },
 	{ name: 'tailwindcss', deep: false },
