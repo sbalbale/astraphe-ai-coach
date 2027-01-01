@@ -92,3 +92,12 @@ async def test_resolve_athlete_id_does_not_call_auth_get_user(fake_db):
     second auth.get_user() round trip — regression test for that redundant call."""
     await resolve_athlete_id(fake_db, "some-token", FAKE_USER_ID)
     fake_db.auth.get_user.assert_not_called()
+
+
+def test_get_scoped_db_reads_athletes_through_the_limited_view():
+    """athletes reads go to mcp_athlete_profile (no exact date of birth, display name or
+    privacy settings); other tables are untouched, through both table() and from_()."""
+    db = get_scoped_db("some-access-token")
+    assert str(db.table("athletes").path).endswith("/mcp_athlete_profile")
+    assert str(db.from_("athletes").path).endswith("/mcp_athlete_profile")
+    assert str(db.table("workouts").path).endswith("/workouts")

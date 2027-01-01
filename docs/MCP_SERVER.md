@@ -49,6 +49,8 @@ What each connected app may read is set per connection in **Profile > Connected 
 | Coach memory (`list_memories`) | Only if the user turns it on for that app (default off) |
 | Strava data | Never (Strava API Agreement §5.16(b)) |
 | Coach chats, chat uploads, AI analyses, provider tokens | Never |
+| Coach-reply reports, subscriptions/billing, history import and account export jobs, consent records, HR-detection dismissals | Never |
+| Profile (`athletes`) | Training fields through `public.mcp_athlete_profile` (birth year only, no display name, city or privacy/notification settings) |
 
 It's enforced twice:
 
@@ -62,7 +64,15 @@ It's enforced twice:
   (`tss_history`, used by `get_training_load_series` and `simulate_training_impact`) is
   computed from every workout, so it's hidden entirely while any workout has a blocked
   provider. This also covers a client calling PostgREST directly with its
-  token. App sessions aren't affected.
+  token. App sessions aren't affected. `20270101170617_mcp_client_read_gaps.sql` closes
+  the later tables, and `public.mcp_read_guard_gaps()` (service role) lists any table
+  `authenticated` can read that has no client-token read policy and isn't on its short
+  allowlist; `backend/tests/test_rls_migration_guards.py` runs the same check over the
+  migrations in CI. The MCP server reads `athletes` through the column-limited
+  `mcp_athlete_profile` view (`astraphe_mcp/db.py`, `TABLE_VIEWS`). The `athletes` row
+  itself stays readable by a client token calling PostgREST directly, because every
+  other table's ownership policy looks it up as the caller; moving the identity columns
+  to their own table is the follow-up that closes that.
 - **MCP server.** `astraphe_mcp/sources.py` reads the connection's settings with the
   caller's token (fail closed: everything optional off if the read fails), refuses
   `list_memories` unless shared, refuses workout-id tools for a workout with a blocked
@@ -225,6 +235,12 @@ malicious client hammering the database through someone's own account.
    JWKS request each. If the JWKS can't be fetched, verification fails closed.
 2. **GoTrue.** `auth.get_user(token)`, which confirms the session is still live, and the
    returned user id must equal the token's `sub`.
+
+Scopes come from the token's `scope` claim (`token_scopes()`): only the scopes GoTrue can
+grant (`openid`, `profile`, `email`, `phone`) are kept, and the app-level `astraphe:read`
+marker is added only alongside `openid`. Supabase's OAuth access tokens don't carry a
+`scope` claim today; such a token gets `openid` (what the consent flow grants). A token
+whose claim lacks `openid` fails the SDK's `required_scopes` check with `403`.
 
 Before either step, requests that carry a bearer are limited per client IP
 (`MCP_IP_RATE_LIMIT_RPM`, default 600 a minute, in `astraphe_mcp/asgi.py`'s

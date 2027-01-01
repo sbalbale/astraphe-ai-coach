@@ -119,3 +119,27 @@ def test_build_mcp_server_emits_no_deprecation_warnings():
         mcp = build_mcp_server()
     assert not [w for w in caught if "Deprecation" in w.category.__name__], [str(w.message) for w in caught]
     assert mcp.settings.auth.validate_token_resource is False
+
+
+def test_token_without_openid_scope_gets_403(app, monkeypatch):
+    """Scopes come from the token: one whose `scope` claim lacks openid is turned away by
+    the SDK's required_scopes check instead of being handed openid by the verifier."""
+    import time
+
+    from mcp.server.auth.provider import AccessToken
+
+    from astraphe_mcp.auth.token_verifier import AstrapheTokenVerifier, token_scopes
+
+    async def verify(self, token):
+        return AccessToken(
+            token=token, client_id="c", scopes=token_scopes({"scope": "email profile"}),
+            expires_at=int(time.time()) + 3600, subject="user-123",
+        )
+
+    monkeypatch.setattr(AstrapheTokenVerifier, "verify_token", verify)
+    resp = TestClient(app).post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        headers={"Accept": "application/json, text/event-stream", "Authorization": "Bearer t"},
+    )
+    assert resp.status_code == 403

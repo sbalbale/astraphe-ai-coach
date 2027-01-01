@@ -2609,6 +2609,7 @@ def _get_coach_response_agentic(
     recent_athlete = coach_guard.recent_athlete_texts(history)
     # Untrusted text the model sees this turn that may hold injected requests: documents or
     # photos attached now, or replayed from earlier messages (_attachment_preface, images).
+    # Also set inside the tool loop once web_search returns results (result_taints_turn).
     if has_documents is None:
         has_documents = coach_guard.ATHLETE_MESSAGE_MARKER in (message or "") and "[ATTACHED DOCUMENT:" in (message or "")
     has_documents = has_documents or any(
@@ -2911,6 +2912,10 @@ def _get_coach_response_agentic(
                     _hop, name, round((time.perf_counter() - tool_t0) * 1000),
                     not (isinstance(result, dict) and result.get("error")),
                 )
+                if not has_documents and coach_guard.result_taints_turn(name, result):
+                    # Third-party text (web results) is now in view for the rest of the turn:
+                    # memory saves and unasked-for scheduling need the athlete's OK from here on.
+                    has_documents = True
                 if name in _MUTATING_TOOL_NAMES and not held:
                     mutations_run.append(name)
                     if name in _CONTEXT_DATA_WRITE_TOOLS:
