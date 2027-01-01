@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from datetime import date, timedelta
+from collections.abc import Iterable
 from typing import Any, Callable
 
 import httpx
@@ -17,7 +18,7 @@ from supabase import Client
 from app.config import settings
 from app.services.algorithms import compute_atl, compute_ctl
 from app.services import coach_workout_data as workout_data
-from app.services import session_reference
+from app.services import identifier_scrub, session_reference
 from app.services.planned_tss_rates import DEFAULT_GYM_TSS_PER_HOUR, gym_rate_for, is_gym_sport
 from app.services.text_format import normalize_markdown_notes
 from app.services.time_utils import athlete_local_date
@@ -1144,36 +1145,30 @@ def handle_update_memory(
 
 
 WEB_SEARCH_MAX_QUERY_CHARS = 160
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-
-
-def _athlete_name_terms(db: Client, athlete_id: str) -> list[str]:
-    """The athlete's display name and its capitalised words (3+ letters), to keep out of search
-    queries."""
+def _athlete_name_terms(db: Client, athlete_id: str) -> tuple[str, ...]:
+    """The athlete's display name and its words (3+ letters), to keep out of search queries."""
     try:
         res = db.table("athletes").select("display_name").eq("id", athlete_id).limit(1).execute()
         rows = getattr(res, "data", None)
         row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else {}
-        name = row.get("display_name")
-        name = name.strip() if isinstance(name, str) else ""
-    except Exception:  # noqa: BLE001 - best effort; the email scrub still applies
+    except Exception:  # noqa: BLE001 - best effort; the other scrub rules still apply
         logger.warning("[coach_tools] web search name lookup failed", exc_info=True)
-        return []
-    if not name:
-        return []
-    terms = [name] + [w for w in re.split(r"\W+", name) if len(w) >= 3 and w[:1].isupper()]
-    return sorted(set(terms), key=len, reverse=True)
+        return ()
+    return identifier_scrub.name_terms([row.get("display_name")])
 
 
-def scrub_search_query(query: str, name_terms: list[str]) -> str:
-    """The query without email addresses or the athlete's name: it goes to third-party search
-    engines, which must never learn who is asking. The full name is matched in any case; single
-    name words only as capitalised (so "Will May" doesn't strip "will ... in may")."""
-    q = _EMAIL_RE.sub(" ", query)
-    for i, term in enumerate(name_terms):
-        flags = re.IGNORECASE if (" " in term or i == 0) else 0
-        q = re.sub(rf"(?<!\w){re.escape(term)}(?!\w)", " ", q, flags=flags)
-    return re.sub(r"\s+", " ", q).strip()
+def scrub_search_query(query: str, name_terms: Iterable[str]) -> str:
+    """The query without direct identifiers (emails, phone numbers, coordinates, addresses,
+    URLs' paths, the athlete's name): it goes to third-party search engines, which must never
+    learn who is asking. See identifier_scrub for the rules. Single name words that are common
+    English words ("may") are only matched when capitalised, but the full display name (the
+    longest term) is matched in any case, even when it is one such word ("hunter")."""
+    terms = tuple(t for t in name_terms if isinstance(t, str) and t.strip())
+    q = identifier_scrub.scrub_text(query, terms, placeholders=False)
+    if terms:
+        full = max(terms, key=len)
+        q = re.sub(rf"(?<!\w){re.escape(full)}(?!\w)", " ", q, flags=re.IGNORECASE)
+    return " ".join(q.split())
 
 
 def handle_web_search(

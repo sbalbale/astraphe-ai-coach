@@ -47,6 +47,36 @@ To use Gemini, set `ALLOW_GEMINI=true`, `GEMINI_FREE_TIER=false` (a paid key) an
 
 The model's profile context has no name, email or exact date of birth. It gets `age_band` (`"13-17"` or `"18+"`, from `date_of_birth` on the athlete's local date), gender and the physiology anchors (`ai_coach._summarize_athlete_profile`). `schedule_workout` no longer reads `display_name`.
 
+### Identifier scrub before text leaves for a model
+
+With `LLM_SCRUB_IDENTIFIERS=true` (the default), direct identifiers are stripped from everything sent to the chat/vision model and the embedding endpoint (`services/identifier_scrub.py`). This is data minimization ahead of any move to a hosted, third-party AI provider. It is not anonymization: the text the model gets still describes the athlete's training and health, and context may still point at a person.
+
+What is replaced, with neutral placeholders:
+
+| Identifier | Placeholder |
+| --- | --- |
+| Email addresses | `[email]` |
+| US phone numbers (`617-555-0199`, `(617) 555-0199`, `+1 617 555 0199`, `tel:+16175550199`; space-only groups like `617 555 0199` only right after "call", "phone", "cell"...; a bare 10-digit run is never taken for one) | `[phone]` |
+| The athlete's own names: `athletes.display_name` as a whole and each word of 3+ letters, whole words, any case (parts that are common English words or training terms, like "May" or "Tempo", only when capitalised) | `[athlete]` |
+| Latitude/longitude pairs (4-8 decimals), `lat:`/`lng=` values, lone numbers with 6-8 decimals in coordinate range, and values under `lat`/`lng`/`start_latlng`-style keys in tool results | `[location]` |
+| Street addresses (number + capitalised street name + St/Ave/Rd/Blvd/Dr/Ln/Ct/Ter/Pkwy/Hwy; not Way, Trail, Place, Square or Circle, which workout and route names use) | `[address]` |
+| URLs with a query string, credentials, parameters in the fragment or a token-like path segment: path and query dropped, host kept. Plain page links (web-search sources) are left as they are | `https://host/[link]` |
+
+Paces, heart rates, ranges, durations, dates, times, unrounded metric floats, zone and workout step names, UUIDs and activity ids are left alone (see `tests/test_identifier_scrub.py` for the false-positive cases).
+
+Where it runs: `llm_provider._MeteredModels`, which every `generate_content` / `generate_content_stream` call goes through (chat, analysis, memory extraction, titles, debriefs, coach notifications, plan import), whichever provider serves it, and `memory.embed_texts` for embedding inputs. The text of system, user and model turns and of tool results is scrubbed. Tool calls the model emits (names and arguments) and our own parsed output are not changed. Only the outgoing copy is scrubbed: stored chat messages, stored memories, the safety guard and `coach_guard` checks all see the original text. Web-search queries (`coach_tools.handle_web_search`) use the same rules, removing the matches instead of replacing them.
+
+The athlete's names are looked up once per athlete and cached in the process for 10 minutes (a minute when none is on file; dropped on a `display_name` change). Whose names: `identifier_scrub.use_athlete_names()` if set, else the athlete of the enclosing `for_athlete()` / `@scoped_to_athlete` scope (the coach turn, titles, the greeting, memory extraction, post-workout debriefs), else the `athlete_id` auth or the background job bound in the log context. When the flag is on, the coach prompt also says the athlete's name and contact details are withheld, so the coach doesn't address them by name, ask for them, or copy a placeholder into what it saves. `memory.sanitize_memory_text` drops memory facts that contain `[email]`, `[phone]`, `[address]`, `[location]` or `[link]` and turns `[athlete]` into "the athlete".
+
+What is **not** stripped:
+
+- Free-text health and training details (injuries, symptoms, medications, moods, race goals). The coach needs them; this is by design.
+- Images sent to the vision model for plan import. They go as-is and may show names or other identifiers.
+- Names of other people the athlete mentions, and identifiers in formats the rules don't cover (non-US phone numbers, addresses without a street suffix, place names).
+- Names in the auth user's metadata: only `athletes.display_name` is used.
+
+Self-hosters running the models on their own hardware can set `LLM_SCRUB_IDENTIFIERS=false`.
+
 ## Prompt Source
 
 The coach instructions are read from:
