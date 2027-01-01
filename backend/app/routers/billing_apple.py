@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.dependencies import action_rate_limit, get_admin_db
 from app.routers.account import get_current_auth_user
-from app.services import apple_iap
+from app.services import apple_iap, founding
 from app.services import stripe_billing as sb
 from app.services import stripe_client as sc
 from app.services.billing_notices import SUBSCRIPTION_TERMS_URL
@@ -65,10 +65,21 @@ async def apple_status(user: Any = Depends(get_current_auth_user), admin_db: Any
         logger.warning("apple iap: subscription read failed user_id=%s: %s", user.id, e)
         raise HTTPException(status_code=503, detail="Couldn't load your subscription. Try again.")
     web_link = bool(settings.APPLE_IAP_WEB_LINK_ENABLED and sc.billing_enabled())
+    products = [{"plan": plan, "product_id": pid} for pid, plan in apple_iap.configured_products().items()]
+    spots = None
+    if any(p["plan"] == founding.PLAN for p in products):
+        try:
+            spots = founding.public(await founding.availability(admin_db, user.id))
+        except Exception as e:  # noqa: BLE001 - not offered when the count can't be read
+            logger.warning("apple iap: founding availability failed: %s", e)
+        if not spots:
+            products = [p for p in products if p["plan"] != founding.PLAN]
     return {
         "status": "success",
         "enabled": True,
-        "products": [{"plan": plan, "product_id": pid} for pid, plan in apple_iap.configured_products().items()],
+        "products": products,
+        # Shown next to the founding product only while this account can still buy one.
+        "founding": spots,
         "app_account_token": user.id,
         "subscription": _public(row),
         "manage_url": apple_iap.MANAGE_URL,

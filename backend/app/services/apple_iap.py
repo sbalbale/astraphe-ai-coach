@@ -33,14 +33,14 @@ from typing import Any, Iterable, Optional
 from cryptography import x509
 
 from app.config import settings
-from app.services import apple_jws, entitlements
+from app.services import apple_jws, entitlements, founding
 
 logger = logging.getLogger(__name__)
 
 SUBS_TABLE = entitlements.TABLE
 EVENTS_TABLE = "billing_events"
 PROVIDER = "apple"
-PLAN_INTERVAL = {"monthly": "month", "annual": "year"}
+PLAN_INTERVAL = {"monthly": "month", "annual": "year", "founding": "year"}
 AUTO_RENEWABLE = "Auto-Renewable Subscription"
 # App Store Server Notifications v2 data.status → subscriptions.status.
 # Grace period keeps access (as Stripe's past_due does); billing retry without a grace
@@ -73,6 +73,8 @@ def configured_products() -> dict[str, str]:
         out[settings.APPLE_IAP_PRODUCT_MONTHLY] = "monthly"
     if settings.APPLE_IAP_PRODUCT_ANNUAL:
         out[settings.APPLE_IAP_PRODUCT_ANNUAL] = "annual"
+    if settings.APPLE_IAP_PRODUCT_FOUNDING:
+        out[settings.APPLE_IAP_PRODUCT_FOUNDING] = founding.PLAN
     return out
 
 
@@ -322,6 +324,7 @@ async def apply_transaction(
         else None
     )
     stored, moved_from = await asyncio.to_thread(_store_sync, admin_db, row, account_token(txn), claim_user, consent)
+    await founding.mark_paid(admin_db, stored)
     if stored and stored.get("user_id"):
         await entitlements.sync_user_entitlement(admin_db, stored["user_id"])
     if moved_from:

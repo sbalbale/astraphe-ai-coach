@@ -15,6 +15,7 @@ from app.config import settings
 from app.dependencies import action_rate_limit, get_admin_db
 from app.routers.account import get_current_auth_user
 from app.routers.admin import get_admin_user
+from app.services import founding
 from app.services import stripe_billing as sb
 from app.services import stripe_client as sc
 from app.services.billing_notices import SUBSCRIPTION_TERMS_URL
@@ -35,9 +36,12 @@ def _raise(e: sb.BillingError):
 
 
 class CheckoutBody(BaseModel):
-    plan: Literal["monthly", "annual"]
+    plan: Literal["monthly", "annual", "founding"]
     # The separate, unticked "I agree to automatic renewal" box (CA Bus. & Prof. Code 17602).
     consent: bool = False
+    # The payer acknowledgment box (status.payer_ack_text): an adult, or the parent or
+    # guardian of a minor account holder, agrees to the Subscription Terms.
+    payer_ack: bool = False
     terms_version: str = Field(default="", max_length=40)
 
 
@@ -56,7 +60,16 @@ async def billing_status(user: Any = Depends(get_current_auth_user), admin_db: A
         return {"status": "success", "enabled": False}
     meta = getattr(user, "app_metadata", None) or {}
     plans = []
+    spots = None
     for plan, price_id in sb.configured_prices().items():
+        if plan == founding.PLAN:
+            try:
+                spots = await founding.availability(admin_db, user.id)
+            except Exception as e:  # noqa: BLE001 - not offered when the count can't be read
+                logger.warning("billing: founding availability failed: %s", e)
+                spots = None
+            if not founding.public(spots):
+                continue
         try:
             p = await sb.get_price(price_id)
         except (sc.StripeError, sb.BillingError) as e:
@@ -68,6 +81,12 @@ async def billing_status(user: Any = Depends(get_current_auth_user), admin_db: A
     except Exception as e:  # noqa: BLE001
         logger.warning("billing: subscription read failed user_id=%s: %s", user.id, e)
         raise HTTPException(status_code=503, detail="Couldn't load your subscription. Try again.")
+    try:
+        role = await sb.payer_role(admin_db, user.id)
+    except Exception as e:  # noqa: BLE001 - the adult wording also covers a parent or guardian
+        logger.warning("billing: payer role read failed user_id=%s: %s", user.id, e)
+        role = "adult_or_guardian"
+    offered = {p["plan"] for p in plans}
     return {
         "status": "success",
         "enabled": bool(plans),
@@ -76,6 +95,10 @@ async def billing_status(user: Any = Depends(get_current_auth_user), admin_db: A
         "subscription": sb.public_subscription(row),
         "terms_version": settings.BILLING_TERMS_VERSION,
         "terms_url": SUBSCRIPTION_TERMS_URL,
+        # Shown next to the "founding" plan only while this account can still buy one.
+        "founding": founding.public(spots) if founding.PLAN in offered else None,
+        "payer_ack_role": role,
+        "payer_ack_text": sb.PAYER_ACK_TEXT[role],
     }
 
 
@@ -91,7 +114,9 @@ async def start_checkout(
     """A Stripe Checkout URL for the chosen plan. Requires the renewal-terms consent."""
     _require_enabled()
     try:
-        url = await sb.create_checkout(admin_db, user, body.plan, body.consent, body.terms_version)
+        url = await sb.create_checkout(
+            admin_db, user, body.plan, body.consent, body.terms_version, payer_ack=body.payer_ack
+        )
     except sb.BillingError as e:
         _raise(e)
     except sc.StripeError as e:

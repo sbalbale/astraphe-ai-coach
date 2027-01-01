@@ -30,7 +30,7 @@
   } from '$lib/api/account';
   import { TRIAL_DAYS, tierDisplayLabel, upgradeAction } from '$lib/utils/tier';
   import { BILLING_OFF, getBillingStatus, openBillingPortal, type BillingStatus } from '$lib/api/billing';
-  import { formatMoney, longDate, perPeriod, planName } from '$lib/utils/billing';
+  import { formatMoney, longDate, perPeriod, planName, shortPrice } from '$lib/utils/billing';
   import WebSubscribe from './WebSubscribe.svelte';
   import AppleSubscribe from './AppleSubscribe.svelte';
   import { APPLE_OFF, getAppleStatus, syncAppleTransactions, type AppleStatus, type AppleSyncResult } from '$lib/api/billingApple';
@@ -155,6 +155,10 @@
   );
   // Apple's billing retry (no grace period): Premium is paused, but buying again can't fix
   // it; the payment method in the Apple ID can.
+  // iOS prices are higher than the web's (they cover Apple's fee): the US web link says so,
+  // with the web monthly price from Stripe when the server reported it.
+  const webMonthly = $derived(billing.plans.find((p) => p.plan === 'monthly') ?? null);
+  const webFromPrice = $derived(webMonthly ? shortPrice(webMonthly) : null);
   const appleRetry = $derived(apple.subscription?.status === 'billing_retry');
   const canBuyApple = $derived(
     native && apple.enabled && apple.products.length > 0 && tier !== 'premium' && !subActive && !appleRetry
@@ -264,7 +268,7 @@
     <section aria-label="Subscription" class="flex flex-col gap-3 p-5 rounded-[24px] bg-bg2 border border-border" data-testid="subscription-card">
       <span class="text-[13px] text-text2">Subscription</span>
       <span class="text-[16px] font-medium text-text0">
-        {planName(sub.interval)}{sub.amount_cents != null ? ` · ${formatMoney(sub.amount_cents, sub.currency ?? 'usd')}/${perPeriod(sub.interval)} plus tax` : ''}
+        {sub.plan === 'founding' ? 'Founding member' : planName(sub.interval)}{sub.amount_cents != null ? ` · ${formatMoney(sub.amount_cents, sub.currency ?? 'usd')}/${perPeriod(sub.interval)} plus tax` : ''}
       </span>
       <span class="text-[13px] leading-[1.45] text-text2">
         {#if sub.provider === 'apple' && sub.status === 'billing_retry'}
@@ -343,7 +347,7 @@
     {#if canSubscribe}
       <WebSubscribe status={billing} />
     {:else}
-      <AppleSubscribe status={apple} onsynced={onAppleSynced} />
+      <AppleSubscribe status={apple} onsynced={onAppleSynced} webFromPrice={webFromPrice} />
     {/if}
   {:else if action === 'request'}
     <form onsubmit={onRequest} class="flex flex-col gap-3" aria-label="Request Premium">

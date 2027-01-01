@@ -5,7 +5,7 @@
  */
 import { getAuthHeaders } from '$lib/apiAuth';
 import { ApiError, apiErrorFrom, OFFLINE } from '$lib/apiError';
-import type { BillingPlanId, WebSubscription } from '$lib/api/billing';
+import { validFounding, type BillingPlanId, type FoundingInfo, type WebSubscription } from '$lib/api/billing';
 
 const VITE_API_URL = import.meta.env.VITE_API_URL;
 const API_URL = VITE_API_URL && VITE_API_URL !== 'undefined' ? VITE_API_URL : 'http://localhost:8000';
@@ -17,6 +17,8 @@ export type AppleSubscription = WebSubscription & { manage_url?: string };
 export type AppleStatus = {
   enabled: boolean;
   products: AppleProduct[];
+  /** The founding-member product's spots, present only while this account can still buy one. */
+  founding: FoundingInfo | null;
   /** The user id; StoreKit's appAccountToken, so the server can link the purchase. */
   app_account_token: string;
   subscription: AppleSubscription | null;
@@ -31,6 +33,7 @@ export type AppleStatus = {
 export const APPLE_OFF: AppleStatus = {
   enabled: false,
   products: [],
+  founding: null,
   app_account_token: '',
   subscription: null,
   manage_url: 'https://apps.apple.com/account/subscriptions',
@@ -71,11 +74,18 @@ export async function getAppleStatus(): Promise<AppleStatus> {
     "Couldn't load subscription options. Try again."
   );
   if (!r?.enabled || !r.app_account_token) return APPLE_OFF;
+  const founding = validFounding(r.founding);
   return {
     enabled: true,
     products: Array.isArray(r.products)
-      ? r.products.filter((p) => p && (p.plan === 'monthly' || p.plan === 'annual') && p.product_id)
+      ? r.products.filter(
+          (p) =>
+            p &&
+            p.product_id &&
+            (p.plan === 'monthly' || p.plan === 'annual' || (p.plan === 'founding' && founding !== null))
+        )
       : [],
+    founding,
     app_account_token: r.app_account_token,
     subscription: r.subscription ?? null,
     manage_url: r.manage_url || APPLE_OFF.manage_url,

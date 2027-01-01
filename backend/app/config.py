@@ -340,6 +340,15 @@ class Settings(BaseSettings):
     # unset to sell only the other plan.
     STRIPE_PRICE_MONTHLY: Optional[str] = None
     STRIPE_PRICE_ANNUAL: Optional[str] = None
+    # Founding-member annual Price (price_...): offered on /upgrade only while fewer than
+    # FOUNDING_MEMBER_LIMIT subscriptions have ever been paid on the founding plan (web and
+    # App Store together). Unset = no founding plan. Keep it set while any founding
+    # subscriber exists (it's how their renewals are recognized); to stop selling early,
+    # set FOUNDING_MEMBER_LIMIT=0 instead. See docs/BILLING.md.
+    STRIPE_PRICE_FOUNDING: Optional[str] = None
+    # Founding spots in total, across Stripe and Apple. A lapsed founding member keeps
+    # their spot used and can't rejoin at the founding price.
+    FOUNDING_MEMBER_LIMIT: int = 100
     # Free trial before the first charge, for accounts that never had the app's own trial.
     # 0 = none (the default: every new account already gets the no-card 14-day trial).
     # Values from 1 to 7 are refused (treated as 0): the trial reminder goes out 5-7 days
@@ -359,6 +368,10 @@ class Settings(BaseSettings):
     # Auto-renewable subscription product ids (App Store Connect), one subscription group.
     APPLE_IAP_PRODUCT_MONTHLY: Optional[str] = None
     APPLE_IAP_PRODUCT_ANNUAL: Optional[str] = None
+    # Founding-member annual product, same subscription group (see STRIPE_PRICE_FOUNDING:
+    # keep it set while founding subscribers exist). Offered alongside the monthly / annual
+    # products; on its own it doesn't turn Apple billing on.
+    APPLE_IAP_PRODUCT_FOUNDING: Optional[str] = None
     # The app's Apple ID (App Store Connect → App Information). When set, production
     # payloads for any other app are refused.
     APPLE_IAP_APP_APPLE_ID: Optional[int] = None
