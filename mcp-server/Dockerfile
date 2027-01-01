@@ -4,7 +4,7 @@
 # Pinned by digest, same base as backend/Dockerfile; bump both together (both stages).
 # Two stages: build-essential lives only in the builder; the runtime stage copies the
 # installed packages out of /usr/local and never has gcc/make in it.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS builder
 
 WORKDIR /app
 
@@ -22,7 +22,7 @@ COPY mcp-server/requirements.lock requirements.lock
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 
 # --- runtime: same base and digest as the builder, so the copied /usr/local matches. ---
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 COPY --from=builder /usr/local /usr/local
 WORKDIR /app
 
