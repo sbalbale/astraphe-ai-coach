@@ -31,6 +31,7 @@
     savePendingSignup
   } from '$lib/utils/accountAuth';
   import { backTo } from '$lib/nav';
+  import { confirm } from '$lib/confirm';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import OtpCodeInput from '$lib/components/OtpCodeInput.svelte';
@@ -131,6 +132,20 @@
     e.preventDefault();
     errorMsg = '';
     duplicate = false;
+    // A date under the minimum age ends sign-up on this device, so first make sure it
+    // isn't a slip of the year picker. Neutral wording: the age limit isn't shown.
+    if (band === 'under_minimum') {
+      const ok = await confirm({
+        title: 'Check your date of birth',
+        message: `You entered ${dob}. Is that right?`,
+        confirmText: "Yes, that's right",
+        cancelText: 'Change it'
+      });
+      if (!ok) {
+        document.getElementById('dob')?.focus();
+        return;
+      }
+    }
     if (!validate()) return;
     loading = true;
 
