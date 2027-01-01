@@ -27,11 +27,18 @@ data the same way:
                          ``sleep_stage_segments``
 ``hrv``                  ``biometrics.hrv_rmssd`` (last-night average)
 ``bodyComps``            ``weigh_ins`` (save_garmin_weigh_ins)
+``skinTemp``             ``biometrics.skin_temp_deviation_c`` (``avgDeviationCelsius``)
+``pulseOx`` / ``pulseox``  ``biometrics.spo2_pct`` (fallback): mean of the samples covering
+                         Garmin's sleep window, only when no Garmin sleep SpO2 is stored
 =======================  =========================================================
 
-Other types (``epochs``, ``stressDetails``, ``userMetrics``, ``pulseox``, ``respiration``,
-``skinTemp``, ``healthSnapshot`` ...) are acknowledged and not stored: nothing in Astraphe AI
-reads them yet. ``deregistrations`` and ``userPermissionsChange`` are account events,
+The poll read SpO2 and skin temperature change from ``get_sleep_data``. The Health API
+splits them: SpO2 during sleep comes on ``sleeps`` (``timeOffsetSleepSpo2``) and, for some
+devices or delivery orders, only on ``pulseOx``; skin temperature comes only on ``skinTemp``.
+
+Other types (``epochs``, ``stressDetails``, ``userMetrics``, ``respiration``,
+``healthSnapshot`` ...) are acknowledged and not stored. The poll never stored them either
+(no column, nothing in Astraphe AI reads them). ``deregistrations`` and ``userPermissionsChange`` are account events,
 handled by the OAuth / connection code, not here.
 
 Privacy: log lines carry counts, summary types and ids only. Never log payload health
@@ -65,13 +72,14 @@ PROVIDER = garmin_svc.PROVIDER  # 'garmin'
 ACTIVITY_TYPES = ("activities", "manuallyUpdatedActivities")
 DETAIL_TYPE = "activityDetails"
 FILE_TYPE = "activityFiles"
-HEALTH_TYPES = ("dailies", "sleeps", "hrv", "bodyComps")
+PULSE_OX_TYPES = ("pulseOx", "pulseox")  # Garmin uses both spellings
+HEALTH_TYPES = ("dailies", "sleeps", "hrv", "bodyComps", "skinTemp", *PULSE_OX_TYPES)
 HANDLED_TYPES = (*ACTIVITY_TYPES, DETAIL_TYPE, FILE_TYPE, *HEALTH_TYPES)
-# Acknowledged, deliberately not stored (no reader in Astraphe AI yet).
+# Acknowledged, deliberately not stored (the poll never stored them; no reader).
 IGNORED_TYPES = (
-    "epochs", "stressDetails", "userMetrics", "pulseox", "pulseOx", "respiration",
-    "allDayRespiration", "skinTemp", "healthSnapshot", "bloodPressures", "moveIQActivities",
-    "menstrualCycleTracking", "solarIntensity",
+    "epochs", "stressDetails", "userMetrics", "respiration", "allDayRespiration",
+    "healthSnapshot", "bloodPressures", "moveIQActivities", "menstrualCycleTracking",
+    "solarIntensity",
 )
 # Account events belong to the connection code (U8), not data ingestion.
 ACCOUNT_EVENT_TYPES = ("deregistrations", "userPermissionsChange")
@@ -98,6 +106,12 @@ FILE_WAIT_FOR_SUMMARY_DELAYS_S = (5.0, 15.0, 30.0)
 # All-day heart rate: Garmin's dailies carry ~15 s samples; the poll path stores Garmin
 # Connect's 2-minute averages, which detection and day strain are tuned for.
 HR_BUCKET_SEC = 120
+
+# A night's SpO2 from pulseOx needs at least this many in-window samples (1 per minute)
+# and this share of the night's minutes: a partial chunk (a summary that ends at midnight,
+# a split delivery) would store a partial average that the rest of the night can't correct.
+MIN_SLEEP_SPO2_SAMPLES = 10
+MIN_SLEEP_SPO2_COVERAGE = 0.8
 
 
 class GarminBackfillDisabled(RuntimeError):
@@ -443,6 +457,47 @@ def heart_rates_from_daily(summary: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _spo2_samples(summary: dict[str, Any]) -> list[tuple[float, float]]:
+    """``timeOffsetSpo2Values`` as sorted (epoch s, SpO2 %). A 0 (or negative /
+    non-numeric) reading is not physiological and is dropped, as the poll does."""
+    start = _num(summary.get("startTimeInSeconds"))
+    values = summary.get("timeOffsetSpo2Values")
+    if start is None or not isinstance(values, dict):
+        return []
+    out: list[tuple[float, float]] = []
+    for off, v in values.items():
+        o, pct = _num(off), _num(v)
+        if o is None or pct is None or pct <= 0:
+            continue
+        out.append((start + o, pct))
+    out.sort()
+    return out
+
+
+def sleep_spo2_from_pulse_ox(
+    samples: list[tuple[float, float]], bedtime: datetime, wakeup: datetime
+) -> float | None:
+    """Mean SpO2 of the samples in [bedtime, wakeup] (the poll's ``averageSpO2Value`` is
+    the sleep average), or None when they don't cover the night (see MIN_SLEEP_SPO2_*)."""
+    lo, hi = bedtime.timestamp(), wakeup.timestamp()
+    vals = [pct for ts, pct in samples if lo <= ts <= hi]
+    needed = max(MIN_SLEEP_SPO2_SAMPLES, MIN_SLEEP_SPO2_COVERAGE * (hi - lo) / 60.0)
+    if len(vals) < needed:
+        return None
+    return round(sum(vals) / len(vals), 1)
+
+
+def skin_temp_sleep_shape(summary: dict[str, Any]) -> dict[str, Any] | None:
+    """A Health API skinTemp summary in the ``get_sleep_data`` top-level shape the poll
+    reads (``avgSkinTempDeviationC`` gated on ``skinTempDataExists``), or None without a
+    numeric ``avgDeviationCelsius``. Garmin only sends the summary once the baseline is
+    established, so 0.0 is a real "no change" reading here."""
+    dev = _num(summary.get("avgDeviationCelsius"))
+    if dev is None:
+        return None
+    return {"skinTempDataExists": True, "avgSkinTempDeviationC": dev}
+
+
 def weigh_in_from_body_comp(summary: dict[str, Any], offset_sec: Any = None) -> dict[str, Any] | None:
     """A body composition summary as a ``weigh_ins`` row (no athlete id)."""
     from app.services.weight import valid_weight
@@ -663,6 +718,111 @@ async def save_body_comp(db: Any, athlete_id: str, summary: dict[str, Any], ctx:
     return bool(n)
 
 
+async def save_skin_temp(db: Any, athlete_id: str, summary: dict[str, Any], ctx: dict[str, Any] | None = None) -> bool:
+    day = _day(summary.get("calendarDate"))
+    sleep = skin_temp_sleep_shape(summary)
+    if day is None or sleep is None:
+        return False
+    payload = garmin_svc._daily_biometrics_from_garmin(day, sleep, None, None)
+    if payload is None or payload.skin_temp_deviation_c is None:  # out of bounds
+        return False
+    await asyncio.to_thread(lambda: process_and_save_biometrics(payload, athlete_id, db, skip_pmc_recalc=True))
+    return True
+
+
+def _parse_ts(v: Any) -> datetime | None:
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    if not isinstance(v, str) or not v:
+        return None
+    try:
+        parsed = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:  # expected: unparseable timestamp
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _sleep_nights(db: Any, athlete_id: str, days: list[date]) -> list[dict[str, Any]]:
+    """Garmin's own main sleep for each of ``days`` (its ``sleep_periods`` row, not the
+    merged biometrics window, which can be another provider's): ``{date, bedtime, wakeup,
+    spo2_locked}``. ``spo2_locked``: the day already has an SpO2 from Garmin, or one of
+    unrecorded origin (older rows without ``metric_sources``), which pulseOx leaves alone."""
+    iso = [d.isoformat() for d in days]
+    periods = (
+        db.table("sleep_periods")
+        .select("date,started_at,ended_at,is_nap")
+        .eq("athlete_id", athlete_id)
+        .eq("source", PROVIDER)
+        .in_("date", iso)
+        .execute()
+    )
+    windows: dict[date, tuple[datetime, datetime]] = {}
+    for row in getattr(periods, "data", None) or []:
+        day = _day(row.get("date"))
+        bed, wake = _parse_ts(row.get("started_at")), _parse_ts(row.get("ended_at"))
+        if row.get("is_nap") or day is None or bed is None or wake is None or wake <= bed:
+            continue
+        best = windows.get(day)
+        if best is None or (wake - bed) > (best[1] - best[0]):
+            windows[day] = (bed, wake)
+    if not windows:
+        return []
+    bios = (
+        db.table("biometrics")
+        .select("date,spo2_pct,metric_sources")
+        .eq("athlete_id", athlete_id)
+        .in_("date", [d.isoformat() for d in windows])
+        .execute()
+    )
+    locked: set[date] = set()
+    for row in getattr(bios, "data", None) or []:
+        day = _day(row.get("date"))
+        src = (row.get("metric_sources") or {}).get("spo2_pct")
+        if day is not None and row.get("spo2_pct") is not None and src in (PROVIDER, None):
+            locked.add(day)
+    return [
+        {"date": day, "bedtime": bed, "wakeup": wake, "spo2_locked": day in locked}
+        for day, (bed, wake) in sorted(windows.items())
+    ]
+
+
+async def save_pulse_ox(db: Any, athlete_id: str, summary: dict[str, Any], ctx: dict[str, Any] | None = None) -> bool:
+    """SpO2 during sleep from a pulseOx summary, for nights whose ``sleeps`` summary carried
+    none (``timeOffsetSleepSpo2`` missing or empty). A Garmin sleep value already stored
+    wins and is left alone; another provider's value is settled by source priority.
+
+    The summary's samples can span two nights, so the night ending on ``calendarDate``
+    and the next one are both checked, against Garmin's own sleep window. A value is
+    written only when the samples cover the night (MIN_SLEEP_SPO2_COVERAGE), so a partial
+    chunk never stores a partial average. A pulseOx summary that arrives before its
+    night's ``sleeps`` finds no window and is skipped; that night's sleep summary
+    normally carries the SpO2 itself (``timeOffsetSleepSpo2``). Without storing the
+    samples, this is a best-effort fallback, not a guarantee.
+    """
+    if summary.get("onDemand"):  # spot checks, not a sleep average
+        return False
+    day = _day(summary.get("calendarDate"))
+    samples = _spo2_samples(summary)
+    if day is None or not samples:
+        return False
+    nights = await asyncio.to_thread(_sleep_nights, db, athlete_id, [day, day + timedelta(days=1)])
+    wrote = False
+    for night in nights:
+        if night["spo2_locked"]:
+            continue
+        spo2 = sleep_spo2_from_pulse_ox(samples, night["bedtime"], night["wakeup"])
+        if spo2 is None:
+            continue
+        payload = garmin_svc._daily_biometrics_from_garmin(
+            night["date"], {"dailySleepDTO": {"averageSpO2Value": spo2}}, None, None
+        )
+        if payload is None or payload.spo2_pct is None:  # out of bounds
+            continue
+        await asyncio.to_thread(lambda p=payload: process_and_save_biometrics(p, athlete_id, db, skip_pmc_recalc=True))
+        wrote = True
+    return wrote
+
+
 _SAVERS = {
     "activities": save_activity,
     "manuallyUpdatedActivities": save_activity,
@@ -671,6 +831,9 @@ _SAVERS = {
     "sleeps": save_sleep,
     "hrv": save_hrv,
     "bodyComps": save_body_comp,
+    "skinTemp": save_skin_temp,
+    "pulseOx": save_pulse_ox,
+    "pulseox": save_pulse_ox,
 }
 
 

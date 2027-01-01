@@ -16,6 +16,29 @@ updates:
     groups:
       mobile-minor-patch:
         update-types: [minor, patch]
+    # Majors we take by hand, not from a weekly bot PR. Security updates are
+    # not affected by these rules.
+    ignore:
+      # Capacitor core, ios, cli and the official plugins move in lockstep:
+      # a plugin major (e.g. @capacitor/app 9) needs Capacitor core 9 and a
+      # native iOS project update. Upgrade them all together, deliberately.
+      - dependency-name: "@capacitor/*"
+        update-types: ["version-update:semver-major"]
+      # Third-party Capacitor plugins: each major tracks a Capacitor major.
+      - dependency-name: "@aparajita/capacitor-secure-storage"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@capgo/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@interval-health/*"
+        update-types: ["version-update:semver-major"]
+      # Test stack: vitest and @vitest/coverage-v8 must match, and jsdom
+      # majors change the DOM the tests run against. Move them together.
+      - dependency-name: "vitest"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitest/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "jsdom"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: pip
     directory: /backend
@@ -30,7 +53,19 @@ updates:
   - package-ecosystem: docker
     directory: /backend
     schedule: { interval: weekly }
+    ignore:
+      # The app targets Python 3.12 and requirements.lock hashes are for
+      # 3.12 wheels. Move to a newer Python on purpose (lockfile, CI,
+      # tests), not via a base-image bump. 3.12 patch/digest updates still come.
+      - dependency-name: "python"
+        versions: [">= 3.13"]
 
   - package-ecosystem: docker
     directory: /mcp-server
     schedule: { interval: weekly }
+    ignore:
+      # The app targets Python 3.12 and requirements.lock hashes are for
+      # 3.12 wheels. Move to a newer Python on purpose (lockfile, CI,
+      # tests), not via a base-image bump. 3.12 patch/digest updates still come.
+      - dependency-name: "python"
+        versions: [">= 3.13"]
