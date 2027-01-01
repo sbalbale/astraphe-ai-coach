@@ -8,7 +8,8 @@
 
 <script lang="ts">
   import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
-  import { hasGarminLink, sleepFromGarmin } from '$lib/utils/garminConnect';
+  import GarminSuffix from '$lib/components/GarminSuffix.svelte';
+  import { sleepFromGarmin } from '$lib/utils/garminConnect';
   import Card from "$lib/components/Card.svelte";
   import Tag from "$lib/components/Tag.svelte";
   import EmptyStateCard from "$lib/components/ui/EmptyStateCard.svelte";
@@ -507,10 +508,12 @@
     nightData ? stageMinutes(nightData.inBedRaw, nightData.durationRaw, nightData) : { awake: 0, light: 0, deep: 0, rem: 0 }
   );
 
-  // Garmin attribution (brand guidelines): this night's sleep came from Garmin; the sleep
-  // score is derived from it.
+  // Garmin attribution (brand guidelines): this night's sleep came from Garmin. The wide
+  // header's eyebrow (a date) carries it; the phone has no eyebrow here, so each card showing
+  // Garmin sleep says it in its title.
   const garminSource = $derived(sleepFromGarmin(athleteStore.biometricsByDate.get(n?.rawDate ?? '')));
-  const garminDerived = $derived(garminSource || (hasGarminLink(athleteStore.syncStatus) && !!nightData));
+  const garminWeek = $derived(nights.some((night) => sleepFromGarmin(athleteStore.biometricsByDate.get(night.rawDate))));
+  const garminNaps = $derived(naps.some((p) => p?.source === 'garmin'));
 </script>
 
 <AddSleepModal
@@ -538,7 +541,7 @@
       need={needParts}
       tonight={tonightNeed}
     />
-    <GarminDataNotes source={garminSource} derived={garminDerived} />
+    <GarminDataNotes source={garminSource} />
   </div>
 {:else}
 <div class="flex flex-col gap-3.5">
@@ -580,7 +583,7 @@
     />
     <section aria-label="Last 7 nights" class="bg-bg2 border border-border rounded-card px-6 py-6">
       <div class="flex items-baseline justify-between mb-5">
-        <h2 class="m-0 font-display font-normal text-[28px] text-text0">Last 7 nights</h2>
+        <h2 class="m-0 font-display font-normal text-[28px] text-text0">Last 7 nights<GarminSuffix show={garminWeek} /></h2>
         {#if avgSleepMin7d !== null}
           <span class="font-mono text-[12px] text-text2">Avg {formatHoursMinutesFromMinutes(avgSleepMin7d)}</span>
         {/if}
@@ -620,12 +623,15 @@
         </svg>
         <div class="absolute inset-0 flex items-center justify-center"><span class="font-display text-[42px] leading-none">{nightData.score ?? '--'}</span></div>
       </div>
-      <dl class="m-0 flex-1 grid grid-cols-2 gap-3">
+      <div class="flex-1 flex flex-col gap-2.5">
+      <span class="font-mono text-[11px] text-text2">{nightData.rawDate === todayStr ? 'Last night' : nightLabel(nightData.rawDate)}<GarminSuffix show={garminSource} /></span>
+      <dl class="m-0 grid grid-cols-2 gap-3">
         <div><dt class="text-[11px] text-text2">Asleep</dt><dd class="m-0 text-[17px] font-medium">{nightData.duration}</dd></div>
         <div><dt class="text-[11px] text-text2">In bed</dt><dd class="m-0 text-[17px] font-medium">{nightData.inBed}</dd></div>
         <div><dt class="text-[11px] text-text2">Efficiency</dt><dd class="m-0 text-[17px] font-medium">{effPct === null ? '--' : `${effPct}%`}</dd></div>
         <div><dt class="text-[11px] text-text2">Debt left</dt><dd class="m-0 text-[17px] font-medium" style="color: {nightData.debt == null ? 'var(--text2)' : sleepDebtCssColor(nightData.debt)}">{nightData.debt == null ? '--' : formatHoursMinutesFromMinutes(nightData.debt)}</dd></div>
       </dl>
+      </div>
     </section>
 
     {#if needParts || tonightNeed}
@@ -635,7 +641,7 @@
     <!-- Stages -->
     <section aria-label="Sleep stages" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-3">
       <div class="flex justify-between items-center">
-        <h2 class="m-0 font-display font-normal text-[22px]">Stages</h2>
+        <h2 class="m-0 font-display font-normal text-[22px]">Stages<GarminSuffix show={garminSource} /></h2>
         <div class="flex items-center gap-3">
           <span class="font-mono text-[11px] text-text2">{nightData.bedtime} → {nightData.wakeup}</span>
           <button type="button" data-log-sleep class="h-11 px-3.5 rounded-[14px] border border-border bg-transparent text-text0 text-[13px] font-medium cursor-pointer" onclick={() => (addSleepOpen = true)}>+ Log</button>
@@ -680,7 +686,7 @@
     {#if naps.length}
       <TotalSleepCard nightMin={nightData.durationRaw} {napMin} napCount={naps.length} />
       <section aria-label="Naps" class="flex flex-col gap-2">
-        <span class="font-mono text-[11px] text-text2">{naps.length > 1 ? 'Naps' : 'Nap'}</span>
+        <span class="font-mono text-[11px] text-text2">{naps.length > 1 ? 'Naps' : 'Nap'}<GarminSuffix show={garminNaps} /></span>
         {#each naps as nap (nap?.id ?? nap?.started_at)}
           <div class="flex items-center justify-between px-4 py-3 rounded-[18px] bg-bg1 border border-border">
             <span class="font-mono text-[12px] text-text2">{nap.timeRange}</span>
@@ -706,6 +712,5 @@
       </span>
     </div>
   {/if}
-  <GarminDataNotes source={garminSource} derived={garminDerived} />
 </div>
 {/if}

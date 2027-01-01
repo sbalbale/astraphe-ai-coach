@@ -497,3 +497,48 @@ def test_timezone_read_failure_falls_back_to_utc(client_for):
     with client_for(db) as c:
         out = _analysis(c, f"/v1/analysis/dashboard-summary?day={DAY.isoformat()}")
     assert out["fallback"] is True
+
+
+# AST-33: the Today readiness card (the app's /v1/biometrics series) and the dashboard summary
+# load separately. The summary names the biometrics row it quotes, so the app can withhold it
+# when the card doesn't have that row (not loaded yet, failed, or an older cached series).
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({}, _D),  # today's own row
+        (_FRESH, (DAY - timedelta(days=1)).isoformat()),  # last night's row carried forward
+        (_CARRY, None),  # only a stale row: the summary quotes no recovery numbers
+    ],
+)
+def test_dashboard_summary_names_the_recovery_row_it_quotes(client_for, monkeypatch, kwargs, expected):
+    from app.routers import analysis
+
+    monkeypatch.setattr(analysis, "_MAX_DAYS_BACK", 100_000)
+    db = FakeDb(make_tables(**kwargs))
+    with client_for(db) as c:
+        fresh = _analysis(c, f"/v1/analysis/dashboard-summary?day={_D}")
+    assert fresh["recovery_date"] == expected
+
+    # Cached text written from this same context quotes the same row.
+    tables = make_tables(**kwargs)
+    tables["athlete_analyses"] = [
+        {"athlete_id": ATHLETE, "analysis_type": "dashboard_summary", "scope_key": _D,
+         "fingerprint": fresh["fingerprint"], "content": "Cached summary.", "model": "fallback",
+         "updated_at": "2026-11-02T08:00:00+00:00"}
+    ]
+    with client_for(FakeDb(tables)) as c:
+        cached = _analysis(c, f"/v1/analysis/dashboard-summary?day={_D}")
+    assert cached["cached"] is True and cached["stale"] is False
+    assert cached["recovery_date"] == expected
+
+
+def test_stale_cached_dashboard_summary_does_not_claim_a_recovery_row(client_for, monkeypatch):
+    # Text cached from an older context (e.g. before last night synced) may quote another
+    # day's numbers, so it can't be vouched for as today's.
+    from app.routers import analysis
+
+    monkeypatch.setattr(analysis, "_MAX_DAYS_BACK", 100_000)
+    with client_for(FakeDb(make_tables(cached=True))) as c:
+        a = _analysis(c, f"/v1/analysis/dashboard-summary?day={_D}")
+    assert a["stale"] is True
+    assert a["recovery_date"] is None

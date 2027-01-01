@@ -146,6 +146,11 @@ export class AthleteState {
   initialLoadDone = $state(false);
   biometricsLoadingMore = $state(false);
   /**
+   * The biometrics request failed and there's no series to show (none loaded or cached).
+   * Screens then say it didn't load, not "No data" / "hasn't synced yet" (AST-33).
+   */
+  biometricsLoadFailed = $state(false);
+  /**
    * When the athlete's data last changed as far as the store knows: a full load finished
    * (app start, forced refresh after logging a workout/sleep, "Check again"), a background
    * refresh brought back different workouts/biometrics/metrics, or a write elsewhere
@@ -266,6 +271,7 @@ export class AthleteState {
     this._lastWritten = null;
     this._forceQueued = false;
     this.biometricsLoadingMore = false;
+    this.biometricsLoadFailed = false;
     this.ctl = 0;
     this.atl = 0;
     this.tsb = 0;
@@ -608,16 +614,22 @@ export class AthleteState {
       const workoutsData = workoutsResult.status === 'fulfilled' ? workoutsResult.value : null;
       const asked = tier2.requested;
       if (asked.has('metrics') && !metricsData) this.markFailed('metrics');
-      if (asked.has('biometrics') && !biometricsData) this.markFailed('biometrics');
+      if (asked.has('biometrics') && !biometricsData) {
+        this.markFailed('biometrics');
+        if (this.biometrics == null) this.biometricsLoadFailed = true;
+      }
       // Free accounts never send /v1/plan, so a null there is not a failure.
       if (asked.has('plan') && authStore.premium && !planData) this.markFailed('plan');
       if (asked.has('workouts') && !workoutsData) this.markFailed('workouts');
 
       if (metricsData) this.assignIfChanged('metrics', metricsData);
       // A weight save reloads biometrics itself; don't let this older response undo it.
-      if (biometricsData && profileWritesAtStart === this._profileWrites) {
+      // With no series yet there's nothing to undo: keep it, or a profile write while this
+      // was in flight (e.g. fetchAll's timezone sync) left Today on "Loading readiness".
+      if (biometricsData && (profileWritesAtStart === this._profileWrites || this.biometrics == null)) {
         // Merge rather than replace: keep older pages already loaded by paging back.
         this.assignIfChanged('biometrics', mergeBiometricsRefresh(this.biometrics, biometricsData));
+        this.biometricsLoadFailed = false;
         this.applyRecoveryFromSeries(state);
       }
       if (planData) this.assignIfChanged('plan', planData);
@@ -762,7 +774,10 @@ export class AthleteState {
         // every screen that shows "latest weight" picks it up.
         try {
           const bio = await api.getBiometricsPage({ limit: 60 });
-          if (bio && this.current(gen)) this.biometrics = mergeBiometricsRefresh(this.biometrics, bio);
+          if (bio && this.current(gen)) {
+            this.biometrics = mergeBiometricsRefresh(this.biometrics, bio);
+            this.biometricsLoadFailed = false;
+          }
         } catch {
           // keep the old series; the profile copy is still current
         }

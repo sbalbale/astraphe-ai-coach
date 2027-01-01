@@ -6,6 +6,7 @@
 <script lang="ts">
   import { garminConnection } from '$lib/stores/garminConnection.svelte';
   import { garminAttributionLabel } from '$lib/utils/garminConnect';
+  import GarminSuffix from '$lib/components/GarminSuffix.svelte';
   /**
    * Full-day heart rate (design: HeartDay; phone PHeart, wide WHeart). Chart of the
    * athlete's all-day series with sleep / workouts / detected activities shaded,
@@ -275,6 +276,8 @@
     hover !== null && model ? (model.spans.find((s) => s.workoutId && hover! >= s.a && hover! < s.b) ?? null) : null
   );
 
+  /** The day's heart rate came from Garmin: the cards built from it say so in their titles. */
+  const fromGarmin = $derived(data?.source === 'garmin');
   const rhrDelta = $derived(data ? restingVsAverage(data.resting_hr_history, day) : null);
   const rhrWeek = $derived.by(() => {
     const hist = new Map((data?.resting_hr_history ?? []).map((h) => [h.date, h.resting_hr]));
@@ -454,7 +457,7 @@
 {#snippet sideCards()}
   <section aria-label="Time in zone" class="bg-bg2 border border-border rounded-[24px] p-4 flex flex-col gap-2.5">
     <div class="flex justify-between items-baseline">
-      <h3 class="m-0 font-display font-normal text-[22px]">Time in zone</h3>
+      <h3 class="m-0 font-display font-normal text-[22px]">Time in zone<GarminSuffix show={fromGarmin} /></h3>
       <span class="font-mono text-[11px] text-text2">{zoom ? `${clock(a)}–${clock(b)}` : 'Whole day'}</span>
     </div>
     {#if zones.length}
@@ -476,7 +479,7 @@
 
   <section aria-label="Resting heart rate" class="bg-bg2 border border-border rounded-[24px] p-4 flex flex-col gap-2.5">
     <div class="flex justify-between items-baseline">
-      <h3 class="m-0 font-display font-normal text-[22px]">Resting HR</h3>
+      <h3 class="m-0 font-display font-normal text-[22px]">Resting HR<GarminSuffix show={fromGarmin} /></h3>
       {#if rhrDelta !== null}
         <span class="text-[12px]" style="color: {rhrDelta <= 0 ? 'var(--green)' : 'var(--amber)'}">
           {rhrDelta === 0 ? 'At' : rhrDelta < 0 ? `↓ ${-rhrDelta}` : `↑ ${rhrDelta}`} vs 30-day avg

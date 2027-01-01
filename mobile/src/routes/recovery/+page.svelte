@@ -4,9 +4,11 @@
 
 <script lang="ts">
   import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
-  import { biometricFromGarmin, hasGarminLink } from '$lib/utils/garminConnect';
+  import GarminSuffix from '$lib/components/GarminSuffix.svelte';
+  import { biometricFromGarmin } from '$lib/utils/garminConnect';
   import HealthEstimateNote from '$lib/components/HealthEstimateNote.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
+  import LoadErrorCard from '$lib/components/dashboard/LoadErrorCard.svelte';
   import BaselineBar from '$lib/components/BaselineBar.svelte';
   import DashedNote from '$lib/components/ui/DashedNote.svelte';
   import { afterNavigate, goto, replaceState } from '$app/navigation';
@@ -306,12 +308,26 @@
   // (An AI analysis used to be requested here on every day change and never shown,
   // costing an LLM generation per view. Removed; the dashboard summary covers it.)
 
-  // Garmin attribution (brand guidelines).
+  // The series hasn't loaded (first start, nothing cached) or its request failed: that is
+  // not "last night hasn't synced" (AST-33), so say it's loading or didn't load.
+  const recoveryUnloaded = $derived(athleteStore.biometrics == null && athleteStore.initialLoadDone);
+  const recoveryLoadFailed = $derived(recoveryUnloaded && athleteStore.biometricsLoadFailed);
+
+  // Garmin attribution (brand guidelines): the wide header's eyebrow (a date) carries it; the
+  // phone has no eyebrow here, so each card showing Garmin data says it in its title.
   const garminSource = $derived(biometricFromGarmin(headlineRow));
-  const garminDerived = $derived(garminSource || hasGarminLink(athleteStore.syncStatus));
+  /** The inputs the baseline card shows (HRV, resting HR, sleep score). */
+  const garminBaseline = $derived(biometricFromGarmin(headlineRow, ['hrv_rmssd', 'resting_hr', 'sleep_score']));
+  /** The hero's SpO2 / skin-temperature line. */
+  const garminVitals = $derived(
+    (spo2Pct !== null && biometricFromGarmin(headlineRow, ['spo2_pct'])) ||
+      (bodyTempDeltaDisplay !== null && biometricFromGarmin(headlineRow, ['skin_temp', 'skin_temp_deviation_c']))
+  );
+  /** The week's recovery is built on overnight HRV and resting HR recorded by Garmin. */
+  const garminTrend = $derived(days.some((day) => biometricFromGarmin(day.data, ['hrv_rmssd', 'resting_hr'])));
 </script>
 
-{#if viewport.wide && !(showConnectPrompt || showRecoverySetup) && hasData}
+{#if viewport.wide && !(showConnectPrompt || showRecoverySetup) && hasData && !recoveryUnloaded}
   <div class="flex-1 flex flex-col gap-6">
     <BodyScoreTabs active="recovery" day={d.date} />
     <RecoveryWide
@@ -323,7 +339,7 @@
       onSelect={(i) => (dayIndex = i)}
       {isImperial}
     />
-    <GarminDataNotes source={garminSource} derived={garminDerived} />
+    <GarminDataNotes source={garminSource} />
   </div>
 {:else}
 <div class="flex flex-col gap-3.5">
@@ -342,6 +358,10 @@
     <DashedNote label="Meanwhile" layout="inline">
       Strain still works from your workouts, and training load — fitness, fatigue and form — doesn't need a wearable.
     </DashedNote>
+  {:else if recoveryLoadFailed}
+    <LoadErrorCard title="Couldn't load recovery" retrying={checking} onretry={checkSync} />
+  {:else if recoveryUnloaded}
+    <div aria-busy="true" aria-label="Loading recovery" class="h-[240px] rounded-[24px] bg-bg2 animate-pulse"></div>
   {:else if !hasData}
     <EmptyStateCard
       icon="refresh"
@@ -377,7 +397,7 @@
         </div>
       </div>
       <div class="flex flex-col gap-1.5">
-        <span class="font-mono text-[11px]" style="color: {scoreColor}">{score >= 67 ? 'Recovered' : score >= 34 ? 'Moderate' : 'Fatigued'}</span>
+        <span class="font-mono text-[11px]"><span style="color: {scoreColor}">{score >= 67 ? 'Recovered' : score >= 34 ? 'Moderate' : 'Fatigued'}</span><GarminSuffix show={garminVitals} /></span>
         <p class="m-0 text-sm leading-[1.45] text-text1">
           {score >= 67 ? 'Your nervous system is well-rested and primed for quality effort.'
             : score >= 34 ? 'Moderate physiological state. Listen to your body during training.'
@@ -394,7 +414,7 @@
     <!-- Contributing factors -->
     <section aria-label="Contributing factors" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-1">
       <div class="flex justify-between items-baseline pb-1.5">
-        <h2 class="m-0 font-display font-normal text-[22px]">vs your baseline</h2>
+        <h2 class="m-0 font-display font-normal text-[22px]">vs your baseline<GarminSuffix show={garminBaseline} /></h2>
         <span class="font-mono text-[11px] text-text2">7-day</span>
       </div>
       {#each [
@@ -408,7 +428,7 @@
 
     <!-- 7-day trend -->
     <section aria-label="7-day trend" class="bg-bg2 border border-border rounded-[24px] px-5 py-4 flex flex-col gap-2.5">
-      <h2 class="m-0 font-display font-normal text-[22px]">7-day trend</h2>
+      <h2 class="m-0 font-display font-normal text-[22px]">7-day trend<GarminSuffix show={garminTrend} /></h2>
       <div class="grid grid-cols-7 gap-2 items-end h-[72px]">
         {#each days as day, i (day.date)}
           <!-- The whole column is the tap target (a 4px bar was too small to hit). -->
@@ -434,7 +454,6 @@
       </div>
     </section>
     <AnalysisTip kind="recovery" day={d?.date} />
-    <GarminDataNotes source={garminSource} derived={garminDerived} />
   {/if}
   <HealthEstimateNote />
 </div>
