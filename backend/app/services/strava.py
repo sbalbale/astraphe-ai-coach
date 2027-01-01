@@ -529,8 +529,11 @@ def _load_stored_streams_dict(db: Any, workout_id: str) -> dict[str, Any]:
 
 
 def _upsert_activity_streams(
-    db: Any, workout_id: str, athlete_id: str, streams: dict[str, Any]
+    db: Any, workout_id: str, athlete_id: str, streams: dict[str, Any], source: str | None = "strava"
 ) -> None:
+    """Store the workout's stream. ``source`` is recorded as the stream's provider (for
+    provider_purge); None keeps the stored row's provider (re-saving a stream that was
+    loaded from storage rather than fetched from Strava)."""
     if not streams:
         return
     from app.services import stream_storage
@@ -548,6 +551,8 @@ def _upsert_activity_streams(
         "content_encoding": stream_storage.CONTENT_ENCODING,
         "resolution_seconds": 1,
     }
+    if source is not None:
+        payload["source"] = source
     existing = (
         db.table("activity_streams")
         .select("id")
@@ -725,8 +730,11 @@ def _strava_detail_quality_score(
 
 
 def _persist_activity_laps(
-    db: Any, workout_id: str, athlete_id: str, laps: list[Any]
+    db: Any, workout_id: str, athlete_id: str, laps: list[Any], source: str = "strava"
 ) -> None:
+    """Replace the workout's laps with Strava's; ``source`` is recorded on each lap (for
+    provider_purge). Callers skip this when the laps are the stored ones re-read
+    (``_laps_are_stored``), so another provider's laps keep their provider."""
     if not laps:
         return
     db.table("activity_laps").delete().eq("workout_id", workout_id).execute()
@@ -752,10 +760,17 @@ def _persist_activity_laps(
                 "average_speed": spd,
                 "total_elevation_gain": lap.get("total_elevation_gain"),
                 "raw_lap": lap,
+                "source": source,
             }
         )
     if lap_rows:
         db.table("activity_laps").insert(lap_rows).execute()
+
+
+def _laps_are_stored(laps: list[Any] | None, cached_laps: list[Any] | None) -> bool:
+    """True when ``laps`` are just the workout's stored laps re-read (possibly another
+    provider's, e.g. Garmin's): re-writing them would change nothing but their provider."""
+    return bool(cached_laps) and [lap for lap in (laps or []) if isinstance(lap, dict)] == cached_laps
 
 
 def _load_cached_laps_for_workout(db: Any, workout_id: str) -> list[dict] | None:
@@ -1172,9 +1187,11 @@ async def ingest_strava_activity(
     await asyncio.to_thread(db.table("workouts").update(update).eq("id", workout_id).execute)
     workout = {**workout, **update}
 
-    _upsert_activity_streams(db, workout_id, athlete_id, streams)
+    # A stream loaded from storage (maybe Garmin's) keeps its provider; a fetched one is Strava's.
+    _upsert_activity_streams(db, workout_id, athlete_id, streams, None if streams is stored_streams else "strava")
 
-    _persist_activity_laps(db, workout_id, athlete_id, merged_laps)
+    if not _laps_are_stored(merged_laps, cached_laps):
+        _persist_activity_laps(db, workout_id, athlete_id, merged_laps)
 
     tss_payload = _workout_payload_from_strava(
         activity, activity_id, sport_type, start_time, ended_at, elapsed_time, zone_dist
@@ -1583,7 +1600,8 @@ def reprocess_rowing_intervals_from_stored_data(db: Any, workout_id: str) -> tup
         update = {k: v for k, v in update.items() if v is not None}
 
         db.table("workouts").update(update).eq("id", workout_id).execute()
-        _persist_activity_laps(db, workout_id, row["athlete_id"], laps)
+        if not _laps_are_stored(laps, laps_db):
+            _persist_activity_laps(db, workout_id, row["athlete_id"], laps)
         return (
             "ok",
             f"source={intervals_source} pieces={len(intervals)} stream_types={len(streams)} laps_used={len(laps)}",

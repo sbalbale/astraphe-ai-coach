@@ -244,13 +244,14 @@ class Settings(BaseSettings):
     # Official Garmin Connect Developer Program (OAuth 2.0 PKCE; see
     # docs/GARMIN_INTEGRATION.md and app/services/garmin_official.py). Garmin calls the
     # OAuth2 client id/secret the "consumer key"/"consumer secret"; they are the same
-    # values the developer portal shows. Starter tier: Garmin pushes new data to our
-    # webhooks; there is no history pull.
+    # values the developer portal shows. Garmin pushes new data to our webhooks.
     GARMIN_CONSUMER_KEY: Optional[str] = None
     GARMIN_CONSUMER_SECRET: Optional[str] = None
+    # Legacy: the lifecycle URLs' path token before GARMIN_LIFECYCLE_PATH_TOKEN existed
+    # (routers/garmin_sync.py). Garmin doesn't sign notifications, so it is no HMAC key.
     GARMIN_WEBHOOK_SECRET: Optional[str] = None
     GARMIN_OAUTH2_AUTHORIZE_URL: str = "https://connect.garmin.com/oauth2Confirm"
-    GARMIN_OAUTH2_TOKEN_URL: str = "https://connectapi.garmin.com/di-oauth2-service/oauth/token"
+    GARMIN_OAUTH2_TOKEN_URL: str = "https://diauth.garmin.com/di-oauth2-service/oauth/token"
     GARMIN_API_BASE: str = "https://apis.garmin.com"
     # Unofficial username/password login through the community `garminconnect`
     # library (app/services/garmin.py): POST /garmin/connect (+ MFA), /garmin/backfill
@@ -275,19 +276,21 @@ class Settings(BaseSettings):
     # Hosts a PING notification's callbackURL may point at (https only, exact match,
     # comma-separated). The user's bearer token is only ever sent to these.
     GARMIN_CALLBACK_HOSTS: str = "apis.garmin.com"
-    # Backfill (asking Garmin to re-send history) exists only on higher API tiers. The
-    # Starter tier is push/ping only, so this stays off unless the program grants it.
+    # Backfill (asking Garmin to re-send history) depends on the access Garmin grants
+    # the program, so it stays off unless enabled.
     GARMIN_BACKFILL_ENABLED: bool = False
-    # Garmin does not document an HMAC signature on its notifications. When set, Garmin is
-    # registered with POST /v1/sync/garmin/webhook/<this token> (a long random secret in
-    # the URL) instead of the X-Garmin-Signature-checked route. Unset: that route is 404.
+    # Garmin doesn't sign its notifications, so the data webhook is authenticated by a
+    # secret in its URL: register POST /v1/sync/garmin/webhook/<this token> in the Garmin
+    # portal. Use a long random URL-safe value (secrets.token_urlsafe(32)). Unset: 404.
     GARMIN_WEBHOOK_PATH_TOKEN: Optional[str] = None
     # Path token for the lifecycle notification URLs (POST /v1/sync/garmin/webhook/
     # deregistrations/<token> and .../user-permissions/<token>). Set it to a long random
-    # value, separate from GARMIN_WEBHOOK_SECRET (the push HMAC key, which then never
-    # appears in a URL or access log), and update both URLs in the Garmin developer
-    # portal. Unset: the lifecycle routes still accept GARMIN_WEBHOOK_SECRET (legacy).
+    # URL-safe value and update both URLs in the Garmin developer portal. Unset: the
+    # lifecycle routes still accept GARMIN_WEBHOOK_SECRET (legacy).
     GARMIN_LIFECYCLE_PATH_TOKEN: Optional[str] = None
+    # Per-IP bucket for those Garmin webhook URLs (they skip the general per-IP limit:
+    # every user's notifications come from a few Garmin IPs).
+    GARMIN_WEBHOOK_RATE_LIMIT_RPM: int = 1200
     # Body cap for the Garmin webhook. activityDetails pushes carry per-second samples
     # inline (several MB for a long activity), well over WEBHOOK_MAX_BODY_BYTES.
     GARMIN_WEBHOOK_MAX_BODY_BYTES: int = 16 * 1024 * 1024

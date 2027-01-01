@@ -16,33 +16,89 @@ export interface OAuthReturn {
   result: string;
 }
 
-const RESULT_RE = /^[A-Za-z0-9_-]{8,128}$/;
+/**
+ * The connect didn't finish: the callback sends `?provider=<p>&error=<code>` instead of
+ * `result`. Known codes are `cancelled`, `expired` and `failed`; anything else reads as
+ * `failed`. `provider` is null when the callback couldn't tell (or named an unknown one).
+ */
+export type ConnectErrorCode = 'cancelled' | 'expired' | 'failed';
 
-function fromParams(params: URLSearchParams): OAuthReturn | null {
-  const provider = params.get('provider');
-  const result = params.get('result');
-  if (provider !== 'strava' && provider !== 'whoop' && provider !== 'garmin') return null;
-  if (!result || !RESULT_RE.test(result)) return null;
-  return { provider, result };
+export interface OAuthFailure {
+  provider: OAuthProvider | null;
+  error: ConnectErrorCode;
 }
 
-/** The connect result from the native deep link (`astraphe://connected?provider=..&result=..`). */
-export function parseConnectDeepLink(url: string): OAuthReturn | null {
+export type ConnectReturn = OAuthReturn | OAuthFailure;
+
+const RESULT_RE = /^[A-Za-z0-9_-]{8,128}$/;
+
+function asProvider(value: string | null): OAuthProvider | null {
+  return value === 'strava' || value === 'whoop' || value === 'garmin' ? value : null;
+}
+
+function asErrorCode(value: string): ConnectErrorCode {
+  return value === 'cancelled' || value === 'expired' ? value : 'failed';
+}
+
+function fromParams(params: URLSearchParams): ConnectReturn | null {
+  const provider = asProvider(params.get('provider'));
+  const result = params.get('result');
+  if (provider && result && RESULT_RE.test(result)) return { provider, result };
+  const error = params.get('error');
+  if (error != null) return { provider, error: asErrorCode(error) };
+  return null;
+}
+
+export function isConnectFailure(ret: ConnectReturn): ret is OAuthFailure {
+  return 'error' in ret;
+}
+
+/** The connect result from the native deep link (`astraphe://connected?provider=..&result=..` or `&error=..`). */
+export function parseConnectDeepLink(url: string): ConnectReturn | null {
   try {
     const u = new URL(url);
-    if (u.host !== 'connected') return null;
+    if (u.protocol !== 'astraphe:' || u.host !== 'connected') return null;
     return fromParams(u.searchParams);
   } catch {
     return null;
   }
 }
 
-/** The connect result from the web return (`/profile/connections?provider=..&result=..`). */
-export function parseConnectReturn(params: URLSearchParams): OAuthReturn | null {
+/** The connect result from the web return (`/profile/connections?provider=..&result=..` or `&error=..`). */
+export function parseConnectReturn(params: URLSearchParams): ConnectReturn | null {
   return fromParams(params);
 }
 
+/**
+ * Where a `astraphe://connected?...` deep link should open the app. The connections page
+ * finishes the link, but it only listens while it is open: on a cold start (the app was
+ * closed while the user was on the provider's page) the root layout routes the link here.
+ * Only validated values are passed on. Null for any other link.
+ */
+export function connectDeepLinkPath(url: string): string | null {
+  const ret = parseConnectDeepLink(url);
+  if (!ret) return null;
+  const qs = new URLSearchParams();
+  if (ret.provider) qs.set('provider', ret.provider);
+  if (isConnectFailure(ret)) qs.set('error', ret.error);
+  else qs.set('result', ret.result);
+  return `/profile/connections?${qs}`;
+}
+
 const PROVIDER_NAMES: Record<OAuthProvider, string> = { strava: 'Strava', whoop: 'WHOOP', garmin: 'Garmin' };
+
+/** What to tell the user when the provider's consent page didn't link the account. */
+export function connectErrorMessage(ret: OAuthFailure): string {
+  const name = ret.provider ? PROVIDER_NAMES[ret.provider] : null;
+  switch (ret.error) {
+    case 'cancelled':
+      return name ? `You cancelled connecting ${name}. Nothing was linked.` : 'You cancelled the connection. Nothing was linked.';
+    case 'expired':
+      return name ? `The link to connect ${name} expired. Please try again.` : 'The connection link expired. Please try again.';
+    default:
+      return name ? `Couldn't connect ${name}. Please try again.` : "Couldn't finish connecting. Please try again.";
+  }
+}
 
 export type CompleteOutcome = { ok: true } | { ok: false; message: string };
 

@@ -60,12 +60,18 @@ _RESERVED = set(vars(logging.LogRecord("", 0, "", 0, "", (), None))) | {"message
 
 
 # URL path prefixes whose next segment is a secret (the Strava webhook callback secret,
-# GARMIN_WEBHOOK_SECRET on the Garmin lifecycle webhooks).
+# the Garmin lifecycle and data webhook path tokens). Checked in order and the first hit
+# wins, so the generic Garmin data marker comes after the lifecycle ones.
 SECRET_PATH_MARKERS = (
     "/sync/strava/webhook/",
     "/sync/garmin/webhook/deregistrations/",
     "/sync/garmin/webhook/user-permissions/",
+    "/sync/garmin/webhook/",
 )
+# Fixed route segments after the generic Garmin marker that are not secrets (a lifecycle
+# path without its token is left readable rather than redacted as the data token).
+_GARMIN_DATA_MARKER = "/sync/garmin/webhook/"
+_GARMIN_NON_SECRET_SEGMENTS = frozenset({"deregistrations", "user-permissions"})
 
 
 def redact_secret_path(path: str) -> str:
@@ -83,7 +89,10 @@ def redact_secret_path(path: str) -> str:
             pos = path.find(sep, start)
             if pos != -1:
                 end = min(end, pos)
-        if start == end or path[start:end] == "REDACTED":
+        segment = path[start:end]
+        if not segment or segment == "REDACTED":
+            return path
+        if marker == _GARMIN_DATA_MARKER and segment in _GARMIN_NON_SECRET_SEGMENTS:
             return path
         return path[:start] + "REDACTED" + path[end:]
     return path

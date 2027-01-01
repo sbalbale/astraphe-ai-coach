@@ -565,8 +565,8 @@ def test_process_biometrics_uses_duration_backup_when_intervals_stages_missing()
 
     saved = db.upserts["biometrics"][0]
     assert saved["sleep_duration_min"] == 454
-    assert saved["sleep_deep_pct"] is None
-    assert saved["sleep_rem_pct"] is None
+    assert saved.get("sleep_deep_pct") is None
+    assert saved.get("sleep_rem_pct") is None
     assert saved["sleep_score"] == 94
 
 

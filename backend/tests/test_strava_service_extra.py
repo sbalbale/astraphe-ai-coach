@@ -493,6 +493,7 @@ def test_upsert_activity_streams_inserts_when_no_existing_row():
     with patch("app.services.stream_storage.upload_time_series_gzip", return_value=("path", 100)):
         strava._upsert_activity_streams(db, "w1", "athlete-1", {"heartrate": {"data": [1, 2]}})
     db.table.return_value.insert.assert_called_once()
+    assert db.table.return_value.insert.call_args[0][0]["source"] == "strava"
 
 
 def test_upsert_activity_streams_updates_when_existing_row():
@@ -503,6 +504,25 @@ def test_upsert_activity_streams_updates_when_existing_row():
     with patch("app.services.stream_storage.upload_time_series_gzip", return_value=("path", 100)):
         strava._upsert_activity_streams(db, "w1", "athlete-1", {"heartrate": {"data": [1, 2]}})
     db.table.return_value.update.assert_called_once()
+    assert db.table.return_value.update.call_args[0][0]["source"] == "strava"
+
+
+def test_upsert_activity_streams_resaving_a_stored_stream_keeps_its_provider():
+    db = MagicMock()
+    db.table.return_value.select.return_value.eq.return_value.maybe_single.return_value.execute.return_value = SimpleNamespace(
+        data={"id": "row-1"}
+    )
+    with patch("app.services.stream_storage.upload_time_series_gzip", return_value=("path", 100)):
+        strava._upsert_activity_streams(db, "w1", "athlete-1", {"heartrate": {"data": [1, 2]}}, None)
+    assert "source" not in db.table.return_value.update.call_args[0][0]
+
+
+def test_laps_are_stored_only_for_the_stored_laps_reread():
+    stored = [{"lap_index": 0, "distance": 1000.0}]
+    assert strava._laps_are_stored([dict(stored[0])], stored) is True
+    assert strava._laps_are_stored([{"lap_index": 0, "distance": 900.0}], stored) is False
+    assert strava._laps_are_stored([], None) is False
+    assert strava._laps_are_stored(stored, []) is False
 
 
 def test_persist_activity_laps_noop_for_empty():
@@ -518,6 +538,7 @@ def test_persist_activity_laps_deletes_and_inserts():
     db.table.return_value.delete.assert_called_once()
     insert_call = db.table.return_value.insert.call_args[0][0]
     assert len(insert_call) == 1
+    assert insert_call[0]["source"] == "strava"
 
 
 def test_load_cached_laps_for_workout_returns_none_without_rows():

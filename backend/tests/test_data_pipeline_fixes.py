@@ -206,8 +206,8 @@ def test_a_night_with_zero_deep_and_rem_gets_the_backup_score_not_the_penalty():
 
 def test_a_night_with_no_stage_data_keeps_stages_empty():
     row = _unstaged_night(None, None, None)
-    assert row["sleep_deep_pct"] is None
-    assert row["sleep_rem_pct"] is None
+    assert row.get("sleep_deep_pct") is None
+    assert row.get("sleep_rem_pct") is None
     assert row["metric_sources"]["sleep_score"] == "astraphe_backup"
 
 

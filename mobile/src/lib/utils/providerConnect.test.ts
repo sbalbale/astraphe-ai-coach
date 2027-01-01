@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { completeProviderConnect, parseConnectDeepLink, parseConnectReturn, visibleConnectApps } from './providerConnect';
+import {
+  completeProviderConnect,
+  connectDeepLinkPath,
+  connectErrorMessage,
+  isConnectFailure,
+  parseConnectDeepLink,
+  parseConnectReturn,
+  visibleConnectApps
+} from './providerConnect';
 
 const CODE = 'abcDEF123_-xyz0987654321';
 
@@ -30,6 +38,60 @@ describe('parseConnectReturn', () => {
       result: CODE
     });
     expect(parseConnectReturn(new URLSearchParams('provider=whoop&status=success'))).toBeNull();
+  });
+});
+
+describe('connect errors', () => {
+  it('reads error codes for every provider', () => {
+    expect(parseConnectReturn(new URLSearchParams('provider=garmin&error=cancelled'))).toEqual({ provider: 'garmin', error: 'cancelled' });
+    expect(parseConnectReturn(new URLSearchParams('provider=whoop&error=expired'))).toEqual({ provider: 'whoop', error: 'expired' });
+    expect(parseConnectReturn(new URLSearchParams('provider=strava&error=failed'))).toEqual({ provider: 'strava', error: 'failed' });
+  });
+  it('reads an unknown code as failed and an unknown provider as none', () => {
+    expect(parseConnectReturn(new URLSearchParams('provider=garmin&error=access_denied'))).toEqual({ provider: 'garmin', error: 'failed' });
+    expect(parseConnectReturn(new URLSearchParams('provider=polar&error=cancelled'))).toEqual({ provider: null, error: 'cancelled' });
+    expect(parseConnectReturn(new URLSearchParams('error=expired'))).toEqual({ provider: null, error: 'expired' });
+  });
+  it('prefers a valid result over an error', () => {
+    const ret = parseConnectReturn(new URLSearchParams(`provider=garmin&result=${CODE}&error=failed`));
+    expect(ret).toEqual({ provider: 'garmin', result: CODE });
+    expect(isConnectFailure(ret!)).toBe(false);
+  });
+  it('reads errors from the native deep link', () => {
+    const ret = parseConnectDeepLink('astraphe://connected?provider=whoop&error=cancelled');
+    expect(ret).toEqual({ provider: 'whoop', error: 'cancelled' });
+    expect(isConnectFailure(ret!)).toBe(true);
+  });
+  it('has a friendly message for each code', () => {
+    expect(connectErrorMessage({ provider: 'garmin', error: 'cancelled' })).toBe('You cancelled connecting Garmin. Nothing was linked.');
+    expect(connectErrorMessage({ provider: 'whoop', error: 'expired' })).toBe('The link to connect WHOOP expired. Please try again.');
+    expect(connectErrorMessage({ provider: 'garmin', error: 'failed' })).toBe("Couldn't connect Garmin. Please try again.");
+    expect(connectErrorMessage({ provider: null, error: 'failed' })).toBe("Couldn't finish connecting. Please try again.");
+    expect(connectErrorMessage({ provider: null, error: 'cancelled' })).toMatch(/cancelled/);
+  });
+});
+
+describe('connectDeepLinkPath (cold start routing)', () => {
+  it('routes a connect result to the connections page', () => {
+    expect(connectDeepLinkPath(`astraphe://connected?provider=garmin&result=${CODE}`)).toBe(
+      `/profile/connections?provider=garmin&result=${CODE}`
+    );
+  });
+  it('routes a connect error to the connections page', () => {
+    expect(connectDeepLinkPath('astraphe://connected?provider=whoop&error=expired')).toBe(
+      '/profile/connections?provider=whoop&error=expired'
+    );
+    expect(connectDeepLinkPath('astraphe://connected?error=weird')).toBe('/profile/connections?error=failed');
+  });
+  it('passes on only validated values', () => {
+    const path = connectDeepLinkPath('astraphe://connected?provider=garmin&error=cancelled&next=https://evil.example');
+    expect(path).toBe('/profile/connections?provider=garmin&error=cancelled');
+  });
+  it('ignores other links', () => {
+    expect(connectDeepLinkPath('astraphe://auth/callback?code=abc')).toBeNull();
+    expect(connectDeepLinkPath('https://connected/?provider=garmin&error=failed')).toBeNull();
+    expect(connectDeepLinkPath('astraphe://connected?provider=garmin&status=success')).toBeNull();
+    expect(connectDeepLinkPath('not a url')).toBeNull();
   });
 });
 

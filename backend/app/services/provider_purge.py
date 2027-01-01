@@ -7,8 +7,10 @@
   devices) keeps those platforms' restrictions (cl. 7.2), and our privacy policy says
   unlinking deletes that provider's data. So it's purged the same way.
 
-(Strava has its own module, ``strava_purge``; the Garmin official connection handles its
-own deregistration.)
+(Strava has its own module, ``strava_purge``. The Garmin official connection runs its own
+deregistration and calls ``purge_provider_workouts`` / ``strip_biometrics_row`` here with a
+row filter, so only what came through Garmin's API is removed; see
+``garmin_official.purge_garmin_data``.)
 
 Modeled on ``strava_purge``. What counts as provider P's data:
 
@@ -17,10 +19,24 @@ Modeled on ``strava_purge``. What counts as provider P's data:
   recorded is deleted (streams / laps cascade; the Storage object is removed explicitly).
   A merged workout stays: P's id leaves ``source_ids``; when P was ``primary_source`` it
   outranked the others, so the shared metrics are P's and are cleared (timing and sport
-  stay) and the next best provider becomes primary; when P created the row, ``source`` /
-  ``external_id`` move to the next best provider. P's stream is deleted when P writes
-  streams (Intervals.icu) unless Garmin or Strava also recorded the workout (then whose
-  stream it is can't be told apart, and it's kept: ``ambiguous_streams_kept``).
+  stay; so do fields the athlete edited, ``user_edited_fields``) and the next best provider
+  becomes primary; when P created the row, ``source`` / ``external_id`` move to the next
+  best provider.
+* **Streams and laps of a merged workout.** ``activity_streams.source`` /
+  ``activity_laps.source`` record the provider whose ingest wrote them (the last writer
+  owns them: a Garmin FIT file replacing a Strava stream makes it Garmin's). P's are
+  deleted, other providers' kept, whoever else recorded the workout. A row with no
+  provider recorded (NULL: written before the column existed, or by an older replica mid
+  rollout) is treated as P's when P's ingest writes that kind of row (streams: Garmin,
+  Strava, Intervals.icu; laps: Garmin, Strava, told apart by the lap's shape), and
+  deleted: P's data can't be told from another provider's there, and unlinking promises
+  P's data is gone (Garmin's terms require it). The cost is possibly deleting another
+  provider's copy (``unattributed_streams_deleted`` / ``unattributed_laps_deleted``); a
+  stream-less workout gets one again when that provider re-sends it (Strava's ingest and
+  ``strava.hydrate_workout_streams`` fetch a missing stream; Garmin's official ingest
+  writes one with the next activity details / file; Intervals.icu when the activity is
+  synced again). A provider that writes no streams or laps (WHOOP, HealthKit) never
+  removes an unattributed one.
 * **Daily biometrics.** Each value's provider is in ``metric_sources`` (older rows: the
   row's ``hrv_source``, which is what the merge falls back to). P's values are cleared,
   with the scores computed from them (sleep score from P's sleep; recovery and
@@ -33,6 +49,7 @@ Every function is synchronous (supabase-py); async callers use ``asyncio.to_thre
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -45,11 +62,13 @@ INTERVALS_ICU = "intervals_icu"
 HEALTHKIT = "healthkit"
 PURGEABLE_PROVIDERS = frozenset({WHOOP, INTERVALS_ICU, HEALTHKIT})
 
-# Providers whose ingest writes activity_streams.
+# Providers whose ingest writes activity_streams / activity_laps (also history import,
+# "file_import", which is never purged). Used only for rows with no provider recorded.
 _STREAM_WRITERS = frozenset({"garmin", "intervals_icu", "strava"})
+_LAP_WRITERS = frozenset({"garmin", "strava"})
 _WORKOUT_COLUMNS = (
     "id, athlete_id, source, external_id, primary_source, source_ids, "
-    "strava_activity_id, garmin_activity_id"
+    "strava_activity_id, garmin_activity_id, user_edited_fields"
 )
 # Shared metrics the primary (highest-ranked) provider fills; same set strava_purge clears.
 _PRIMARY_METRICS = (
@@ -75,7 +94,9 @@ class ProviderPurgeReport:
     workouts_deleted: int = 0
     workouts_stripped: int = 0
     streams_deleted: int = 0
-    ambiguous_streams_kept: int = 0
+    unattributed_streams_deleted: int = 0
+    laps_deleted: int = 0
+    unattributed_laps_deleted: int = 0
     biometrics_deleted: int = 0
     biometrics_stripped: int = 0
     rows_deleted: dict[str, int] = field(default_factory=dict)
@@ -86,7 +107,9 @@ class ProviderPurgeReport:
             "workouts_deleted": self.workouts_deleted,
             "workouts_stripped": self.workouts_stripped,
             "streams_deleted": self.streams_deleted,
-            "ambiguous_streams_kept": self.ambiguous_streams_kept,
+            "unattributed_streams_deleted": self.unattributed_streams_deleted,
+            "laps_deleted": self.laps_deleted,
+            "unattributed_laps_deleted": self.unattributed_laps_deleted,
             "biometrics_deleted": self.biometrics_deleted,
             "biometrics_stripped": self.biometrics_stripped,
             **{f"{t}_deleted": n for t, n in self.rows_deleted.items()},
@@ -129,6 +152,28 @@ def _best(providers: set[str]) -> str | None:
     return min(providers, key=lambda s: SOURCE_PRIORITY.index(s) if s in SOURCE_PRIORITY else len(SOURCE_PRIORITY))
 
 
+def _is_strava_lap(raw_lap: Any) -> bool:
+    """Strava's lap objects carry ``resource_state`` and an ``activity`` ref; FIT laps don't."""
+    return isinstance(raw_lap, dict) and (
+        "resource_state" in raw_lap or isinstance(raw_lap.get("activity"), dict)
+    )
+
+
+def _stream_is_providers(stream: dict[str, Any], provider: str) -> bool:
+    """Did ``provider`` write this stream row? NULL provenance: yes when it writes streams."""
+    src = stream.get("source")
+    return src == provider if src else provider in _STREAM_WRITERS
+
+
+def _lap_is_providers(lap: dict[str, Any], provider: str) -> bool:
+    """Did ``provider`` write this lap? NULL provenance: yes when it writes laps and the
+    lap has its shape (Strava's lap objects vs FIT / Garmin laps)."""
+    src = lap.get("source")
+    if src:
+        return src == provider
+    return provider in _LAP_WRITERS and _is_strava_lap(lap.get("raw_lap")) == (provider == "strava")
+
+
 def _delete_stream(db: Any, athlete_id: str, workout_id: str) -> int:
     rows = _data(db.table("activity_streams").select("id, storage_path").eq("workout_id", workout_id).execute())
     paths = {r.get("storage_path") for r in rows if r.get("storage_path")}
@@ -140,6 +185,37 @@ def _delete_stream(db: Any, athlete_id: str, workout_id: str) -> int:
     if rows:
         db.table("activity_streams").delete().eq("workout_id", workout_id).execute()
     return len(rows)
+
+
+def _purge_streams_and_laps(
+    db: Any, athlete_id: str, workout_id: str, provider: str, report: ProviderPurgeReport
+) -> None:
+    """On a workout other providers keep: delete the stream / laps ``provider`` wrote."""
+    streams = _data(
+        db.table("activity_streams").select("id, storage_path, source").eq("workout_id", workout_id).execute()
+    )
+    # One stream row per workout (unique workout_id).
+    if streams and _stream_is_providers(streams[0], provider):
+        stream = streams[0]
+        # Compare-and-act: another provider's ingest re-writing the row meanwhile (same
+        # row, same Storage path, new source) keeps it. The blob goes only with the row.
+        q = db.table("activity_streams").delete().eq("id", stream["id"])
+        q = q.eq("source", stream["source"]) if stream.get("source") else q.is_("source", "null")
+        if _data(q.execute()):
+            paths = {stream.get("storage_path"), storage_object_path(athlete_id, workout_id)} - {None, ""}
+            try:
+                db.storage.from_(BUCKET_ID).remove(sorted(paths))
+            except Exception:  # noqa: BLE001 — the row is gone; an orphaned blob is unreadable
+                logger.warning("[provider.purge] storage remove failed workout_id=%s", workout_id, exc_info=True)
+            report.streams_deleted += 1
+            if not stream.get("source"):
+                report.unattributed_streams_deleted += 1
+    laps = _data(db.table("activity_laps").select("id, raw_lap, source").eq("workout_id", workout_id).execute())
+    doomed = [lap for lap in laps if lap.get("id") and _lap_is_providers(lap, provider)]
+    if doomed:
+        db.table("activity_laps").delete().in_("id", [lap["id"] for lap in doomed]).execute()
+        report.laps_deleted += len(doomed)
+        report.unattributed_laps_deleted += sum(1 for lap in doomed if not lap.get("source"))
 
 
 def _purge_workout(db: Any, row: dict[str, Any], provider: str, report: ProviderPurgeReport) -> None:
@@ -156,18 +232,18 @@ def _purge_workout(db: Any, row: dict[str, Any], provider: str, report: Provider
     source_ids = dict(row.get("source_ids") or {})
     source_ids.pop(provider, None)
     update: dict[str, Any] = {"source_ids": source_ids}
+    if provider == "garmin":
+        # Garmin's own id and "Garmin [device]" label go with its data.
+        update.update({"garmin_activity_id": None, "device_name": None, "via_garmin_api": False})
     best = _best(others)
     if row.get("primary_source") == provider:
-        # It outranked every other provider here, so the shared metrics are its own.
-        update.update(dict.fromkeys(_PRIMARY_METRICS))
+        # It outranked every other provider here, so the shared metrics are its own, except
+        # what the athlete edited (their value, which a provider re-sync doesn't overwrite
+        # either: processing._drop_user_edited_fields).
+        edited = set(row.get("user_edited_fields") or [])
+        update.update(dict.fromkeys(m for m in _PRIMARY_METRICS if m not in edited))
         update["primary_source"] = best
-    if provider in _STREAM_WRITERS:
-        # Another stream-writing provider recorded it too: whose stream it is can't be told.
-        if others & (_STREAM_WRITERS - {provider}):
-            kept = _data(db.table("activity_streams").select("id").eq("workout_id", workout_id).execute())
-            report.ambiguous_streams_kept += len(kept)
-        else:
-            report.streams_deleted += _delete_stream(db, athlete_id, workout_id)
+    _purge_streams_and_laps(db, athlete_id, workout_id, provider, report)
     db.table("workouts").update(update).eq("id", workout_id).eq("athlete_id", athlete_id).execute()
     report.workouts_stripped += 1
 
@@ -189,15 +265,30 @@ def _purge_workout(db: Any, row: dict[str, Any], provider: str, report: Provider
             logger.warning("[provider.purge] could not re-home source workout_id=%s", workout_id, exc_info=True)
 
 
-def purge_provider_workouts(db: Any, athlete_id: str, provider: str, report: ProviderPurgeReport) -> None:
+def purge_provider_workouts(
+    db: Any,
+    athlete_id: str,
+    provider: str,
+    report: ProviderPurgeReport,
+    *,
+    row_filter: Callable[[dict[str, Any]], bool] | None = None,
+    extra_columns: str | None = None,
+) -> None:
+    """Purge ``provider`` from every workout it touched; ``row_filter`` (given the row with
+    ``extra_columns`` selected too) limits it to some of them."""
     touched = f"source.eq.{provider},primary_source.eq.{provider},source_ids->{provider}.not.is.null"
+    if provider == "garmin":
+        touched += ",garmin_activity_id.not.is.null"
+    cols = _WORKOUT_COLUMNS + (f", {extra_columns}" if extra_columns else "")
     last_id: str | None = None
     while True:
-        q = db.table("workouts").select(_WORKOUT_COLUMNS).eq("athlete_id", athlete_id).or_(touched)
+        q = db.table("workouts").select(cols).eq("athlete_id", athlete_id).or_(touched)
         if last_id is not None:
             q = q.gt("id", last_id)
         rows = _data(q.order("id").limit(_PAGE).execute())
         for row in rows:
+            if row_filter is not None and not row_filter(row):
+                continue
             _purge_workout(db, row, provider, report)
         if len(rows) < _PAGE:
             return

@@ -214,7 +214,15 @@ def test_both_kinds_of_413_get_the_same_route_label(monkeypatch):
     assert recorded == [(path, 413), (path, 413)]
 
 
-_WEBHOOKS = ("/v1/sync/garmin/webhook", "/v1/sync/whoop/webhook", "/v1/sync/strava/webhook")
+_WEBHOOKS = ("/v1/sync/garmin/webhook/hook-tok", "/v1/sync/whoop/webhook", "/v1/sync/strava/webhook")
+
+
+@pytest.fixture(autouse=True)
+def _garmin_hook_token(monkeypatch):
+    """Garmin's data webhook is the path-token route; give it the token the paths use."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "GARMIN_WEBHOOK_PATH_TOKEN", "hook-tok")
 
 
 def _cap(path):
@@ -250,9 +258,7 @@ def test_oversized_chunked_webhook_is_stopped_at_the_cap(path):
 
 
 def test_normal_webhook_payload_reaches_the_handler():
-    """A signed Garmin push under the cap is read and processed as before."""
-    import hashlib
-    import hmac
+    """A Garmin push under the cap is read and processed as before."""
     import json
     from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -261,13 +267,11 @@ def test_normal_webhook_payload_reaches_the_handler():
     from app.routers import sync as sync_router
 
     body = json.dumps({"activities": [{"userId": f"u{i}", "activityId": i} for i in range(200)]}).encode()
-    sig = hmac.new(b"shh", body, hashlib.sha256).hexdigest()
     real_app.dependency_overrides[get_admin_db] = lambda: MagicMock()
     try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"), \
-                patch.object(sync_router.garmin_official_ingest, "process_notification", AsyncMock()) as ingest:
-            r = TestClient(real_app).post("/v1/sync/garmin/webhook", content=body,
-                       headers={"content-type": "application/json", "X-Garmin-Signature": sig})
+        with patch.object(sync_router.garmin_official_ingest, "process_notification", AsyncMock()) as ingest:
+            r = TestClient(real_app).post("/v1/sync/garmin/webhook/hook-tok", content=body,
+                       headers={"content-type": "application/json"})
     finally:
         real_app.dependency_overrides = {}
     assert r.status_code == 200

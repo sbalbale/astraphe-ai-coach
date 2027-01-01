@@ -7,11 +7,12 @@ vi.mock('$lib/stores/trainingStore.svelte', () => ({ trainingStore: { reset: vi.
 vi.mock('$lib/stores/planStore.svelte', () => ({ planStore: { reset: vi.fn() } }));
 vi.mock('$lib/stores/bodyDate.svelte', () => ({ resetBodyDate: vi.fn() }));
 
-import { syncUserScope } from './userSession';
+import { clearProviderDataCaches, syncUserScope } from './userSession';
 import { getCacheOwner, setCacheOwner } from './cacheOwner';
 import { getCachedSummary, setCachedSummary } from './dashboardSummaryCache';
 import { athleteStore } from '$lib/stores/athleteStore.svelte';
 import { getWorkoutPlanLink, setWorkoutPlanLink } from './workoutPlanLinkCache';
+import { cachedWeight, storeWeight } from './bodyCache';
 
 beforeEach(() => {
   localStorage.clear();
@@ -67,6 +68,22 @@ describe('syncUserScope', () => {
     setCachedSummary('2026-12-08', 'A');
     expect(syncUserScope('user-a')).toBe(false);
     expect(getCachedSummary('2026-12-08')).toBe('A');
+    expect(athleteStore.reset).not.toHaveBeenCalled();
+  });
+});
+
+describe('clearProviderDataCaches', () => {
+  it('forgets the caches built from deleted provider data, for the same user', () => {
+    setCacheOwner('user-a');
+    setCachedSummary('2026-12-30', 'Garmin says you slept well');
+    setWorkoutPlanLink('g-workout', { at: Date.now(), data: null, structure: [] });
+    storeWeight({ today: '2026-12-30', entries: [], goal_weight_kg: null, ftp_watts: null, measurement_units: null });
+    clearProviderDataCaches();
+    expect(getCachedSummary('2026-12-30')).toBeUndefined();
+    expect(getWorkoutPlanLink('g-workout')).toBeUndefined();
+    expect(cachedWeight()).toBeNull();
+    // Still the same user: nothing else is reset.
+    expect(getCacheOwner()).toBe('user-a');
     expect(athleteStore.reset).not.toHaveBeenCalled();
   });
 });

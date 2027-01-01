@@ -8,10 +8,9 @@ export async function setupNativeIntegrations() {
   // Setup Deep Links
   App.addListener('appUrlOpen', data => {
     console.log('App opened with URL:', data.url);
-    if (data.url.includes('astraphe://connected')) {
-      // Handle OAuth handshake return
-      // For instance: goto('/connect?success=true')
-    }
+    // Nothing to do here for `astraphe://connected` (provider connect return): the root
+    // layout's appUrlOpen handler routes it to /profile/connections (connectDeepLinkPath),
+    // and that page finishes the link.
   });
 }
 

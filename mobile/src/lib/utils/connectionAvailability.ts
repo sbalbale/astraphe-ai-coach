@@ -54,3 +54,13 @@ export function unlinkMessage(id: ConnectableAppId | string, name: string): stri
       return `Astraphe AI stops syncing from ${name}. Data already imported stays.`;
   }
 }
+
+/**
+ * Whether an unlink deleted the provider's data server-side, from the DELETE response:
+ * Strava, WHOOP, Intervals.icu and Apple Health always purge; Garmin reports `purged` (the
+ * official connection purges, a password-login session keeps its data). The app then drops
+ * its cached copies so the deleted data doesn't stay on screen.
+ */
+export function unlinkDeletedData(provider: string, res: { purged?: unknown } | null | undefined): boolean {
+  return provider !== 'garmin' || res?.purged === true;
+}

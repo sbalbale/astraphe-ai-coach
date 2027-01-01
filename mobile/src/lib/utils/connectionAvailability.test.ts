@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { connectBadge, unlinkMessage } from './connectionAvailability';
+import { connectBadge, unlinkDeletedData, unlinkMessage } from './connectionAvailability';
 
 describe('connectBadge', () => {
   it('shows Strava as not available while unlinked', () => {
@@ -48,5 +48,16 @@ describe('unlinkMessage', () => {
 
   it('keeps the old copy for other providers', () => {
     expect(unlinkMessage('garmin', 'Garmin')).toBe('Astraphe AI stops syncing from Garmin. Data already imported stays.');
+  });
+});
+
+describe('unlinkDeletedData', () => {
+  it('is true for providers whose unlink purges', () => {
+    for (const p of ['strava', 'whoop', 'intervals_icu', 'healthkit']) expect(unlinkDeletedData(p, { status: 'success' } as never)).toBe(true);
+  });
+  it('follows Garmin\'s purged flag', () => {
+    expect(unlinkDeletedData('garmin', { purged: true })).toBe(true);
+    expect(unlinkDeletedData('garmin', { purged: false })).toBe(false);
+    expect(unlinkDeletedData('garmin', null)).toBe(false);
   });
 });

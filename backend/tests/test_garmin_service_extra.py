@@ -166,7 +166,7 @@ def test_get_client_for_athlete_restore_failure_returns_none():
 
 def test_claim_sync_lock_success():
     db = MagicMock()
-    db.table.return_value.update.return_value.eq.return_value.eq.return_value.lt.return_value.execute.return_value = SimpleNamespace(
+    db.table.return_value.update.return_value.eq.return_value.eq.return_value.eq.return_value.lt.return_value.execute.return_value = SimpleNamespace(
         data=[{"id": "row-1"}]
     )
     assert garmin_service._claim_sync_lock(db, "ath-1") is True
@@ -174,7 +174,7 @@ def test_claim_sync_lock_success():
 
 def test_claim_sync_lock_already_held():
     db = MagicMock()
-    db.table.return_value.update.return_value.eq.return_value.eq.return_value.lt.return_value.execute.return_value = SimpleNamespace(
+    db.table.return_value.update.return_value.eq.return_value.eq.return_value.eq.return_value.lt.return_value.execute.return_value = SimpleNamespace(
         data=[]
     )
     assert garmin_service._claim_sync_lock(db, "ath-1") is False
@@ -203,9 +203,14 @@ def test_persist_session_with_external_user_id():
     fake_client = MagicMock()
     with patch.object(garmin_service, "serialize_session", return_value="blob"):
         garmin_service.persist_session(db, "ath-1", fake_client, "garmin-user-1")
-    payload = db.table.return_value.upsert.call_args[0][0]
+    # Update only (never an upsert that could create or overwrite an OAuth2 row), and only
+    # on the credential row.
+    db.table.return_value.upsert.assert_not_called()
+    payload = db.table.return_value.update.call_args[0][0]
     assert payload["external_user_id"] == "garmin-user-1"
     assert payload["access_token"] == "blob"
+    chain = db.table.return_value.update.return_value
+    chain.eq.return_value.eq.return_value.eq.assert_called_with("auth_method", "credential")
 
 
 def test_persist_session_without_external_user_id():
@@ -213,7 +218,7 @@ def test_persist_session_without_external_user_id():
     fake_client = MagicMock()
     with patch.object(garmin_service, "serialize_session", return_value="blob"):
         garmin_service.persist_session(db, "ath-1", fake_client)
-    payload = db.table.return_value.upsert.call_args[0][0]
+    payload = db.table.return_value.update.call_args[0][0]
     assert "external_user_id" not in payload
 
 
@@ -321,6 +326,14 @@ def test_persist_activity_laps_deletes_then_inserts():
     laps = [{"lap_index": 1, "start_index": 0, "end_index": 100, "elapsed_time": 60, "moving_time": 60}]
     garmin_service._persist_activity_laps(db, "w1", "ath-1", laps)
     db.table.return_value.delete.return_value.eq.assert_called_with("workout_id", "w1")
+    # Provenance: provider_purge deletes only Garmin's laps on a merged workout.
+    assert [r["source"] for r in db.table.return_value.insert.call_args[0][0]] == ["garmin"]
+
+
+def test_persist_activity_laps_records_the_given_provider():
+    db = MagicMock()
+    garmin_service._persist_activity_laps(db, "w1", "ath-1", [{"lap_index": 1}], "file_import")
+    assert db.table.return_value.insert.call_args[0][0][0]["source"] == "file_import"
 
 
 # ---------------------------------------------------------------------------
@@ -344,6 +357,7 @@ def test_upsert_activity_streams_inserts_when_no_existing_row():
         result = garmin_service._upsert_activity_streams(db, "w1", "ath-1", {"heartrate": [140]})
     assert result is True
     db.table.return_value.insert.assert_called_once()
+    assert db.table.return_value.insert.call_args[0][0]["source"] == "garmin"
 
 
 def test_upsert_activity_streams_updates_when_existing_row():
@@ -357,6 +371,8 @@ def test_upsert_activity_streams_updates_when_existing_row():
         result = garmin_service._upsert_activity_streams(db, "w1", "ath-1", {"heartrate": [140]})
     assert result is True
     db.table.return_value.update.assert_called_once()
+    # Replacing another provider's stream (a FIT file over Strava's) makes it Garmin's.
+    assert db.table.return_value.update.call_args[0][0]["source"] == "garmin"
 
 
 # ---------------------------------------------------------------------------

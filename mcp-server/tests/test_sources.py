@@ -202,8 +202,9 @@ async def test_biometrics_fields_from_blocked_providers_are_withheld(mcp, fake_a
     body = _body(await mcp.call_tool("get_biometrics_for_dates", {"dates": ["2026-08-01"]}))
     day = body["days"][0]
     assert day["hrv_rmssd"] is None and day["recovery_score"] is None and day["skin_temp_deviation_c"] is None
-    assert day["resting_hr"] == 48 and day["sleep_score"] == 81
-    assert set(day["withheld"]) == {"hrv_rmssd", "recovery_score", "skin_temp_deviation_c"}
+    assert day["resting_hr"] == 48
+    # The night's sleep score reads this same row, which carries blocked providers.
+    assert set(day["withheld"]) == {"hrv_rmssd", "recovery_score", "skin_temp_deviation_c", "sleep_score"}
 
     _settings(fake_authenticated_call, share_whoop=True)
     day = _body(await mcp.call_tool("get_biometrics_for_dates", {"dates": ["2026-08-01"]}))["days"][0]

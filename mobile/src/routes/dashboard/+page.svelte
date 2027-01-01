@@ -20,7 +20,7 @@
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import GetSetUpCard, { type SetupStep } from '$lib/components/dashboard/GetSetUpCard.svelte';
   import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
-  import { biometricFromGarmin, hasGarminLink, workoutFromGarmin } from '$lib/utils/garminConnect';
+  import { biometricFromGarmin, garminNeedsReconnect, hasGarminLink, workoutFromGarmin } from '$lib/utils/garminConnect';
   import { pageHeader } from '$lib/stores/pageHeader.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import WideToday from '$lib/components/wide/today/WideToday.svelte';
@@ -188,10 +188,11 @@
     },
     {
       title: 'Connect a wearable',
-      detail: 'Garmin or WHOOP · imports the last 90 days',
+      detail: 'Garmin or WHOOP · new data syncs from now on',
       done: isConnected,
       actionLabel: 'Connect',
       onAction: () => goto('/profile/connections'),
+      link: { label: 'Import past workouts', href: '/profile/connections/import' },
     },
     ...(premium
       ? [
@@ -231,6 +232,7 @@
       (athleteStore.workoutsByLocalDay.get(todayIso) ?? []).some((w: any) => workoutFromGarmin(w))
   );
   const garminDerived = $derived(garminSource || hasGarminLink(athleteStore.syncStatus));
+  const garminReconnect = $derived(garminNeedsReconnect(athleteStore.syncStatus));
 
   // --- Waiting for last night's sleep (design: empty states, page 2) ---
   /** Connected and has history, but today's row hasn't synced: readiness can't be computed yet. */
@@ -682,6 +684,12 @@
         {/if}
       </div>
     </svelte:element>
+    {/if}
+
+    {#if garminReconnect}
+      <a href={resolve('/profile/connections')} class="px-4 py-3 rounded-[16px] bg-bg1 border border-amber/30 text-[13px] text-text1 no-underline" data-testid="garmin-reconnect-banner">
+        Your Garmin connection has stopped syncing. <span class="text-blue">Reconnect with Garmin</span>
+      </a>
     {/if}
     <GarminDataNotes source={garminSource} derived={garminDerived} />
   {/if}

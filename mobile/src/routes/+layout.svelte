@@ -29,6 +29,7 @@
   import { authStore } from '$lib/stores/authStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { clearUserScopedState, syncUserScope } from '$lib/stores/userSession';
+  import { connectDeepLinkPath } from '$lib/utils/providerConnect';
   import { authLinkForwardPath, authLinkTarget, sessionFromAuthLink } from '$lib/authDeepLink';
   import { NOTIFICATION_OPEN_MESSAGE } from '$lib/utils/coachThreads';
   import { safeNotificationPath } from '$lib/services/pushNotifications';
@@ -216,6 +217,16 @@
       .then(({ App }) =>
         App.addListener('appUrlOpen', async ({ url }) => {
           try {
+            // Provider connect return (astraphe://connected?provider=..&result=.. or &error=..).
+            // The connections page finishes it, but only listens while it's open: on a cold
+            // start, or from another screen, open it with the result in the query.
+            const connectPath = connectDeepLinkPath(url);
+            if (connectPath) {
+              if (location.pathname === '/profile/connections') return; // its own listener has it
+              void import('@capacitor/browser').then(({ Browser }) => Browser.close()).catch(() => {});
+              await goto(connectPath, { replaceState: true });
+              return;
+            }
             const parsed = new URL(url);
             const target = authLinkTarget(parsed);
             if (!target) return;

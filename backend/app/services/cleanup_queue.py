@@ -12,10 +12,19 @@ Kinds (``payload``):
   ``{action: "email_change", user_id, old_email, new_email}`` (queued by a trigger on
   ``auth.users`` when the address changes).
 * ``provider_revoke`` — ``{provider, ...}``: the provider's ``ProviderHook.retry`` gets the
-  payload (for WHOOP / Strava the encrypted tokens, as they were stored).
+  payload (for WHOOP / Strava / Garmin the encrypted tokens, as they were stored).
+* ``garmin_lifecycle`` — ``{key, entries, received_at}``: only drained here. An earlier
+  build of the Garmin cutover queued lifecycle notifications in this table; they now go to
+  ``garmin_webhook_jobs`` (garmin_official_jobs), which replicas on the previous release
+  never read. Rows of this kind still here are run the same way.
 
 A job is deleted when it succeeds, and also after ``MAX_ATTEMPTS`` (logged at ERROR), so
 no address or token stays in the table for long. Failures back off exponentially.
+
+A kind this build doesn't know (queued by a newer release during a rolling deploy) is
+left alone: its claim is released without counting an attempt and it is looked at again
+after ``UNKNOWN_KIND_DELAY_S``, so the release that knows it can run it. (The previous
+release deleted such jobs as done, which is why new Garmin work has its own table.)
 """
 from __future__ import annotations
 
@@ -35,6 +44,7 @@ LOOP_INTERVAL_S = 300
 CLAIM_BATCH = 20
 LEASE_S = 600
 FIRST_REVOKE_DELAY_S = 60
+UNKNOWN_KIND_DELAY_S = 3600
 
 
 def backoff_seconds(attempts: int) -> int:
@@ -122,7 +132,38 @@ def _relinked_sync(db: Any, payload: dict[str, Any]) -> bool:
             continue
         res = db.table("oauth_tokens").select("id").eq("provider", provider).eq(col, str(val)).execute()
         rows.extend(getattr(res, "data", None) or [])
-    return any(str(r.get("id")) != str(original) for r in rows)
+    if any(str(r.get("id")) != str(original) for r in rows):
+        return True
+    return _new_connection_generation_sync(db, payload)
+
+
+def _new_connection_generation_sync(db: Any, payload: dict[str, Any]) -> bool:
+    """Official Garmin: a reconnect re-uses the athlete's token row (same id) with a new
+    ``connection_id`` (and ``consented_at``). A snapshot that recorded the generation is
+    stale once the athlete's official row carries another one. No row (the account was
+    deleted, or the connection is gone): not relinked, the revoke goes ahead."""
+    if "connection_id" not in payload and "consented_at" not in payload:
+        return False  # queued before generations were recorded
+    athlete_id = payload.get("athlete_id")
+    if not athlete_id:
+        return False
+    from app.services import garmin_official
+
+    res = (
+        db.table("oauth_tokens")
+        .select("connection_id,consented_at,auth_method")
+        .eq("provider", str(payload.get("provider") or ""))
+        .eq("athlete_id", str(athlete_id))
+        .execute()
+    )
+    for row in getattr(res, "data", None) or []:
+        if row.get("auth_method") != garmin_official.AUTH_METHOD_OAUTH2:
+            continue
+        if row.get("connection_id") != payload.get("connection_id"):
+            return True
+        if row.get("connection_id") is None and row.get("consented_at") != payload.get("consented_at"):
+            return True  # legacy rows without a generation: the consent time tells them apart
+    return False
 
 
 async def _run_provider_revoke(db: Any, payload: dict[str, Any]) -> bool:
@@ -139,19 +180,42 @@ async def _run_provider_revoke(db: Any, payload: dict[str, Any]) -> bool:
     return bool(await hook.retry(payload))
 
 
+async def _run_garmin_lifecycle(db: Any, payload: dict[str, Any]) -> bool:
+    """A lifecycle job queued here by an earlier build (see the module docstring). Raises
+    when it must be retried."""
+    from app.services import garmin_official_jobs
+
+    entries = [e for e in (payload.get("entries") or []) if isinstance(e, dict)]
+    await garmin_official_jobs.run_lifecycle(db, payload.get("key"), entries, payload.get("received_at"))
+    return True
+
+
 _HANDLERS = {
     "storage": _run_storage,
     "resend_contact": _run_resend,
     "provider_revoke": _run_provider_revoke,
+    "garmin_lifecycle": _run_garmin_lifecycle,
 }
 
 
 async def _run_job(db: Any, job: dict[str, Any]) -> bool:
-    handler = _HANDLERS.get(str(job.get("kind")))
-    if handler is None:
-        logger.warning("[cleanup_queue] unknown job kind %r; dropping job", job.get("kind"))
-        return True
-    return await handler(db, dict(job.get("payload") or {}))
+    handler = _HANDLERS[str(job.get("kind"))]
+    payload = dict(job.get("payload") or {})
+    # A handler may update its payload (e.g. Garmin rotates the refresh token on every
+    # refresh); _finish_sync stores the updated payload when the job is retried.
+    job["_payload"] = payload
+    return await handler(db, payload)
+
+
+def _release_unknown_sync(db: Any, job: dict[str, Any]) -> str:
+    """Give a job of an unknown kind back untouched: undo the claim's attempt and look
+    again later (a newer release running next to this one owns it)."""
+    logger.warning("[cleanup_queue] unknown job kind %r; leaving job %s alone", job.get("kind"), job.get("id"))
+    nxt = datetime.now(timezone.utc) + timedelta(seconds=UNKNOWN_KIND_DELAY_S)
+    db.table(TABLE).update(
+        {"attempts": max(0, int(job.get("attempts") or 0) - 1), "next_attempt_at": nxt.isoformat()}
+    ).eq("id", job["id"]).execute()
+    return "skipped"
 
 
 def _finish_sync(db: Any, job: dict[str, Any], ok: bool, error: str | None) -> str:
@@ -169,9 +233,11 @@ def _finish_sync(db: Any, job: dict[str, Any], ok: bool, error: str | None) -> s
         db.table(TABLE).delete().eq("id", job_id).execute()
         return "gave_up"
     nxt = datetime.now(timezone.utc) + timedelta(seconds=backoff_seconds(attempts))
-    db.table(TABLE).update(
-        {"next_attempt_at": nxt.isoformat(), "last_error": (error or "failed")[:500]}
-    ).eq("id", job_id).execute()
+    update: dict[str, Any] = {"next_attempt_at": nxt.isoformat(), "last_error": (error or "failed")[:500]}
+    new_payload = job.get("_payload")
+    if new_payload is not None and new_payload != (job.get("payload") or {}):
+        update["payload"] = new_payload
+    db.table(TABLE).update(update).eq("id", job_id).execute()
     return "retry"
 
 
@@ -181,9 +247,15 @@ async def process_due_jobs(db: Any, limit: int = CLAIM_BATCH) -> dict[str, int]:
         db.rpc(CLAIM_RPC, {"p_limit": limit, "p_lease_seconds": LEASE_S}).execute
     )
     jobs = getattr(res, "data", None) or []
-    counts = {"done": 0, "retry": 0, "gave_up": 0}
+    counts = {"done": 0, "retry": 0, "gave_up": 0, "skipped": 0}
     for job in jobs:
         if not isinstance(job, dict) or not job.get("id"):
+            continue
+        if str(job.get("kind")) not in _HANDLERS:
+            try:
+                counts[await asyncio.to_thread(_release_unknown_sync, db, job)] += 1
+            except Exception:  # noqa: BLE001 - the lease runs out; still never deleted
+                logger.warning("[cleanup_queue] couldn't release job %s", job.get("id"), exc_info=True)
             continue
         error: str | None = None
         try:

@@ -291,6 +291,8 @@ def test_store_activity_saves_streams_and_laps(monkeypatch):
     up.assert_called_once()
     zones.assert_called_once()
     laps.assert_called_once()
+    # Recorded as the import's, not Garmin's: a Garmin purge must not take them.
+    assert up.call_args.args[-1] == "file_import" and laps.call_args.args[-1] == "file_import"
 
 
 def test_store_activity_fuzzy_merge_leaves_existing_streams(monkeypatch):

@@ -63,7 +63,9 @@ It's enforced twice:
   biometrics row with one WHOOP field is hidden whole. Training load history
   (`tss_history`, used by `get_training_load_series` and `simulate_training_impact`) is
   computed from every workout, so it's hidden entirely while any workout has a blocked
-  provider. This also covers a client calling PostgREST directly with its
+  provider (`simulate_training_impact` then refuses if a blocked workout falls in its
+  120-day window, checked by `public.mcp_load_blocked_since()`, and otherwise projects
+  from a PMC rebuilt from the allowed workouts). This also covers a client calling PostgREST directly with its
   token. App sessions aren't affected. `20270101170617_mcp_client_read_gaps.sql` closes
   the later tables, and `public.mcp_read_guard_gaps()` (service role) lists any table
   `authenticated` can read that has no client-token read policy and isn't on its short

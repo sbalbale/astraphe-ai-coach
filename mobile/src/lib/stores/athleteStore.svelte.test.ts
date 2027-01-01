@@ -379,11 +379,42 @@ describe('addWorkout / updateWorkout / addSleep', () => {
 });
 
 describe('unlinkIntegration', () => {
-  it('refreshes sync status on success', async () => {
+  it('refreshes sync status on success and returns the response', async () => {
     apiMock.unlinkIntegration.mockResolvedValue({ status: 'success' });
     apiMock.getSyncStatus.mockResolvedValue({ integrations: { strava: { connected: false } } });
-    await expect(athleteStore.unlinkIntegration('strava')).resolves.toBeUndefined();
+    resolveAllTier1({ getSyncStatus: { integrations: { strava: { connected: false } } } });
+    resolveAllTier2();
+    await expect(athleteStore.unlinkIntegration('strava')).resolves.toEqual({ status: 'success' });
     expect(athleteStore.syncStatus).toEqual({ integrations: { strava: { connected: false } } });
+  });
+
+  it('drops the cached data after an unlink that deleted it, and reloads', async () => {
+    athleteStore.workouts = [{ id: 'g1', source: 'garmin', started_at: '2026-12-30T08:00:00Z' }];
+    athleteStore.biometrics = { series: [{ date: '2026-12-30', resting_hr: 50 }], page: {} } as any;
+    athleteStore.initialLoadDone = true;
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ athleteId: 'ath-1', savedAt: Date.now(), workouts: [{ id: 'g1' }] }));
+    apiMock.unlinkIntegration.mockResolvedValue({ status: 'success', purged: true, kept_history: true });
+    resolveAllTier1({ getSyncStatus: { integrations: { garmin: { connected: false } } } });
+    resolveAllTier2({ getCompletedWorkouts: [] });
+
+    const res = await athleteStore.unlinkIntegration('garmin');
+    expect(res.kept_history).toBe(true);
+    // Dropped at once (not merged into the next refresh), and the persisted copy is gone.
+    expect(athleteStore.workouts).toEqual([]);
+    expect(athleteStore.biometrics).toBeNull();
+    expect(localStorage.getItem(CACHE_KEY)).toBeNull();
+    // And reloaded.
+    await vi.waitFor(() => expect(apiMock.getAthleteState).toHaveBeenCalled());
+  });
+
+  it('keeps the data when a Garmin password-login session is unlinked (nothing purged)', async () => {
+    athleteStore.workouts = [{ id: 'g1', source: 'garmin', started_at: '2026-12-30T08:00:00Z' }];
+    athleteStore.initialLoadDone = true;
+    apiMock.unlinkIntegration.mockResolvedValue({ status: 'success', purged: false });
+    apiMock.getSyncStatus.mockResolvedValue({ integrations: { garmin: { connected: false } } });
+    await athleteStore.unlinkIntegration('garmin');
+    expect(athleteStore.workouts).toHaveLength(1);
+    expect(apiMock.getAthleteState).not.toHaveBeenCalled();
   });
 
   it('throws on failure', async () => {
@@ -913,5 +944,16 @@ describe('writes outside fetchAll invalidate the cached windows (PR #126 review)
     expect(athleteStore.tzOffset).toBe(expected);
     spy.mockRestore();
     athleteStore.syncTzOffset();
+  });
+});
+
+
+describe('links that need reconnecting', () => {
+  it("doesn't keep a Garmin link that needs reconnecting as connected", () => {
+    athleteStore.applySyncStatus({
+      integrations: { garmin: { connected: true, needs_reconnect: true, auth_method: 'credential' } }
+    });
+    expect(athleteStore.syncStatus.integrations.garmin.connected).toBe(false);
+    expect(athleteStore.syncStatus.integrations.garmin.needs_reconnect).toBe(true);
   });
 });
