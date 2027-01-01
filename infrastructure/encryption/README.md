@@ -157,6 +157,16 @@ Check Longhorn → Volume shows `$NEW_PV` as encrypted and healthy (3 replicas),
 
 Keep `$OLD_PV` for at least a week and until a nightly backup has run from the new volume, then delete it (Longhorn → Volume, or `kubectl delete pv $OLD_PV` and remove the Longhorn volume). Until then it is an unencrypted copy of the database: deleting it is part of finishing the job.
 
+### Volumes whose files carry extended attributes
+
+The copy Job must keep xattrs, not just file contents: its checksum check can't see them. Supabase Storage (`supabase-storage-data`, `STORAGE_BACKEND=file`) stores each object's Content-Type and Cache-Control as `user.supabase.content-type` / `user.supabase.cache-control` on the file, and returns HTTP 500 (`ENODATA`, "The extended attribute does not exist") for any object missing them. After moving that volume, check that every file has them, from the storage pod:
+
+```sh
+kubectl -n supabase exec deploy/storage -- python3 -c "import os,collections; print(collections.Counter(tuple(sorted(os.listxattr(os.path.join(d,f)))) for d,_,fs in os.walk('/var/lib/storage/stub') for f in fs))"
+```
+
+Every file should show both attributes. If they're missing, copy them back from the old volume, or rebuild them from `storage.objects.metadata` (`mimetype`, `cacheControl`), which Storage records at upload: see [Supabase Storage xattrs](../../docs/DEPLOYMENT.md#supabase-storage-xattrs).
+
 ### Rollback
 
 While `$OLD_PV` still exists:
