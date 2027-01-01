@@ -149,6 +149,8 @@ class _Stripe:
         self.calls: list[tuple[str, str, dict]] = []
         self.subs: dict[str, dict] = {}
         self.invoices: dict[str, dict] = {}
+        self.invoice_payments: dict[str, str] = {}  # payment intent -> invoice id
+        self.charges: dict[str, dict] = {}
         self.fail_subscription_writes = False
 
     async def __call__(self, method, path, params=None, *, idempotency_key=None):
@@ -178,6 +180,12 @@ class _Stripe:
             return self.invoices[path.split("/")[-1]]
         if path == "/refunds":
             return {"id": "re_1"}
+        if path == "/invoice_payments":
+            assert method == "GET" and params["payment"]["type"] == "payment_intent"
+            inv = self.invoice_payments.get(params["payment"]["payment_intent"])
+            return {"data": [{"id": "inpay_1", "invoice": inv, "status": "paid"}] if inv else []}
+        if path.startswith("/charges/"):
+            return self.charges[path.split("/")[-1]]
         raise AssertionError(f"unexpected Stripe call {method} {path}")
 
 
@@ -851,3 +859,85 @@ def test_basil_subscription_period_end_on_items(billing):
     sub["items"]["data"][0]["current_period_end"] = end
     row = sb.row_from_subscription(sub, "u1", None)
     assert row["current_period_end"] is not None and row["current_period_end"].startswith(str((NOW + timedelta(days=365)).year))
+
+
+# --- chargebacks and refunds end Premium at once ---------------------------------------------------
+
+def _paid_sub(billing, sid="sub_1", pi="pi_1", inv="in_1"):
+    billing.stripe.subs[sid] = _sub(sid)
+    billing.stripe.invoices[inv] = {"id": inv, "parent": {"subscription_details": {"subscription": sid}}}
+    billing.stripe.invoice_payments[pi] = inv
+    _post_event(billing, _checkout_done(sid=sid))
+    assert billing.users["u1"].app_metadata["tier"] == "premium"
+
+
+def _cancels(billing, sid="sub_1"):
+    return [c for c in billing.stripe.calls if c[0] == "DELETE" and c[1] == f"/subscriptions/{sid}"]
+
+
+def test_dispute_cancels_subscription_at_once_without_refund(billing):
+    _paid_sub(billing)
+    dispute = {"id": "dp_1", "object": "dispute", "charge": "ch_1", "payment_intent": "pi_1", "amount": 1062}
+    assert _post_event(billing, _event("evt_dp", "charge.dispute.created", dispute)).status_code == 200
+    assert len(_cancels(billing)) == 1
+    assert not [c for c in billing.stripe.calls if c[1] == "/refunds"]  # the dispute already moves the money
+    assert ("GET", "/invoice_payments", {"payment": {"type": "payment_intent", "payment_intent": "pi_1"}, "limit": 10}) in billing.stripe.calls
+    assert billing.users["u1"].app_metadata["tier"] == "free"
+    row = next(r for r in billing.db.rows["subscriptions"] if r["provider_subscription_id"] == "sub_1")
+    assert row["status"] == "canceled"
+    # A redelivery is deduplicated; a second event for the same charge doesn't cancel twice.
+    assert _post_event(billing, _event("evt_dp", "charge.dispute.created", dispute)).json()["duplicate"] is True
+    _post_event(billing, _event("evt_dp2", "charge.dispute.created", {**dispute, "id": "dp_2"}))
+    assert len(_cancels(billing)) == 1
+
+
+def test_dispute_without_payment_intent_is_looked_up_through_the_charge(billing):
+    _paid_sub(billing)
+    billing.stripe.charges["ch_1"] = {"id": "ch_1", "object": "charge", "payment_intent": "pi_1"}
+    dispute = {"id": "dp_1", "object": "dispute", "charge": "ch_1", "payment_intent": None}
+    _post_event(billing, _event("evt_dp", "charge.dispute.created", dispute))
+    assert len(_cancels(billing)) == 1 and billing.users["u1"].app_metadata["tier"] == "free"
+
+
+def test_dispute_on_a_non_subscription_payment_is_ignored(billing):
+    _paid_sub(billing)
+    dispute = {"id": "dp_9", "object": "dispute", "charge": "ch_9", "payment_intent": "pi_other"}
+    assert _post_event(billing, _event("evt_dp", "charge.dispute.created", dispute)).status_code == 200
+    assert not _cancels(billing) and billing.users["u1"].app_metadata["tier"] == "premium"
+
+
+def test_full_refund_ends_premium_partial_refund_does_not(billing):
+    _paid_sub(billing)
+    charge = {"id": "ch_1", "object": "charge", "payment_intent": "pi_1", "amount": 1062}
+    partial = {**charge, "amount_refunded": 500, "refunded": False}
+    _post_event(billing, _event("evt_r1", "charge.refunded", partial))
+    assert not _cancels(billing) and billing.users["u1"].app_metadata["tier"] == "premium"
+    # A full refund, e.g. one Link grants on its own under Managed Payments.
+    full = {**charge, "amount_refunded": 1062, "refunded": True}
+    assert _post_event(billing, _event("evt_r2", "charge.refunded", full)).status_code == 200
+    assert len(_cancels(billing)) == 1
+    assert billing.users["u1"].app_metadata["tier"] == "free"
+
+
+def test_refund_of_an_already_cancelled_subscription_only_resyncs(billing):
+    # Our own non-US / duplicate refunds cancel first; their charge.refunded must not fail.
+    _paid_sub(billing)
+    billing.stripe.subs["sub_1"]["status"] = "canceled"
+    full = {"id": "ch_1", "object": "charge", "payment_intent": "pi_1", "amount": 1062, "amount_refunded": 1062, "refunded": True}
+    assert _post_event(billing, _event("evt_r", "charge.refunded", full)).status_code == 200
+    assert not _cancels(billing)
+    assert billing.users["u1"].app_metadata["tier"] == "free"
+
+
+def test_dispute_processing_failure_is_retried(billing):
+    _paid_sub(billing)
+    billing.stripe.fail_subscription_writes = True
+    dispute = {"id": "dp_1", "object": "dispute", "charge": "ch_1", "payment_intent": "pi_1"}
+    assert _post_event(billing, _event("evt_dp", "charge.dispute.created", dispute)).status_code == 500
+    billing.stripe.fail_subscription_writes = False
+    assert _post_event(billing, _event("evt_dp", "charge.dispute.created", dispute)).json()["duplicate"] is False
+    assert billing.users["u1"].app_metadata["tier"] == "free"
+
+
+def test_handled_events_include_disputes_and_refunds():
+    assert {"charge.dispute.created", "charge.refunded"} <= sb.HANDLED_EVENTS

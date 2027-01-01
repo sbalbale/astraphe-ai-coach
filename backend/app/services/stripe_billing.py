@@ -6,6 +6,8 @@ auto-renewal reminders.
   of record, and a required billing address. Astraphe AI is US-only: a completed
   checkout with a non-US billing address is cancelled and refunded at once.
 - Cancellation is one click in the Stripe Customer Portal.
+- A chargeback (charge.dispute.created) or a full refund (charge.refunded, including
+  Link's refunds under Managed Payments) cancels the subscription at once.
 - Webhook events are deduplicated by event id (billing_events), and each subscription is
   re-read from Stripe before it is stored, so out-of-order events can't leave a stale
   status. The tier itself is written by services/entitlements.py.
@@ -65,8 +67,14 @@ HANDLED_EVENTS = frozenset(
         "customer.subscription.trial_will_end",
         "invoice.paid",
         "invoice.payment_failed",
+        # A chargeback, or a full refund (ours, or Link's under Managed Payments), ends
+        # Premium at once.
+        "charge.dispute.created",
+        "charge.refunded",
     }
 )
+# Statuses of a subscription that is already over (nothing left to cancel).
+ENDED_STATUSES = frozenset({"canceled", "incomplete_expired"})
 _PRICE_TTL = 600.0
 _price_cache: dict[str, tuple[float, dict]] = {}
 
@@ -556,6 +564,74 @@ async def _cancel_and_refund(sub_id: str) -> bool:
     return False
 
 
+async def _charge_payment_intent(obj: dict) -> Optional[str]:
+    """The payment intent behind a Charge or a Dispute (both carry `payment_intent`; a
+    dispute without one is looked up through its charge)."""
+    pi = _id(obj.get("payment_intent"))
+    if pi:
+        return pi
+    charge_id = _id(obj.get("charge")) if obj.get("object") == "dispute" else None
+    if not charge_id:
+        return None
+    charge = await sc.request("GET", f"/charges/{charge_id}")
+    return _id(charge.get("payment_intent"))
+
+
+async def subscription_for_payment_intent(pi: str) -> Optional[str]:
+    """The subscription a payment intent paid for, or None for a payment that isn't an
+    invoice's.
+
+    Since API version basil, Charge and PaymentIntent no longer have an `invoice` field
+    (and Invoice no longer has `payment_intent`); the link is the InvoicePayment object.
+    List invoice payments by payment intent, then read the invoice's
+    parent.subscription_details.subscription (invoice_subscription_id)."""
+    res = await sc.request(
+        "GET",
+        "/invoice_payments",
+        {"payment": {"type": "payment_intent", "payment_intent": pi}, "limit": 10},
+    )
+    for ip in res.get("data") or []:
+        inv_id = _id(ip.get("invoice"))
+        if not inv_id:
+            continue
+        inv = await sc.request("GET", f"/invoices/{inv_id}")
+        sub_id = invoice_subscription_id(inv)
+        if sub_id:
+            return sub_id
+    return None
+
+
+async def _end_now_for_payment(admin_db: Any, obj: dict, why: str) -> Optional[str]:
+    """Cancel the subscription a disputed or fully refunded payment was for, at once and
+    without a refund (a dispute already moves the money; a refund already returned it),
+    then re-sync it so the tier drops. Returns the subscription id, or None when the
+    payment wasn't a subscription's. Safe to repeat: an ended subscription is only
+    re-synced, and the cancel has an idempotency key."""
+    pi = await _charge_payment_intent(obj)
+    if not pi:
+        logger.info("billing: %s %s has no payment intent; nothing to end", why, obj.get("id"))
+        return None
+    sub_id = await subscription_for_payment_intent(pi)
+    if not sub_id:
+        logger.info("billing: %s %s (%s) isn't a subscription payment", why, obj.get("id"), pi)
+        return None
+    sub = await sc.request("GET", f"/subscriptions/{sub_id}")
+    if sub.get("status") not in ENDED_STATUSES:
+        try:
+            await sc.request("DELETE", f"/subscriptions/{sub_id}", idempotency_key=f"{why}-cancel-{sub_id}")
+        except sc.StripeError as e:
+            if e.status != 404:
+                raise
+    await sync_subscription(admin_db, sub_id)
+    logger.warning("billing: subscription %s ended at once after %s %s", sub_id, why, obj.get("id"))
+    return sub_id
+
+
+def _fully_refunded(charge: dict) -> bool:
+    amount = charge.get("amount") or 0
+    return bool(charge.get("refunded")) or (amount > 0 and (charge.get("amount_refunded") or 0) >= amount)
+
+
 async def _reject_non_us(admin_db: Any, session: dict, user_id: Optional[str]) -> None:
     """Cancel and refund a subscription bought with a non-US billing address."""
     sub_id = _id(session.get("subscription"))
@@ -644,6 +720,17 @@ async def handle_event(admin_db: Any, event: dict) -> None:
         row, _prev = await sync_subscription(admin_db, obj["id"])
         if row and row.get("status") == "trialing":
             await _send_trial_reminder(admin_db, row, required=True)
+    elif etype == "charge.dispute.created":
+        # A chargeback: the money is already on its way back, so access ends now.
+        await _end_now_for_payment(admin_db, obj, "dispute")
+    elif etype == "charge.refunded":
+        # Only a full refund ends access (a partial refund is a goodwill credit). Covers
+        # refunds from the Dashboard, our own non-US / duplicate refunds (already
+        # cancelled: only re-synced) and, with Managed Payments, Link's refunds.
+        if _fully_refunded(obj):
+            await _end_now_for_payment(admin_db, obj, "refund")
+        else:
+            logger.info("billing: partial refund on %s; subscription kept", obj.get("id"))
     elif etype in ("invoice.paid", "invoice.payment_failed"):
         sub_id = invoice_subscription_id(obj)
         if not sub_id:
