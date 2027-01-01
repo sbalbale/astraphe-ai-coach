@@ -201,6 +201,23 @@ describe('renderCoachMarkdownToSafeHtml security', () => {
     expect(renderCoachMarkdownToSafeHtml('[plan](/plan)')).toMatch(/href="\/plan"/);
   });
 
+  it("rejects links into Capacitor's /_capacitor file server", () => {
+    for (const href of [
+      '/_capacitor_file_/var/mobile/secret.db',
+      '/_CAPACITOR_FILE_/x',
+      '/%5Fcapacitor_file_/x',
+      '/%5fcapacitor_file_/x',
+      '/%255Fcapacitor_file_/x',
+      '/./_capacitor_file_/x',
+      '/plan/../_capacitor_file_/x',
+      '/_%63apacitor_file_/x'
+    ]) {
+      const html = renderCoachMarkdownToSafeHtml(`[open](${href}) <a href="${href}">again</a> ![pic](${href})`);
+      expect(html, href).not.toMatch(/href=/i);
+    }
+    expect(renderCoachMarkdownToSafeHtml('[settings](/settings/capacitor)')).toMatch(/href="\/settings\/capacitor"/);
+  });
+
   it('keeps safe external links with rel=noopener', () => {
     const html = renderCoachMarkdownToSafeHtml('[docs](https://example.com)');
     expect(html).toMatch(/href="https:\/\/example\.com"/);

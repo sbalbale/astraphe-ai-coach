@@ -1,4 +1,5 @@
 import { goto } from '$app/navigation';
+import { isCapacitorInternalPath } from './capacitorPaths';
 
 /**
  * Client-side nav — avoids full document loads that break iOS PWA standalone.
@@ -7,6 +8,7 @@ import { goto } from '$app/navigation';
  * whose typed-route overloads only accept statically-known literal routes.
  */
 export function navTo(path: string): void {
+	if (isCapacitorInternalPath(path)) return;
 	void goto(path, { keepFocus: true, noScroll: true });
 }
 
@@ -40,6 +42,12 @@ export function installInAppLinkInterceptor(): () => void {
 			return;
 		}
 		if (url.origin !== location.origin) return;
+		// Capacitor's native file server (`/_capacitor_file_/…`) is never an app page: block the
+		// navigation outright rather than letting the WebView load it.
+		if (isCapacitorInternalPath(url.pathname)) {
+			e.preventDefault();
+			return;
+		}
 
 		e.preventDefault();
 		void goto(url.pathname + url.search + url.hash, { keepFocus: true, noScroll: true });

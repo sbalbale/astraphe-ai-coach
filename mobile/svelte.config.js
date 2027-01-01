@@ -6,8 +6,10 @@ import { loadEnv } from 'vite';
  * Content-Security-Policy for the built app, as a <meta> tag in index.html (hash mode: the
  * inline SvelteKit bootstrap script gets a sha256 for this build). A static header in
  * firebase.json can't do this: the bootstrap changes every build, and the API / Supabase
- * hosts come from build-time env. The Firebase header keeps frame-ancestors (not allowed in
- * a meta CSP); browsers enforce both.
+ * hosts come from build-time env. firebase.json sends the same policy as a header (plus
+ * frame-ancestors, which a meta CSP can't set); scripts/deploy-firebase-hosting-rest.mjs fills
+ * this build's script hashes into it and fails the deploy if the header is missing a source
+ * allowed here, so keep the two in step. Browsers enforce both.
  *
  * Only for `vite build`: the dev server injects its own inline scripts for HMR.
  */
