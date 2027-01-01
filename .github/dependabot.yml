@@ -39,6 +39,14 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "jsdom"
         update-types: ["version-update:semver-major"]
+      # SvelteKit 3 is a framework migration (adapters, vite-plugin-svelte,
+      # @vite-pwa/sveltekit, routing/load APIs). Do it as its own project.
+      - dependency-name: "@sveltejs/kit"
+        update-types: ["version-update:semver-major"]
+      # marked-katex-extension 5.x declares peer katex ">=0.16 <0.19". Lift
+      # this once a marked-katex-extension release accepts katex 0.19.
+      - dependency-name: "katex"
+        versions: [">= 0.19"]
 
   - package-ecosystem: pip
     directory: /backend
