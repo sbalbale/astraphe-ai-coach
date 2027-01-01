@@ -162,9 +162,11 @@ jobs:
       # Base images (python, node) come from Docker Hub. Log in with our own
       # token instead of relying on the shared Docker Hub login GitHub puts on
       # hosted runners, which can be rate-limited or locked out. Fork PRs get
-      # no secrets, so they skip this and pull with the runner's default.
+      # no secrets, so they skip this and pull with the runner's default;
+      # Dependabot runs only get Dependabot secrets (no DOCKERHUB_TOKEN), so
+      # they skip it too instead of failing with "Password required".
       - name: Log in to Docker Hub
-        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
@@ -208,9 +210,11 @@ jobs:
       # Base images (python, node) come from Docker Hub. Log in with our own
       # token instead of relying on the shared Docker Hub login GitHub puts on
       # hosted runners, which can be rate-limited or locked out. Fork PRs get
-      # no secrets, so they skip this and pull with the runner's default.
+      # no secrets, so they skip this and pull with the runner's default;
+      # Dependabot runs only get Dependabot secrets (no DOCKERHUB_TOKEN), so
+      # they skip it too instead of failing with "Password required".
       - name: Log in to Docker Hub
-        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
