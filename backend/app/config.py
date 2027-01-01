@@ -54,8 +54,9 @@ class Settings(BaseSettings):
     # "Download my data": uncompressed bytes of stored files an emailed export may hold
     # (tables are always included; files past this are listed in its manifest instead).
     # Keep it under the Storage server's upload limit (FILE_SIZE_LIMIT on storage-api,
-    # storage.file_size_limit in supabase/config.toml) or large exports fail to upload.
-    ACCOUNT_EXPORT_MAX_BYTES: int = Field(default=512 * 1024 * 1024, ge=1024 * 1024)
+    # storage.file_size_limit in supabase/config.toml; both default to 50 MiB, production too)
+    # or large exports fail to upload. 40 MiB leaves room for the tables.
+    ACCOUNT_EXPORT_MAX_BYTES: int = Field(default=40 * 1024 * 1024, ge=1024 * 1024)
     API_PREFIX: str = "/v1"
     MOBILE_DEEP_LINK_SCHEME: str = "astraphe"
     # Body size cap for upload routes (app/core/body_limit.py), enforced before the
