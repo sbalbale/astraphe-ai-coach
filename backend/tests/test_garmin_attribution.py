@@ -76,7 +76,7 @@ def test_workout_list_exposes_device_name_and_hides_unknown(monkeypatch):
     rows = [
         {"id": "1", "source": "garmin", "started_at": "2025-12-29T09:20:00+00:00", "device_name": "Forerunner 965"},
         {"id": "2", "source": "garmin", "started_at": "2025-12-28T09:20:00+00:00", "device_name": "unknown"},
-        {"id": "3", "source": "strava", "started_at": "2025-12-27T09:20:00+00:00"},
+        {"id": "3", "source": "strava", "started_at": "2025-12-27T09:20:00+00:00", "device_name": None},
     ]
     db.table.return_value.select.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value = (
         SimpleNamespace(data=rows)
