@@ -183,7 +183,9 @@ def test_access_line_has_route_status_and_duration(client, caplog):
 def allow_client_log(monkeypatch):
     calls = []
 
-    async def check(key, limit, window):
+    async def check(key, limit, window, cost=1):
+        if key.startswith("client-log-bytes:"):
+            return True  # the byte budget has its own test
         calls.append(key)
         return len(calls) <= 2
 
@@ -233,6 +235,38 @@ def test_client_log_rejects_oversized_batches(client, allow_client_log):
     entries = [{"message": "e"}] * (client_log.MAX_ENTRIES + 1)
     assert client.post("/v1/client-log", json={"entries": entries}).status_code == 422
     assert client.post("/v1/client-log", json={"entries": [{"message": "x" * 5000}]}).status_code == 422
+
+
+def test_client_log_clips_long_fields(client, caplog, allow_client_log):
+    with caplog.at_level(logging.INFO, logger="client"):
+        res = client.post(
+            "/v1/client-log",
+            json={"entries": [{"message": "m" * 1000, "stack": "s" * 8000}]},
+        )
+    assert res.status_code == 204
+    rec = next(r for r in caplog.records if r.name == "client")
+    assert len(rec.getMessage()) == client_log.LOGGED_MESSAGE_CHARS
+    assert len(rec.client_stack) == client_log.LOGGED_STACK_CHARS
+
+
+def test_client_log_per_ip_byte_budget(client, caplog, monkeypatch):
+    """Per IP, at most CLIENT_LOG_KB_PER_MINUTE of entries are logged a minute: a batch
+    past the budget is cut to fit, and once it's used up further batches get 429."""
+    from app.core.rate_limiter import RateLimiter
+
+    monkeypatch.setattr(client_log, "_limiter", RateLimiter())
+    monkeypatch.setattr("app.core.redis.get_redis", lambda: None)
+    monkeypatch.setattr(client_log, "CLIENT_LOG_KB_PER_MINUTE", 16)
+    entry = {"message": "m" * 1000, "stack": "s" * 8000}  # clipped to 500 + 2000 chars
+    body = {"entries": [entry] * client_log.MAX_ENTRIES}  # ~50 KB after clipping
+    with caplog.at_level(logging.INFO, logger="client"):
+        first = client.post("/v1/client-log", json=body)
+        second = client.post("/v1/client-log", json=body)
+    assert first.status_code == 204
+    assert second.status_code == 429
+    logged = [r for r in caplog.records if r.name == "client"]
+    assert 0 < len(logged) < client_log.MAX_ENTRIES
+    assert sum(len(r.getMessage()) + len(r.client_stack) for r in logged) <= 16 * 1024
 
 
 def test_client_log_is_rate_limited(client, allow_client_log):

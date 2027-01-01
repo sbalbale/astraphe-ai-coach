@@ -567,11 +567,12 @@ def test_get_sync_status_reports_connected_providers():
 # ---------------------------------------------------------------------------
 
 
-def test_unlink_integration_missing_provider_400():
+def test_unlink_integration_blank_provider_404():
+    # Not a known provider: 404 from the provider check, before auth.
     _override(admin_db=MagicMock())
     try:
         res = client.delete("/v1/sync/%20")
-        assert res.status_code == 400
+        assert res.status_code == 404
     finally:
         _teardown()
 

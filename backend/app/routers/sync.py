@@ -1754,9 +1754,31 @@ async def _link_strava(athlete_id: str, data: dict, db, background_tasks: Backgr
     background_tasks.add_task(strava_backfill, athlete_id, strava_athlete_id, access_token, db, 90)
 
 
+# Providers the generic {provider} routes serve (Garmin has its own routes in
+# garmin_sync.py, included first). Checked in a dependency listed first on the route, so
+# any other value is a 404 before auth runs: no token verification (or GoTrue fallback)
+# for made-up paths such as DELETE /v1/sync/webhook.
+_OAUTH_COMPLETE_PROVIDERS = frozenset({"whoop", "strava"})
+_UNLINK_PROVIDERS = frozenset({"strava", "whoop", "intervals_icu", "healthkit"})
+
+
+def _require_oauth_complete_provider(provider: str) -> None:
+    if provider not in _OAUTH_COMPLETE_PROVIDERS:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+def _require_unlink_provider(provider: str) -> None:
+    if (provider or "").strip().lower() not in _UNLINK_PROVIDERS:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
 @router.post(
     "/oauth/{provider}/complete",
-    dependencies=[Depends(require_health_data_consent), Depends(action_rate_limit("oauth_complete", 20, 3600, "Too many attempts. Try again later."))],
+    dependencies=[
+        Depends(_require_oauth_complete_provider),
+        Depends(require_health_data_consent),
+        Depends(action_rate_limit("oauth_complete", 20, 3600, "Too many attempts. Try again later.")),
+    ],
 )
 async def oauth_complete(
     provider: str,
@@ -1802,7 +1824,14 @@ async def oauth_complete(
     return {"status": "success", "provider": provider}
 
 
-@router.post("/intervals-icu/connect", dependencies=[Depends(require_health_data_consent)])
+@router.post(
+    "/intervals-icu/connect",
+    dependencies=[
+        Depends(require_health_data_consent),
+        # Each attempt makes an outbound call to Intervals.icu with the supplied key.
+        Depends(action_rate_limit("intervals_connect", 10, 3600, "Too many attempts. Try again later.")),
+    ],
+)
 async def intervals_icu_connect(
     payload: IntervalsIcuConnectPayload,
     background_tasks: BackgroundTasks,
@@ -1935,7 +1964,7 @@ async def _after_provider_purge(db, athlete_id: str) -> None:
     await invalidate_athlete_caches(athlete_id, workouts=True, profile=True)
 
 
-@router.delete("/{provider}")
+@router.delete("/{provider}", dependencies=[Depends(_require_unlink_provider)])
 async def unlink_integration(
     provider: str,
     background_tasks: BackgroundTasks,

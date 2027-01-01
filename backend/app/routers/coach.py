@@ -137,6 +137,13 @@ class ChatMessage(BaseModel):
             raise ValueError("Max 3 documents per message")
         return v
 
+    @field_validator("timezone_offset_min")
+    @classmethod
+    def validate_timezone_offset_min(cls, v: Optional[int]) -> Optional[int]:
+        if v is None:
+            return v
+        return max(-14 * 60, min(14 * 60, int(v)))
+
 
 def _message_documents(payload: "ChatMessage") -> list[dict]:
     """Attached documents as [{name, kind, content}] (new `documents` plus legacy `document_contents`)."""
@@ -158,13 +165,6 @@ def _message_with_documents(message: str, docs: list[dict]) -> str:
         return message
     parts = [coach_guard.document_block(d["name"], d["content"]) for d in docs]
     return "\n\n".join(parts) + "\n\n" + coach_guard.ATHLETE_MESSAGE_MARKER + "\n" + message
-
-    @field_validator("timezone_offset_min")
-    @classmethod
-    def validate_timezone_offset_min(cls, v: Optional[int]) -> Optional[int]:
-        if v is None:
-            return v
-        return max(-14 * 60, min(14 * 60, int(v)))
 
 
 class InitializeCoachRequest(BaseModel):
@@ -756,7 +756,8 @@ async def upload_document(
         from app.services.file_parser import parse_document
         text = await asyncio.to_thread(parse_document, file_bytes, filename)
     except Exception:
-        logger.warning("[coach.upload] parse failed file=%r", filename, exc_info=True)
+        # File names can carry personal details: log only the extension and size.
+        logger.warning("[coach.upload] parse failed ext=%s bytes=%d", ext or "none", len(file_bytes), exc_info=True)
         raise HTTPException(status_code=422, detail="Couldn't read this document. Try a PDF, Word (.docx), Excel or CSV file.")
 
     if not (text or "").strip():
