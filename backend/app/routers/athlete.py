@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from app.models.athlete import AthleteState, AthleteProfileUpdate
 from app.models.consent import age_band
 from app.services.algorithms import compute_z_score
+from app.services import identifier_scrub
 from app.services.hr_zones import athlete_dict_with_hr_zones, get_athlete_zones, optional_canonical_hr_zone_method
 from app.services.resend_service import sync_marketing_contact
 from app.services.anchor_history import (
@@ -596,6 +597,9 @@ async def update_athlete_profile(
     if "timezone_offset_min" in update_data:
         # "Today" below (measured RHR, anchor history) must use the new offset.
         await invalidate_timezone_offset(athlete_id)
+    if "display_name" in update_data:
+        # The AI identifier scrub caches names per process (other workers catch up in 10 min).
+        identifier_scrub.forget_athlete(athlete_id)
 
     try:
         fresh = await asyncio.to_thread(

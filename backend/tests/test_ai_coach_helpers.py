@@ -28,14 +28,14 @@ def test_load_coach_instructions_reads_file(tmp_path):
     with patch.object(ai_coach.settings, "PROMPTS_DIR", tmp_path), patch.object(
         ai_coach.settings, "COACH_PROMPT_FILE", "coach.md"
     ):
-        assert ai_coach.load_coach_instructions() == "You are the coach."
+        assert ai_coach._read_coach_instructions() == "You are the coach."
 
 
 def test_load_coach_instructions_missing_file_falls_back(tmp_path):
     with patch.object(ai_coach.settings, "PROMPTS_DIR", tmp_path), patch.object(
         ai_coach.settings, "COACH_PROMPT_FILE", "missing.md"
     ):
-        result = ai_coach.load_coach_instructions()
+        result = ai_coach._read_coach_instructions()
     assert "ASTRAPHE" in result
 
 

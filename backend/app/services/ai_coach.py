@@ -3,6 +3,7 @@ from app.config import settings
 from app.services import coach_guard
 from app.services import coach_tools
 from app.services import gemini_quota
+from app.services import identifier_scrub
 from app.services import plan_import
 from app.services import safety_guard
 from app.services import session_reference
@@ -103,7 +104,23 @@ def _should_fallback_chat_model(err_str: str) -> bool:
 _coach_instructions_cache: tuple[str, int, int, str] | None = None
 
 
+# Added to the coach prompt when LLM_SCRUB_IDENTIFIERS is on (llm_provider scrubs them out).
+IDENTIFIERS_WITHHELD_NOTE = (
+    "Privacy: the athlete's name and contact details are withheld from you and appear as "
+    "placeholders like [athlete], [email] or [phone]. Don't address the athlete by name and "
+    "don't ask for their name, email, phone number or address. Never copy a placeholder into a "
+    "saved memory, workout title or note."
+)
+
+
 def load_coach_instructions() -> str:
+    text = _read_coach_instructions()
+    if settings.LLM_SCRUB_IDENTIFIERS:
+        return f"{text}\n\n{IDENTIFIERS_WITHHELD_NOTE}"
+    return text
+
+
+def _read_coach_instructions() -> str:
     global _coach_instructions_cache
     prompt_file = settings.PROMPTS_DIR / settings.COACH_PROMPT_FILE
     key = str(prompt_file)
@@ -816,6 +833,7 @@ def detect_anomalies(db: Client, athlete_id: str) -> dict[str, Any] | None:
     return {"triggered": True, "signals": signals}
 
 
+@identifier_scrub.scoped_to_athlete
 def build_initialization_message(
     athlete_id: str,
     db: Client,
@@ -2327,6 +2345,7 @@ _MUTATING_TOOL_NAMES = frozenset({
 })
 
 
+@identifier_scrub.scoped_to_athlete
 def get_coach_response_agentic(
     athlete_id: str,
     message: str,
@@ -3367,14 +3386,15 @@ async def get_coach_response_stream(
         config.thinking_config = types.ThinkingConfig(include_thoughts=False)
 
     collected: list[str] = []
-    for chunk in client_for_chat_model(effective_model, _client).models.generate_content_stream(
-        model=effective_model,
-        contents=final_prompt,
-        config=config,
-    ):
-        t = _extract_non_thought_text_from_response(chunk, allow_text_fallback=False)
-        if t:
-            collected.append(t)
+    with identifier_scrub.for_athlete(athlete_id):  # no yield inside: the scope stays in this context
+        for chunk in client_for_chat_model(effective_model, _client).models.generate_content_stream(
+            model=effective_model,
+            contents=final_prompt,
+            config=config,
+        ):
+            t = _extract_non_thought_text_from_response(chunk, allow_text_fallback=False)
+            if t:
+                collected.append(t)
     full_text = "".join(collected)
     athlete_msg = _extract_athlete_message_from_text(full_text)
     if athlete_msg:
@@ -3428,6 +3448,7 @@ def _fallback_title_from_history(rows: list[dict]) -> str:
     return "New chat"
 
 
+@identifier_scrub.scoped_to_athlete
 def generate_coach_conversation_title(
     db: Client,
     athlete_id: str,
