@@ -209,7 +209,7 @@ def _sub(sid="sub_1", status="active", interval="month", user_id="u1", **kw):
 
 @pytest.fixture
 def billing(monkeypatch):
-    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "sk_test_x")
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "rk_live_x")
     monkeypatch.setattr(settings, "STRIPE_WEBHOOK_SECRET", WHSEC)
     monkeypatch.setattr(settings, "STRIPE_PRICE_MONTHLY", "price_monthly")
     monkeypatch.setattr(settings, "STRIPE_PRICE_ANNUAL", "price_annual")
@@ -241,7 +241,7 @@ def _post_event(client, event, secret=WHSEC, ts=None):
 
 
 def _event(eid, etype, obj):
-    return {"id": eid, "type": etype, "data": {"object": obj}}
+    return {"id": eid, "type": etype, "livemode": True, "data": {"object": obj}}
 
 
 def _checkout_done(country="US", sid="sub_1"):
@@ -941,3 +941,163 @@ def test_dispute_processing_failure_is_retried(billing):
 
 def test_handled_events_include_disputes_and_refunds():
     assert {"charge.dispute.created", "charge.refunded"} <= sb.HANDLED_EVENTS
+
+
+# --- Stripe test mode (staging) vs live ---------------------------------------------------------
+# docs/PAYMENTS_TESTING.md: a test-mode API (sk_test_ / rk_test_) stores its subscriptions as
+# environment 'Sandbox'; they grant Premium only to STRIPE_TEST_USER_IDS and never count as a
+# sale. Each API ignores webhook events and rows of the other mode.
+
+@pytest.mark.parametrize(
+    "key,mode",
+    [("sk_test_a", "test"), ("rk_test_a", "test"), ("sk_live_a", "live"), ("rk_live_a", "live"),
+     ("pk_live_a", None), ("sk_a", None), (None, None), ("", None)],
+)
+def test_key_mode_from_prefix(monkeypatch, key, mode):
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", key)
+    monkeypatch.setattr(settings, "STRIPE_WEBHOOK_SECRET", WHSEC)
+    monkeypatch.setattr(settings, "STRIPE_PRICE_MONTHLY", "price_monthly")
+    assert sc.key_mode() == mode
+    assert sc.test_mode() is (mode == "test")
+    # A key of unknown mode keeps billing off (it could store test subscriptions as paid).
+    assert sc.billing_enabled() is (mode is not None)
+
+
+def test_event_mode_matches(monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "rk_live_x")
+    assert sc.event_mode_matches({"livemode": True})
+    assert not sc.event_mode_matches({"livemode": False})
+    assert not sc.event_mode_matches({})
+    assert not sc.event_mode_matches({"livemode": "true"})
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "rk_test_x")
+    assert sc.event_mode_matches({"livemode": False})
+    assert not sc.event_mode_matches({"livemode": True})
+
+
+def test_live_api_ignores_test_mode_webhook_events(billing):
+    billing.stripe.subs["sub_1"] = _sub()
+    for ev in ({**_checkout_done(), "livemode": False}, {k: v for k, v in _checkout_done().items() if k != "livemode"}):
+        r = _post_event(billing, ev)
+        assert r.status_code == 200 and r.json()["ignored"] == "livemode_mismatch"
+    assert not billing.db.rows.get("subscriptions")
+    assert not billing.db.rows.get("billing_events")  # not claimed: nothing was applied
+    assert not [c for c in billing.stripe.calls if c[1].startswith("/subscriptions")]
+    assert billing.users["u1"].app_metadata["tier"] == "free"
+    billing.mail.assert_not_awaited()
+
+
+def test_live_api_stores_live_rows_as_production(billing):
+    billing.stripe.subs["sub_1"] = _sub(livemode=True)
+    assert _post_event(billing, _checkout_done()).status_code == 200
+    assert billing.db.rows["subscriptions"][0]["environment"] == "Production"
+    assert billing.users["u1"].app_metadata["tier"] == "premium"
+
+
+def test_live_api_never_stores_a_test_mode_object_as_paid(billing):
+    # Defense in depth: even if a test-mode object reached a live API, it's stored as Sandbox.
+    billing.stripe.subs["sub_1"] = _sub(livemode=False)
+    assert _post_event(billing, _checkout_done()).status_code == 200
+    assert billing.db.rows["subscriptions"][0]["environment"] == "Sandbox"
+    assert billing.users["u1"].app_metadata["tier"] == "free"
+
+
+@pytest.fixture
+def test_billing(billing, monkeypatch):
+    """The billing API in Stripe test mode, with u1 on STRIPE_TEST_USER_IDS."""
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "rk_test_x")
+    monkeypatch.setattr(settings, "STRIPE_TEST_USER_IDS", " U1 , other ")
+    return billing
+
+
+def _test_event(ev):
+    return {**ev, "livemode": False}
+
+
+def test_test_mode_checkout_grants_premium_to_a_test_user_only(test_billing, monkeypatch):
+    test_billing.stripe.subs["sub_1"] = _sub(livemode=False)
+    assert _checkout(test_billing).status_code == 200
+    r = _post_event(test_billing, _test_event(_checkout_done()))
+    assert r.status_code == 200 and "ignored" not in r.json()
+    row = test_billing.db.rows["subscriptions"][0]
+    assert row["environment"] == "Sandbox"
+    assert test_billing.users["u1"].app_metadata["tier"] == "premium"
+    # Taken off the allowlist: the same test subscription grants nothing.
+    assert entitlements.decide_tier_update({"tier": "free"}, [row]) == {"tier": "premium", "premium_source": "stripe"}
+    monkeypatch.setattr(settings, "STRIPE_TEST_USER_IDS", "")
+    assert entitlements.decide_tier_update({"tier": "free"}, [row]) is None
+
+
+def test_test_mode_api_ignores_live_webhook_events(test_billing):
+    test_billing.stripe.subs["sub_1"] = _sub()
+    r = _post_event(test_billing, _checkout_done())  # livemode True
+    assert r.status_code == 200 and r.json()["ignored"] == "livemode_mismatch"
+    assert not test_billing.db.rows.get("subscriptions")
+
+
+def test_test_mode_stores_sandbox_even_if_object_says_live(test_billing):
+    test_billing.stripe.subs["sub_1"] = _sub(livemode=True)
+    _post_event(test_billing, _test_event(_checkout_done()))
+    assert test_billing.db.rows["subscriptions"][0]["environment"] == "Sandbox"
+
+
+def test_test_mode_refuses_accounts_not_on_the_allowlist(test_billing, monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_TEST_USER_IDS", "someone-else")
+    assert test_billing.get("/v1/billing/status").json() == {"status": "success", "enabled": False, "test_mode": True}
+    assert _checkout(test_billing).status_code == 403
+    assert test_billing.post("/v1/billing/portal").status_code == 403
+    assert not [c for c in test_billing.stripe.calls if c[1] in ("/checkout/sessions", "/billing_portal/sessions")]
+
+
+def test_status_reports_test_mode(test_billing):
+    assert test_billing.get("/v1/billing/status").json()["test_mode"] is True
+
+
+def test_live_status_reports_not_test_mode(billing):
+    assert billing.get("/v1/billing/status").json()["test_mode"] is False
+
+
+def test_stripe_sandbox_row_grants_only_with_stripe_allowlist(monkeypatch):
+    stripe_row = {"user_id": "u1", "provider": "stripe", "status": "active", "environment": "Sandbox"}
+    apple_row = {**stripe_row, "provider": "apple"}
+    monkeypatch.setattr(settings, "STRIPE_TEST_USER_IDS", "")
+    monkeypatch.setattr(settings, "APPLE_IAP_SANDBOX_USER_IDS", "u1")
+    assert not entitlements.subscription_grants_premium(stripe_row)
+    assert entitlements.subscription_grants_premium(apple_row)
+    monkeypatch.setattr(settings, "STRIPE_TEST_USER_IDS", "u1")
+    monkeypatch.setattr(settings, "APPLE_IAP_SANDBOX_USER_IDS", "")
+    assert entitlements.subscription_grants_premium(stripe_row)
+    assert not entitlements.subscription_grants_premium(apple_row)
+    # Live Stripe rows: 'Production' and legacy null both grant.
+    for env in ("Production", None):
+        assert entitlements.subscription_grants_premium({**stripe_row, "user_id": "x", "environment": env})
+
+
+def test_stripe_sandbox_founding_never_takes_a_spot(founding_billing, monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_TEST_USER_IDS", "other-0,other-1")
+    founding_billing.db.rows["subscriptions"] = _founding_rows(2, environment="Sandbox")
+    assert founding_billing.get("/v1/billing/status").json()["founding"] == {"limit": 3, "spots_left": 3}
+
+
+def test_live_api_skips_sandbox_rows_in_reminders_portal_and_deletion(billing):
+    billing.stripe.subs["sub_live"] = _sub(sid="sub_live")
+    billing.db.rows["subscriptions"] = [
+        _row(provider_subscription_id="sub_test", status="trialing", environment="Sandbox",
+             provider_customer_id="cus_test", trial_end=(NOW + timedelta(days=6)).isoformat()),
+        _row(provider_subscription_id="sub_test_y", billing_interval="year", environment="Sandbox"),
+    ]
+    assert asyncio.run(sb.run_reminders(billing.db, NOW)) == {"trial": 0, "renewal": 0, "yearly": 0}
+    assert billing.post("/v1/billing/portal").status_code == 404  # no live subscription to manage
+    # Deletion never sends a test-mode id or customer to the live key.
+    assert asyncio.run(sb.stop_renewals_for_deletion(billing.db, "u1")) == []
+    assert not [c for c in billing.stripe.calls if "test" in c[1] or (c[2] or {}).get("customer") == "cus_test"]
+
+
+def test_test_mode_api_refuses_deleting_an_account_with_a_live_subscription(test_billing):
+    test_billing.db.rows["subscriptions"] = [_row(provider_customer_id="cus_1")]  # legacy null = live
+    with pytest.raises(sb.BillingError) as exc:
+        asyncio.run(sb.stop_renewals_for_deletion(test_billing.db, "u1"))
+    assert exc.value.status_code == 409
+    assert not test_billing.stripe.calls
+    test_billing.db.rows["subscriptions"] = [_row(provider_customer_id="cus_t", environment="Sandbox")]
+    test_billing.stripe.subs["sub_1"] = _sub(customer="cus_t")
+    assert asyncio.run(sb.stop_renewals_for_deletion(test_billing.db, "u1")) == ["sub_1"]

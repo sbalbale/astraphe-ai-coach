@@ -5,7 +5,8 @@
 #
 #   scripts/validate-k8s.sh
 #
-# 1. Renders clusters/prod and every stack its Flux Kustomizations point at.
+# 1. Renders clusters/prod and every stack its Flux Kustomizations point at, plus the
+#    hand-applied stacks listed in hand_applied (rendered for validation only).
 # 2. Validates each rendered object against the Kubernetes (and Flux CRD) JSON schemas
 #    in strict mode, so a typo'd or misplaced field fails here rather than in the cluster.
 # 3. Policy: every Namespace and PersistentVolumeClaim in a Flux-managed stack carries
@@ -35,6 +36,16 @@ for p in "${paths[@]}"; do
   echo "Rendering $p"
   kustomize build "$p" > "$out/$(echo "$p" | tr / -).yaml"
 done
+
+# Stacks applied by hand (never by Flux), schema-checked too. Not prune-checked: Flux
+# doesn't manage them. The Secret template is checked as a file; it's not a kustomize
+# resource, so `kubectl apply -k` can never apply its placeholders.
+hand_applied=(infrastructure/staging)
+for p in "${hand_applied[@]}"; do
+  echo "Rendering $p (applied by hand)"
+  kustomize build "$p" > "$out/hand-$(echo "$p" | tr / -).yaml"
+done
+cp infrastructure/staging/astraphe-staging-env.secret.example.yaml "$out/hand-staging-secret-example.yaml"
 
 echo "Validating against Kubernetes $K8S_VERSION schemas"
 # CustomResourceDefinitions have no schema in either location; the API server checks them.

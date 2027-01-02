@@ -15,7 +15,7 @@ from app.config import settings
 from app.dependencies import action_rate_limit, get_admin_db
 from app.routers.account import get_current_auth_user
 from app.routers.admin import get_admin_user
-from app.services import founding
+from app.services import entitlements, founding
 from app.services import stripe_billing as sb
 from app.services import stripe_client as sc
 from app.services.billing_notices import SUBSCRIPTION_TERMS_URL
@@ -58,6 +58,9 @@ async def billing_status(user: Any = Depends(get_current_auth_user), admin_db: A
     trial (if any), the current subscription and the terms version to consent to."""
     if not sc.billing_enabled():
         return {"status": "success", "enabled": False}
+    if sc.test_mode() and not entitlements.is_sandbox_tester(user.id, "stripe"):
+        # A staging (test-mode) API offers nothing to accounts that aren't test accounts.
+        return {"status": "success", "enabled": False, "test_mode": True}
     meta = getattr(user, "app_metadata", None) or {}
     plans = []
     spots = None
@@ -99,6 +102,8 @@ async def billing_status(user: Any = Depends(get_current_auth_user), admin_db: A
         "founding": founding.public(spots) if founding.PLAN in offered else None,
         "payer_ack_role": role,
         "payer_ack_text": sb.PAYER_ACK_TEXT[role],
+        # Stripe test mode: test cards only, no real money (docs/PAYMENTS_TESTING.md).
+        "test_mode": sc.test_mode(),
     }
 
 
@@ -144,7 +149,8 @@ async def open_portal(user: Any = Depends(get_current_auth_user), admin_db: Any 
 
 @router.post(WEBHOOK_PATH, include_in_schema=False)
 async def stripe_webhook(request: Request, admin_db: Any = Depends(get_admin_db)):
-    """Signed Stripe events. 400 on a bad signature; 500 makes Stripe retry."""
+    """Signed Stripe events. 400 on a bad signature; 500 makes Stripe retry. An event of the
+    other Stripe mode (livemode) is acknowledged and ignored."""
     _require_enabled()
     payload = await request.body()
     try:
@@ -152,6 +158,18 @@ async def stripe_webhook(request: Request, admin_db: Any = Depends(get_admin_db)
     except ValueError as e:
         logger.info("billing webhook rejected: %s", e)
         raise HTTPException(status_code=400, detail="Invalid signature")
+    if not sc.event_mode_matches(event):
+        # A test-mode event at a live API or the reverse: a misrouted webhook endpoint. It
+        # will never apply here, so answer 2xx (no pointless retries) and log it loudly.
+        logger.error(
+            "billing webhook %s (%s) ignored: livemode=%r but this API uses a %s key. Check the "
+            "webhook endpoint URL in the Stripe Dashboard (docs/PAYMENTS_TESTING.md).",
+            event.get("id"),
+            event.get("type"),
+            event.get("livemode"),
+            sc.key_mode(),
+        )
+        return {"received": True, "ignored": "livemode_mismatch"}
     try:
         fresh = await sb.process_webhook(admin_db, event)
     except Exception as e:  # noqa: BLE001

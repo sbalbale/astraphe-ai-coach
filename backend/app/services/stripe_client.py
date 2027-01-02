@@ -41,13 +41,45 @@ class StripeError(Exception):
         self.code = code
 
 
+TEST_KEY_PREFIXES = ("sk_test_", "rk_test_")
+LIVE_KEY_PREFIXES = ("sk_live_", "rk_live_")
+
+
+def key_mode() -> Optional[str]:
+    """'test' or 'live', from the STRIPE_SECRET_KEY prefix (sk_/rk_ + test_/live_). None when
+    no key is set or the prefix is unknown: billing then stays off, because a key of unknown
+    mode could store test-mode subscriptions as if they were paid (docs/PAYMENTS_TESTING.md)."""
+    key = (settings.STRIPE_SECRET_KEY or "").strip()
+    if key.startswith(TEST_KEY_PREFIXES):
+        return "test"
+    if key.startswith(LIVE_KEY_PREFIXES):
+        return "live"
+    return None
+
+
+def test_mode() -> bool:
+    """This API talks to Stripe test mode / a Stripe Sandbox: no real money moves."""
+    return key_mode() == "test"
+
+
 def billing_enabled() -> bool:
-    """Web billing is on only with a secret key, a webhook secret and at least one price."""
+    """Web billing is on only with a secret key of a known mode (test or live), a webhook
+    secret and at least one price."""
     return bool(
-        settings.STRIPE_SECRET_KEY
+        key_mode() is not None
         and settings.STRIPE_WEBHOOK_SECRET
         and (settings.STRIPE_PRICE_MONTHLY or settings.STRIPE_PRICE_ANNUAL)
     )
+
+
+def event_mode_matches(event: dict) -> bool:
+    """A webhook event's livemode matches this API's key: a live API never applies a
+    test-mode event and a test API never applies a live one. An event without a boolean
+    livemode doesn't match (Stripe always sends it)."""
+    live = event.get("livemode")
+    if not isinstance(live, bool) or key_mode() is None:
+        return False
+    return live == (key_mode() == "live")
 
 
 def encode_form(params: dict[str, Any], prefix: str = "") -> list[tuple[str, str]]:

@@ -9,6 +9,10 @@ no-card 14-day trial and "Request Premium" flow.
 The iOS app never shows Stripe Checkout. It sells Premium through Apple in-app purchase
 instead; see [Apple in-app purchase (iOS)](#apple-in-app-purchase-ios).
 
+**Testing:** never test with live keys or a real card. Use Stripe test mode on the staging
+stack and TestFlight for iOS: [PAYMENTS_TESTING.md](PAYMENTS_TESTING.md) lists every free
+test path and what a live test really costs.
+
 ## Plans and pricing rules
 
 | Plan | Web (Stripe) | iOS (App Store) | Notes |
@@ -145,8 +149,10 @@ runs after each subscription change:
 - A subscription in `active`, `trialing` or `past_due` makes the account `premium` and
   sets `app_metadata.premium_source` to the provider (`stripe` or `apple`). An App Store
   Sandbox subscription (`environment = 'Sandbox'`) counts only for the accounts in
-  `APPLE_IAP_SANDBOX_USER_IDS`; see [Sandbox](#signature-verification). Stripe rows have
-  no `environment` and aren't affected.
+  `APPLE_IAP_SANDBOX_USER_IDS`; see [Sandbox](#signature-verification). A Stripe
+  test-mode subscription is also stored as `environment = 'Sandbox'` and counts only for
+  `STRIPE_TEST_USER_IDS`; see [Stripe test mode](#stripe-test-mode-staging). Live Stripe
+  rows are `Production` (or null, if stored before the mode was recorded).
 - When no subscription grants access, only premium with a `premium_source` is removed. The
   account goes back to its no-card trial if `trial_ends_at` is still ahead, else to free.
 - Premium granted by an admin (no `premium_source`) is never removed by billing. Existing
@@ -254,6 +260,22 @@ $9.99 + $0.62 tax; the real events replayed through the signed webhook path made
 account Premium and sent one acknowledgment; the portal session opened; cancel at period
 end kept Premium and sent the cancellation email; cancel-and-refund refunded the full
 $10.61 and moved the account back to free.
+
+## Stripe test mode (staging)
+
+The key prefix decides the mode: `sk_test_` / `rk_test_` is test mode, `sk_live_` /
+`rk_live_` live; any other key keeps billing off. A test-mode API:
+
+- stores every subscription with `environment = 'Sandbox'` (a live API stores
+  `Production`; older live rows have null, which also means live);
+- grants Premium from those rows only to `STRIPE_TEST_USER_IDS`, and refuses Checkout and
+  the Portal (403) and shows no plans to anyone else;
+- never counts them toward founding spots.
+
+Each API ignores webhook events whose `livemode` doesn't match its key (200, logged as an
+error), and only reads, reminds, opens the Portal for and cancels rows of its own mode.
+`STRIPE_REQUIRE_TEST_MODE=true` makes the API refuse to start with a live key. The staging
+stack and how to use it: [PAYMENTS_TESTING.md](PAYMENTS_TESTING.md).
 
 ## Auto-renewal law checklist
 
@@ -428,7 +450,8 @@ can buy one for free, so:
   effect at that account's next subscription sync.
 - A Sandbox subscription never takes a founding spot and never sets `founding_paid_at`,
   even for a listed account (`founding.py`).
-- Stripe rows have `environment` null and are unaffected.
+- Stripe test-mode rows follow the same rules with `STRIPE_TEST_USER_IDS`
+  ([Stripe test mode](#stripe-test-mode-staging)); live Stripe rows are unaffected.
 
 The demo account usually has admin-granted Premium already (no `premium_source`), which
 billing never removes, so it keeps Premium whether or not it's listed. List it anyway, so a

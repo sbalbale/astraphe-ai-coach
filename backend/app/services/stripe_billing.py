@@ -15,6 +15,13 @@ auto-renewal reminders.
   billing_events before it is sent, so webhook retries, several API replicas and the
   reminder sweep never send it twice.
 
+Test mode (docs/PAYMENTS_TESTING.md): the key prefix (sk_test_ / rk_test_) makes this API
+a test-mode one. Every subscription it stores gets environment 'Sandbox' (a live one
+'Production'), and each API only reads, reminds, bills and cancels rows of its own mode, so
+a staging API on Stripe test mode and the production API can share one database. A
+test-mode row grants Premium only to STRIPE_TEST_USER_IDS, never counts toward founding
+spots, and a test-mode API refuses Checkout and the Portal to everyone else.
+
 Nothing here runs unless stripe_client.billing_enabled().
 """
 
@@ -251,9 +258,33 @@ async def _email_user(
 
 # --- subscriptions table -------------------------------------------------------------------------
 
-def _rows_sync(admin_db: Any, user_id: str) -> list[dict]:
+def row_environment() -> str:
+    """The environment this API stores on its Stripe rows: 'Sandbox' in test mode."""
+    return entitlements.SANDBOX if sc.test_mode() else entitlements.PRODUCTION
+
+
+def in_mode(row: Optional[dict]) -> bool:
+    """The row belongs to this API's Stripe mode: a test-mode row ('Sandbox') to a test
+    API, a live one ('Production', or null from before the mode was recorded) to a live
+    API. The other mode's ids don't exist for this key, so they're never sent to Stripe."""
+    return bool(row) and entitlements.is_sandbox(row) == sc.test_mode()
+
+
+def require_tester(user_id: Optional[str]) -> None:
+    """A test-mode API serves Checkout and the Portal only to STRIPE_TEST_USER_IDS."""
+    if sc.test_mode() and not entitlements.is_sandbox_tester(user_id, "stripe"):
+        raise BillingError(403, "This is a test server. Subscribe in the Astraphe AI app.")
+
+
+def _all_rows_sync(admin_db: Any, user_id: str) -> list[dict]:
+    """Every Stripe row of the user, test and live."""
     res = admin_db.table(SUBS_TABLE).select("*").eq("user_id", user_id).eq("provider", "stripe").execute()
     return list(res.data or [])
+
+
+def _rows_sync(admin_db: Any, user_id: str) -> list[dict]:
+    """The user's Stripe rows in this API's mode (in_mode)."""
+    return [r for r in _all_rows_sync(admin_db, user_id) if in_mode(r)]
 
 
 async def stripe_rows(admin_db: Any, user_id: str) -> list[dict]:
@@ -295,10 +326,14 @@ def row_from_subscription(sub: dict, user_id: str, athlete_id: Optional[str]) ->
     price = item.get("price") or {}
     interval = (price.get("recurring") or {}).get("interval")
     meta = sub.get("metadata") or {}
+    # Sandbox unless both the key and the object say live: a test-mode subscription must
+    # never be stored as paid.
+    live = not sc.test_mode() and sub.get("livemode") is not False
     row = {
         "user_id": user_id,
         "athlete_id": athlete_id,
         "provider": "stripe",
+        "environment": entitlements.PRODUCTION if live else entitlements.SANDBOX,
         "provider_subscription_id": sub["id"],
         "provider_customer_id": _id(sub.get("customer")),
         "status": sub.get("status") or "incomplete",
@@ -441,6 +476,7 @@ def renewal_terms_text(price: dict, trial_days: int) -> str:
 async def create_checkout(
     admin_db: Any, user: Any, plan: str, consent: bool, terms_version: str, payer_ack: bool = False
 ) -> str:
+    require_tester(user.id)
     if plan not in PLANS:
         raise BillingError(400, "Choose a plan.")
     price_id = configured_prices().get(plan)
@@ -515,6 +551,7 @@ async def create_checkout(
 
 
 async def create_portal(admin_db: Any, user: Any) -> str:
+    require_tester(user.id)
     rows = await stripe_rows(admin_db, user.id)
     row = current_row(rows)
     customer = row.get("provider_customer_id") if row else None
@@ -782,7 +819,7 @@ def _between_sync(admin_db: Any, column: str, lo: datetime, hi: datetime, **eq: 
     for k, v in eq.items():
         q = q.eq(k, v)
     q = q.gte(column, lo.isoformat()).lte(column, hi.isoformat())
-    return list(q.execute().data or [])
+    return [r for r in (q.execute().data or []) if in_mode(r)]
 
 
 def _monthly_active_sync(admin_db: Any) -> list[dict]:
@@ -800,7 +837,7 @@ def _monthly_active_sync(admin_db: Any) -> list[dict]:
             .execute()
         )
         rows = list(res.data or [])
-        out.extend(rows)
+        out.extend(r for r in rows if in_mode(r))
         if len(rows) < 1000:
             return out
         start += 1000
@@ -881,7 +918,7 @@ def _on_price_sync(admin_db: Any, price_id: str) -> list[dict]:
         .in_("status", sorted(entitlements.PAID_STATUSES))
         .execute()
     )
-    return list(res.data or [])
+    return [r for r in (res.data or []) if in_mode(r)]
 
 
 async def send_price_change_notices(
@@ -920,6 +957,11 @@ def _deletion_rows_sync(admin_db: Any, user_id: str) -> list[dict]:
     return [r for r in _rows_sync(admin_db, user_id) if r.get("status") not in ("canceled", "incomplete_expired")]
 
 
+def _live_rows_on_test_api_sync(admin_db: Any, user_id: str) -> bool:
+    """A test-mode API can't see or cancel live subscriptions (its key can't reach them)."""
+    return sc.test_mode() and any(not entitlements.is_sandbox(r) for r in _all_rows_sync(admin_db, user_id))
+
+
 async def _customer_subscription_ids(customer: str) -> list[str]:
     """Live subscriptions of a Stripe customer, including any whose webhook hasn't been
     stored yet."""
@@ -940,6 +982,11 @@ async def stop_renewals_for_deletion(admin_db: Any, user_id: str) -> list[str]:
     if not sc.billing_enabled():
         return []
     try:
+        if await asyncio.to_thread(_live_rows_on_test_api_sync, admin_db, user_id):
+            # Deleting here would leave a real subscription billing a deleted account.
+            raise BillingError(
+                409, "This is a test server and your account has a real subscription. Delete it in the Astraphe AI app."
+            )
         rows = await asyncio.to_thread(_deletion_rows_sync, admin_db, user_id)
         all_rows = await stripe_rows(admin_db, user_id)
         ids = {r["provider_subscription_id"] for r in rows if r.get("provider_subscription_id")}
