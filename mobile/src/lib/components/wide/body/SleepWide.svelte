@@ -109,7 +109,7 @@
   const napMin = $derived(naps.reduce((s: number, p: any) => s + (Number(p.durationRaw) || 0), 0));
 </script>
 
-<div class="flex-1 min-h-0 grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-4">
+<div class="flex-1 min-h-0 portrait:flex-none grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-4">
   {#if night}
     <section aria-label="Sleep stages" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">
       <div class="flex justify-between items-baseline">

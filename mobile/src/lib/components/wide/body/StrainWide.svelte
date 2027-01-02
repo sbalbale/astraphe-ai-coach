@@ -55,7 +55,7 @@
   }
 </script>
 
-<div class="flex-1 min-h-0 grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-4">
+<div class="flex-1 min-h-0 portrait:flex-none grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-4">
   <section aria-label="Contributing" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col gap-3.5">
     <div class="flex justify-between items-baseline">
       <h2 class="m-0 font-display font-normal text-[26px]">{heading}</h2>
@@ -121,7 +121,7 @@
       </div>
     </dl>
     <span class="font-mono text-[11px] text-text2">Strain · last 7 days</span>
-    <div class="flex-1 min-h-28 flex items-end gap-2">
+    <div class="flex-1 min-h-28 portrait:min-h-[200px] flex items-end gap-2">
       {#each days as d, i (d.date)}
         {@const on = i === selected}
         <button
