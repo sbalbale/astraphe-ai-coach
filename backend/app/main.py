@@ -1,5 +1,6 @@
 import functools
 import logging
+import re
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -108,6 +109,19 @@ async def start_garmin_poll_loop():
 
 
 @app.on_event("startup")
+async def start_garmin_official_jobs_loop():
+    # Official Garmin API: retries kept activity-file pings and keeps each official athlete's
+    # PMC current on days without a push (services/garmin_official_jobs.py).
+    from app.services import garmin_official
+
+    if not (settings.BACKGROUND_LOOPS_ENABLED and garmin_official.is_configured()):
+        return
+    from app.services.garmin_official_jobs import official_jobs_loop
+
+    _spawn(official_jobs_loop(), loop=True)
+
+
+@app.on_event("startup")
 async def start_notification_loop():
     # Morning readiness, evening digest, weekly summary, sync problems.
     # Every send is claimed in notification_log, so running in each replica is safe.
@@ -183,6 +197,19 @@ async def shutdown_executors_and_metrics():
 
     await stop_loop_lag_monitor()
     shutdown_executors()
+
+
+def garmin_credential_login_conflict() -> None:
+    """Refuse to start in production with the unofficial Garmin password login on while
+    the official Garmin API is configured: an official deployment must not also offer
+    (or poll through) the unofficial login."""
+    official = bool((settings.GARMIN_CONSUMER_KEY or "").strip() and (settings.GARMIN_CONSUMER_SECRET or "").strip())
+    if settings.APP_ENV == "production" and settings.GARMIN_CREDENTIAL_LOGIN_ENABLED and official:
+        raise RuntimeError(
+            "GARMIN_CREDENTIAL_LOGIN_ENABLED must be false when APP_ENV=production and the official "
+            "Garmin API is configured (GARMIN_CONSUMER_KEY / GARMIN_CONSUMER_SECRET). The unofficial "
+            "password login is for self-hosters only; turn it off before starting the server."
+        )
 
 
 @app.on_event("startup")
@@ -296,10 +323,11 @@ async def validate_production_config():
     ):
         logger.warning(
             "[startup] SECURITY: GARMIN_LIFECYCLE_PATH_TOKEN is unset; the Garmin deregistration and "
-            "user-permissions URLs carry GARMIN_WEBHOOK_SECRET (the push HMAC key) in their path. "
-            "Set a separate token and update both URLs in the Garmin developer portal "
+            "user-permissions URLs still use the legacy GARMIN_WEBHOOK_SECRET as their path token. "
+            "Set GARMIN_LIFECYCLE_PATH_TOKEN and update both URLs in the Garmin developer portal "
             "(docs/GARMIN_INTEGRATION.md)."
         )
+    garmin_credential_login_conflict()
 
     # WHOOP uses the OAuth client secret as the HMAC key for webhook signatures.
     # WHOOP_WEBHOOK_SECRET must equal WHOOP_CLIENT_SECRET — this is correct by design.
@@ -436,8 +464,23 @@ def client_ip(request) -> str:
 # as "/sync/*/webhook" also matched DELETE /v1/sync/{provider} with provider="webhook",
 # an unauthenticated route that then skipped the limit.
 _RATE_LIMIT_EXEMPT_WEBHOOKS = frozenset(
-    f"{settings.API_PREFIX}/sync/{p}/webhook" for p in ("garmin", "whoop")
+    f"{settings.API_PREFIX}/sync/{p}/webhook" for p in ("whoop",)
 )
+
+# Garmin's webhooks, authenticated by a secret last path segment: the data receiver
+# (/sync/garmin/webhook/<token>) and the two lifecycle receivers
+# (/sync/garmin/webhook/{deregistrations,user-permissions}/<token>). Exact shape only:
+# one token segment of URL-safe characters, nothing before or after, so no other route
+# can borrow this bucket by prefix.
+_GARMIN_WEBHOOK_PATH = re.compile(
+    re.escape(f"{settings.API_PREFIX}/sync/garmin/webhook/")
+    + r"(?:(?:deregistrations|user-permissions)/)?[A-Za-z0-9._~-]{1,256}"
+)
+
+
+def is_garmin_webhook_request(method: str, path: str) -> bool:
+    """POST to one of Garmin's path-token webhook URLs (see _GARMIN_WEBHOOK_PATH)."""
+    return method == "POST" and _GARMIN_WEBHOOK_PATH.fullmatch(path or "") is not None
 
 
 class IPRateLimitMiddleware(BaseHTTPMiddleware):
@@ -468,6 +511,17 @@ class IPRateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         if path in _RATE_LIMIT_EXEMPT_WEBHOOKS and request.method == "POST":
+            return await call_next(request)
+        # Garmin's webhooks: many users' notifications come from a few Garmin IPs, so
+        # they get their own generous bucket rather than the general one.
+        if is_garmin_webhook_request(request.method, path):
+            if not await _ip_rate_limiter.check(f"garmin_webhook:{ip}", settings.GARMIN_WEBHOOK_RATE_LIMIT_RPM, 60):
+                logger.info("[ratelimit] garmin webhook limit hit ip=%s", ip)
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many requests."},
+                    headers={"Retry-After": "60"},
+                )
             return await call_next(request)
         # Stripe's webhook: signed, from a few Stripe IPs, so its own generous bucket.
         if path == f"{billing.router.prefix}{billing.WEBHOOK_PATH}":

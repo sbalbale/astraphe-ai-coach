@@ -5,6 +5,8 @@
     done: boolean;
     actionLabel?: string;
     onAction?: () => void;
+    /** A secondary link under the detail while the step is open. */
+    link?: { label: string; href: string };
   };
 </script>
 
@@ -49,6 +51,9 @@
             {s.title}<span class="sr-only">{s.done ? ' (done)' : ''}</span>
           </p>
           <p class="m-0 text-[15px] text-text2 leading-snug mt-0.5">{s.done ? 'Done' : s.detail}</p>
+          {#if !s.done && s.link}
+            <a href={s.link.href} class="inline-block mt-1 text-[14px] text-blue no-underline">{s.link.label}</a>
+          {/if}
         </div>
         {#if current && s.actionLabel && s.onAction}
           <Button size="sm" full={false} onclick={s.onAction}>{s.actionLabel}</Button>

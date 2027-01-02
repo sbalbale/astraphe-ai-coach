@@ -7,7 +7,7 @@ describe('generate-notices (against installed node_modules)', () => {
   const byName = (n: string) => packages.find((p) => p.name === n);
 
   it('covers production deps, bundled runtimes and fonts', () => {
-    for (const n of ['katex', '@supabase/supabase-js', '@capacitor/core', 'maplibre-gl', 'svelte', '@sveltejs/kit', 'clsx', 'esm-env', 'devalue', '@fontsource/inter', '@fontsource/instrument-serif', '@fontsource/jetbrains-mono']) {
+    for (const n of ['katex', '@supabase/supabase-js', '@capacitor/core', 'maplibre-gl', 'svelte', '@sveltejs/kit', 'esm-env', 'devalue', '@fontsource/inter', '@fontsource/instrument-serif', '@fontsource/jetbrains-mono']) {
       expect(byName(n), n).toBeDefined();
     }
     expect(byName('@fontsource/inter')!.license).toBe('OFL-1.1');

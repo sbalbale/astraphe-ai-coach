@@ -8,9 +8,9 @@ Prices themselves live in Stripe and App Store Connect. The code reads price and
 
 | Plan | Web (Stripe) | iPhone (App Store) | What's included |
 |---|---|---|---|
-| Free | $0, forever | $0 | Data sync (Garmin, WHOOP, Apple Health, intervals.icu, file import), dashboards, readiness, history import. Export and deletion are always free. **No AI coach after the trial.** |
+| Free | $0, forever | $0 | Data sync (Garmin, WHOOP, Apple Health, intervals.icu, file import), dashboards, readiness, history import, and the Claude/MCP connector (it runs on the user's own AI assistant, so it costs us no AI compute). Export and deletion are always free. **No AI coach after the trial.** |
 | Trial | 14 days, no card | same | Full Premium, AI coach included. Never turns into a paid plan on its own. |
-| Premium monthly | $9.99 | $10.99 | AI coach (fair use), plan import, debriefs, coach memory, MCP access to AI apps |
+| Premium monthly | $9.99 | $10.99 | AI coach (fair use), plan import, debriefs, coach memory |
 | Premium annual | $79.99 (~33% off monthly) | $89.99 | same |
 | Founding member | $59.99/yr | $67.99/yr | Everything in Premium. First 100 subscribers only; the price holds while the subscription stays active. If it lapses, the founding price is gone. |
 

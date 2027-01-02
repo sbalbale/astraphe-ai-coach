@@ -135,9 +135,10 @@
   <form onsubmit={handleSignIn} class="flex flex-col gap-6">
     <TextField
       id="email"
+      enterkeyhint="next"
       label="Email"
       type="email"
-      autocomplete="email"
+      autocomplete="username"
       bind:value={email}
       required
       placeholder="athlete@example.com"
@@ -145,6 +146,7 @@
 
     <TextField
       id="password"
+      enterkeyhint="go"
       label="Password"
       type="password"
       autocomplete="current-password"
@@ -153,7 +155,7 @@
       placeholder="••••••••"
     >
       {#snippet labelAside()}
-        <a href="/auth/forgot-password" class="text-[14px] text-blue no-underline hover:underline">Forgot?</a>
+        <a href="/auth/forgot-password" class="inline-block py-3 -my-3 pl-3 text-[14px] text-blue no-underline hover:underline">Forgot?</a>
       {/snippet}
     </TextField>
 
@@ -164,7 +166,7 @@
 
   {#snippet footer()}
     <p class="text-[16px] text-text2">
-      New to Astraphe AI? <a href="/auth/signup" class="text-text0 font-medium no-underline hover:text-blue">Create an account</a>
+      New to Astraphe AI? <a href="/auth/signup" class="inline-block py-3 -my-3 text-text0 font-medium no-underline hover:text-blue">Create an account</a>
     </p>
   {/snippet}
 </AuthShell>

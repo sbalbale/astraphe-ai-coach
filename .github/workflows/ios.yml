@@ -31,7 +31,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
+  # Manual (TestFlight) runs get their own group so a later push to main can't cancel an upload.
+  group: ios-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'ci' }}
   cancel-in-progress: true
 
 jobs:
@@ -143,6 +144,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # App Store Connect requires the iOS 27 SDK (Xcode 27) for uploads from April 2027
+      # (ITMS-90725). Use the newest stable Xcode 27 on the runner. Until then, fall back to
+      # the runner's default Xcode with a warning.
+      - name: Select Xcode 27
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -viE 'beta|rc' | sort -V | tail -1 || true)
+          if [ -z "$XC" ]; then
+            echo "::warning::No stable Xcode 27 on this runner image; using the default. App Store uploads need the iOS 27 SDK from April 2027."
+          else
+            sudo xcode-select -s "$XC/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:

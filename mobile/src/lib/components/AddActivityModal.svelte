@@ -583,7 +583,7 @@
         bind:value={form.sport}
         options={SPORT_OPTIONS}
         ariaLabel="Activity type"
-        buttonClass="p-2.5 text-sm"
+        buttonClass="p-2.5 text-[16px]"
       />
     </div>
 
@@ -595,7 +595,7 @@
           bind:value={form.date}
           max={todayStr()}
           ariaLabel="Activity date"
-          buttonClass="p-2.5 text-sm"
+          buttonClass="p-2.5 text-[16px]"
         />
       </div>
       <div>
@@ -604,7 +604,7 @@
           id="act-time"
           bind:value={form.startTime}
           ariaLabel="Activity start time"
-          buttonClass="p-2.5 text-sm"
+          buttonClass="p-2.5 text-[16px]"
           minuteStep={1}
         />
       </div>
@@ -616,26 +616,28 @@
         <div class="flex-1 relative">
           <input
             id="act-duration-hrs"
+            inputmode="numeric"
             type="number"
             min="0"
             max="23"
             placeholder="0"
             aria-label="Duration hours"
             bind:value={form.durationHrs}
-            class="w-full p-2.5 pr-8 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+            class="w-full p-2.5 pr-8 bg-bg3 border border-border rounded-lg text-[16px] text-text0 font-mono outline-none focus:border-blue"
           />
           <span class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-text2 pointer-events-none">hr</span>
         </div>
         <div class="flex-1 relative">
           <input
             id="act-duration-mins"
+            inputmode="numeric"
             type="number"
             min="0"
             max="59"
             placeholder="0"
             aria-label="Duration minutes"
             bind:value={form.durationMins}
-            class="w-full p-2.5 pr-8 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+            class="w-full p-2.5 pr-8 bg-bg3 border border-border rounded-lg text-[16px] text-text0 font-mono outline-none focus:border-blue"
           />
           <span class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-text2 pointer-events-none">min</span>
         </div>
@@ -651,11 +653,13 @@
       </label>
       <input
         id="act-title"
+        enterkeyhint="next"
+        autocapitalize="sentences"
         type="text"
         bind:value={form.title}
         placeholder={titlePlaceholder}
         maxlength={100}
-        class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 outline-none focus:border-blue"
+        class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-[16px] text-text0 outline-none focus:border-blue"
       />
     </div>
 
@@ -668,12 +672,13 @@
         </label>
         <input
           id="act-hr"
+          inputmode="numeric"
           type="number"
           min="40"
           max="220"
           bind:value={form.avgHr}
           placeholder="--"
-          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-[16px] text-text0 font-mono outline-none focus:border-blue"
         />
       </div>
       <div>
@@ -682,12 +687,13 @@
         </label>
         <input
           id="act-max-hr"
+          inputmode="numeric"
           type="number"
           min="40"
           max="240"
           bind:value={form.maxHr}
           placeholder="--"
-          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+          class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-[16px] text-text0 font-mono outline-none focus:border-blue"
         />
       </div>
       {#if showDistance}
@@ -703,7 +709,7 @@
             inputmode={distanceInputMode}
             bind:value={form.distanceRaw}
             placeholder={distancePlaceholder}
-            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-[16px] text-text0 font-mono outline-none focus:border-blue"
           />
           {#if isSwimSport(form.sport)}
             <div class="mt-2 flex justify-end">
@@ -735,12 +741,13 @@
           </label>
           <input
             id="act-avg-watts"
+            inputmode="numeric"
             type="number"
             min="1"
             max="2000"
             bind:value={form.avgPowerW}
             placeholder="--"
-            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-[16px] text-text0 font-mono outline-none focus:border-blue"
           />
         </div>
         <div>
@@ -749,12 +756,13 @@
           </label>
           <input
             id="act-norm-power"
+            inputmode="numeric"
             type="number"
             min="1"
             max="2000"
             bind:value={form.normPowerW}
             placeholder="--"
-            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-sm text-text0 font-mono outline-none focus:border-blue"
+            class="w-full p-2.5 bg-bg3 border border-border rounded-lg text-[16px] text-text0 font-mono outline-none focus:border-blue"
           />
         </div>
       {/if}

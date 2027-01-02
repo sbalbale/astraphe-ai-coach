@@ -181,7 +181,7 @@
   }
 
   const anchorInput =
-    'w-[88px] h-11 px-3 rounded-xl border border-border bg-bg0 text-right font-mono text-[15px] text-text0 outline-none focus:border-blue aria-[invalid=true]:border-red';
+    'w-[88px] h-11 px-3 rounded-xl border border-border bg-bg0 text-right font-mono text-[16px] text-text0 outline-none focus:border-blue aria-[invalid=true]:border-red';
 </script>
 
 <svelte:head><title>Training settings · Astraphe AI</title></svelte:head>

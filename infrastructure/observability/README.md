@@ -58,16 +58,11 @@ Use `--server-side`: the infra dashboards ConfigMap is bigger than the 256 KiB `
 
 ### Applying changes
 
-CI does not deploy this stack; apply it by hand. There is no kubeconfig on the dev machine, so render locally and pipe it to the k3s VM:
+Flux applies this stack from `main` (see [`clusters/README.md`](../../clusters/README.md)). Merge your change and Flux rolls it out within about a minute. It also deletes superseded hash-suffixed ConfigMaps. Don't `kubectl apply` it by hand: Flux reverts hand changes within 10 minutes. For an emergency fix, run `flux suspend kustomization observability` first.
 
-```sh
-kubectl kustomize infrastructure/observability > obs.yaml
-ssh root@10.1.1.20 'qm guest exec 200 --pass-stdin 1 -- k3s kubectl apply --server-side --force-conflicts -f -' < obs.yaml
-```
-
-- `--force-conflicts` is only needed while fields still belong to the original client-side apply (Loki's `volumeClaimTemplates`, which are unchanged).
-- kustomize hash-suffixes every generated ConfigMap. After a change, delete the superseded ones (`kubectl -n observability get cm`).
 - `.gitattributes` forces LF in this directory. A CRLF checkout would change every hash and roll every pod.
+
+Until Flux is bootstrapped, apply by hand as before: render locally and pipe to a node with `kubectl kustomize infrastructure/observability | ssh root@k3s-5h03 'kubectl apply --server-side --force-conflicts -f -'`.
 
 Open Grafana at **https://logs.astrapheai.com**, which sits behind Cloudflare Access, or on the LAN at **http://10.1.1.60:30300** (the cluster VIP, which moves to a healthy node; NodePort 30300 also answers on each node IP). Then go to Dashboards → Astraphe → Astraphe backend. Sign in as `admin` with the password from the Secret:
 
@@ -200,10 +195,10 @@ kubectl -n observability rollout restart deploy/postgres-exporter
 
 ### TLS to Postgres
 
-The exporter connects with `sslmode=require` (encrypted, server certificate not verified). Postgres must have SSL on, or the exporter can't connect and **Postgres down** fires. Check before applying `exporters.yaml`:
+The exporter connects with `sslmode=disable`, because `supabase-db` runs with `ssl = off` (checked 2027-01-01). The connection stays on the in-cluster pod network, and the `postgres-exporter-egress` NetworkPolicy limits where the exporter can connect. To encrypt it, turn SSL on in Postgres first, then switch the exporter to `sslmode=require` (encrypted, server certificate not verified) or `verify-full` with the CA mounted. Switching while SSL is off stops the exporter from connecting, and **Postgres down** fires. Check with:
 
 ```sh
-kubectl -n supabase exec supabase-db-0 -- psql -U supabase_admin -d postgres -Atc 'SHOW ssl'   # must print "on"
+kubectl -n supabase exec supabase-db-0 -- psql -U supabase_admin -d postgres -Atc 'SHOW ssl'   # "on" before using require
 ```
 
 If it prints `off`, turn SSL on first, or apply the rest of this kustomization and hold `exporters.yaml` at the previous revision until it is on. A self-signed certificate is enough for `require`. Postgres needs `ssl_cert_file` and `ssl_key_file` (`SHOW ssl_cert_file;`) to exist, be readable by the `postgres` user, and the key to be mode 0600; then `ALTER SYSTEM SET ssl = on; SELECT pg_reload_conf();`. Check `SHOW ssl` again before applying. Turning SSL on doesn't affect clients that don't ask for it (Supabase's own services connect without TLS inside the cluster).

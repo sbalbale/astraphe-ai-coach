@@ -41,7 +41,7 @@ WORKOUT_LIST_COLUMNS = (
     "strain_score, strain_load_cv, strain_load_nm, rpe, rpe_source, "
     "strava_activity_id, strava_streams_fetched, intervals_source, "
     "hr_zone_0_pct, hr_zone_1_pct, hr_zone_2_pct, hr_zone_3_pct, hr_zone_4_pct, "
-    "hr_zone_5_pct, elevation_gain_m, primary_source, source_ids, duplicate_of"
+    "hr_zone_5_pct, elevation_gain_m, primary_source, source_ids, duplicate_of, device_name"
 )
 
 LIST_WORKOUTS_MAX = 25

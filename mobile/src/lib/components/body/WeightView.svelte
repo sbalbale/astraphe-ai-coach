@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { garminConnection } from '$lib/stores/garminConnection.svelte';
+  import { garminAttributionLabel } from '$lib/utils/garminConnect';
+  import GarminSuffix from '$lib/components/GarminSuffix.svelte';
   /**
    * Weight over time (design: WeightView; phone PWeight, wide WWeight). Weigh-ins as
    * dots with a smoothed trend, goal line and projection; log, delete with undo, goal.
@@ -97,6 +100,9 @@
   const today = $derived(data?.today ?? currentDay.str);
   const entries = $derived(withOffsets(data?.entries ?? [], today));
   const hasEntries = $derived(entries.length > 0);
+  $effect(() => {
+    if (entries.some((e) => e.source === 'garmin')) void garminConnection.load();
+  });
   const tr = $derived(smooth(entries.map((e) => ({ o: e.o, v: e.weight_kg })), -365));
   const fatPts = $derived(entries.filter((e) => e.body_fat_pct != null).map((e) => ({ o: e.o, v: e.body_fat_pct as number })));
   const fatTr = $derived(smooth(fatPts, -365));
@@ -117,6 +123,8 @@
   const projDays = $derived(!isFat && now != null ? daysToGoal(now, goal, perWk) : 0);
   const xEnd = $derived(projDays && range <= 90 ? Math.min(projDays, Math.round(range * 0.35)) : 0);
   const inR = $derived(entries.filter((e) => e.o >= from && (!isFat || e.body_fat_pct != null)));
+  /** The chart plots Garmin weigh-ins as points: the headline over it (the chart's nearest label) names Garmin. */
+  const chartFromGarmin = $derived(inR.some((e) => e.source === 'garmin'));
   /** The readout and its hint only show when a chart is drawn. */
   const hasChart = $derived(!(loading && !data) && inR.length > 0);
 
@@ -179,6 +187,9 @@
   );
   const showGoal = $derived(goal != null && !isFat);
 
+  /** Garmin weigh-ins read "Garmin [device model]" (Garmin brand guidelines). */
+  const entrySource = (src: string) => (src === 'garmin' ? garminAttributionLabel(garminConnection.deviceModel) : sourceLabel(src));
+
   const readout = $derived.by(() => {
     const e = hover;
     if (!e) return isFat ? 'Body fat · smoothed' : (finePointer.current ? 'Hover over the chart to read a day' : 'Tap or drag across the chart to read a day');
@@ -186,7 +197,7 @@
     const val = isFat
       ? `${r1(e.body_fat_pct as number)}%`
       : `${r1(K(e.weight_kg))} ${u} · trend ${r1(K(tr.get(e.o) ?? e.weight_kg))}`;
-    return `${when} · ${val} · ${sourceLabel(e.source)}`;
+    return `${when} · ${val} · ${entrySource(e.source)}`;
   });
 
   function pMove(ev: PointerEvent) {
@@ -258,7 +269,7 @@
       return {
         e,
         val: `${r1(K(e.weight_kg))} ${u}`,
-        meta: [whenLabel(e), sourceLabel(e.source), e.body_fat_pct != null ? `${r1(e.body_fat_pct)}% fat` : null]
+        meta: [whenLabel(e), entrySource(e.source), e.body_fat_pct != null ? `${r1(e.body_fat_pct)}% fat` : null]
           .filter(Boolean)
           .join(' · '),
         delta: prev ? `${dd > 0.05 ? '+' : dd < -0.05 ? '−' : '±'}${r1(Math.abs(dd))}` : '',
@@ -521,7 +532,7 @@
     <!-- Headline -->
     <section aria-label="Current weight" class="flex justify-between items-end gap-3 px-1">
       <div class="flex flex-col gap-1">
-        <span class="font-mono text-[11px] text-text2">{isFat ? 'Body fat · smoothed' : 'Trend weight · today'}</span>
+        <span class="font-mono text-[11px] text-text2">{isFat ? 'Body fat · smoothed' : 'Trend weight · today'}<GarminSuffix show={chartFromGarmin} /></span>
         <span class="font-display leading-none {wide ? 'text-[64px]' : 'text-[52px]'}">{headVal}<span class="text-[18px] text-text2">{isFat ? '%' : ` ${u}`}</span></span>
         <span class="text-[13px]" style="color: {chg == null ? 'var(--text2)' : chg <= 0 ? 'var(--green)' : 'var(--amber)'}">{chgText}</span>
       </div>

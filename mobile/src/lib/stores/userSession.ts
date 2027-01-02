@@ -9,6 +9,8 @@ import { resetBodyDate } from '$lib/stores/bodyDate.svelte';
 import { getStoredCacheOwner, setCacheOwner } from '$lib/stores/cacheOwner';
 import { clearAllRpeDismissals } from '$lib/utils/rpePrompt';
 import { forgetHealthKitDevice } from '$lib/integrations/healthSyncState';
+import { clearBodyCache } from '$lib/stores/bodyCache';
+import { garminConnection } from '$lib/stores/garminConnection.svelte';
 
 /**
  * Forget everything that belongs to the signed-in user: stores, in-memory and
@@ -26,6 +28,19 @@ export function clearUserScopedState(): void {
   clearAllRpeDismissals();
   resetBodyDate();
   forgetHealthKitDevice(); // Apple Health: the next account goes through its own explainer and window
+  garminConnection.reset();
+}
+
+/**
+ * A provider's data was deleted server-side (unlink): forget the caches built from the
+ * athlete's workouts and health data, so the deleted rows don't stay on screen. The athlete
+ * store drops its own datasets (athleteStore.unlinkIntegration).
+ */
+export function clearProviderDataCaches(): void {
+  clearWorkoutPlanLinkCache();
+  void clearAllWorkoutDetailCache();
+  clearDashboardSummaryCache();
+  clearBodyCache();
 }
 
 /**

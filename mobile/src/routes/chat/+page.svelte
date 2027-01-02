@@ -33,6 +33,8 @@
   import CoachThreadHeader from '$lib/components/coach/CoachThreadHeader.svelte';
   import QuickReplies from '$lib/components/coach/QuickReplies.svelte';
   import AiDisclaimer from '$lib/components/coach/AiDisclaimer.svelte';
+  import { LEGAL_URLS } from '$lib/legalLinks';
+  import { dismissKeyboardOnDrag } from '$lib/keyboard';
   import ReportReplyButton from '$lib/components/coach/ReportReplyButton.svelte';
   import { isReportableMessageId } from '$lib/api/coachReports';
   import {
@@ -654,6 +656,19 @@
     if (!historyLoaded && !historyLoading) loadInitialHistory();
   });
 
+  /** The keyboard (or a growing composer) shortens the transcript: keep the latest message in view. */
+  function followShrink(node: HTMLElement) {
+    if (typeof ResizeObserver === 'undefined') return;
+    let lastHeight = node.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const h = node.clientHeight;
+      if (h < lastHeight && pinnedToBottom) node.scrollTop = node.scrollHeight;
+      lastHeight = h;
+    });
+    ro.observe(node);
+    return () => ro.disconnect();
+  }
+
   async function scrollToBottom() {
     await tick();
     if (chatContainer) {
@@ -1090,7 +1105,7 @@
     </div>
   {/if}
 
-  <div class="flex-1 overflow-y-auto flex flex-col min-h-0 {wide ? 'px-12 pt-10 pb-5' : 'px-5 pt-2 pb-4'}" bind:this={chatContainer} onscroll={onChatScroll} aria-live={wide ? 'polite' : undefined}>
+  <div class="flex-1 overflow-y-auto flex flex-col min-h-0 {wide ? 'px-12 pt-10 pb-5' : 'px-5 pt-2 pb-7'}" bind:this={chatContainer} {@attach dismissKeyboardOnDrag} {@attach followShrink} onscroll={onChatScroll} aria-live={wide ? 'polite' : undefined}>
     <div class="flex flex-col {wide ? 'w-full max-w-[680px] mx-auto gap-4' : 'gap-3.5'}">
     {#if locked && isFreshChat}
       <section aria-label="Coach" class="flex flex-col gap-6 {wide ? 'pt-[60px]' : 'pt-4'}">
@@ -1112,6 +1127,12 @@
         <h2 id="coach-intro-title" class="m-0 font-display font-normal text-[34px] leading-[1.1] text-text0">Ask about your workouts, plan, recovery or sleep</h2>
         <p class="m-0 mt-3 text-[16px] leading-relaxed text-text1">
           I'm an AI coach, not a person. I can see your workouts, plan, recovery and sleep, so you don't need to paste numbers in. I'll show you what I checked before I answer.
+          <a
+            href={LEGAL_URLS.aiTransparency}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-text1 underline underline-offset-2 hover:text-text0"
+          >How the AI works<span class="sr-only"> (opens in a new tab)</span></a>
         </p>
         <div aria-label="Suggested questions" class="flex flex-col gap-2.5 mt-6">
           {#each STARTER_PROMPTS as s (s)}
@@ -1203,7 +1224,13 @@
     </div>
   </div>
 
-  <div class="shrink-0 {wide ? 'w-[calc(100%-96px)] max-w-[680px] self-center flex flex-col gap-2.5 mb-8' : 'px-4 pt-1'}" style={wide ? undefined : 'padding-bottom: 12px;'}>
+  <div class="shrink-0 {wide ? 'w-[calc(100%-96px)] max-w-[680px] self-center flex flex-col gap-2.5 mb-8' : 'relative bg-bg0 px-4 pt-1'}" style={wide ? undefined : 'padding-bottom: 12px;'}>
+    {#if !wide}
+      <!-- The thread scrolls up under the composer: fade it out just above, so a card passing
+           behind isn't cut off by a hard edge. The list's bottom padding (pb-7) is taller than
+           the fade, so at the end of the scroll nothing sits under it. -->
+      <div aria-hidden="true" data-testid="composer-fade" class="pointer-events-none absolute inset-x-0 bottom-full h-5 bg-gradient-to-t from-bg0 to-transparent"></div>
+    {/if}
     {#if locked}
       <!-- Free (or the trial ended mid-chat): no composer. The big note covers a fresh chat. -->
       {#if !isFreshChat}<div class={wide ? '' : 'pb-2'}><PremiumNote feature="coach" compact /></div>{/if}
@@ -1300,6 +1327,9 @@
         bind:value={input}
         rows="1"
         maxlength="8000"
+        enterkeyhint="send"
+        autocapitalize="sentences"
+        autocomplete="off"
         oninput={() => {
           // The iPhone keyboard finishes its predicted word into the box after a send clears
           // it, leaving a lone space the next message started with. Nothing but whitespace
@@ -1308,13 +1338,15 @@
           resizeChatInput();
         }}
         onkeydown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) {
+          // Return sends (the key reads "send"); Shift + Return adds a line. Not while an IME
+          // is composing: there Return picks the candidate.
+          if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
             if (!loading) void send();
           }
         }}
         placeholder={wide ? 'Message your coach' : 'Ask about your training…'}
-        class="flex-1 min-w-0 min-h-11 max-h-[200px] py-3 bg-transparent border-0 text-sm leading-snug text-text0 placeholder:text-text2 outline-none resize-none overflow-hidden"
+        class="flex-1 min-w-0 min-h-11 max-h-[200px] py-3 bg-transparent border-0 text-[16px] leading-snug text-text0 placeholder:text-text2 outline-none resize-none overflow-hidden"
       ></textarea>
       <button
         type="submit"

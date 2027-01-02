@@ -7,11 +7,13 @@
   import Card from '$lib/components/Card.svelte';
   import {
     deleteCachedSummary,
-    getCachedSummary,
+    getCachedSummaryEntry,
     isCachedSummaryFresh,
     sanitizeAiSummary,
-    setCachedSummary
+    setCachedSummary,
+    type CachedSummary
   } from '$lib/stores/dashboardSummaryCache';
+  import { responseBasis, seriesLacksBasis, summaryFitsCard } from '$lib/utils/summaryBasis';
   import { getCacheOwner } from '$lib/stores/cacheOwner';
   import Tag from '$lib/components/Tag.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
@@ -19,6 +21,8 @@
   import Button from '$lib/components/ui/Button.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import GetSetUpCard, { type SetupStep } from '$lib/components/dashboard/GetSetUpCard.svelte';
+  import GarminDataNotes from '$lib/components/GarminDataNotes.svelte';
+  import { biometricFromGarmin, garminNeedsReconnect, workoutFromGarmin } from '$lib/utils/garminConnect';
   import { pageHeader } from '$lib/stores/pageHeader.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import WideToday from '$lib/components/wide/today/WideToday.svelte';
@@ -186,10 +190,11 @@
     },
     {
       title: 'Connect a wearable',
-      detail: 'Garmin or WHOOP · imports the last 90 days',
+      detail: 'Garmin or WHOOP · new data syncs from now on',
       done: isConnected,
       actionLabel: 'Connect',
       onAction: () => goto('/profile/connections'),
+      link: { label: 'Import past workouts', href: '/profile/connections/import' },
     },
     ...(premium
       ? [
@@ -221,6 +226,14 @@
   );
 
   const currentRow = $derived(current.row);
+
+  // Garmin attribution (brand guidelines): the readiness inputs shown came from Garmin. It goes
+  // on the end of the header's date eyebrow.
+  const garminSource = $derived(
+    biometricFromGarmin(currentRow) ||
+      (athleteStore.workoutsByLocalDay.get(todayIso) ?? []).some((w: any) => workoutFromGarmin(w))
+  );
+  const garminReconnect = $derived(garminNeedsReconnect(athleteStore.syncStatus));
 
   // --- Waiting for last night's sleep (design: empty states, page 2) ---
   /** Connected and has history, but today's row hasn't synced: readiness can't be computed yet. */
@@ -288,7 +301,7 @@
     return typeof v === 'number' && Number.isFinite(v);
   }
 
-  let analysisText = $state<string | null>(null);
+  let analysis = $state<CachedSummary | null>(null);
   let activeAnalysisKey: string | null = null;
   let summaryRequestSeq = 0;
   $effect(() => {
@@ -300,12 +313,12 @@
 
     // Read without subscribing: the request below writes this memo, and a subscribed read
     // re-ran the effect and sent the summary request a second time.
-    const cached = untrack(() => getCachedSummary(endDay));
+    const cached = untrack(() => getCachedSummaryEntry(endDay));
     if (cached !== undefined) {
-      const summary = sanitizeAiSummary(cached);
+      const summary = sanitizeAiSummary(cached.content);
       if (summary) {
-        if (summary !== cached) setCachedSummary(endDay, summary, false);
-        analysisText = summary;
+        if (summary !== cached.content) setCachedSummary(endDay, summary, false, cached.basis);
+        analysis = { content: summary, basis: cached.basis };
       } else {
         deleteCachedSummary(endDay);
       }
@@ -335,14 +348,15 @@
           ? sanitizeAiSummary(res.analysis.content)
           : '';
         const next = content ? content : null;
-        const analysis = res?.analysis;
+        const result = res?.analysis;
         const isProvisional =
-          analysis?.fallback === true || analysis?.stale === true;
+          result?.fallback === true || result?.stale === true;
+        const basis = responseBasis(result, next ?? '', untrack(() => getCachedSummaryEntry(endDay)));
         if (getCacheOwner() !== owner) return;
-        if (next && !isProvisional) setCachedSummary(endDay, next, requestedAt);
+        if (next && !isProvisional) setCachedSummary(endDay, next, requestedAt, basis);
 
         if (activeAnalysisKey !== requestKey) return;
-        if (next) analysisText = next;
+        if (next) analysis = { content: next, basis };
       } catch (e) {
         reportError(e, 'dashboard');
         if (activeAnalysisKey !== requestKey) return;
@@ -350,6 +364,38 @@
       }
     })();
   });
+
+  // --- The AI summary beside the readiness card (AST-33) ---
+  // The card reads the app's biometrics series; the summary is written server-side from its
+  // own read. Show the summary only when it quotes the row the card shows (or no recovery
+  // numbers at all), so it never cites numbers the card says don't exist; otherwise the
+  // form-only fallback stands in until the two agree.
+  /**
+   * The day whose recovery numbers the readiness card shows; null: none. The waiting card
+   * (last night not synced) shows Recovery, HRV and Sleep as not yet, so it has none.
+   */
+  const cardRecoveryDate = $derived(current.row && !waitingForSleep ? current.date : null);
+  const shownSummary = $derived(
+    analysis && summaryFitsCard(analysis.basis, cardRecoveryDate) ? analysis.content : null
+  );
+  // The summary quotes a row the loaded series lacks: the server has newer data than the
+  // app (e.g. last night synced after the series was loaded or cached). Refresh the series
+  // once per row; a missing series (still loading, or failed) has its own states below.
+  const basisRefreshed = new Set<string>();
+  $effect(() => {
+    const basis = analysis?.basis;
+    const series = athleteStore.biometrics?.series;
+    if (typeof basis !== 'string' || !series || !seriesLacksBasis(basis, series)) return;
+    const key = `${todayStr}:${basis}`;
+    if (basisRefreshed.has(key)) return;
+    basisRefreshed.add(key);
+    untrack(() => athleteStore.invalidate(['biometrics', 'state']));
+  });
+
+  // The biometrics series hasn't loaded (first start, nothing cached): the readiness card
+  // can't say "No data" yet. Failed: say it didn't load, with Retry.
+  const recoveryUnloaded = $derived(athleteStore.biometrics == null && athleteStore.initialLoadDone);
+  const recoveryLoadFailed = $derived(recoveryUnloaded && athleteStore.biometricsLoadFailed);
 
   const fallbackSummary = $derived.by(() => {
     const tsb = isFiniteNumber(todayTsb) ? todayTsb : null;
@@ -389,6 +435,11 @@
     form: isFiniteNumber(todayTsb) ? todayTsb : null,
     stale: current.isStale,
     notes: [
+      ...(recoveryLoadFailed
+        ? ["Recovery didn't load — check your connection"]
+        : recoveryUnloaded
+          ? ['Loading recovery…']
+          : []),
       ...(isCalibrating ? ['Calibrating · fitness and form firm up after 42 days'] : []),
       ...(carryOverLabel ? [carryOverLabel] : []),
       ...(current.isStale
@@ -570,7 +621,7 @@
         {ftp}
         provisional={waitingForSleep}
         readiness={waitingForSleep ? null : wideReadiness}
-        coachNote={analysisText ?? fallbackSummary}
+        coachNote={shownSummary ?? fallbackSummary}
         {premium}
         onPlanChanged={() => planReload++}
       />
@@ -598,7 +649,11 @@
     <RpePromptCard {todayIso} />
 
     <!-- Readiness Card -->
-    {#if !waitingForSleep}
+    {#if recoveryLoadFailed}
+      <LoadErrorCard title="Couldn't load recovery" retrying={checking} onretry={checkAgain} />
+    {:else if recoveryUnloaded}
+      <div aria-busy="true" aria-label="Loading readiness" class="h-[124px] rounded-[24px] bg-bg2 animate-pulse"></div>
+    {:else if !waitingForSleep}
     <Card class="!bg-bg2 !p-0">
       <a
         href={resolve('/readiness')}
@@ -665,7 +720,7 @@
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path></svg>
       </span>
       <div class="min-w-0 flex flex-col gap-2">
-        <span class="text-[13px] leading-[1.45] text-text1">{analysisText ?? fallbackSummary}</span>
+        <span class="text-[13px] leading-[1.45] text-text1">{shownSummary ?? fallbackSummary}</span>
         {#if !premium}
           <!-- Same hint as the wide coach card, so free accounts can find /upgrade from here. -->
           <PremiumNote feature="coach" compact />
@@ -673,6 +728,13 @@
       </div>
     </svelte:element>
     {/if}
+
+    {#if garminReconnect}
+      <a href={resolve('/profile/connections')} class="px-4 py-3 rounded-[16px] bg-bg1 border border-amber/30 text-[13px] text-text1 no-underline" data-testid="garmin-reconnect-banner">
+        Your Garmin connection has stopped syncing. <span class="text-blue">Reconnect with Garmin</span>
+      </a>
+    {/if}
+    <GarminDataNotes source={garminSource} />
   {/if}
 </div>
 

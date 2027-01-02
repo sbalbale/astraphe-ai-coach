@@ -1,14 +1,11 @@
 """Official Garmin (Connect Developer Program) push/ping ingestion.
 
-Sample payloads follow the Health API / Activity API notification formats: a JSON object
-keyed by summary type, each entry either the summary itself (PUSH) or
-``{userId, callbackURL}`` (PING).
+Notifications are JSON objects keyed by summary type; each entry is the summary itself (push)
+or ``{userId, callbackURL}`` (ping). The sample values below are made up.
 """
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import json
 import logging
 from datetime import date, datetime, timezone
@@ -152,8 +149,46 @@ def stubs(monkeypatch):
         order=[],
     )
     s.pmc.side_effect = lambda *a: s.order.append("pmc")
+    # Official connections by Garmin user id; tokens come back as stored (no refresh).
+    s.users = {"g-user-1": {"athlete_id": "ath-1", "access_token": "tok-abc", "auth_method": "oauth2"}}
+    s.mark_push = MagicMock()
+    s.device_model = MagicMock()
+    s.enqueue = AsyncMock(return_value=True)
+    s.spawned = []
+    monkeypatch.setattr(ing.garmin_official, "load_connection_by_garmin_user", lambda db, uid: s.users.get(uid))
+    monkeypatch.setattr(
+        ing.garmin_official, "get_valid_access_token", AsyncMock(side_effect=lambda db, aid, row=None: row["access_token"])
+    )
+    monkeypatch.setattr(ing.garmin_official, "mark_push_received", s.mark_push)
+    # Write-time connection check (garmin_official.still_connected): connected unless a test
+    # says otherwise. Calls are recorded as (athlete_id, connection_id, permission).
+    s.connected = True
+    s.connection_checks = []
+
+    def _still_connected(db, athlete_id, connection_id, permission=None):
+        s.connection_checks.append((athlete_id, connection_id, permission))
+        return s.connected(athlete_id, connection_id, permission) if callable(s.connected) else s.connected
+
+    monkeypatch.setattr(ing.garmin_official, "still_connected", _still_connected)
+    # Post-write check (garmin_official.connection_state): still connected unless a test
+    # says otherwise. Calls recorded as (athlete_id, connection_id, permission).
+    s.after_write = True
+    s.post_checks = []
+
+    def _connection_state(db, athlete_id, connection_id, permission=None):
+        s.post_checks.append((athlete_id, connection_id, permission))
+        return s.after_write(athlete_id, connection_id, permission) if callable(s.after_write) else s.after_write
+
+    monkeypatch.setattr(ing.garmin_official, "connection_state", _connection_state)
+    s.undo = MagicMock(return_value={})
+    monkeypatch.setattr(ing.garmin_official, "purge_garmin_data", s.undo)
+    monkeypatch.setattr(ing.garmin_official, "_after_purge", AsyncMock())
+    monkeypatch.setattr(ing.garmin_official, "record_device_model", s.device_model)
+    import app.services.garmin_official_jobs as jobs
+
+    monkeypatch.setattr(jobs, "acquire_file_download_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(jobs, "enqueue_activity_file", s.enqueue)
     monkeypatch.setattr(ing, "CALLBACK_RETRY_DELAYS_S", (0, 0))
-    monkeypatch.setattr(ing, "FILE_WAIT_FOR_SUMMARY_DELAYS_S", (0,))
     monkeypatch.setattr(ing.garmin_svc, "_streams_already_stored", s.stored)
     import app.services.processing as processing
 
@@ -175,7 +210,15 @@ def stubs(monkeypatch):
     monkeypatch.setattr(weight, "save_garmin_weigh_ins", s.weigh)
     monkeypatch.setattr(ci, "invalidate_athlete_caches", AsyncMock())
 
+    import app.services.coach_notifications as coach_notifications
+
+    async def post_workout_debrief(db, athlete_id, workout_id):
+        return None
+
+    monkeypatch.setattr(coach_notifications, "post_workout_debrief", post_workout_debrief)
+
     def _spawn(coro):
+        s.spawned.append(coro.cr_code.co_name)
         coro.close()
         s.order.append("debrief")
         s.debrief()
@@ -279,7 +322,11 @@ def test_push_of_every_type_goes_through_existing_save_paths(stubs):
     wp = stubs.workout.await_args_list[0].args[0]
     assert wp.source == "garmin" and wp.garmin_activity_id == 21047282990
     assert stubs.workout.await_args_list[0].kwargs == {"skip_tss_recalc": True, "skip_daily_strain_refresh": True}
+    db.table.return_value.update.assert_any_call({"via_garmin_api": True})
     db.table.return_value.update.assert_any_call({"device_name": "Forerunner 965"})
+    # Metadata writes are bound to the connection generation the batch was read against.
+    stubs.device_model.assert_any_call(db, "g-user-1", "Forerunner 965", connection_id=None)
+    stubs.mark_push.assert_called_once_with(db, "ath-1", connection_id=None)  # once per athlete per notification
     # Only labels a row whose own source is Garmin.
     db.table.return_value.update.return_value.eq.return_value.eq.assert_any_call("source", "garmin")
     stubs.streams.assert_called_once()
@@ -289,6 +336,7 @@ def test_push_of_every_type_goes_through_existing_save_paths(stubs):
     stubs.strain.assert_called_once()
     assert stubs.strain.call_args.args[1:] == ("ath-1", datetime.fromtimestamp(T0, tz=timezone.utc))
     assert stubs.order == ["pmc", "debrief"]
+    assert stubs.spawned == ["post_workout_debrief"]  # the details completed it: no delay
 
     # Health summaries.
     stubs.hr.assert_awaited_once()
@@ -299,7 +347,7 @@ def test_push_of_every_type_goes_through_existing_save_paths(stubs):
     assert any(b.resting_hr == 48 for b in bios)
     assert any(b.hrv_rmssd == 62 for b in bios)
     assert any(b.sleep_duration_min == 420 for b in bios)
-    assert all(c.kwargs == {"skip_pmc_recalc": True} for c in stubs.bio.call_args_list)
+    assert all(c.kwargs == {"skip_pmc_recalc": True, "via_garmin_api": True} for c in stubs.bio.call_args_list)
     stubs.weigh.assert_called_once()
     assert stubs.weigh.call_args.args[2][0]["weight_kg"] == 70.3
 
@@ -326,7 +374,7 @@ def test_unique_race_on_save_is_retried_once(stubs, monkeypatch):
 
 def test_unlinked_user_is_skipped(stubs):
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(data=[])
+    stubs.users.clear()
     stats = _run(ing.process_notification({"activities": [ACTIVITY], "dailies": [DAILY]}, db))
     assert stats == {"saved": 0, "skipped": 2, "failed": 0}
     stubs.workout.assert_not_awaited()
@@ -473,7 +521,8 @@ def test_activity_file_before_summary_is_skipped_without_download(stubs, mock_ht
              "callbackURL": "https://apis.garmin.com/wellness-api/rest/activityFile?id=5"}
     stats = _run(ing.process_notification({"activityFiles": [entry]}, db))
     assert stats == {"saved": 0, "skipped": 1, "failed": 0}
-    assert mock_http.calls == []
+    assert mock_http.calls == []  # the single-use URL is kept, not spent
+    stubs.enqueue.assert_awaited_once_with(entry, connection_id=None)
 
 
 # ---------------------------------------------------------------------------
@@ -487,22 +536,30 @@ def test_backfill_is_off_by_default():
                                   datetime(2025, 1, 1, tzinfo=timezone.utc), datetime(2025, 2, 1, tzinfo=timezone.utc)))
 
 
-def test_backfill_splits_into_90_day_windows(monkeypatch, mock_http):
+def test_backfill_splits_into_one_month_windows_with_a_fresh_token(monkeypatch, mock_http):
     monkeypatch.setattr(ing.settings, "GARMIN_BACKFILL_ENABLED", True)
     mock_http.routes["https://apis.garmin.com/wellness-api/rest/backfill/sleeps"] = httpx.Response(202)
+    token = AsyncMock(return_value="tok-fresh")
+    monkeypatch.setattr(ing.garmin_official, "get_valid_access_token", token)
     db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = (
-        SimpleNamespace(data=[{"access_token": "tok-abc"}])
-    )
     start = datetime(2025, 1, 1, tzinfo=timezone.utc)
-    end = datetime(2025, 7, 1, tzinfo=timezone.utc)  # 181 days -> 3 windows
+    end = datetime(2025, 3, 1, tzinfo=timezone.utc)  # 59 days -> 2 windows
     statuses = _run(ing.request_backfill(db, "ath-1", "sleeps", start, end))
-    assert statuses == [202, 202, 202]
+    assert statuses == [202, 202]
+    token.assert_awaited_once_with(db, "ath-1")
     params = [dict(c.url.params) for c in mock_http.calls]
     assert params[0]["summaryStartTimeInSeconds"] == str(int(start.timestamp()))
     assert params[-1]["summaryEndTimeInSeconds"] == str(int(end.timestamp()))
-    assert all(int(p["summaryEndTimeInSeconds"]) - int(p["summaryStartTimeInSeconds"]) <= 90 * 86400 for p in params)
-    assert all(c.headers["Authorization"] == "Bearer tok-abc" for c in mock_http.calls)
+    assert all(int(p["summaryEndTimeInSeconds"]) - int(p["summaryStartTimeInSeconds"]) <= 30 * 86400 for p in params)
+    assert all(c.headers["Authorization"] == "Bearer tok-fresh" for c in mock_http.calls)
+
+
+def test_backfill_without_an_official_connection_raises(monkeypatch):
+    monkeypatch.setattr(ing.settings, "GARMIN_BACKFILL_ENABLED", True)
+    monkeypatch.setattr(ing.garmin_official, "get_valid_access_token", AsyncMock(return_value=None))
+    with pytest.raises(LookupError):
+        _run(ing.request_backfill(MagicMock(), "ath-1", "sleeps",
+                                  datetime(2025, 1, 1, tzinfo=timezone.utc), datetime(2025, 1, 2, tzinfo=timezone.utc)))
 
 
 def test_backfill_rejects_unknown_type(monkeypatch):
@@ -523,6 +580,9 @@ class _FakeRedis:
     async def delete(self, key):
         self.store.pop(key, None)
 
+    async def exists(self, key):
+        return int(key in self.store)
+
     async def set(self, key, value, nx=False, ex=None):
         if nx and key in self.store:
             return None
@@ -530,29 +590,94 @@ class _FakeRedis:
         return True
 
 
-def _signed(body: bytes, secret: bytes = b"shh") -> dict:
-    return {"content-type": "application/json",
-            "X-Garmin-Signature": hmac.new(secret, body, hashlib.sha256).hexdigest()}
+class _JobsTable:
+    """garmin_webhook_jobs: insert (unique dedupe_key), update / delete by id, claim."""
+
+    def __init__(self):
+        self.rows: list[dict] = []
+        self.fail = False
+
+    def query(self):
+        return _JobsQuery(self)
+
+
+class _JobsQuery:
+    def __init__(self, t: _JobsTable):
+        self.t, self.op, self.payload, self.id = t, None, None, None
+
+    def insert(self, row):
+        self.op, self.payload = "insert", dict(row)
+        return self
+
+    def update(self, payload):
+        self.op, self.payload = "update", dict(payload)
+        return self
+
+    def delete(self):
+        self.op = "delete"
+        return self
+
+    def eq(self, col, val):
+        assert col == "id"
+        self.id = val
+        return self
+
+    def execute(self):
+        if self.t.fail:
+            raise RuntimeError("jobs table down")
+        if self.op == "insert":
+            key = self.payload.get("dedupe_key")
+            if key and any(r.get("dedupe_key") == key for r in self.t.rows):
+                raise RuntimeError('duplicate key value violates unique constraint "garmin_webhook_jobs_dedupe_key_key" (23505)')
+            self.t.rows.append({"attempts": 0, **self.payload})
+        elif self.op == "update":
+            for r in self.t.rows:
+                if r["id"] == self.id:
+                    r.update(self.payload)
+        elif self.op == "delete":
+            self.t.rows = [r for r in self.t.rows if r["id"] != self.id]
+        return SimpleNamespace(data=[])
+
+
+def _db_with_jobs(athlete_id="ath-1"):
+    """A MagicMock db (users come from the stubs fixture) with a real garmin_webhook_jobs."""
+    db = _db_with_user(athlete_id)
+    jobs_table = _JobsTable()
+    plain = db.table
+
+    def table(name):
+        return jobs_table.query() if name == "garmin_webhook_jobs" else plain(name)
+
+    db.table = MagicMock(side_effect=table)
+    db.jobs = jobs_table
+    return db
 
 
 def test_webhook_push_end_to_end_with_dedupe(monkeypatch, stubs):
-    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh")
+    import app.services.garmin_official_jobs as jobs
+
+    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_PATH_TOKEN", "hook-tok")
     redis = _FakeRedis()
-    monkeypatch.setattr(sync_router, "get_redis", lambda: redis)
-    db = _db_with_user()
+    monkeypatch.setattr(jobs, "get_redis", lambda: redis)
+    db = _db_with_jobs()
     app.dependency_overrides[get_admin_db] = lambda: db
     body = json.dumps({"activities": [ACTIVITY], "bodyComps": [BODY_COMP]}).encode()
     try:
         client = TestClient(app)
-        bad = client.post("/v1/sync/garmin/webhook", content=body, headers=_signed(body, b"wrong"))
-        first = client.post("/v1/sync/garmin/webhook", content=body, headers=_signed(body))
-        again = client.post("/v1/sync/garmin/webhook", content=body, headers=_signed(body))
+        hdr = {"content-type": "application/json"}
+        bad = client.post("/v1/sync/garmin/webhook/wrong-tok", content=body, headers=hdr)
+        first = client.post("/v1/sync/garmin/webhook/hook-tok", content=body, headers=hdr)
+        again = client.post("/v1/sync/garmin/webhook/hook-tok", content=body, headers=hdr)
     finally:
         app.dependency_overrides.clear()
-    assert bad.status_code == 401
+    assert bad.status_code == 404
     assert first.status_code == 200 and again.status_code == 200
     assert stubs.workout.await_count == 1  # the duplicate body was not processed again
     stubs.weigh.assert_called_once()
+    # Done: the job is gone, the body is remembered in Redis. What is left is the device
+    # activity's delayed debrief (its details / file may still come).
+    assert [(j["kind"], j["payload"]["workout_id"]) for j in db.jobs.rows] == [("debrief", "w-1")]
+    assert list(redis.store) == [f"garmin_webhook_seen:{jobs.body_digest(body)}"]
 
 
 def test_path_token_route_gates_on_the_configured_token(monkeypatch, stubs):
@@ -573,3 +698,211 @@ def test_path_token_route_gates_on_the_configured_token(monkeypatch, stubs):
     assert unset.status_code == 404 and wrong.status_code == 404
     assert right.status_code == 200
     assert any(c.args[0].hrv_rmssd == 62 for c in stubs.bio.call_args_list)
+
+
+# ---------------------------------------------------------------------------
+# skinTemp / pulseOx (the poll read both from get_sleep_data; the Health API splits them)
+
+SKIN_TEMP = {
+    "userId": "g-user-1",
+    "summaryId": "x3a4f-65f83c38",
+    "calendarDate": "2025-12-29",
+    "avgDeviationCelsius": -0.4,
+    "durationInSeconds": 25200,
+    "startTimeInSeconds": T0 - 30000,
+    "startTimeOffsetInSeconds": -18000,
+}
+
+# The SLEEP window above: T0-30000 .. T0-3600 (440 min). One sample a minute across it
+# (alternating 94 / 96), plus a low reading before bedtime and a 0 that must not count.
+_BED, _WAKE = T0 - 30000, T0 - 3600
+_POX_START = _BED - 600
+_NIGHT_SAMPLES = {str(600 + 60 * i): (94 if i % 2 else 96) for i in range((_WAKE - _BED) // 60)}
+PULSE_OX = {
+    "userId": "g-user-1",
+    "summaryId": "x3a4f-pox-1",
+    "calendarDate": "2025-12-29",
+    "startTimeInSeconds": _POX_START,
+    "durationInSeconds": 86400,
+    "startTimeOffsetInSeconds": -18000,
+    "timeOffsetSpo2Values": {"0": 88, **_NIGHT_SAMPLES, "1830": 0},
+    "onDemand": False,
+}
+
+_PERIOD_ROW = {
+    "date": "2025-12-29",
+    "started_at": datetime.fromtimestamp(_BED, tz=timezone.utc).isoformat(),
+    "ended_at": datetime.fromtimestamp(_WAKE, tz=timezone.utc).isoformat(),
+    "is_nap": False,
+}
+_NAP_ROW = {
+    "date": "2025-12-29",
+    "started_at": datetime.fromtimestamp(T0 + 20000, tz=timezone.utc).isoformat(),
+    "ended_at": datetime.fromtimestamp(T0 + 21800, tz=timezone.utc).isoformat(),
+    "is_nap": True,
+}
+_BIO_ROW = {"date": "2025-12-29", "spo2_pct": None, "metric_sources": {"sleep_duration_min": "garmin"}}
+
+
+def _db_with_nights(periods, bios=(_BIO_ROW,)):
+    db = _db_with_user()
+    sel = db.table.return_value.select.return_value
+    # sleep_periods: .eq(athlete).eq(source).in_(date); biometrics: .eq(athlete).in_(date)
+    sel.eq.return_value.eq.return_value.in_.return_value.execute.return_value = SimpleNamespace(data=list(periods))
+    sel.eq.return_value.in_.return_value.execute.return_value = SimpleNamespace(data=list(bios))
+    return db
+
+
+def test_skin_temp_maps_to_skin_temp_deviation_like_the_poll():
+    sleep = ing.skin_temp_sleep_shape(SKIN_TEMP)
+    bio = ing.garmin_svc._daily_biometrics_from_garmin(date(2025, 12, 29), sleep, None, None)
+    assert bio.source == "garmin" and bio.external_id == "garmin:2025-12-29"
+    assert bio.skin_temp_deviation_c == -0.4
+    assert bio.skin_temp is None and bio.spo2_pct is None and bio.sleep_duration_min is None
+    # 0.0 is a real "no change" reading (Garmin sends the summary only once calibrated).
+    zero = ing.garmin_svc._daily_biometrics_from_garmin(
+        date(2025, 12, 29), ing.skin_temp_sleep_shape({**SKIN_TEMP, "avgDeviationCelsius": 0.0}), None, None
+    )
+    assert zero.skin_temp_deviation_c == 0.0
+    assert ing.skin_temp_sleep_shape({**SKIN_TEMP, "avgDeviationCelsius": None}) is None
+    assert ing.skin_temp_sleep_shape({k: v for k, v in SKIN_TEMP.items() if k != "avgDeviationCelsius"}) is None
+    assert ing.skin_temp_sleep_shape({**SKIN_TEMP, "avgDeviationCelsius": "n/a"}) is None
+
+
+def test_skin_temp_push_saves_deviation(stubs):
+    stats = _run(ing.process_notification({"skinTemp": [SKIN_TEMP]}, _db_with_user()))
+    assert stats == {"saved": 1, "skipped": 0, "failed": 0}
+    bio = stubs.bio.call_args.args[0]
+    assert (bio.date, bio.source, bio.skin_temp_deviation_c) == (date(2025, 12, 29), "garmin", -0.4)
+    assert stubs.bio.call_args.kwargs == {"skip_pmc_recalc": True, "via_garmin_api": True}
+
+
+@pytest.mark.parametrize("body", [
+    {"skinTemp": [SKIN_TEMP]}, {"dailies": [DAILY]}, {"sleeps": [SLEEP]},
+    {"hrv": [{"userId": "g-user-1", "calendarDate": "2025-12-29", "lastNightAvg": 62}]},
+])
+def test_health_pushes_mark_biometrics_in_the_same_write(stubs, monkeypatch, body):
+    # What an official disconnect purges: the marker goes in with the values
+    # (process_and_save_biometrics(via_garmin_api=True)), not in a separate best-effort
+    # UPDATE afterwards that could fail and leave the values unpurgeable.
+    marks = []
+    monkeypatch.setattr(ing, "_mark_via_api", lambda db, table, athlete_id, **m: marks.append((table, athlete_id, m)))
+    _run(ing.process_notification(body, _db_with_user()))
+    assert stubs.bio.call_args_list
+    assert all(c.kwargs.get("via_garmin_api") is True for c in stubs.bio.call_args_list)
+    assert not any(table == "biometrics" for table, _, _ in marks)
+
+
+@pytest.mark.parametrize("dev", [None, 42.0])
+def test_skin_temp_missing_or_implausible_is_skipped(stubs, dev):
+    stats = _run(ing.process_notification({"skinTemp": [{**SKIN_TEMP, "avgDeviationCelsius": dev}]}, _db_with_user()))
+    assert stats == {"saved": 0, "skipped": 1, "failed": 0}
+    stubs.bio.assert_not_called()
+    stubs.pmc.assert_not_awaited()
+
+
+def test_pulse_ox_sleep_average_ignores_zero_and_out_of_window():
+    samples = ing._spo2_samples(PULSE_OX)
+    assert all(pct > 0 for _, pct in samples)
+    bed = datetime.fromtimestamp(_BED, tz=timezone.utc)
+    wake = datetime.fromtimestamp(_WAKE, tz=timezone.utc)
+    assert ing.sleep_spo2_from_pulse_ox(samples, bed, wake) == 95.0  # not pulled down by 88 or 0
+    # Too few samples in the window -> no value.
+    late = datetime.fromtimestamp(_WAKE - 5 * 60, tz=timezone.utc)
+    assert ing.sleep_spo2_from_pulse_ox(samples, late, wake) is None
+    # Samples covering only part of the night (a summary that ends at midnight) -> no value.
+    first_hour = [(ts, pct) for ts, pct in samples if ts < _BED + 3600]
+    assert len(first_hour) >= ing.MIN_SLEEP_SPO2_SAMPLES
+    assert ing.sleep_spo2_from_pulse_ox(first_hour, bed, wake) is None
+    assert ing._spo2_samples({**PULSE_OX, "timeOffsetSpo2Values": {"0": 0, "60": None}}) == []
+    assert ing._spo2_samples({**PULSE_OX, "timeOffsetSpo2Values": None}) == []
+
+
+@pytest.mark.parametrize("key", ["pulseOx", "pulseox"])
+def test_pulse_ox_fills_spo2_for_night_without_sleep_spo2(stubs, key):
+    db = _db_with_nights([_PERIOD_ROW, _NAP_ROW])
+    stats = _run(ing.process_notification({key: [PULSE_OX]}, db))
+    assert stats == {"saved": 1, "skipped": 0, "failed": 0}
+    bio = stubs.bio.call_args.args[0]
+    assert (bio.date, bio.source, bio.external_id, bio.spo2_pct) == (
+        date(2025, 12, 29), "garmin", "garmin:2025-12-29", 95.0
+    )
+    # Only SpO2: nothing else on the day is overwritten.
+    assert bio.sleep_duration_min is None and bio.sleep_bedtime is None and bio.hrv_rmssd is None
+    # Checks Garmin's own night ending on calendarDate and the next one (summary spans midnight).
+    sel = db.table.return_value.select.return_value
+    sel.eq.return_value.eq.assert_any_call("source", "garmin")
+    sel.eq.return_value.eq.return_value.in_.assert_called_with("date", ["2025-12-29", "2025-12-30"])
+    db.table.assert_any_call("sleep_periods")
+
+
+@pytest.mark.parametrize("sources", [{"spo2_pct": "garmin"}, {}, None])
+def test_pulse_ox_leaves_garmin_or_unattributed_spo2_alone(stubs, sources):
+    bio = {**_BIO_ROW, "spo2_pct": 96.0, "metric_sources": sources}
+    stats = _run(ing.process_notification({"pulseOx": [PULSE_OX]}, _db_with_nights([_PERIOD_ROW], [bio])))
+    assert stats == {"saved": 0, "skipped": 1, "failed": 0}
+    stubs.bio.assert_not_called()
+
+
+def test_pulse_ox_over_other_provider_spo2_goes_to_source_priority(stubs):
+    bio = {**_BIO_ROW, "spo2_pct": 97.0, "metric_sources": {"spo2_pct": "whoop"}}
+    stats = _run(ing.process_notification({"pulseOx": [PULSE_OX]}, _db_with_nights([_PERIOD_ROW], [bio])))
+    assert stats["saved"] == 1
+    assert stubs.bio.call_args.args[0].spo2_pct == 95.0  # the merge decides which wins
+
+
+@pytest.mark.parametrize("change", [
+    {"onDemand": True},
+    {"timeOffsetSpo2Values": {}},
+    {"timeOffsetSpo2Values": {k: 0 for k in _NIGHT_SAMPLES}},
+    {"timeOffsetSpo2Values": dict(list(_NIGHT_SAMPLES.items())[:60])},  # first hour only
+    {"calendarDate": None},
+])
+def test_pulse_ox_spot_check_empty_zero_or_partial_is_skipped(stubs, change):
+    stats = _run(ing.process_notification({"pulseOx": [{**PULSE_OX, **change}]}, _db_with_nights([_PERIOD_ROW])))
+    assert stats == {"saved": 0, "skipped": 1, "failed": 0}
+    stubs.bio.assert_not_called()
+
+
+def test_pulse_ox_before_its_sleep_is_skipped(stubs):
+    for rows in ([], [_NAP_ROW], [{**_PERIOD_ROW, "ended_at": None}]):
+        stubs.bio.reset_mock()
+        stats = _run(ing.process_notification({"pulseOx": [PULSE_OX]}, _db_with_nights(rows)))
+        assert stats == {"saved": 0, "skipped": 1, "failed": 0}
+        stubs.bio.assert_not_called()
+
+
+def test_respiration_and_user_metrics_are_still_acknowledged_only(stubs):
+    payload = {
+        "respiration": [{"userId": "g-user-1", "summaryId": "r1", "timeOffsetEpochToBreaths": {"0": 14.6}}],
+        "allDayRespiration": [{"userId": "g-user-1", "summaryId": "r2"}],
+        "userMetrics": [{"userId": "g-user-1", "summaryId": "u1", "calendarDate": "2025-12-29", "vo2Max": 48.0}],
+    }
+    assert ing.summary_types_in(payload) == []
+    assert ing.summary_types_in({**payload, "skinTemp": [SKIN_TEMP]}) == ["skinTemp"]
+
+
+def test_purge_clears_new_garmin_fields():
+    """skin_temp_deviation_c / spo2_pct written from skinTemp / pulseOx carry
+    metric_sources='garmin', so the official purge (HEALTH_EXPORT withdrawn) removes them."""
+    from app.services import garmin_official
+
+    row = {
+        "id": "b-1",
+        "date": "2027-01-01",
+        "via_garmin_api": True,
+        "skin_temp_deviation_c": 0.4,
+        "spo2_pct": 95.0,
+        "hrv_rmssd": 60.0,
+        "metric_sources": {"skin_temp_deviation_c": "garmin", "spo2_pct": "garmin", "hrv_rmssd": "whoop"},
+        "hrv_source": "whoop",
+    }
+    db = MagicMock()
+    chain = db.table.return_value.select.return_value.eq.return_value
+    chain.order.return_value.limit.return_value.execute.return_value = SimpleNamespace(data=[row])
+    garmin_official._purge_health(db, "ath-1", None)
+    update = db.table.return_value.update.call_args_list[-1].args[0]
+    assert update["skin_temp_deviation_c"] is None
+    assert update["spo2_pct"] is None
+    assert update["metric_sources"] == {"hrv_rmssd": "whoop"}
+    assert "hrv_rmssd" not in update

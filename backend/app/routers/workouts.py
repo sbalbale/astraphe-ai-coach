@@ -215,6 +215,11 @@ def get_workouts(
         d = _duration_secs(r)
         if d is not None:
             r["duration_secs"] = d
+        # The recording device ("Forerunner 965") for "Garmin [device]" attribution; Garmin
+        # names manual activities "unknown", which is no device.
+        if "device_name" in r:
+            name = r["device_name"]
+            r["device_name"] = name.strip() if isinstance(name, str) and name.strip().lower() not in ("", "unknown") else None
     if cache_name:
         set_cached_sync(athlete_id, cache_name, rows, LIST_TTL)
     return rows

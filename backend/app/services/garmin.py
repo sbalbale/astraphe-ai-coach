@@ -57,6 +57,8 @@ from app.services.processing import (
 logger = logging.getLogger(__name__)
 
 PROVIDER = "garmin"
+AUTH_METHOD_OAUTH2 = "oauth2"
+AUTH_METHOD_CREDENTIAL = "credential"
 
 # Small per-request pause so a full backfill doesn't hammer Garmin's API and
 # risk a 429 lockout (see module docstring).
@@ -270,7 +272,7 @@ def get_client_for_athlete(athlete_id: str, db: Any) -> Garmin | None:
         .execute()
     )
     row = getattr(res, "data", None) if res else None
-    if row and row.get("auth_method") == "oauth2":
+    if row and row.get("auth_method") == AUTH_METHOD_OAUTH2:
         # An official (OAuth2) connection: a bearer token, not a garminconnect session.
         return None
     blob = row.get("access_token") if row else None
@@ -304,6 +306,7 @@ def _claim_sync_lock(db: Any, athlete_id: str) -> bool:
         .update({"refresh_lock_expires_at": lock_until})
         .eq("athlete_id", athlete_id)
         .eq("provider", PROVIDER)
+        .eq("auth_method", AUTH_METHOD_CREDENTIAL)
         .lt("refresh_lock_expires_at", now.isoformat())
         .execute()
     )
@@ -314,7 +317,7 @@ def _release_sync_lock(db: Any, athlete_id: str) -> None:
     now = datetime.now(timezone.utc).isoformat()
     db.table("oauth_tokens").update({"refresh_lock_expires_at": now}).eq(
         "athlete_id", athlete_id
-    ).eq("provider", PROVIDER).execute()
+    ).eq("provider", PROVIDER).eq("auth_method", AUTH_METHOD_CREDENTIAL).execute()
 
 
 def _cooldown_sync_lock(db: Any, athlete_id: str, seconds: int) -> None:
@@ -326,23 +329,64 @@ def _cooldown_sync_lock(db: Any, athlete_id: str, seconds: int) -> None:
     until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
     db.table("oauth_tokens").update({"refresh_lock_expires_at": until}).eq(
         "athlete_id", athlete_id
-    ).eq("provider", PROVIDER).execute()
+    ).eq("provider", PROVIDER).eq("auth_method", AUTH_METHOD_CREDENTIAL).execute()
+
+
+class GarminOfficialConnected(Exception):
+    """The athlete already has an official (OAuth2) Garmin connection; a credential
+    session must never replace it."""
+
+
+def _credential_payload(client: Garmin, external_user_id: str | None) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "access_token": serialize_session(client),
+        "refresh_token": None,
+    }
+    if external_user_id:
+        payload["external_user_id"] = external_user_id
+    return payload
 
 
 def persist_session(
     db: Any, athlete_id: str, client: Garmin, external_user_id: str | None = None
 ) -> None:
-    """Re-save the (possibly rotated) session tokens after use."""
-    payload: dict[str, Any] = {
-        "athlete_id": athlete_id,
-        "provider": PROVIDER,
-        "access_token": serialize_session(client),
-        "refresh_token": None,
-        "auth_method": "credential",
-    }
-    if external_user_id:
-        payload["external_user_id"] = external_user_id
-    db.table("oauth_tokens").upsert(payload, on_conflict="athlete_id,provider").execute()
+    """Re-save the (possibly rotated) session tokens after a poll/backfill. Update only,
+    and only on a credential row: if the athlete switched to the official connection
+    while this poll ran, the OAuth2 row is left alone (and nothing is re-created after a
+    disconnect)."""
+    db.table("oauth_tokens").update(_credential_payload(client, external_user_id)).eq(
+        "athlete_id", athlete_id
+    ).eq("provider", PROVIDER).eq("auth_method", AUTH_METHOD_CREDENTIAL).execute()
+
+
+def connect_credential_session(
+    db: Any, athlete_id: str, client: Garmin, external_user_id: str | None = None
+) -> None:
+    """First save after a password login: create the credential row, or refresh an
+    existing credential row. Raises GarminOfficialConnected when an official (OAuth2)
+    row exists: that connection is never overwritten by the unofficial one."""
+    res = (
+        db.table("oauth_tokens")
+        .select("auth_method")
+        .eq("athlete_id", athlete_id)
+        .eq("provider", PROVIDER)
+        .maybe_single()
+        .execute()
+    )
+    row = getattr(res, "data", None) if res else None
+    if row and row.get("auth_method") == AUTH_METHOD_OAUTH2:
+        raise GarminOfficialConnected("official Garmin connection exists")
+    if row:
+        persist_session(db, athlete_id, client, external_user_id)
+        return
+    db.table("oauth_tokens").insert(
+        {
+            "athlete_id": athlete_id,
+            "provider": PROVIDER,
+            "auth_method": AUTH_METHOD_CREDENTIAL,
+            **_credential_payload(client, external_user_id),
+        }
+    ).execute()
 
 
 # --------------------------------------------------------------------------
@@ -360,6 +404,8 @@ _SPORT_MAP: dict[str, str] = {
     "street_running": "run",
     "ultra_run": "run",
     "virtual_run": "run",
+    "indoor_running": "run",
+    "obstacle_run": "run",
     "cycling": "bike",
     "road_biking": "bike",
     "mountain_biking": "bike",
@@ -371,6 +417,16 @@ _SPORT_MAP: dict[str, str] = {
     "e_bike_ride": "bike",
     "e_bike_mountain": "bike",
     "handcycling": "bike",
+    # Names the official Activity API sends (uppercase there; matched lowercased).
+    "recumbent_cycling": "bike",
+    "ebiking": "bike",
+    "e_bike_fitness": "bike",
+    "emountainbiking": "bike",
+    "downhill_biking": "bike",
+    "enduro_mtb": "bike",
+    "e_enduro_mtb": "bike",
+    "indoor_handcycling": "bike",
+    "bmx": "bike",
     "swimming": "swim",
     "lap_swimming": "swim",
     "open_water_swimming": "swim",
@@ -405,6 +461,9 @@ def map_garmin_connect_sport(type_key: str | None) -> str:
     key = (type_key or "").strip().lower()
     if key in _SPORT_MAP:
         return _SPORT_MAP[key]
+    # The official API versions some types (ROWING_V2, KAYAKING_V2, ...).
+    if key.endswith("_v2") and key[:-3] in _SPORT_MAP:
+        return _SPORT_MAP[key[:-3]]
     # Garmin versions some keys (on-water rowing came through as something other than
     # "rowing", so 27 sessions were stored as "other" and never matched Strava's "row").
     if "rowing" in key:
@@ -636,7 +695,12 @@ def _extract_fit_bytes(original_zip_bytes: bytes) -> bytes | None:
         )
 
 
-def _persist_activity_laps(db: Any, workout_id: str, athlete_id: str, laps: list[dict]) -> None:
+def _persist_activity_laps(
+    db: Any, workout_id: str, athlete_id: str, laps: list[dict], source: str = "garmin"
+) -> None:
+    """Replace the workout's laps. ``source``: the provider whose data these are (Garmin,
+    for the credential sync and the official ingest; ``file_import`` for history import),
+    recorded per lap so provider_purge deletes only that provider's laps."""
     if not laps:
         return
     db.table("activity_laps").delete().eq("workout_id", workout_id).execute()
@@ -657,6 +721,7 @@ def _persist_activity_laps(db: Any, workout_id: str, athlete_id: str, laps: list
             "average_speed": lap.get("average_speed") or 0,
             "total_elevation_gain": lap.get("total_elevation_gain"),
             "raw_lap": lap,
+            "source": source,
         }
         for lap in laps
     ]
@@ -791,6 +856,8 @@ def _parse_fit(fit_bytes: bytes, activity_id: Any = None) -> dict[str, Any] | No
                             "ascent": frame.get_value("total_ascent", fallback=None),
                             "avg_speed": frame.get_value("enhanced_avg_speed", fallback=None)
                             or frame.get_value("avg_speed", fallback=None),
+                            # The watch's post-activity self-evaluation (0-100, 10 per CR10 step).
+                            "workout_rpe": frame.get_value("workout_rpe", fallback=None),
                         }
                     )
 
@@ -996,8 +1063,12 @@ def _streams_already_stored(db: Any, workout_id: str) -> bool:
 
 
 def _upsert_activity_streams(
-    db: Any, workout_id: str, athlete_id: str, time_series: dict[str, Any]
+    db: Any, workout_id: str, athlete_id: str, time_series: dict[str, Any], source: str = "garmin"
 ) -> bool:
+    """Store the workout's stream, replacing any stored one. ``source`` (the provider whose
+    data it is: Garmin by default, ``file_import`` for history import) is recorded on the
+    row, also when this replaces another provider's stream (a Garmin FIT file over a Strava
+    stream): the stream is then Garmin's, and a Garmin purge deletes it."""
     if not time_series:
         return False
     storage_path, byte_size = stream_storage.upload_time_series_gzip(
@@ -1011,6 +1082,7 @@ def _upsert_activity_streams(
         "byte_size": byte_size,
         "content_encoding": stream_storage.CONTENT_ENCODING,
         "resolution_seconds": 1,
+        "source": source,
     }
     existing = (
         db.table("activity_streams")
@@ -1957,7 +2029,7 @@ def _write_poll_cursor(db: Any, athlete_id: str, day: date) -> None:
     try:
         db.table("oauth_tokens").update({"last_synced_on": day.isoformat()}).eq(
             "athlete_id", athlete_id
-        ).eq("provider", PROVIDER).execute()
+        ).eq("provider", PROVIDER).eq("auth_method", AUTH_METHOD_CREDENTIAL).execute()
     except Exception as exc:  # the next poll just uses the short window
         logger.warning(
             "garmin poll: cursor write failed athlete_id=%s: %s", athlete_id, exc, exc_info=True
@@ -2033,7 +2105,7 @@ async def poll_tick(db: Any) -> int:
         .select("athlete_id")
         .eq("provider", PROVIDER)
         # Only unofficial sessions: official (oauth2) connections are push-only.
-        .eq("auth_method", "credential")
+        .eq("auth_method", AUTH_METHOD_CREDENTIAL)
         .execute
     )
     athlete_ids = [row["athlete_id"] for row in (getattr(res, "data", None) or [])]

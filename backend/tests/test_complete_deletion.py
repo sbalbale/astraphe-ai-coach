@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -43,6 +44,10 @@ class _Query:
     def eq(self, col, val):
         return self._add(lambda r: r.get(col) == val)
 
+    def is_(self, col, val):
+        assert val == "null"
+        return self._add(lambda r: r.get(col) is None)
+
     def gt(self, col, val):
         return self._add(lambda r: str(r.get(col)) > str(val))
 
@@ -53,11 +58,14 @@ class _Query:
         # Only provider_purge's "touched by P" filter.
         parts = expr.split(",")
         prov = parts[0].split(".eq.")[1]
-        assert expr == f"source.eq.{prov},primary_source.eq.{prov},source_ids->{prov}.not.is.null"
+        base = f"source.eq.{prov},primary_source.eq.{prov},source_ids->{prov}.not.is.null"
+        garmin_id = prov == "garmin"
+        assert expr == base + (",garmin_activity_id.not.is.null" if garmin_id else "")
         return self._add(
             lambda r: r.get("source") == prov
             or r.get("primary_source") == prov
             or (r.get("source_ids") or {}).get(prov) is not None
+            or (garmin_id and r.get("garmin_activity_id") is not None)
         )
 
     def select(self, *_a, **_k):
@@ -120,9 +128,10 @@ class _Query:
             self.db.tables[self.table] = [r for r in self.db.tables[self.table] if id(r) not in ids]
             if self.table == "workouts":
                 gone = {r.get("id") for r in rows}
-                self.db.tables["activity_streams"] = [
-                    c for c in self.db.tables.get("activity_streams", []) if c.get("workout_id") not in gone
-                ]
+                for child in ("activity_streams", "activity_laps"):
+                    self.db.tables[child] = [
+                        c for c in self.db.tables.get(child, []) if c.get("workout_id") not in gone
+                    ]
             return SimpleNamespace(data=rows)
         if self._single:
             return SimpleNamespace(data=copy.deepcopy(rows[0])) if rows else None
@@ -199,7 +208,7 @@ def _purge_tables():
             # Intervals.icu + HealthKit: the stream is Intervals'.
             {"id": "w4", "athlete_id": ATHLETE, "source": "healthkit", "external_id": "hk-4",
              "primary_source": "intervals_icu", "source_ids": {"healthkit": "hk-4", "intervals_icu": "i4"}},
-            # Intervals.icu + Garmin: can't tell whose stream it is; kept.
+            # Intervals.icu + Garmin, stream written before provenance was recorded.
             {"id": "w5", "athlete_id": ATHLETE, "source": "garmin", "external_id": "g-5",
              "primary_source": "garmin", "source_ids": {"garmin": "g-5", "intervals_icu": "i5"},
              "garmin_activity_id": 5},
@@ -279,28 +288,163 @@ def test_whoop_purge_deletes_whoop_only_rows_and_strips_merged_ones():
     assert again.workouts_deleted == 0 and again.workouts_stripped == 0 and again.biometrics_deleted == 0
 
 
-def test_intervals_purge_deletes_its_stream_unless_garmin_recorded_the_workout():
+def test_intervals_purge_deletes_its_stream_and_an_unattributed_one():
+    """A stream with no provider recorded (pre-provenance) on a workout Intervals.icu
+    recorded may be Intervals.icu's: it's deleted, even though Garmin recorded it too."""
     db = _FakeDb(_purge_tables())
     report = provider_purge.purge_provider_for_athlete(db, ATHLETE, "intervals_icu")
-    assert "s4" not in db.ids("activity_streams") and "s5" in db.ids("activity_streams")
-    assert report.ambiguous_streams_kept == 1
+    assert "s4" not in db.ids("activity_streams") and "s5" not in db.ids("activity_streams")
+    assert report.streams_deleted == 2 and report.unattributed_streams_deleted == 2
     w4 = db.row("workouts", "w4")
     assert w4["source_ids"] == {"healthkit": "hk-4"} and w4["primary_source"] == "healthkit"
     assert db.row("workouts", "w5")["source_ids"] == {"garmin": "g-5"}
     assert db.ids("sleep_periods") == ["sp1", "sp2"]  # nothing of Intervals' there
 
 
-def test_intervals_purge_keeps_a_stream_strava_may_have_written():
+def test_intervals_purge_follows_recorded_stream_provenance():
     tables = _purge_tables()
     tables["workouts"].append(
         {"id": "w6", "athlete_id": ATHLETE, "source": "strava", "external_id": "66",
          "primary_source": "intervals_icu", "source_ids": {"strava": ["66"], "intervals_icu": "i6"},
          "strava_activity_id": 66}
     )
-    tables["activity_streams"].append({"id": "s6", "workout_id": "w6"})
+    tables["activity_streams"].append({"id": "s6", "workout_id": "w6", "source": "intervals_icu"})
+    tables["activity_streams"][2]["source"] = "garmin"  # s5 on w5: Garmin's FIT stream
     db = _FakeDb(tables)
-    provider_purge.purge_provider_for_athlete(db, ATHLETE, "intervals_icu")
-    assert "s6" in db.ids("activity_streams")
+    report = provider_purge.purge_provider_for_athlete(db, ATHLETE, "intervals_icu")
+    # Intervals' own stream goes though Strava (a stream writer) recorded the workout too;
+    # Garmin's stays.
+    assert "s6" not in db.ids("activity_streams") and "s5" in db.ids("activity_streams")
+    assert report.unattributed_streams_deleted == 1  # s4 only
+
+
+def test_whoop_purge_never_removes_streams_or_laps_it_cannot_have_written():
+    tables = _purge_tables()
+    tables["activity_streams"].append({"id": "s2", "workout_id": "w2"})  # unattributed
+    tables["activity_laps"] = [
+        {"id": "l2", "workout_id": "w2", "raw_lap": {"lap_index": 0}},
+        {"id": "l3", "workout_id": "w3", "raw_lap": {"lap_index": 0}, "source": "garmin"},
+    ]
+    db = _FakeDb(tables)
+    report = provider_purge.purge_provider_for_athlete(db, ATHLETE, "whoop")
+    assert "s2" in db.ids("activity_streams")
+    assert db.ids("activity_laps") == ["l2", "l3"] and report.laps_deleted == 0
+
+
+# --- Garmin (official) purge of merged workouts: user edits, stream / lap provenance ---------
+
+
+def _garmin_merged_tables():
+    return {
+        "workouts": [
+            # Garmin created and outranks Strava; the athlete renamed it and fixed its TSS.
+            {"id": "g1", "athlete_id": ATHLETE, "source": "garmin", "external_id": "101",
+             "primary_source": "garmin", "source_ids": {"garmin": "101", "strava": ["201"]},
+             "garmin_activity_id": 101, "strava_activity_id": 201, "title": "Hill reps",
+             "tss": 95, "distance_m": 10000, "avg_hr": 150, "user_edited_fields": ["title", "tss"]},
+            # Strava created it; Garmin's FIT file later replaced Strava's stream and laps.
+            {"id": "g2", "athlete_id": ATHLETE, "source": "strava", "external_id": "202",
+             "primary_source": "strava", "source_ids": {"strava": ["202"], "garmin": "102"},
+             "garmin_activity_id": 102, "strava_activity_id": 202, "title": "Ride"},
+            # Garmin merged into a Strava workout without replacing its stream / laps.
+            {"id": "g3", "athlete_id": ATHLETE, "source": "strava", "external_id": "203",
+             "primary_source": "strava", "source_ids": {"strava": ["203"], "garmin": "103"},
+             "garmin_activity_id": 103, "strava_activity_id": 203},
+            # Pre-provenance rows: an unattributed stream, a FIT-shaped and a Strava-shaped lap.
+            {"id": "g4", "athlete_id": ATHLETE, "source": "strava", "external_id": "204",
+             "primary_source": "strava", "source_ids": {"strava": ["204"], "garmin": "104"},
+             "garmin_activity_id": 104, "strava_activity_id": 204},
+            # History import merged with Garmin: the import wrote its stream and laps.
+            {"id": "g5", "athlete_id": ATHLETE, "source": "file_import", "external_id": "f5",
+             "primary_source": "garmin", "source_ids": {"file_import": "f5", "garmin": "105"},
+             "garmin_activity_id": 105},
+        ],
+        "activity_streams": [
+            {"id": "s1", "workout_id": "g1", "storage_path": f"{ATHLETE}/g1.json.gz", "source": "strava"},
+            {"id": "s2", "workout_id": "g2", "storage_path": f"{ATHLETE}/g2.json.gz", "source": "garmin"},
+            {"id": "s3", "workout_id": "g3", "storage_path": f"{ATHLETE}/g3.json.gz", "source": "strava"},
+            {"id": "s4", "workout_id": "g4", "storage_path": f"{ATHLETE}/g4.json.gz"},
+            {"id": "s5", "workout_id": "g5", "storage_path": f"{ATHLETE}/g5.json.gz", "source": "file_import"},
+        ],
+        "activity_laps": [
+            {"id": "l1", "workout_id": "g1", "raw_lap": {"lap_index": 0}, "source": "garmin"},
+            {"id": "l2", "workout_id": "g2", "raw_lap": {"lap_index": 0}, "source": "garmin"},
+            {"id": "l3", "workout_id": "g3", "raw_lap": {"lap_index": 0, "resource_state": 2}, "source": "strava"},
+            {"id": "l4a", "workout_id": "g4", "raw_lap": {"lap_index": 0}},
+            {"id": "l4b", "workout_id": "g4", "raw_lap": {"lap_index": 1, "resource_state": 2}},
+            {"id": "l5", "workout_id": "g5", "raw_lap": {"lap_index": 0}, "source": "file_import"},
+        ],
+    }
+
+
+def _purge_garmin(db):
+    report = provider_purge.ProviderPurgeReport(provider="garmin")
+    provider_purge.purge_provider_workouts(db, ATHLETE, "garmin", report)
+    return report
+
+
+def test_garmin_purge_keeps_athlete_edited_fields_when_clearing_its_metrics():
+    db = _FakeDb(_garmin_merged_tables())
+    _purge_garmin(db)
+    g1 = db.row("workouts", "g1")
+    assert g1["title"] == "Hill reps" and g1["tss"] == 95  # the athlete's values
+    assert g1["distance_m"] is None and g1["avg_hr"] is None  # Garmin's
+    assert g1["primary_source"] == "strava" and g1["garmin_activity_id"] is None
+    assert (g1["source"], g1["external_id"]) == ("strava", "201")
+
+
+def test_garmin_purge_removes_exactly_the_streams_and_laps_garmin_wrote():
+    db = _FakeDb(_garmin_merged_tables())
+    report = _purge_garmin(db)
+    # s2 (Garmin's FIT stream over Strava's) goes although Strava writes streams too; Strava's
+    # (s1, s3) and the import's (s5) stay; s4 (unattributed, Garmin may have written it) goes.
+    assert db.ids("activity_streams") == ["s1", "s3", "s5"]
+    assert f"{ATHLETE}/g2.json.gz" in db.removed and f"{ATHLETE}/g4.json.gz" in db.removed
+    assert f"{ATHLETE}/g1.json.gz" not in db.removed
+    # Garmin's laps go (l1, l2) and the unattributed FIT-shaped one (l4a); Strava's (l3,
+    # l4b) and the import's (l5) stay.
+    assert db.ids("activity_laps") == ["l3", "l4b", "l5"]
+    assert report.streams_deleted == 2 and report.unattributed_streams_deleted == 1
+    assert report.laps_deleted == 3 and report.unattributed_laps_deleted == 1
+    assert db.ids("workouts") == ["g1", "g2", "g3", "g4", "g5"]  # all merged: stripped, kept
+
+
+def test_garmin_purge_keeps_a_stream_another_provider_rewrote_meanwhile():
+    """Compare-and-act: Strava re-writing the stream (same row and Storage path) between the
+    purge's read and its delete keeps the row and the blob."""
+    db = _FakeDb(_garmin_merged_tables())
+    real_table = db.table
+
+    def table(name):
+        q = real_table(name)
+        if name == "activity_streams":
+            real_delete = q.delete
+
+            def delete():
+                db.row("activity_streams", "s2")["source"] = "strava"
+                return real_delete()
+
+            q.delete = delete
+        return q
+
+    db.table = table
+    report = _purge_garmin(db)
+    assert "s2" in db.ids("activity_streams")
+    assert f"{ATHLETE}/g2.json.gz" not in db.removed
+    assert report.streams_deleted == 1  # s4 only
+
+
+def test_garmin_purge_deletes_a_garmin_only_workout_with_its_laps():
+    tables = _garmin_merged_tables()
+    tables["workouts"].append(
+        {"id": "g6", "athlete_id": ATHLETE, "source": "garmin", "external_id": "106",
+         "primary_source": "garmin", "source_ids": {"garmin": "106"}, "garmin_activity_id": 106}
+    )
+    tables["activity_laps"].append({"id": "l6", "workout_id": "g6", "raw_lap": {}, "source": "garmin"})
+    db = _FakeDb(tables)
+    report = _purge_garmin(db)
+    assert "g6" not in db.ids("workouts") and "l6" not in db.ids("activity_laps")
+    assert report.workouts_deleted == 1
 
 
 def test_purge_refuses_other_providers():
@@ -608,7 +752,7 @@ def test_process_due_jobs_runs_each_kind(resend_on):
         account_deletion._PROVIDER_HOOKS, {"whoop": hook}
     ):
         counts = asyncio.run(cleanup_queue.process_due_jobs(db))
-    assert counts == {"done": 3, "retry": 1, "gave_up": 0}
+    assert counts == {"done": 3, "retry": 1, "gave_up": 0, "skipped": 0}
     assert db.ids(cleanup_queue.TABLE) == ["j4"]
     j4 = db.row(cleanup_queue.TABLE, "j4")
     assert j4["last_error"] == "failed" and j4["next_attempt_at"]
@@ -623,13 +767,45 @@ def test_failing_job_is_dropped_after_max_attempts():
     ]})
     db.fail_buckets.add("activity-streams")
     counts = asyncio.run(cleanup_queue.process_due_jobs(db))
-    assert counts == {"done": 0, "retry": 0, "gave_up": 1}
+    assert counts == {"done": 0, "retry": 0, "gave_up": 1, "skipped": 0}
     assert db.ids(cleanup_queue.TABLE) == []
 
 
-def test_unknown_kind_is_dropped():
-    db = _FakeDb({cleanup_queue.TABLE: [{"id": "j1", "kind": "mystery", "attempts": 0, "payload": {}}]})
+def test_unknown_kind_is_left_alone_for_the_release_that_knows_it():
+    """A kind this build doesn't know (a newer release queued it mid-rollout) is neither
+    run nor deleted, and the claim doesn't use up one of its attempts."""
+    db = _FakeDb({cleanup_queue.TABLE: [{"id": "j1", "kind": "mystery", "attempts": 0, "payload": {"k": 1}}]})
+    counts = asyncio.run(cleanup_queue.process_due_jobs(db))
+    assert counts["skipped"] == 1 and counts["done"] == 0 and counts["gave_up"] == 0
+    [job] = db.tables[cleanup_queue.TABLE]
+    assert job["attempts"] == 0 and job["payload"] == {"k": 1}
+    assert datetime.fromisoformat(job["next_attempt_at"]) > datetime.now(timezone.utc) + timedelta(minutes=30)
+
+
+def test_unknown_kind_is_never_given_up_on():
+    db = _FakeDb({cleanup_queue.TABLE: [
+        {"id": "j1", "kind": "mystery", "attempts": cleanup_queue.MAX_ATTEMPTS + 3, "payload": {}},
+    ]})
+    assert asyncio.run(cleanup_queue.process_due_jobs(db))["skipped"] == 1
+    assert db.ids(cleanup_queue.TABLE) == ["j1"]
+
+
+def test_old_garmin_lifecycle_rows_are_still_drained(monkeypatch):
+    """garmin_lifecycle rows queued in account_cleanup_jobs by an earlier build run through
+    the same lifecycle runner as garmin_webhook_jobs, and are deleted once done."""
+    from app.services import garmin_official_jobs
+
+    seen = []
+
+    async def run_lifecycle(db, key, entries, received_at=None):
+        seen.append((key, entries, received_at))
+
+    monkeypatch.setattr(garmin_official_jobs, "run_lifecycle", run_lifecycle)
+    db = _FakeDb({cleanup_queue.TABLE: [{"id": "j1", "kind": "garmin_lifecycle", "attempts": 0, "payload": {
+        "key": "deregistrations", "entries": [{"userId": "gu-1"}], "received_at": "2027-01-01T00:00:00+00:00"}}]})
     assert asyncio.run(cleanup_queue.process_due_jobs(db))["done"] == 1
+    assert seen == [("deregistrations", [{"userId": "gu-1"}], "2027-01-01T00:00:00+00:00")]
+    assert db.ids(cleanup_queue.TABLE) == []
 
 
 def test_enqueue_failure_never_raises():
@@ -668,3 +844,24 @@ def test_account_deletion_succeeds_and_queues_when_third_parties_are_down(resend
     assert storage["payload"] == {"athlete_id": ATHLETE, "user_id": USER, "buckets": ["activity-streams", "coach-uploads"]}
     resend = next(j for j in db.tables[cleanup_queue.TABLE] if j["kind"] == "resend_contact")
     assert resend["payload"] == {"action": "delete", "email": "me@x.com"}
+
+
+def test_garmin_revoke_retry_keeps_the_rotated_refresh_token_for_the_next_try():
+    """Garmin rotates the refresh token on every refresh: a retry that refreshed and then
+    failed must store the new tokens, or the next try spends the old one, gets invalid_grant
+    and wrongly drops the job."""
+    from app.services import garmin_official
+    from app.services.token_crypto import decrypt_token, encrypt_token
+
+    payload = {"provider": "garmin", "access_token": encrypt_token("AT"), "refresh_token": encrypt_token("RT")}
+    db = _FakeDb({cleanup_queue.TABLE: [{"id": "j1", "kind": "provider_revoke", "attempts": 0, "payload": payload}]})
+    with patch.object(garmin_official, "delete_registration",
+                      AsyncMock(side_effect=[garmin_official.GarminAccessRefused("401"), False])), \
+         patch.object(garmin_official, "refresh_tokens",
+                      AsyncMock(return_value={"access_token": "AT2", "refresh_token": "RT2", "expires_in": 60})), \
+         patch.object(cleanup_queue, "_relinked_sync", lambda db, p: False):
+        counts = asyncio.run(cleanup_queue.process_due_jobs(db))
+    assert counts["retry"] == 1
+    stored = db.row(cleanup_queue.TABLE, "j1")["payload"]
+    assert decrypt_token(stored["refresh_token"]) == "RT2"
+    assert decrypt_token(stored["access_token"]) == "AT2"

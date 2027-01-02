@@ -57,7 +57,7 @@ def test_persist_and_schedule_uses_client_display_name():
     client_obj = MagicMock(display_name="garmin-user-1")
     admin_db = MagicMock()
     bg = MagicMock()
-    with patch.object(garmin_service, "persist_session") as mock_persist:
+    with patch.object(garmin_service, "connect_credential_session") as mock_persist:
         result = garmin_sync._persist_and_schedule(client_obj, "ath-1", admin_db, bg, 45)
     mock_persist.assert_called_once_with(admin_db, "ath-1", client_obj, "garmin-user-1")
     assert result == {
@@ -81,7 +81,7 @@ def test_garmin_connect_success():
         fake_client = MagicMock(display_name="garmin-user-1")
         with patch.object(
             garmin_service, "login", return_value=fake_client
-        ), patch.object(garmin_service, "persist_session") as mock_persist, patch.object(
+        ), patch.object(garmin_service, "connect_credential_session") as mock_persist, patch.object(
             garmin_sync, "_schedule_backfill"
         ) as mock_schedule:
             res = client.post(
@@ -194,7 +194,7 @@ def test_garmin_connect_mfa_success():
         fake_client = MagicMock(display_name="garmin-user-1")
         with patch.object(
             garmin_service, "resume_mfa", return_value=fake_client
-        ), patch.object(garmin_service, "persist_session"), patch.object(
+        ), patch.object(garmin_service, "connect_credential_session"), patch.object(
             garmin_sync, "_schedule_backfill"
         ):
             res = client.post(
@@ -295,7 +295,7 @@ def test_garmin_mfa_state_token_is_bound_to_the_athlete_who_started_login():
     fake_client.login.return_value = ("needs_mfa", {"flow": "ios"})
     try:
         with patch.object(garmin_service, "Garmin", return_value=fake_client), patch.object(
-            garmin_service, "persist_session"
+            garmin_service, "connect_credential_session"
         ) as mock_persist, patch.object(garmin_sync, "_schedule_backfill"):
             _override(admin_db=admin_db)
             started = client.post(

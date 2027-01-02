@@ -1393,6 +1393,24 @@ async def _cached_dashboard_analysis(db: Client, athlete_id: str, scope_key: str
         return None
 
 
+def _recovery_date(ctx: Dict[str, Any]) -> Optional[str]:
+    """
+    The date of the biometrics row whose recovery, HRV and sleep numbers the summary context
+    holds (today's, or last night's carried forward), or None when it holds none (no row, or
+    only a stale one). The app shows the summary only when its own readiness card reads the
+    same row: the summary and the card load separately, and the summary must never quote
+    numbers the card says don't exist.
+    """
+    biom = ctx.get("biometrics") or {}
+    payload = biom.get("biometrics") or {}
+    if payload.get("available") is False:
+        return None
+    state = biom.get("current_recovery_state") or {}
+    if state.get("is_stale"):
+        return None
+    return state.get("source_date") or None
+
+
 @router.get("/dashboard-summary", dependencies=[Depends(require_ai_consents)])
 async def dashboard_summary_analysis(
     day: Optional[str] = Query(None, description="YYYY-MM-DD"),
@@ -1437,6 +1455,9 @@ async def dashboard_summary_analysis(
                 "fingerprint": cached.get("fingerprint"),
                 "cached": True,
                 "stale": stale,
+                # Cached text written from an older context (stale) may quote another
+                # row: its date is unknown, so the app treats it as such.
+                "recovery_date": None if stale else _recovery_date(ctx),
             },
         }
 
@@ -1459,6 +1480,7 @@ async def dashboard_summary_analysis(
             "fingerprint": fp,
             "cached": False,
             "fallback": True,
+            "recovery_date": _recovery_date(ctx),
         },
     }
 

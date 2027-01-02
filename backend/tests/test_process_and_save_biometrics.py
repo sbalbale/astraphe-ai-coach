@@ -282,7 +282,7 @@ def test_skin_temp_no_deviation_when_only_out_of_window_history():
     db = _skin_temp_history_db([_hist(1, 33.0), _hist(20, 35.0)])
     processing.process_and_save_biometrics(_payload(skin_temp=34.0), "athlete-1", db, skip_pmc_recalc=True)
 
-    assert db.upserts["biometrics"][0]["skin_temp_deviation_c"] is None
+    assert db.upserts["biometrics"][0].get("skin_temp_deviation_c") is None
 
 
 def test_process_and_save_biometrics_garmin_native_deviation_skips_normalization():
@@ -306,7 +306,7 @@ def test_process_and_save_biometrics_no_deviation_without_baseline_history():
 
     bio_payload = db.upserts["biometrics"][0]
     assert bio_payload["skin_temp"] == 34.0
-    assert bio_payload["skin_temp_deviation_c"] is None
+    assert bio_payload.get("skin_temp_deviation_c") is None
 
 
 def test_process_and_save_biometrics_uses_history_baselines_when_present():
@@ -501,8 +501,8 @@ def test_nap_payload_alone_is_not_taken_as_the_night():
     )
     processing.process_and_save_biometrics(payload, "athlete-1", db, skip_pmc_recalc=True)
     row = db.upserts["biometrics"][0]
-    assert row["sleep_duration_min"] is None
-    assert row["sleep_score"] is None
+    assert row.get("sleep_duration_min") is None
+    assert row.get("sleep_score") is None
 
 
 def test_reprocess_replaces_a_stored_nap_inflated_night_from_a_better_source():

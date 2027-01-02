@@ -3,6 +3,7 @@
   import '$lib/fonts';
   import { onMount, untrack } from 'svelte';
   import { installGlobalHandlers } from '$lib/clientLog';
+  import { initKeyboard } from '$lib/keyboard';
   import { page } from '$app/stores';
   import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
   import { initOverlayHistory, overlayAfterNavigate, overlayBeforeNavigate } from '$lib/actions/historyOverlay.svelte';
@@ -11,7 +12,6 @@
   import { resolve } from '$app/paths';
   import { installInAppLinkInterceptor, navTo, recordHistoryEntry } from '$lib/nav';
   import { safeRedirectPath, signInPathFor } from '$lib/utils/safeRedirect';
-  import { isStandaloneDisplayMode } from '$lib/utils/pwa';
   import WideNav from '$lib/components/WideNav.svelte';
   import CommandPalette from '$lib/components/CommandPalette.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
@@ -20,6 +20,8 @@
   import BottomNav from '$lib/components/BottomNav.svelte';
   import { format } from 'date-fns';
   import { pageHeader } from '$lib/stores/pageHeader.svelte';
+  import { garminHeader } from '$lib/stores/garminHeader.svelte';
+  import GarminAttribution from '$lib/components/GarminAttribution.svelte';
   import { isProfileComplete } from '$lib/utils/profile';
   import DatePicker from '$lib/components/DatePicker.svelte';
   import { subtabsFor, titleFor } from '$lib/navTabs';
@@ -28,6 +30,7 @@
   import { authStore } from '$lib/stores/authStore.svelte';
   import { athleteStore } from '$lib/stores/athleteStore.svelte';
   import { clearUserScopedState, syncUserScope } from '$lib/stores/userSession';
+  import { connectDeepLinkPath } from '$lib/utils/providerConnect';
   import { authLinkForwardPath, authLinkTarget, sessionFromAuthLink } from '$lib/authDeepLink';
   import { NOTIFICATION_OPEN_MESSAGE } from '$lib/utils/coachThreads';
   import { safeNotificationPath } from '$lib/services/pushNotifications';
@@ -129,6 +132,7 @@
   let mobileSubtabs = $derived(subtabsFor($page.url.pathname));
   /** Wide layouts: pages with their own header (workout detail, Me, Readiness, Coach, …) opt out. */
   let showWideHeader = $derived(!hidePageHeader && !pageHeader.hideOnWide && $page.url.pathname !== '/chat');
+  let mobileEyebrow = $derived($page.url.pathname === '/dashboard' ? format(new Date(), 'EEE dd MMM') : pageHeader.eyebrow);
   let wideEyebrow = $derived(
     pageHeader.wideEyebrow ||
       pageHeader.eyebrow ||
@@ -193,14 +197,13 @@
         }
       });
     });
+    // On-screen keyboard: lift the page above it, no focus zoom, tap outside to close it.
+    const removeKeyboard = initKeyboard();
     // Remove the HTML-only pre-load indicator once Svelte has mounted
     document.getElementById('pre-load')?.remove();
     // A reload with a modal or sheet open left its Back entry behind: drop it.
     initOverlayHistory();
 
-    if (isStandaloneDisplayMode()) {
-      document.documentElement.classList.add('pwa-standalone');
-    }
     const removeLinkInterceptor = installInAppLinkInterceptor();
 
     // A notification tapped while the app is open: the service worker posts the page to open
@@ -217,6 +220,16 @@
       .then(({ App }) =>
         App.addListener('appUrlOpen', async ({ url }) => {
           try {
+            // Provider connect return (astraphe://connected?provider=..&result=.. or &error=..).
+            // The connections page finishes it, but only listens while it's open: on a cold
+            // start, or from another screen, open it with the result in the query.
+            const connectPath = connectDeepLinkPath(url);
+            if (connectPath) {
+              if (location.pathname === '/profile/connections') return; // its own listener has it
+              void import('@capacitor/browser').then(({ Browser }) => Browser.close()).catch(() => {});
+              await goto(connectPath, { replaceState: true });
+              return;
+            }
             const parsed = new URL(url);
             const target = authLinkTarget(parsed);
             if (!target) return;
@@ -250,6 +263,7 @@
 
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
+      removeKeyboard();
       removeLinkInterceptor();
       navigator.serviceWorker?.removeEventListener('message', onWorkerMessage);
       offConsent();
@@ -386,13 +400,17 @@
     <div class="flex-1 flex flex-col overflow-hidden relative bg-bg0">
       {#if !wide && !hidePageHeader}
       <!-- Mobile Header: serif page title + avatar (Me) -->
-      <div class="px-5 pt-4 {mobileSubtabs ? 'pb-3' : 'pb-2'} flex {pageHeader.dateMax ? 'items-center' : 'items-end'} justify-between shrink-0">
-        <div class="flex flex-col gap-1">
-          {#if $page.url.pathname === '/dashboard'}
-            <span class="font-mono text-[11px] text-text2">{format(new Date(), 'EEE dd MMM')}</span>
-          {:else if pageHeader.eyebrow}
-            <span class="font-mono text-[11px] text-text2">{pageHeader.eyebrow}</span>
-          {/if}
+      <!--
+        The eyebrow carries the Garmin attribution beside the title (Garmin brand guidelines), so
+        it takes its own full-width line and wraps rather than truncates or pushes the controls.
+        Garmin is only ever appended to an eyebrow the page already has: it never adds a line of its
+        own. Pages without an eyebrow put it in their card titles instead (GarminSuffix).
+      -->
+      <div class="px-5 pt-4 {mobileSubtabs ? 'pb-3' : 'pb-2'} flex flex-wrap gap-x-3 gap-y-1 {pageHeader.dateMax ? 'items-center' : 'items-end'} justify-between shrink-0">
+        {#if mobileEyebrow}
+          <span class="w-full font-mono text-[11px] text-text2 break-words" data-testid="page-eyebrow">{mobileEyebrow}{#if garminHeader.active}{' · '}<GarminAttribution device={garminHeader.device} />{/if}</span>
+        {/if}
+        <div class="flex-1 basis-0 min-w-0">
           <h1 class="font-display text-[36px] leading-none text-text0">{pageHeader.title || headerTitle}</h1>
         </div>
         {@render headerControls(false)}
@@ -445,7 +463,7 @@
       <header class="relative z-20 px-10 pt-8 pb-6 flex justify-between items-end gap-6 shrink-0">
         <div class="flex flex-col gap-2 min-w-0">
           {#if wideEyebrow}
-            <span class="font-mono text-[12px] text-text2 truncate">{wideEyebrow}</span>
+            <span class="font-mono text-[12px] text-text2 break-words" data-testid="page-eyebrow">{wideEyebrow}{#if garminHeader.active}{' · '}<GarminAttribution device={garminHeader.device} />{/if}</span>
           {/if}
           <h1 class="m-0 font-display font-normal text-[44px] leading-none text-text0 truncate">{pageHeader.wideTitle || pageHeader.title || headerTitle}</h1>
         </div>
@@ -487,14 +505,14 @@
   {#if pageHeader.dateMax}
     <!-- Day stepper (‹ calendar · label ›) plus a Today shortcut (design: DateBar). -->
     <div class="flex items-center {isWide ? 'gap-2 w-[268px]' : 'gap-2'}">
-      <div class="flex items-center border border-border bg-bg2 {isWide ? 'flex-1 h-10 rounded-xl' : 'h-11 rounded-[14px] px-1'}">
-        <button type="button" aria-label="Previous day" class="{isWide ? 'w-9 h-10' : 'w-8 h-9'} border-0 bg-transparent text-text1 flex items-center justify-center cursor-pointer" onclick={pageHeader.prev}>
+      <div class="flex items-center border border-border bg-bg2 {isWide ? 'flex-1 h-10 rounded-xl' : 'h-11 rounded-[14px]'}">
+        <button type="button" aria-label="Previous day" class="{isWide ? 'w-9 h-10' : 'w-9 h-[42px]'} border-0 bg-transparent text-text1 flex items-center justify-center cursor-pointer" onclick={pageHeader.prev}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m15 6-6 6 6 6"></path></svg>
         </button>
         <div class={isWide ? 'flex-1' : 'min-w-[84px]'}>
           <DatePicker bind:value={pageHeader.dateValue} max={pageHeader.dateMax} label={pageHeader.dateLabel} marked={pageHeader.dateMarks} hideChevron ariaLabel="Pick a date" buttonClass="{isWide ? 'h-10 w-full' : 'h-9'} px-1 justify-center gap-1.5 rounded-[10px] bg-transparent border-0 text-[13px] font-medium text-text0" align={isWide ? 'right' : 'center'} />
         </div>
-        <button type="button" aria-label="Next day" disabled={!pageHeader.canNext} class="{isWide ? 'w-9 h-10' : 'w-8 h-9'} border-0 bg-transparent flex items-center justify-center {pageHeader.canNext ? 'text-text1 cursor-pointer' : 'text-text2/40 cursor-not-allowed'}" onclick={pageHeader.next}>
+        <button type="button" aria-label="Next day" disabled={!pageHeader.canNext} class="{isWide ? 'w-9 h-10' : 'w-9 h-[42px]'} border-0 bg-transparent flex items-center justify-center {pageHeader.canNext ? 'text-text1 cursor-pointer' : 'text-text2/40 cursor-not-allowed'}" onclick={pageHeader.next}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
         </button>
       </div>

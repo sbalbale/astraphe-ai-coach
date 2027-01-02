@@ -544,6 +544,96 @@ def test_strava_webhook_delete_purges_the_activity():
 # ---------------------------------------------------------------------------
 
 
+def _status_admin_db(rows):
+    admin_db = MagicMock()
+    q = admin_db.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value
+    q.execute.return_value = SimpleNamespace(data=rows)
+    return admin_db
+
+
+def _garmin_user_db():
+    user_db = MagicMock()
+    user_db.table.return_value.select.return_value.eq.return_value.execute.return_value = SimpleNamespace(
+        data=[{"provider": "garmin"}]
+    )
+    return user_db
+
+
+def test_sync_status_garmin_official_reports_last_push(monkeypatch):
+    monkeypatch.setattr(sync_router.settings, "GARMIN_CREDENTIAL_LOGIN_ENABLED", False)
+    admin_db = _status_admin_db(
+        [{"provider": "garmin", "auth_method": "oauth2", "last_push_at": "2027-01-01T10:00:00+00:00", "last_synced_on": None}]
+    )
+    _override(athlete_id="ath-1", user_db=_garmin_user_db(), admin_db=admin_db)
+    try:
+        garmin = client.get("/v1/sync/status").json()["integrations"]["garmin"]
+    finally:
+        _teardown()
+    assert garmin == {
+        "connected": True,
+        "needs_reconnect": False,
+        "auth_method": "oauth2",
+        "last_sync": "2027-01-01T10:00:00+00:00",
+    }
+    # Scoped to the caller and to non-secret columns only.
+    cols = admin_db.table.return_value.select.call_args.args[0]
+    assert "token" not in cols and "auth_method" in cols and "last_push_at" in cols
+    assert admin_db.table.return_value.select.return_value.eq.call_args.args == ("athlete_id", "ath-1")
+
+
+@pytest.mark.parametrize("enabled,needs", [(False, True), (True, False)])
+def test_sync_status_garmin_credential_needs_reconnect_when_login_off(monkeypatch, enabled, needs):
+    monkeypatch.setattr(sync_router.settings, "GARMIN_CREDENTIAL_LOGIN_ENABLED", enabled)
+    admin_db = _status_admin_db(
+        [{"provider": "garmin", "auth_method": "credential", "last_push_at": None, "last_synced_on": "2026-12-30"}]
+    )
+    _override(user_db=_garmin_user_db(), admin_db=admin_db)
+    try:
+        garmin = client.get("/v1/sync/status").json()["integrations"]["garmin"]
+    finally:
+        _teardown()
+    assert garmin["needs_reconnect"] is needs
+    assert garmin["auth_method"] == "credential" and garmin["last_sync"] == "2026-12-30"
+
+
+def test_sync_status_garmin_null_auth_method_is_credential(monkeypatch):
+    monkeypatch.setattr(sync_router.settings, "GARMIN_CREDENTIAL_LOGIN_ENABLED", False)
+    admin_db = _status_admin_db([{"provider": "garmin", "auth_method": None, "last_synced_on": None}])
+    _override(user_db=_garmin_user_db(), admin_db=admin_db)
+    try:
+        garmin = client.get("/v1/sync/status").json()["integrations"]["garmin"]
+    finally:
+        _teardown()
+    assert garmin["auth_method"] == "credential" and garmin["needs_reconnect"] is True
+
+
+def test_sync_status_garmin_details_failure_keeps_status_working():
+    admin_db = MagicMock()
+    admin_db.table.side_effect = RuntimeError("column last_push_at does not exist")
+    _override(user_db=_garmin_user_db(), admin_db=admin_db)
+    try:
+        res = client.get("/v1/sync/status")
+    finally:
+        _teardown()
+    assert res.status_code == 200
+    assert res.json()["integrations"]["garmin"] == {
+        "connected": True, "needs_reconnect": False, "auth_method": None, "last_sync": None,
+    }
+
+
+def test_sync_status_garmin_not_connected_skips_admin_query():
+    admin_db = MagicMock()
+    user_db = MagicMock()
+    user_db.table.return_value.select.return_value.eq.return_value.execute.return_value = SimpleNamespace(data=[])
+    _override(user_db=user_db, admin_db=admin_db)
+    try:
+        garmin = client.get("/v1/sync/status").json()["integrations"]["garmin"]
+    finally:
+        _teardown()
+    assert garmin == {"connected": False, "needs_reconnect": False, "auth_method": None, "last_sync": None}
+    admin_db.table.assert_not_called()
+
+
 def test_get_sync_status_reports_connected_providers():
     user_db = MagicMock()
     user_db.table.return_value.select.return_value.eq.return_value.execute.return_value = SimpleNamespace(
@@ -1045,7 +1135,7 @@ def test_whoop_oauth_callback_success_with_web_return_redirects():
         _teardown()
 
 
-def test_whoop_oauth_callback_exchange_failure_returns_error_dict():
+def test_whoop_oauth_callback_exchange_failure_deep_links_error():
     admin_db = MagicMock()
     app.dependency_overrides[get_admin_db] = lambda: admin_db
     try:
@@ -1056,9 +1146,93 @@ def test_whoop_oauth_callback_exchange_failure_returns_error_dict():
                 "/v1/sync/oauth/whoop/callback", params={"code": "abc", "state": sign_state("ath-1", "whoop")}
             )
         assert res.status_code == 200
-        assert res.json()["status"] == "error"
+        assert res.headers["content-type"].startswith("text/html")
+        assert b"://connected?provider=whoop&amp;error=failed" in res.content
+        assert b"WHOOP connection failed" in res.content
+        assert b"result=" not in res.content
     finally:
         _teardown()
+
+
+def test_whoop_oauth_callback_exchange_failure_with_web_return_redirects_with_error():
+    with patch.object(whoop_service, "exchange_oauth_code", AsyncMock(side_effect=RuntimeError("boom"))):
+        res = client.get(
+            "/v1/sync/oauth/whoop/callback",
+            params={"code": "abc", "state": sign_state("ath-1", "whoop", "https://app.astrapheai.com/done")},
+            follow_redirects=False,
+        )
+    assert res.status_code in (302, 307)
+    loc = urlparse(res.headers["location"])
+    assert loc.netloc == "app.astrapheai.com" and loc.path == "/done"
+    assert parse_qs(loc.query) == {"provider": ["whoop"], "error": ["failed"]}
+
+
+def test_whoop_oauth_callback_cancel_without_code_is_not_422():
+    """WHOOP sends error=access_denied and no code when the user declines."""
+    with patch.object(whoop_service, "exchange_oauth_code", AsyncMock()) as exch:
+        res = client.get(
+            "/v1/sync/oauth/whoop/callback",
+            params={"error": "access_denied", "state": sign_state("ath-1", "whoop")},
+        )
+    assert res.status_code == 200
+    assert b"://connected?provider=whoop&amp;error=cancelled" in res.content
+    assert b"WHOOP connection cancelled" in res.content
+    exch.assert_not_awaited()
+
+
+def test_whoop_oauth_callback_cancel_with_web_return_redirects():
+    res = client.get(
+        "/v1/sync/oauth/whoop/callback",
+        params={"error": "access_denied", "state": sign_state("ath-1", "whoop", "https://app.astrapheai.com/x?y=1")},
+        follow_redirects=False,
+    )
+    assert res.status_code in (302, 307)
+    assert parse_qs(urlparse(res.headers["location"]).query) == {"y": ["1"], "provider": ["whoop"], "error": ["cancelled"]}
+
+
+def test_whoop_oauth_callback_other_provider_error_is_failed():
+    res = client.get(
+        "/v1/sync/oauth/whoop/callback",
+        params={"error": "server_error", "state": sign_state("ath-1", "whoop")},
+    )
+    assert b"error=failed" in res.content
+
+
+def test_whoop_oauth_callback_unverifiable_state_shows_page_with_links(monkeypatch):
+    monkeypatch.setattr(sync_router.settings, "WEB_APP_URL", "https://app.example.test")
+    with patch.object(whoop_service, "exchange_oauth_code", AsyncMock()) as exch:
+        res = client.get("/v1/sync/oauth/whoop/callback", params={"code": "abc", "state": "forged"})
+    assert res.status_code == 400
+    assert res.headers["content-type"].startswith("text/html")
+    assert b"This connect link has expired" in res.content
+    assert b"://connected?provider=whoop&amp;error=expired" in res.content
+    assert b'href="https://app.example.test"' in res.content
+    assert b"window.location.href" not in res.content  # no auto-redirect for an unknown caller
+    exch.assert_not_awaited()
+
+
+def test_whoop_oauth_callback_cancel_without_state_says_cancelled():
+    res = client.get("/v1/sync/oauth/whoop/callback", params={"error": "access_denied"})
+    assert res.status_code == 400
+    assert b"WHOOP connection cancelled" in res.content
+    assert b"error=cancelled" in res.content
+
+
+def test_oauth_callback_state_check_unavailable_is_503_page():
+    with patch.object(sync_router, "consume_nonce", AsyncMock(side_effect=sync_router.OAuthStateUnavailable("down"))):
+        res = client.get(
+            "/v1/sync/oauth/whoop/callback", params={"code": "abc", "state": sign_state("ath-1", "whoop")}
+        )
+    assert res.status_code == 503
+    assert b"error=failed" in res.content
+
+
+def test_oauth_error_page_escapes_and_never_reflects_provider_error():
+    res = client.get(
+        "/v1/sync/oauth/whoop/callback",
+        params={"error": "<script>alert(1)</script>", "state": sign_state("ath-1", "whoop")},
+    )
+    assert b"<script>alert" not in res.content
 
 
 # ---------------------------------------------------------------------------
@@ -1126,7 +1300,7 @@ def test_strava_oauth_callback_resolves_athlete_id_when_missing_from_token():
         _teardown()
 
 
-def test_strava_oauth_callback_no_access_token_raises_400():
+def test_strava_oauth_callback_no_access_token_deep_links_failed():
     admin_db = MagicMock()
     app.dependency_overrides[get_admin_db] = lambda: admin_db
     try:
@@ -1136,9 +1310,19 @@ def test_strava_oauth_callback_no_access_token_raises_400():
             res = client.get(
                 "/v1/sync/oauth/strava/callback", params={"code": "abc", "state": sign_state("ath-1", "strava")}
             )
-        assert res.status_code == 400
+        assert res.status_code == 200
+        assert b"://connected?provider=strava&amp;error=failed" in res.content
     finally:
         _teardown()
+
+
+def test_strava_oauth_callback_cancel_deep_links_cancelled():
+    res = client.get(
+        "/v1/sync/oauth/strava/callback",
+        params={"error": "access_denied", "state": sign_state("ath-1", "strava")},
+    )
+    assert res.status_code == 200
+    assert b"://connected?provider=strava&amp;error=cancelled" in res.content
 
 
 def test_strava_oauth_callback_unresolved_athlete_id_skips_backfill():
@@ -1164,7 +1348,7 @@ def test_strava_oauth_callback_unresolved_athlete_id_skips_backfill():
         _teardown()
 
 
-def test_strava_oauth_callback_unexpected_error_returns_error_dict():
+def test_strava_oauth_callback_unexpected_error_deep_links_failed():
     admin_db = MagicMock()
     app.dependency_overrides[get_admin_db] = lambda: admin_db
     try:
@@ -1175,100 +1359,100 @@ def test_strava_oauth_callback_unexpected_error_returns_error_dict():
                 "/v1/sync/oauth/strava/callback", params={"code": "abc", "state": sign_state("ath-1", "strava")}
             )
         assert res.status_code == 200
-        assert res.json()["status"] == "error"
+        assert b"Strava connection failed" in res.content
+        assert b"error=failed" in res.content
     finally:
         _teardown()
 
 
 # ---------------------------------------------------------------------------
-# POST /v1/sync/garmin/webhook
+# POST /v1/sync/garmin/webhook/{path_token}
 # ---------------------------------------------------------------------------
 
-
-def _garmin_signed_post(url, json=None, content=None, headers=None):
-    """POST to the Garmin webhook signed with the test secret ("shh")."""
-    import hashlib
-    import hmac as hmac_mod
-    import json as json_mod
-
-    body = content if content is not None else json_mod.dumps(json).encode("utf-8")
-    sig = hmac_mod.new(b"shh", body, hashlib.sha256).hexdigest()
-    h = {"content-type": "application/json", "X-Garmin-Signature": sig, **(headers or {})}
-    return client.post(url, content=body, headers=h)
+GARMIN_HOOK = "/v1/sync/garmin/webhook/path-tok"
 
 
-def test_garmin_webhook_without_secret_is_disabled():
+@pytest.fixture
+def garmin_token(monkeypatch):
+    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_PATH_TOKEN", "path-tok")
+    monkeypatch.setattr(sync_router.settings, "GARMIN_CONSUMER_KEY", "client-123")
+    # The webhook stores each body (garmin_webhook_jobs) before it answers: a stand-in db
+    # (tests that need their own override it).
+    app.dependency_overrides[get_admin_db] = lambda: MagicMock()
+    yield
+    _teardown()
+
+
+def test_garmin_hmac_route_is_gone(garmin_token):
+    """Garmin doesn't sign pushes: the old X-Garmin-Signature route no longer exists,
+    with or without a signature."""
     admin_db = MagicMock()
     app.dependency_overrides[get_admin_db] = lambda: admin_db
     try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", None):
-            res = client.post("/v1/sync/garmin/webhook", json={"bodyComps": [{"userId": "x", "weightInGrams": 1}]})
-        assert res.status_code == 404
+        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"):
+            res = client.post(
+                "/v1/sync/garmin/webhook", json={"activities": []}, headers={"X-Garmin-Signature": "x"}
+            )
+        assert res.status_code in (404, 405)
         admin_db.table.assert_not_called()
     finally:
         _teardown()
 
 
-def test_garmin_webhook_invalid_signature_401():
-    admin_db = MagicMock()
-    app.dependency_overrides[get_admin_db] = lambda: admin_db
-    try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"):
-            res = client.post(
-                "/v1/sync/garmin/webhook",
-                json={"activities": []},
-                headers={"X-Garmin-Signature": "wrong"},
-            )
-        assert res.status_code == 401
-    finally:
-        _teardown()
+def test_garmin_webhook_without_token_setting_is_disabled(monkeypatch):
+    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_PATH_TOKEN", None)
+    with patch.object(sync_router.garmin_official_ingest, "process_notification", AsyncMock()) as ingest:
+        res = client.post(GARMIN_HOOK, json={"bodyComps": [{"userId": "x", "weightInGrams": 1}]})
+    assert res.status_code == 404
+    ingest.assert_not_awaited()
 
 
-def test_garmin_webhook_valid_signature_passes():
-    admin_db = MagicMock()
-    app.dependency_overrides[get_admin_db] = lambda: admin_db
-    try:
-        import hashlib
-        import hmac as hmac_mod
-
-        body = b'{"activities": []}'
-        secret = "shh"
-        sig = hmac_mod.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", secret):
-            res = client.post(
-                "/v1/sync/garmin/webhook",
-                content=body,
-                headers={"X-Garmin-Signature": sig, "content-type": "application/json"},
-            )
-        assert res.status_code == 200
-    finally:
-        _teardown()
+def test_garmin_webhook_client_id_header_must_match(garmin_token):
+    with patch.object(sync_router.garmin_official_ingest, "process_notification", AsyncMock()) as ingest:
+        bad = client.post(GARMIN_HOOK, json={"activities": [{"userId": "g"}]}, headers={"garmin-client-id": "other"})
+        assert bad.status_code == 401
+        ingest.assert_not_awaited()
+        good = client.post(
+            GARMIN_HOOK, json={"activities": [{"userId": "g"}]}, headers={"garmin-client-id": "client-123"}
+        )
+        assert good.status_code == 200
+        # Absent header: the path token alone decides.
+        absent = client.post(GARMIN_HOOK, json={"activities": [{"userId": "g2"}]})
+        assert absent.status_code == 200
 
 
-def test_garmin_webhook_invalid_json_400():
-    admin_db = MagicMock()
-    app.dependency_overrides[get_admin_db] = lambda: admin_db
-    try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"):
-            res = _garmin_signed_post(
-                "/v1/sync/garmin/webhook",
-                content=b"not json",
-                headers={"content-type": "application/json"},
-            )
-        assert res.status_code == 400
-    finally:
-        _teardown()
+def test_garmin_webhook_client_id_ignored_without_consumer_key(garmin_token, monkeypatch):
+    monkeypatch.setattr(sync_router.settings, "GARMIN_CONSUMER_KEY", None)
+    with patch.object(sync_router.garmin_official_ingest, "process_notification", AsyncMock()):
+        res = client.post(GARMIN_HOOK, json={"activities": [{"userId": "g3"}]}, headers={"garmin-client-id": "x"})
+    assert res.status_code == 200
 
 
-def test_garmin_webhook_activity_is_queued_for_ingest():
+def test_garmin_webhook_client_id_compared_in_constant_time(garmin_token):
+    calls = []
+    real = sync_router.hmac.compare_digest
+
+    def spy(a, b):
+        calls.append((a, b))
+        return real(a, b)
+
+    with patch.object(sync_router.hmac, "compare_digest", side_effect=spy):
+        client.post(GARMIN_HOOK, json={}, headers={"garmin-client-id": "nope"})
+    assert (b"nope", b"client-123") in calls
+
+
+def test_garmin_webhook_invalid_json_400(garmin_token):
+    res = client.post(GARMIN_HOOK, content=b"not json", headers={"content-type": "application/json"})
+    assert res.status_code == 400
+
+
+def test_garmin_webhook_activity_is_queued_for_ingest(garmin_token):
     admin_db = MagicMock()
     app.dependency_overrides[get_admin_db] = lambda: admin_db
     body = {"activities": [{"userId": "g1", "activityId": 555, "startTimeInSeconds": 1_700_000_000}]}
     try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"), patch.object(
-            sync_router.garmin_official_ingest, "process_notification", AsyncMock()
-        ) as ingest:
-            res = _garmin_signed_post("/v1/sync/garmin/webhook", json=body)
+        with patch.object(sync_router.garmin_official_ingest, "process_notification", AsyncMock()) as ingest:
+            res = client.post(GARMIN_HOOK, json=body)
         assert res.status_code == 200
         ingest.assert_awaited_once()
         assert ingest.await_args.args[0] == body
@@ -1277,21 +1461,57 @@ def test_garmin_webhook_activity_is_queued_for_ingest():
         _teardown()
 
 
-def test_garmin_webhook_account_event_only_is_not_queued():
+def test_garmin_webhook_account_event_goes_to_lifecycle_safety_net(garmin_token):
+    from app.services import garmin_official_jobs
+
     admin_db = MagicMock()
     app.dependency_overrides[get_admin_db] = lambda: admin_db
+    body = {"deregistrations": [{"userId": "g1"}]}
     try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"), patch.object(
-            sync_router.garmin_official_ingest, "process_notification", AsyncMock()
-        ) as ingest:
-            res = _garmin_signed_post("/v1/sync/garmin/webhook", json={"deregistrations": [{"userId": "g1"}]})
+        with patch.object(sync_router.garmin_official_ingest, "process_notification", AsyncMock()) as ingest, \
+                patch.object(garmin_official_jobs, "run_lifecycle", AsyncMock()) as lifecycle:
+            res = client.post(GARMIN_HOOK, json=body)
         assert res.status_code == 200
         ingest.assert_not_awaited()
+        lifecycle.assert_awaited_once()
+        db, key, entries, received_at = lifecycle.await_args.args
+        assert (db, key, entries) == (admin_db, "deregistrations", [{"userId": "g1"}]) and received_at
     finally:
         _teardown()
 
 
-def test_garmin_webhook_ingest_exception_does_not_fail_ack():
+def test_garmin_webhook_combined_body_feeds_both(garmin_token):
+    from app.services import garmin_official_jobs
+
+    body = {"activities": [{"userId": "g1", "activityId": 9}], "userPermissionsChange": [{"userId": "g1"}]}
+    with patch.object(sync_router.garmin_official_ingest, "process_notification", AsyncMock()) as ingest, \
+            patch.object(garmin_official_jobs, "run_lifecycle", AsyncMock()) as lifecycle:
+        res = client.post(GARMIN_HOOK, json=body)
+    assert res.status_code == 200
+    ingest.assert_awaited_once()
+    assert "userPermissionsChange" not in ingest.await_args.args[0]  # the data part only
+    lifecycle.assert_awaited_once()
+
+
+def test_garmin_webhook_data_only_skips_lifecycle(garmin_token):
+    from app.services import garmin_official_jobs
+
+    with patch.object(sync_router.garmin_official_ingest, "process_notification", AsyncMock()), \
+            patch.object(garmin_official_jobs, "run_lifecycle", AsyncMock()) as lifecycle:
+        client.post(GARMIN_HOOK, json={"activities": [{"userId": "g1", "activityId": 10}], "deregistrations": []})
+    lifecycle.assert_not_awaited()
+
+
+def test_garmin_webhook_lifecycle_failure_does_not_fail_ack(garmin_token, caplog):
+    from app.services import garmin_official_jobs
+
+    with patch.object(garmin_official_jobs, "run_lifecycle", AsyncMock(side_effect=RuntimeError("db down"))):
+        res = client.post(GARMIN_HOOK, json={"deregistrations": [{"userId": "g7"}]})
+    assert res.status_code == 200  # the stored job is the retry
+    assert "deregistrations failed; will retry" in caplog.text
+
+
+def test_garmin_webhook_ingest_exception_does_not_fail_ack(garmin_token):
     """A failure inside the background ingest never turns the acknowledged 200 into an error."""
     admin_db = MagicMock()
     admin_db.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.side_effect = RuntimeError(
@@ -1299,11 +1519,7 @@ def test_garmin_webhook_ingest_exception_does_not_fail_ack():
     )
     app.dependency_overrides[get_admin_db] = lambda: admin_db
     try:
-        with patch.object(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh"):
-            res = _garmin_signed_post(
-                "/v1/sync/garmin/webhook",
-                json={"bodyComps": [{"userId": "g1", "weightInGrams": 70000}]},
-            )
+        res = client.post(GARMIN_HOOK, json={"bodyComps": [{"userId": "g1", "weightInGrams": 70000}]})
         assert res.status_code == 200
     finally:
         _teardown()

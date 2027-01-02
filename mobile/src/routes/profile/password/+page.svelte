@@ -101,6 +101,7 @@
       <div class="flex flex-col gap-2">
         <TextField
           id="current-password"
+          enterkeyhint="next"
           label="Current password"
           type="password"
           autocomplete="current-password"
@@ -115,6 +116,7 @@
     <div class="flex flex-col gap-2">
       <TextField
         id="new-password"
+        enterkeyhint="next"
         label="New password"
         type="password"
         autocomplete="new-password"
@@ -130,6 +132,7 @@
     <div class="flex flex-col gap-2">
       <TextField
         id="confirm-password"
+        enterkeyhint="go"
         label="Confirm new password"
         type="password"
         autocomplete="new-password"
@@ -150,7 +153,7 @@
       {needsCurrent ? "Don't know your current password?" : 'Prefer to set it from an email?'}
       <button
         type="button"
-        class="p-0 border-0 bg-transparent text-blue text-[13px] font-medium cursor-pointer disabled:opacity-60"
+        class="py-3 -my-3 px-0 border-0 bg-transparent text-blue text-[13px] font-medium cursor-pointer disabled:opacity-60"
         disabled={resetSending}
         onclick={sendReset}
       >{resetSending ? 'Sending…' : 'Email me a reset link'}</button>

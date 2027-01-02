@@ -83,12 +83,11 @@ spec:
           image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1@sha256:a88794758ad461c75f3825b51cde4bde730bdff04b3b24d00efe14217e41f615
           args:
             # v0.21 deprecates the DATA_SOURCE_URI env var in favour of this flag.
-            # sslmode=require: the exporter's password and query results are encrypted in
-            # transit. It doesn't verify the server certificate (Supabase's is
-            # self-signed); verify-full needs the CA mounted. Postgres must have ssl=on
-            # (check: SHOW ssl;), or the exporter can't connect; see README.md,
-            # "Databases and storage".
-            - --datasource.uri=supabase-db.supabase.svc.cluster.local:5432/postgres?sslmode=require
+            # sslmode=disable: supabase-db runs with ssl=off (SHOW ssl; 2027-01-01), so
+            # require fails to connect. It stays in-cluster traffic on the pod network.
+            # Switch to require (or verify-full with the CA mounted) once Postgres has
+            # ssl=on; see README.md, "Databases and storage".
+            - --datasource.uri=supabase-db.supabase.svc.cluster.local:5432/postgres?sslmode=disable
             # No config file: there are no auth modules (single target).
             - --config.file=
             # Connections: the exporter hard-codes one pooled connection for pg_up and the

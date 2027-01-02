@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import hmac
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -183,6 +182,9 @@ class _FakeRedis:
     async def delete(self, key):
         self.store.pop(key, None)
 
+    async def exists(self, key):
+        return int(key in self.store)
+
     async def set(self, key, value, nx=False, ex=None):
         if nx and key in self.store:
             return None
@@ -191,57 +193,65 @@ class _FakeRedis:
         return True
 
 
-def _signed(body: bytes) -> dict:
-    sig = hmac.new(b"shh", body, hashlib.sha256).hexdigest()
-    return {"content-type": "application/json", "X-Garmin-Signature": sig}
+_GARMIN_HOOK = "/v1/sync/garmin/webhook/hook-tok"
+_JSON = {"content-type": "application/json"}
 
 
 def test_garmin_webhook_replayed_body_is_acknowledged_but_not_processed(monkeypatch):
+    from app.services import garmin_official_jobs
+
     redis = _FakeRedis()
-    monkeypatch.setattr(sync_router, "get_redis", lambda: redis)
-    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh")
+    monkeypatch.setattr(garmin_official_jobs, "get_redis", lambda: redis)
+    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_PATH_TOKEN", "hook-tok")
     lookup = AsyncMock(return_value={"saved": 0, "skipped": 1, "failed": 0})
     monkeypatch.setattr(sync_router.garmin_official_ingest, "process_notification", lookup)
     app.dependency_overrides[get_admin_db] = lambda: MagicMock()
     body = json.dumps({"bodyComps": [{"userId": "g1", "weightInGrams": 70000}]}).encode()
     try:
         client = TestClient(app)
-        first = client.post("/v1/sync/garmin/webhook", content=body, headers=_signed(body))
-        second = client.post("/v1/sync/garmin/webhook", content=body, headers=_signed(body))
+        first = client.post(_GARMIN_HOOK, content=body, headers=_JSON)
+        second = client.post(_GARMIN_HOOK, content=body, headers=_JSON)
     finally:
         app.dependency_overrides.clear()
     assert first.status_code == 200
     assert second.status_code == 200
     assert lookup.call_count == 1
+    # Remembered once processed (not on receipt), for the dedupe window.
     key = f"garmin_webhook_seen:{hashlib.sha256(body).hexdigest()}"
-    assert redis.ttls[key] == sync_router.GARMIN_WEBHOOK_DEDUPE_TTL_SEC
+    assert redis.ttls[key] == sync_router.GARMIN_WEBHOOK_DEDUPE_TTL_SEC == garmin_official_jobs.WEBHOOK_DONE_TTL_S
 
 
-def test_garmin_webhook_failure_clears_dedupe_so_redelivery_is_processed(monkeypatch):
+def test_garmin_webhook_failed_run_is_not_marked_seen_so_redelivery_is_processed(monkeypatch):
+    from app.services import garmin_official_jobs
+
     redis = _FakeRedis()
-    monkeypatch.setattr(sync_router, "get_redis", lambda: redis)
-    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_SECRET", "shh")
-    process = AsyncMock(side_effect=[RuntimeError("db down"), None])
-    monkeypatch.setattr(sync_router, "_process_garmin_push", process)
-    app.dependency_overrides[get_admin_db] = lambda: MagicMock()
-    body = b'{"activities": []}'
+    monkeypatch.setattr(garmin_official_jobs, "get_redis", lambda: redis)
+    monkeypatch.setattr(sync_router.settings, "GARMIN_WEBHOOK_PATH_TOKEN", "hook-tok")
+    process = AsyncMock(side_effect=[RuntimeError("db down"), {"saved": 1}])
+    monkeypatch.setattr(sync_router.garmin_official_ingest, "process_notification", process)
+    app.dependency_overrides[get_admin_db] = lambda: MagicMock()  # job inserts succeed (no dedupe key clash)
+    body = b'{"activities": [{"userId": "g1"}]}'
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        first = client.post("/v1/sync/garmin/webhook", content=body, headers=_signed(body))
-        second = client.post("/v1/sync/garmin/webhook", content=body, headers=_signed(body))
+        first = client.post(_GARMIN_HOOK, content=body, headers=_JSON)
+        assert redis.store == {}  # the run failed: not remembered as seen
+        second = client.post(_GARMIN_HOOK, content=body, headers=_JSON)
     finally:
         app.dependency_overrides.clear()
-    assert first.status_code == 500
+    assert first.status_code == 200  # stored durably before the ack; the job is the retry
     assert second.status_code == 200
     assert process.await_count == 2
+    assert f"garmin_webhook_seen:{hashlib.sha256(body).hexdigest()}" in redis.store
 
 
 def test_garmin_webhook_dedupe_fails_open_without_redis(monkeypatch):
-    monkeypatch.setattr(sync_router, "get_redis", lambda: None)
-    assert _run(sync_router._garmin_webhook_is_replay(b"{}")) is False
-    broken = SimpleNamespace(set=AsyncMock(side_effect=ConnectionError("down")))
-    monkeypatch.setattr(sync_router, "get_redis", lambda: broken)
-    assert _run(sync_router._garmin_webhook_is_replay(b"{}")) is False
+    from app.services import garmin_official_jobs
+
+    monkeypatch.setattr(garmin_official_jobs, "get_redis", lambda: None)
+    assert _run(garmin_official_jobs.webhook_body_done("abc")) is False
+    broken = SimpleNamespace(exists=AsyncMock(side_effect=ConnectionError("down")))
+    monkeypatch.setattr(garmin_official_jobs, "get_redis", lambda: broken)
+    assert _run(garmin_official_jobs.webhook_body_done("abc")) is False
 
 
 # ---------------------------------------------------------------------------

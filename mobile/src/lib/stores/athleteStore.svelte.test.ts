@@ -379,11 +379,42 @@ describe('addWorkout / updateWorkout / addSleep', () => {
 });
 
 describe('unlinkIntegration', () => {
-  it('refreshes sync status on success', async () => {
+  it('refreshes sync status on success and returns the response', async () => {
     apiMock.unlinkIntegration.mockResolvedValue({ status: 'success' });
     apiMock.getSyncStatus.mockResolvedValue({ integrations: { strava: { connected: false } } });
-    await expect(athleteStore.unlinkIntegration('strava')).resolves.toBeUndefined();
+    resolveAllTier1({ getSyncStatus: { integrations: { strava: { connected: false } } } });
+    resolveAllTier2();
+    await expect(athleteStore.unlinkIntegration('strava')).resolves.toEqual({ status: 'success' });
     expect(athleteStore.syncStatus).toEqual({ integrations: { strava: { connected: false } } });
+  });
+
+  it('drops the cached data after an unlink that deleted it, and reloads', async () => {
+    athleteStore.workouts = [{ id: 'g1', source: 'garmin', started_at: '2026-12-30T08:00:00Z' }];
+    athleteStore.biometrics = { series: [{ date: '2026-12-30', resting_hr: 50 }], page: {} } as any;
+    athleteStore.initialLoadDone = true;
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ athleteId: 'ath-1', savedAt: Date.now(), workouts: [{ id: 'g1' }] }));
+    apiMock.unlinkIntegration.mockResolvedValue({ status: 'success', purged: true, kept_history: true });
+    resolveAllTier1({ getSyncStatus: { integrations: { garmin: { connected: false } } } });
+    resolveAllTier2({ getCompletedWorkouts: [] });
+
+    const res = await athleteStore.unlinkIntegration('garmin');
+    expect(res.kept_history).toBe(true);
+    // Dropped at once (not merged into the next refresh), and the persisted copy is gone.
+    expect(athleteStore.workouts).toEqual([]);
+    expect(athleteStore.biometrics).toBeNull();
+    expect(localStorage.getItem(CACHE_KEY)).toBeNull();
+    // And reloaded.
+    await vi.waitFor(() => expect(apiMock.getAthleteState).toHaveBeenCalled());
+  });
+
+  it('keeps the data when a Garmin password-login session is unlinked (nothing purged)', async () => {
+    athleteStore.workouts = [{ id: 'g1', source: 'garmin', started_at: '2026-12-30T08:00:00Z' }];
+    athleteStore.initialLoadDone = true;
+    apiMock.unlinkIntegration.mockResolvedValue({ status: 'success', purged: false });
+    apiMock.getSyncStatus.mockResolvedValue({ integrations: { garmin: { connected: false } } });
+    await athleteStore.unlinkIntegration('garmin');
+    expect(athleteStore.workouts).toHaveLength(1);
+    expect(apiMock.getAthleteState).not.toHaveBeenCalled();
   });
 
   it('throws on failure', async () => {
@@ -913,5 +944,73 @@ describe('writes outside fetchAll invalidate the cached windows (PR #126 review)
     expect(athleteStore.tzOffset).toBe(expected);
     spy.mockRestore();
     athleteStore.syncTzOffset();
+  });
+});
+
+
+describe('links that need reconnecting', () => {
+  it("doesn't keep a Garmin link that needs reconnecting as connected", () => {
+    athleteStore.applySyncStatus({
+      integrations: { garmin: { connected: true, needs_reconnect: true, auth_method: 'credential' } }
+    });
+    expect(athleteStore.syncStatus.integrations.garmin.connected).toBe(false);
+    expect(athleteStore.syncStatus.integrations.garmin.needs_reconnect).toBe(true);
+  });
+});
+
+// AST-33: metrics and state loaded but the biometrics request failed, with no series cached.
+// Today then said "No data" and Body "Last night hasn't synced yet" beside an AI summary
+// quoting last night's numbers. The store must say the series didn't load.
+describe('biometrics load failure', () => {
+  it('flags a failed biometrics load with no series, and clears it once a series arrives', async () => {
+    resolveAllTier1();
+    resolveAllTier2({ getAthleteMetrics: { trainingLoadData: [{ date: '2027-01-01', tsb: 21.9 }] } });
+    apiMock.getBiometricsPage.mockResolvedValue(null); // the request failed
+    await athleteStore.fetchAll();
+    await vi.waitFor(() => expect(athleteStore.metrics).not.toBeNull());
+    expect(athleteStore.biometrics).toBeNull();
+    expect(athleteStore.biometricsLoadFailed).toBe(true);
+
+    apiMock.getBiometricsPage.mockResolvedValue({
+      series: [{ date: '2027-01-01', recovery_score: 76, hrv_rmssd: 77 }],
+      page: {}
+    });
+    await athleteStore.fetchAll(true);
+    await vi.waitFor(() => expect(athleteStore.biometrics?.series).toHaveLength(1));
+    expect(athleteStore.biometricsLoadFailed).toBe(false);
+  });
+
+  it('does not flag a failed refresh while an earlier series is still shown', async () => {
+    resolveAllTier1();
+    resolveAllTier2({ getBiometricsPage: { series: [{ date: '2026-12-31', recovery_score: 82 }], page: {} } });
+    await athleteStore.fetchAll();
+    await vi.waitFor(() => expect(athleteStore.biometrics?.series).toHaveLength(1));
+    apiMock.getBiometricsPage.mockResolvedValue(null);
+    await athleteStore.fetchAll(true);
+    await vi.waitFor(() => expect(apiMock.getBiometricsPage).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(athleteStore.biometricsLoadFailed).toBe(false);
+  });
+
+  it('keeps the first series even when the timezone sync writes the profile while it loads', async () => {
+    // The profile's offset differs from the device's, so fetchAll PATCHes it after tier 1.
+    resolveAllTier1({ getAthleteProfile: { id: 'ath-1', timezone_offset_min: CURRENT_TZ_OFFSET_MIN + 60 } });
+    resolveAllTier2();
+    let release!: (v: unknown) => void;
+    apiMock.getBiometricsPage.mockReturnValue(new Promise((r) => (release = r)));
+    await athleteStore.fetchAll();
+    await vi.waitFor(() => expect(apiMock.patchAthleteProfile).toHaveBeenCalled());
+    release({ series: [{ date: '2027-01-01', recovery_score: 76 }], page: {} });
+    await vi.waitFor(() => expect(athleteStore.biometrics?.series).toHaveLength(1));
+  });
+
+  it('reset clears the flag', async () => {
+    resolveAllTier1();
+    resolveAllTier2();
+    apiMock.getBiometricsPage.mockResolvedValue(null);
+    await athleteStore.fetchAll();
+    await vi.waitFor(() => expect(athleteStore.biometricsLoadFailed).toBe(true));
+    athleteStore.reset();
+    expect(athleteStore.biometricsLoadFailed).toBe(false);
   });
 });

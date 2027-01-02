@@ -33,17 +33,17 @@
 </script>
 
 <div
-  class="min-h-full flex flex-col bg-bg0 px-6"
-  style="padding-top: max(24px, env(safe-area-inset-top, 0px)); padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));"
+  class="min-h-full flex flex-col bg-bg0 px-6 safe-top-gap"
+  style="padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));"
 >
   <div class="w-full max-w-md mx-auto flex-1 flex flex-col {centered ? 'justify-center items-center text-center' : ''}">
     {#if onBack}
-      <button type="button" onclick={onBack} class="inline-flex items-center gap-2 text-text1 text-[16px] mt-2 mb-10 w-fit bg-transparent border-none p-0 cursor-pointer hover:text-text0">
+      <button type="button" onclick={onBack} class="inline-flex items-center gap-2 min-h-11 pr-3 text-text1 text-[16px] mb-7 w-fit bg-transparent border-none p-0 cursor-pointer hover:text-text0">
         <UiIcon name="chevron-left" size={18} />
         {backLabel ?? 'Back'}
       </button>
     {:else if backHref}
-      <a href={backHref} class="inline-flex items-center gap-2 text-text1 text-[16px] mt-2 mb-10 w-fit no-underline hover:text-text0">
+      <a href={backHref} class="inline-flex items-center gap-2 min-h-11 pr-3 text-text1 text-[16px] mb-7 w-fit no-underline hover:text-text0">
         <UiIcon name="chevron-left" size={18} />
         {backLabel ?? 'Back'}
       </a>

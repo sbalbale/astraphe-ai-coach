@@ -4,15 +4,25 @@
 language: en-US
 tone_instructions: "Be concise. Lead with correctness, security and privacy bugs; skip style nits."
 reviews:
-  profile: chill
-  request_changes_workflow: false
+  # Assertive: more findings. Only major/critical ones block approval (below); the rest are advisory.
+  profile: assertive
+  auto_approvals:
+    # Request changes on blocking findings; approve once they're resolved and the latest commit is reviewed.
+    enabled: true
+    min_blocking_severity: major
+    # Lockfile- or image-only PRs are skipped by path_filters; let those be approved.
+    approve_on_skipped_review: true
   high_level_summary: true
+  high_level_summary_instructions: >-
+    Short release notes: 2-5 bullets in plain language saying what changes for users or
+    operators, then a one-line "Risk" note (migrations, config or env changes, rollout order).
   poem: false
   auto_review:
     enabled: true
-    drafts: false
+    # Review every PR: drafts too, and PRs into any branch (stacked PRs), not just main.
+    drafts: true
     base_branches:
-      - main
+      - ".*"
   path_filters:
     - "!**/pnpm-lock.yaml"
     - "!**/package-lock.json"
@@ -23,6 +33,12 @@ reviews:
     - "!**/*.png"
     - "!**/*.jpg"
     - "!infrastructure/observability/grafana/dashboards/**"
+    - "!docs/legal/THIRD_PARTY_NOTICES*"
+    - "!mobile/scripts/notices/**"
+    - "!mobile/.claude/**"
+    - "!mobile/.agents/**"
+    - "!mobile/ios/App/App.xcodeproj/**"
+    - "!mobile/ios/App/App/Assets.xcassets/**"
   path_instructions:
     - path: "backend/**/*.py"
       instructions: >-
@@ -44,6 +60,25 @@ reviews:
       instructions: >-
         MCP server exposing athlete data to third-party AI apps. Reads must stay within the
         token's athlete and the tables allowed for connected apps.
+    - path: "backend/app/prompts/**"
+      instructions: >-
+        AI coach system prompts. Users include teens. Flag medical diagnosis or treatment
+        language, weight-loss or calorie-cutting advice, anything weakening the crisis or
+        red-flag rules, and claims that the coach is a human or a licensed professional.
+    - path: ".github/workflows/**"
+      instructions: >-
+        CI/CD with production deploy and App Store upload secrets. Flag secrets echoed to logs,
+        pull_request_target or untrusted input reaching a shell, unpinned third-party actions,
+        and jobs that could deploy or upload from a non-main ref.
+    - path: "mobile/ios/**"
+      instructions: >-
+        iOS app config. Check Info.plist purpose strings match what the code actually requests,
+        entitlements and PrivacyInfo.xcprivacy stay in sync with the features used, and nothing
+        breaks the App Store build (deployment target, SPM package paths).
+    - path: "**/*.md"
+      instructions: >-
+        Public repo. Flag secrets, internal hostnames or IPs, personal contact details, and
+        third-party documentation that may be confidential. Check legal docs match the code.
     - path: "infrastructure/**"
       instructions: >-
         k3s manifests for production. Flag anything that exposes services publicly, drops

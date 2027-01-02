@@ -56,9 +56,10 @@
   use:historyOverlay={onclose}
   aria-modal="true"
   aria-labelledby="wsp-title"
-  class="fixed z-[71] box-border flex flex-col gap-3 bg-popover border-popover-border text-text0 {wide
+  class="keyboard-avoid keyboard-fit fixed z-[71] box-border flex flex-col gap-3 bg-popover border-popover-border text-text0 {wide
     ? 'left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[520px] max-h-[640px] h-[80vh] rounded-[24px] border p-5'
-    : 'left-0 right-0 bottom-0 h-[600px] max-h-[85vh] rounded-t-[28px] border-t px-4 pt-2.5 pb-5'}"
+    : 'left-0 right-0 bottom-0 h-[600px] max-h-[85dvh] rounded-t-[28px] border-t px-4 pt-2.5'}"
+  style={wide ? undefined : 'padding-bottom: max(20px, env(safe-area-inset-bottom, 0px));'}
 >
   {#if !wide}<span aria-hidden="true" class="self-center w-10 h-1 rounded-sm bg-text3/60"></span>{/if}
   <div class="flex justify-between items-start gap-3">
@@ -78,9 +79,14 @@
     <input
       id="wsp-q"
       bind:value={query}
+      type="search"
+      enterkeyhint="search"
+      autocapitalize="none"
+      autocorrect="off"
+      spellcheck={false}
       placeholder="Search planned sessions"
       autocomplete="off"
-      class="h-11 px-3.5 rounded-xl border border-popover-border bg-bg1 text-text0 text-[15px] outline-none placeholder:text-text3 focus:border-blue"
+      class="h-11 px-3.5 rounded-xl border border-popover-border bg-bg1 text-text0 text-[16px] outline-none placeholder:text-text3 focus:border-blue"
     />
     <div class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1.5">
       {#each shown as c (c.id)}

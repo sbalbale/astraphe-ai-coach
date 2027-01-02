@@ -11,6 +11,8 @@ import {
 import { reportError } from '$lib/clientLog';
 import { groupByLocalDay, indexByDate } from '../utils/localDay';
 import { sameData } from '../utils/sameData';
+import { withLiveConnections } from '../utils/syncStatus';
+import { unlinkDeletedData } from '../utils/connectionAvailability';
 
 const CACHE_KEY = 'astraphe:athlete-cache:v2';
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -144,6 +146,11 @@ export class AthleteState {
   initialLoadDone = $state(false);
   biometricsLoadingMore = $state(false);
   /**
+   * The biometrics request failed and there's no series to show (none loaded or cached).
+   * Screens then say it didn't load, not "No data" / "hasn't synced yet" (AST-33).
+   */
+  biometricsLoadFailed = $state(false);
+  /**
    * When the athlete's data last changed as far as the store knows: a full load finished
    * (app start, forced refresh after logging a workout/sleep, "Check again"), a background
    * refresh brought back different workouts/biometrics/metrics, or a write elsewhere
@@ -208,7 +215,7 @@ export class AthleteState {
   applySyncStatus(syncData: any, { connected = false }: { connected?: boolean } = {}): void {
     if (!syncData) return;
     this.markFetched(['sync']);
-    this.assignIfChanged('syncStatus', syncData);
+    this.assignIfChanged('syncStatus', withLiveConnections(syncData));
     const athleteId = authStore.user?.id ?? null;
     if (athleteId) this.persistCurrent(athleteId);
     if (connected) this.invalidate(['state', 'metrics', 'biometrics', 'workouts']);
@@ -264,6 +271,7 @@ export class AthleteState {
     this._lastWritten = null;
     this._forceQueued = false;
     this.biometricsLoadingMore = false;
+    this.biometricsLoadFailed = false;
     this.ctl = 0;
     this.atl = 0;
     this.tsb = 0;
@@ -299,7 +307,7 @@ export class AthleteState {
       days_on_platform: cached.days_on_platform ?? 0,
     });
     if (cached.profile) this.profile = cached.profile;
-    if (cached.syncStatus) this.syncStatus = cached.syncStatus;
+    if (cached.syncStatus) this.syncStatus = withLiveConnections(cached.syncStatus);
     if (cached.metrics) this.metrics = cached.metrics;
     if (cached.biometrics) this.biometrics = cached.biometrics;
     if (cached.plan) this.plan = cached.plan;
@@ -529,7 +537,7 @@ export class AthleteState {
     if (due.has('profile') && !profileData) this.markFailed('profile');
     if (due.has('sync') && !syncData) this.markFailed('sync');
     if (profileData && profileWritesAtStart === this._profileWrites) this.assignIfChanged('profile', profileData);
-    if (syncData) this.assignIfChanged('syncStatus', syncData);
+    if (syncData) this.assignIfChanged('syncStatus', withLiveConnections(syncData));
     return { state, profileData, tier2 };
   }
 
@@ -606,16 +614,22 @@ export class AthleteState {
       const workoutsData = workoutsResult.status === 'fulfilled' ? workoutsResult.value : null;
       const asked = tier2.requested;
       if (asked.has('metrics') && !metricsData) this.markFailed('metrics');
-      if (asked.has('biometrics') && !biometricsData) this.markFailed('biometrics');
+      if (asked.has('biometrics') && !biometricsData) {
+        this.markFailed('biometrics');
+        if (this.biometrics == null) this.biometricsLoadFailed = true;
+      }
       // Free accounts never send /v1/plan, so a null there is not a failure.
       if (asked.has('plan') && authStore.premium && !planData) this.markFailed('plan');
       if (asked.has('workouts') && !workoutsData) this.markFailed('workouts');
 
       if (metricsData) this.assignIfChanged('metrics', metricsData);
       // A weight save reloads biometrics itself; don't let this older response undo it.
-      if (biometricsData && profileWritesAtStart === this._profileWrites) {
+      // With no series yet there's nothing to undo: keep it, or a profile write while this
+      // was in flight (e.g. fetchAll's timezone sync) left Today on "Loading readiness".
+      if (biometricsData && (profileWritesAtStart === this._profileWrites || this.biometrics == null)) {
         // Merge rather than replace: keep older pages already loaded by paging back.
         this.assignIfChanged('biometrics', mergeBiometricsRefresh(this.biometrics, biometricsData));
+        this.biometricsLoadFailed = false;
         this.applyRecoveryFromSeries(state);
       }
       if (planData) this.assignIfChanged('plan', planData);
@@ -760,7 +774,10 @@ export class AthleteState {
         // every screen that shows "latest weight" picks it up.
         try {
           const bio = await api.getBiometricsPage({ limit: 60 });
-          if (bio && this.current(gen)) this.biometrics = mergeBiometricsRefresh(this.biometrics, bio);
+          if (bio && this.current(gen)) {
+            this.biometrics = mergeBiometricsRefresh(this.biometrics, bio);
+            this.biometricsLoadFailed = false;
+          }
         } catch {
           // keep the old series; the profile copy is still current
         }
@@ -817,10 +834,50 @@ export class AthleteState {
   }
 
   /** Disconnects an integration and reloads sync status. Throws ApiError on failure. */
-  async unlinkIntegration(provider: string): Promise<void> {
+  /**
+   * Unlink a provider. Returns the server's answer (Garmin's carries `purged` and
+   * `kept_history`). When the server deleted the provider's data, every cached copy of the
+   * athlete's data is dropped and reloaded, so the deleted rows don't stay on screen.
+   */
+  async unlinkIntegration(provider: string): Promise<Record<string, any>> {
     const res = await api.unlinkIntegration(provider);
     if (res?.status !== 'success') throw new ApiError("Couldn't disconnect. Try again.", 0);
+    const purged = unlinkDeletedData(provider, res);
+    if (purged) this.dropCachedData();
     this.applySyncStatus(await api.getSyncStatus());
+    if (purged) void this.fetchAll(true);
+    return res;
+  }
+
+  /**
+   * Forget the cached datasets (memory and localStorage) and the caches built from them,
+   * after data was deleted server-side. A refresh merges into what's loaded (older pages are
+   * kept), so without this the deleted rows would stay. The profile and sync status stay.
+   * Callers reload with fetchAll(true). The other caches (workout detail, AI summary, plan
+   * links, heart rate / weight) are cleared by clearProviderDataCaches in userSession.ts.
+   */
+  dropCachedData(): void {
+    this._gen++; // drop responses still in flight: they may hold the deleted rows
+    this.loading = false;
+    this._refreshing = false;
+    this._forceQueued = false;
+    this.cancelPersist();
+    this._lastWritten = null;
+    this.biometricsLoadingMore = false;
+    for (const e of ['state', 'metrics', 'biometrics', 'workouts'] as const) this._fetchedAt[e] = 0;
+    this.ctl = 0;
+    this.atl = 0;
+    this.tsb = 0;
+    this.readiness = 0;
+    this.hrv = 0;
+    this.sleep = 0;
+    this.recent_tss = 0;
+    this.metrics = null;
+    this.biometrics = null;
+    this.workouts = [];
+    this.workoutsComplete = false;
+    this.dataChangedAt = Date.now();
+    clearCache();
   }
 }
 

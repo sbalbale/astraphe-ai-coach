@@ -193,7 +193,8 @@
         aria-controls="palette-list"
         aria-activedescendant={flat.length ? `palette-opt-${active}` : undefined}
         placeholder={canAsk ? 'Search pages and workouts, or ask your coach…' : 'Search pages and workouts'}
-        class="flex-1 min-w-0 h-10 border-0 bg-transparent text-text0 text-[15px] outline-none placeholder:text-text3"
+        enterkeyhint="go"
+        class="flex-1 min-w-0 h-10 border-0 bg-transparent text-text0 text-[16px] outline-none placeholder:text-text3"
         onkeydown={onKey}
       />
       <button type="button" class="h-7 px-2 rounded-lg border border-popover-border bg-transparent text-text2 font-mono text-[11px] cursor-pointer" onclick={close}>Esc</button>

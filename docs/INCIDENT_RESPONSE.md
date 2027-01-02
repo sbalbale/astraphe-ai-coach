@@ -80,8 +80,9 @@ investigating.
 |---|---|
 | **Hour 0** | Start the incident log (template in section 5). Write down the time and how you found out. |
 | **Hours 0–24: contain** | Rotate whatever leaked (Supabase service-role key and JWT secret, database password, provider client secrets, `OAUTH_TOKEN_ENCRYPTION_KEY` (move the old key to `OAUTH_TOKEN_ENCRYPTION_KEYS_OLD` so stored tokens still decrypt, and revoke provider grants if the database leaked too), Redis credentials if set). Revoke sessions (`auth.sessions`) if user tokens may have leaked. Delete unknown MCP clients (`DELETE /auth/v1/admin/oauth/clients/{id}`). Turn off a leaking feature with its flag or by scaling the deployment down. Export logs (see above). Don't delete evidence. |
+| **Within 24 hours: Garmin** | If the incident touches Garmin data, Garmin API credentials or systems that connect to Garmin, email security@garmin.com **and** call +1 913.440.3500 within 24 hours of confirming it (section 3.4). The same 24 hours applies to a security weakness that could expose Garmin data, even before anything is exploited. |
 | **Days 1–3: scope** | Work out what data, which users, which states they live in (state from the profile; otherwise treat users as residents of every state you can't rule out), the date range, and who got the data. Decide whether it is a notifiable breach under each law in section 3. Record the reasoning, including a decision *not* to notify. |
-| **Days 1–5: partners** | Tell Garmin, WHOOP and (if Strava data was involved) Strava, as their agreements require (section 3.4). Their deadlines can be shorter than the legal ones. |
+| **Days 1–5: other partners** | Tell WHOOP and (if Strava data was involved) Strava, as their agreements require (section 3.4). Their deadlines can be shorter than the legal ones. |
 | **By day 30** | Send individual notices and the state notices. Thirty days meets the strictest state deadlines we know of (for example Colorado, Florida and Washington). Massachusetts wants notice "as soon as practicable and without unreasonable delay". |
 | **By day 60, at the latest** | FTC Health Breach Notification Rule deadline for individuals, the FTC (500 or more people) and the media (500 or more residents of one state). Don't wait for day 60: the rule says *without unreasonable delay*. |
 | **After** | Fix the cause, write a short post-incident review, update this runbook. Breaches of fewer than 500 people go to the FTC within 60 days after the end of the calendar year. |
@@ -179,7 +180,7 @@ the incident and record the exact clause and deadline here once confirmed.
 
 | Partner | When | What to do |
 |---|---|---|
-| **Garmin** (Connect Developer Program) | Any incident involving Garmin data or Garmin API credentials | Notify Garmin promptly through the developer program contact (verify the deadline in the program agreement's security section). Rotate the consumer key and secret. Pause the Garmin push endpoint if it's the entry point. |
+| **Garmin** (Connect Developer Program Agreement §5.1(g)–(h)) | A confirmed breach or major security incident involving systems or data that connect to Garmin, **or** a security weakness that, if exploited, would threaten Garmin systems or data | Within **24 hours** of confirming it (or of finding the weakness): email **security@garmin.com** and call **+1 913.440.3500**. Do both; one isn't enough. Log the time of each. Then rotate the Garmin client secret and the webhook path tokens (`GARMIN_WEBHOOK_PATH_TOKEN`, `GARMIN_LIFECYCLE_PATH_TOKEN`), and pause the Garmin push endpoint if it's the entry point. |
 | **WHOOP** (API terms, effective 2026-10-06) | Any incident involving WHOOP data or WHOOP client credentials | Notify WHOOP through the developer contact (verify the deadline in the API terms). Rotate the client secret; revoke affected users' WHOOP grants. |
 | **Strava** (API Agreement) | If Strava data from before Strava was disabled is involved | Strava is off (`STRAVA_ENABLED=false`) and its data is being purged, but notify Strava if old Strava data was exposed (verify the API Agreement's notice clause). |
 | **Apple** (App Store, Developer Program License Agreement) | If the iOS app, its signing keys, App Store Connect or in-app purchase data is involved | Verify the current DPLA for any notice duty. Revoke compromised certificates and keys in the developer account; contact Apple Developer Support. If a malicious build shipped, remove the app from sale first. |
@@ -278,6 +279,10 @@ Post the media-notice text on the home page, conspicuously, for 90 days, with th
 number, which must also work for 90 days.
 
 ### 4.8 Partner notice (Garmin, WHOOP, Strava, Apple)
+
+Garmin: send this to security@garmin.com and also phone +1 913.440.3500, both within 24
+hours (section 3.4). Cite the Garmin Connect Developer Program Agreement §5.1(g) for a
+weakness or §5.1(h) for a breach.
 
 > Subject: Security incident notice: ASTRAPHE ([YOUR APP / CLIENT ID])
 >

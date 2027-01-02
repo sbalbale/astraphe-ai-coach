@@ -232,8 +232,92 @@ def _oauth_return_response(provider: str, result: str, web_return: str | None):
     return _oauth_connected_success_response(deep_link, provider)
 
 
-def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResponse:
-    """In-app browser landing page after OAuth — same UX as WHOOP, themed per provider."""
+# ``error`` codes an OAuth callback sends back to the app (``?provider=<p>&error=<code>``).
+OAUTH_ERROR_CANCELLED = "cancelled"
+OAUTH_ERROR_EXPIRED = "expired"
+OAUTH_ERROR_FAILED = "failed"
+_OAUTH_PROVIDER_NAMES = {"whoop": "WHOOP", "strava": "Strava", "garmin": "Garmin"}
+
+
+def _oauth_error_copy(provider: str, error: str) -> tuple[str, str]:
+    """(headline, body) of the landing page for an OAuth callback error."""
+    name = _OAUTH_PROVIDER_NAMES.get(provider, "The")
+    if error == OAUTH_ERROR_CANCELLED:
+        return (f"{name} connection cancelled", "Nothing was linked. You can connect again from Connected apps in Astraphe AI.")
+    if error == OAUTH_ERROR_EXPIRED:
+        return ("This connect link has expired", f"Nothing was linked. Start connecting {name} again from Connected apps in Astraphe AI.")
+    return (f"{name} connection failed", "Nothing was linked. Please try again from Connected apps in Astraphe AI.")
+
+
+def _oauth_error_response(provider: str, error: str, web_return: str | None):
+    """Send the browser back to the app after a failed OAuth callback whose state verified:
+    the allowlisted web page it came from, else the native deep link via the landing page.
+    Same shape as a success, with ``error=<code>`` in place of ``result``."""
+    params = {"provider": provider, "error": error}
+    if safe_url := _safe_web_return(web_return):
+        return RedirectResponse(url=_with_query(safe_url, params))
+    deep_link = _with_query(f"{settings.MOBILE_DEEP_LINK_SCHEME}://connected", params)
+    return _oauth_connected_success_response(deep_link, provider, error=error)
+
+
+def _oauth_unverified_error_response(provider: str, error: str, status_code: int = 400) -> HTMLResponse:
+    """A callback error whose state couldn't be verified (forged, expired, reused, or no
+    state at all): we don't know where the user came from, so no redirect. A friendly page
+    with links back into the app (deep link) and the web app, if configured."""
+    deep_link = _with_query(
+        f"{settings.MOBILE_DEEP_LINK_SCHEME}://connected", {"provider": provider, "error": error}
+    )
+    web_app = (settings.WEB_APP_URL or "").strip() or None
+    return _oauth_connected_success_response(
+        deep_link, provider, error=error, auto_open=False, web_app_url=web_app, status_code=status_code
+    )
+
+
+async def _verify_oauth_state_for_error(state: str | None, provider: str) -> tuple[str | None, str | None, HTMLResponse | None]:
+    """Like _athlete_from_oauth_state, but returns an error page instead of raising:
+    (athlete_id, web_return, None) when the state verifies (its nonce is consumed), else
+    (None, None, page)."""
+    try:
+        athlete_id, web_return = await _athlete_from_oauth_state(state, provider)
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            return None, None, _oauth_unverified_error_response(provider, OAUTH_ERROR_FAILED, 503)
+        return None, None, _oauth_unverified_error_response(provider, OAUTH_ERROR_EXPIRED)
+    return athlete_id, web_return, None
+
+
+def _oauth_provider_error_code(error: str | None) -> str:
+    """Map a provider's ``error=`` redirect parameter to our code: the user declining
+    (OAuth ``access_denied``) is a cancel; anything else is a failure."""
+    return OAUTH_ERROR_CANCELLED if (error or "").strip().lower() in ("", "access_denied") else OAUTH_ERROR_FAILED
+
+
+async def _oauth_callback_provider_error(provider: str, state: str | None, error: str | None):
+    """The provider redirected back without a code (user cancelled, or an error)."""
+    code = _oauth_provider_error_code(error)
+    logger.info("[%s.oauth.callback] no code (error=%s) -> %s", provider, (error or "")[:64], code)
+    _, web_return, page = await _verify_oauth_state_for_error(state, provider)
+    if page is not None:
+        if code == OAUTH_ERROR_CANCELLED:
+            # Still tell the user it was a cancel, just without a verified way back.
+            return _oauth_unverified_error_response(provider, OAUTH_ERROR_CANCELLED, page.status_code)
+        return page
+    return _oauth_error_response(provider, code, web_return)
+
+
+def _oauth_connected_success_response(
+    deep_link: str,
+    provider: str,
+    *,
+    error: str | None = None,
+    auto_open: bool = True,
+    web_app_url: str | None = None,
+    status_code: int = 200,
+) -> HTMLResponse:
+    """In-app browser landing page after OAuth — same UX as WHOOP, themed per provider.
+
+    With ``error`` it reports a failed connect instead (``_oauth_error_copy``).
+    ``auto_open`` opens the deep link at once; ``web_app_url`` adds a web app button."""
     themes = {
         "whoop": {
             "page_title": "Astraphe AI • WHOOP approved",
@@ -269,14 +353,42 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
             "btn_shadow": "rgba(0, 122, 195, 0.24)",
         },
     }
-    t = themes.get(provider, themes["whoop"])
+    t = dict(themes.get(provider, themes["whoop"]))
+    icon, icon_class = "✓", "check"
+    tiny = (
+        "If the app didn’t open automatically, use the button above. Don’t share this page’s link: "
+        "it finishes the connection for whoever opens it while signed in."
+    )
+    if error:
+        headline, body = _oauth_error_copy(provider, error)
+        t.update(page_title=f"Astraphe AI • {headline}", headline=headline, body=body)
+        icon, icon_class = "!", "check warn"
+        tiny = "If the app didn’t open automatically, use the button above." if auto_open else (
+            "Open Astraphe AI to try again."
+        )
+    secondary = (
+        f'<a class="btn secondary" href="{escape(web_app_url, quote=True)}">Open the web app</a>'
+        if web_app_url
+        else ""
+    )
+    script = (
+        f"""<script>
+      const deepLink = {json.dumps(deep_link)};
+
+      setTimeout(() => {{
+        try {{ window.location.href = deepLink; }} catch (e) {{}}
+      }}, 50);
+    </script>"""
+        if auto_open
+        else ""
+    )
     return HTMLResponse(
         f"""<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{t["page_title"]}</title>
+    <title>{escape(t["page_title"])}</title>
     <meta name="color-scheme" content="dark light" />
     <style>
       :root {{
@@ -352,6 +464,11 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
         color: var(--ok);
         flex: 0 0 auto;
       }}
+      .check.warn {{
+        background: rgba(251, 191, 36, 0.15);
+        border-color: rgba(251, 191, 36, 0.40);
+        color: #FBBF24;
+      }}
       h2 {{
         margin: 0;
         font-size: 22px;
@@ -412,138 +529,105 @@ def _oauth_connected_success_response(deep_link: str, provider: str) -> HTMLResp
         </div>
 
         <div class="title">
-          <div class="check" aria-hidden="true">✓</div>
-          <h2>{t["headline"]}</h2>
+          <div class="{icon_class}" aria-hidden="true">{icon}</div>
+          <h2>{escape(t["headline"])}</h2>
         </div>
-        <p>{t["body"]}</p>
+        <p>{escape(t["body"])}</p>
 
         <div class="actions">
           <a class="btn primary" href="{escape(deep_link, quote=True)}">Open Astraphe AI</a>
+          {secondary}
         </div>
 
-        <div class="tiny">
-          If the app didn’t open automatically, use the button above. Don’t share this page’s link:
-          it finishes the connection for whoever opens it while signed in.
-        </div>
+        <div class="tiny">{tiny}</div>
       </div>
     </div>
 
-    <script>
-      const deepLink = {json.dumps(deep_link)};
-
-      setTimeout(() => {{
-        try {{ window.location.href = deepLink; }} catch (e) {{}}
-      }}, 50);
-    </script>
+    {script}
   </body>
 </html>""",
-        status_code=200,
+        status_code=status_code,
     )
 
 # Garmin push bodies carry no delivery timestamp (startTimeInSeconds /
 # measurementTimeInSeconds are event times, and backfills legitimately push old
-# events), and the HMAC covers only the body. So replay protection is dedupe only:
-# an exact body already accepted within this window is acknowledged and skipped.
+# events), and Garmin doesn't sign them. So replay protection is dedupe only: a body
+# already processed within garmin_official_jobs.WEBHOOK_DONE_TTL_S (7 days), or still
+# queued, is acknowledged and skipped.
 GARMIN_WEBHOOK_DEDUPE_TTL_SEC = 7 * 24 * 3600
 
+# Notification keys that are account events, not data (routers/garmin_sync.py has the
+# dedicated lifecycle URLs; these are handled here too in case one arrives combined).
+GARMIN_LIFECYCLE_KEYS = ("deregistrations", "userPermissionsChange")
 
-def _garmin_dedupe_key(body: bytes) -> str:
-    return f"garmin_webhook_seen:{hashlib.sha256(body).hexdigest()}"
 
-
-async def _garmin_webhook_forget(body: bytes) -> None:
-    """Drop the seen-mark so Garmin's redelivery of a body we failed on is processed."""
-    redis = get_redis()
-    if redis is None:
+def _check_garmin_client_id(request: Request) -> None:
+    """Garmin sends its notifications with a ``garmin-client-id`` header naming our
+    consumer key. When present (and we have a key) it must match: 401 otherwise. It is
+    not a secret, so this is a sanity check on top of the path token, not auth."""
+    sent = request.headers.get("garmin-client-id")
+    expected = (settings.GARMIN_CONSUMER_KEY or "").strip()
+    if sent is None or not expected:
         return
-    try:
-        await redis.delete(_garmin_dedupe_key(body))
-    except Exception as exc:
-        logger.warning("[garmin.webhook] could not clear dedupe key (redis error): %s", exc)
-
-
-async def _garmin_webhook_is_replay(body: bytes) -> bool:
-    """True if this exact signed body was already accepted. Fails open without Redis
-    (activity saves are idempotent upserts; the endpoint is HMAC-gated and dormant)."""
-    redis = get_redis()
-    if redis is None:
-        return False
-    try:
-        return not await redis.set(_garmin_dedupe_key(body), "1", nx=True, ex=GARMIN_WEBHOOK_DEDUPE_TTL_SEC)
-    except Exception as exc:
-        logger.warning("[garmin.webhook] replay check skipped (redis error): %s", exc)
-        return False
-
-
-@router.post("/garmin/webhook")
-async def garmin_webhook(request: Request, background_tasks: BackgroundTasks, db=Depends(get_admin_db)):
-    """Webhook receiver for Garmin Connect Developer Program push and ping notifications.
-
-    Every summary type can point at this one URL: the body is keyed by summary type.
-    Verifies the HMAC, drops exact redeliveries, answers 200 at once and stores the data
-    in a background task (services/garmin_official_ingest.py)."""
-    body = await request.body()
-    signature = request.headers.get("X-Garmin-Signature", "")
-    garmin_secret = settings.GARMIN_WEBHOOK_SECRET
-    if not garmin_secret:
-        # Fail closed: without a secret this endpoint would let anyone inject workouts,
-        # sleep or weight for any linked Garmin user, or make us fetch callback URLs.
-        raise HTTPException(status_code=404, detail="Not found")
-    expected = hmac.new(
-        garmin_secret.encode("utf-8"), body, hashlib.sha256
-    ).hexdigest()
-    if not hmac.compare_digest(signature, expected):
-        raise HTTPException(status_code=401, detail="Invalid Garmin signature")
-    return await _garmin_accept(body, background_tasks, db)
+    if not hmac.compare_digest(sent.strip().encode("utf-8"), expected.encode("utf-8")):
+        logger.warning("[garmin.webhook] garmin-client-id mismatch; rejected")
+        raise HTTPException(status_code=401, detail="Unauthorized")
 
 
 @router.post("/garmin/webhook/{path_token}")
 async def garmin_webhook_tokened(
     path_token: str, request: Request, background_tasks: BackgroundTasks, db=Depends(get_admin_db)
 ):
-    """The same receiver, authenticated by a secret in the registered URL.
+    """Webhook receiver for Garmin Connect Developer Program push and ping notifications.
 
-    Garmin's notification docs describe no body signature, so a deployment that can't get
-    X-Garmin-Signature registers this URL with GARMIN_WEBHOOK_PATH_TOKEN (a long random
-    value). 404 for a wrong token or when the setting is unset, so the route isn't
-    discoverable. Same dedupe, same background ingest."""
+    Garmin doesn't sign notifications, so this URL is registered in the Garmin portal
+    with GARMIN_WEBHOOK_PATH_TOKEN (a long random value) as its last segment. 404 for a
+    wrong token or when the setting is unset, so the route isn't discoverable. Every
+    summary type can point at this one URL: the body is keyed by summary type. Stores the
+    body as a durable job before answering 200, then processes it in a background task
+    (services/garmin_official_jobs.py, services/garmin_official_ingest.py)."""
     expected = settings.GARMIN_WEBHOOK_PATH_TOKEN
     if not expected or not hmac.compare_digest(path_token.encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(status_code=404, detail="Not found")
+    _check_garmin_client_id(request)
     body = await request.body()
     return await _garmin_accept(body, background_tasks, db)
 
 
 async def _garmin_accept(body: bytes, background_tasks: BackgroundTasks, db) -> Response:
+    """Persist, then acknowledge. The body is stored in garmin_webhook_jobs before the
+    200 goes out, so a restart right after the acknowledgement loses nothing (another
+    replica retries the job). Dedupe happens on completion: a body is remembered as seen
+    only once its job is done; a redelivery while it is still queued is caught by the
+    job's unique dedupe key. If the job can't be stored, 503: Garmin redelivers."""
+    from app.services import garmin_official_jobs
+
     try:
         payload = json.loads(body)
     except Exception:
         logger.warning("[garmin.webhook] invalid JSON body — 400")
         return Response(status_code=400)
+    if not isinstance(payload, dict):
+        return Response(status_code=200)
+    has_events = any(isinstance(payload.get(k), list) and payload.get(k) for k in GARMIN_LIFECYCLE_KEYS)
+    if not garmin_official_ingest.summary_types_in(payload) and not has_events:
+        ignored = [k for k, v in payload.items() if v]
+        if ignored:
+            logger.info("[garmin.webhook] acknowledged, not stored: %s", ",".join(sorted(map(str, ignored)))[:200])
+        return Response(status_code=200)
 
-    if await _garmin_webhook_is_replay(body):
+    digest = garmin_official_jobs.body_digest(body)
+    if await garmin_official_jobs.webhook_body_done(digest):
         logger.warning("[garmin.webhook] duplicate body ignored (replay or redelivery)")
         return Response(status_code=200)
-    try:
-        await _process_garmin_push(payload, background_tasks, db)
-    except BaseException:
-        await _garmin_webhook_forget(body)
-        raise
+    job = await asyncio.to_thread(garmin_official_jobs.enqueue_notification, db, payload, digest)
+    if job is None:
+        return Response(status_code=503)
+    if job == garmin_official_jobs.ALREADY_QUEUED:
+        logger.info("[garmin.webhook] duplicate body ignored (still queued)")
+        return Response(status_code=200)
+    background_tasks.add_task(garmin_official_jobs.run_webhook_job_now, db, job)
     return Response(status_code=200)
-
-
-async def _process_garmin_push(payload, background_tasks: BackgroundTasks, db) -> None:
-    """Queue a verified, deduped notification for ingestion after the 200 goes out.
-
-    Garmin expects a fast acknowledgement: holding the POST open while fetching ping
-    callbacks causes timeouts and redeliveries. All data summary types (push and ping)
-    are stored by services/garmin_official_ingest.py. Account events
-    (deregistrations, userPermissionsChange) are not data and are not handled here.
-    """
-    if not isinstance(payload, dict):
-        return
-    if garmin_official_ingest.summary_types_in(payload):
-        background_tasks.add_task(garmin_official_ingest.process_notification, payload, db)
 
 
 WHOOP_RECOVERY_RETRY_DELAYS_SEC = (120, 600)
@@ -1573,17 +1657,24 @@ async def whoop_oauth_authorize(
 
 @router.get("/oauth/whoop/callback")
 async def whoop_oauth_callback(
-    code: str,
-    state: str = None,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
 ):
     """
     Step 2: WHOOP redirects back here with a code. Exchanges it, then parks the tokens
     until the athlete who started the flow confirms from the app (see
-    ``POST /oauth/whoop/complete``): nothing is linked here.
+    ``POST /oauth/whoop/complete``): nothing is linked here. Failures (including a
+    cancel, which arrives as ``error=`` without a code) go back to the app with
+    ``error=<code>`` instead of JSON.
     """
+    if error or not code:
+        return await _oauth_callback_provider_error("whoop", state, error)
     redirect_url = get_clean_redirect_url()
     # Verify the state before spending the code.
-    athlete_id, web_return = await _athlete_from_oauth_state(state, "whoop")
+    athlete_id, web_return, page = await _verify_oauth_state_for_error(state, "whoop")
+    if page is not None:
+        return page
     try:
         token_data = await whoop.exchange_oauth_code(code, redirect_url)
         access_token = token_data.get("access_token")
@@ -1611,7 +1702,7 @@ async def whoop_oauth_callback(
         return _oauth_return_response("whoop", result, web_return)
     except Exception:
         logger.exception("[whoop.oauth.callback] ERROR")
-        return {"status": "error", "message": "WHOOP connection failed. Please try again."}
+        return _oauth_error_response("whoop", OAUTH_ERROR_FAILED, web_return)
 
 
 def _require_strava_enabled() -> None:
@@ -1636,20 +1727,27 @@ async def strava_oauth_authorize(
 
 @router.get("/oauth/strava/callback", dependencies=[Depends(_require_strava_enabled)])
 async def strava_oauth_callback(
-    code: str,
+    code: str | None = None,
     state: str | None = None,
+    error: str | None = None,
 ):
     """
     Exchange the code, then park the tokens until the athlete who started the flow
     confirms from the app (``POST /oauth/strava/complete``): nothing is linked here.
+    Failures go back to the app with ``error=<code>``, as for WHOOP and Garmin.
     """
+    if error or not code:
+        return await _oauth_callback_provider_error("strava", state, error)
     callback_url = get_clean_strava_redirect_url()
-    athlete_id, web_return = await _athlete_from_oauth_state(state, "strava")
+    athlete_id, web_return, page = await _verify_oauth_state_for_error(state, "strava")
+    if page is not None:
+        return page
     try:
         token_data = await strava_service.exchange_oauth_code(code, callback_url)
         access_token = token_data.get("access_token")
         if not access_token:
-            raise HTTPException(status_code=400, detail="Token exchange failed")
+            logger.warning("[strava.oauth.callback] token exchange returned no access token")
+            return _oauth_error_response("strava", OAUTH_ERROR_FAILED, web_return)
 
         strava_athlete = token_data.get("athlete") or {}
         strava_athlete_id = strava_athlete.get("id") if isinstance(strava_athlete, dict) else None
@@ -1672,11 +1770,9 @@ async def strava_oauth_callback(
             },
         )
         return _oauth_return_response("strava", result, web_return)
-    except HTTPException:
-        raise
     except Exception:
         logger.exception("[strava.oauth.callback] ERROR")
-        return {"status": "error", "message": "Strava connection failed. Please try again."}
+        return _oauth_error_response("strava", OAUTH_ERROR_FAILED, web_return)
 
 
 class OAuthCompletePayload(BaseModel):
@@ -1876,17 +1972,57 @@ async def intervals_icu_connect(
     }
 
 
+def _garmin_status_sync(admin_db, athlete_id: str) -> dict:
+    """Garmin's entry in GET /status beyond ``connected``: how it is linked, whether it
+    needs reconnecting through the official API (a password-login link on a server with
+    that login off), and when data last arrived. Service role, scoped to the athlete and
+    to non-secret columns (users can't read token rows through RLS)."""
+    out: dict = {"needs_reconnect": False, "auth_method": None, "last_sync": None}
+    try:
+        res = (
+            admin_db.table("oauth_tokens")
+            .select("provider,auth_method,last_push_at,last_synced_on")
+            .eq("athlete_id", athlete_id)
+            .eq("provider", "garmin")
+            .limit(1)
+            .execute()
+        )
+        rows = getattr(res, "data", None) or []
+    except Exception as exc:  # noqa: BLE001 — status stays usable without the details
+        logger.warning("[sync.status] garmin details unavailable error_type=%s", type(exc).__name__)
+        return out
+    if not rows:
+        return out
+    row = rows[0]
+    # A row from before auth_method existed is a password-login (credential) link.
+    auth_method = row.get("auth_method") or "credential"
+    out["auth_method"] = auth_method
+    if auth_method == "oauth2":
+        out["last_sync"] = row.get("last_push_at")
+    else:
+        out["last_sync"] = row.get("last_synced_on")
+        out["needs_reconnect"] = not settings.GARMIN_CREDENTIAL_LOGIN_ENABLED
+    return out
+
+
 @router.get("/status")
-async def get_sync_status(athlete_id: str = Depends(get_current_athlete), db=Depends(get_user_db)):
+async def get_sync_status(
+    athlete_id: str = Depends(get_current_athlete),
+    db=Depends(get_user_db),
+    admin_db=Depends(get_admin_db),
+):
     """Returns connection status for all integrations."""
     tokens = await asyncio.to_thread(
         db.table("oauth_tokens").select("provider").eq("athlete_id", athlete_id).execute
     )
     providers = [t["provider"] for t in tokens.data]
-    
+    garmin: dict = {"connected": "garmin" in providers, "needs_reconnect": False, "auth_method": None, "last_sync": None}
+    if garmin["connected"]:
+        garmin.update(await asyncio.to_thread(_garmin_status_sync, admin_db, athlete_id))
+
     return {
         "integrations": {
-            "garmin": {"connected": "garmin" in providers, "last_sync": None},
+            "garmin": garmin,
             "whoop": {"connected": "whoop" in providers, "last_sync": None},
             # available=false: Strava is switched off (STRAVA_ENABLED); the app hides Connect.
             "strava": {

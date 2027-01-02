@@ -1,10 +1,10 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
 
-  let { children, color } = $props<{
+  let { children, color }: {
     children: Snippet;
     color: string;
-  }>();
+  } = $props();
 </script>
 
 <span class="inline-flex items-center gap-1.5 text-[11px] font-mono text-text1 px-2 py-0.5 rounded-full border border-border">

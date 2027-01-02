@@ -199,15 +199,48 @@ def public_state(state: ConsentState) -> dict[str, Any]:
     }
 
 
+async def _disconnect_official_garmin(admin_db: Any, athlete_id: str) -> bool:
+    """Official Garmin on health-data consent withdrawal: purge what came through Garmin's
+    API (as an in-app disconnect does) and delete the connection. The registration was
+    already DELETEd (or its retry queued) by deregister_providers. Returns False when the
+    purge failed: the row is kept with its tokens blanked (the ingest stops writing, the
+    refresh sweep skips it) so "Disconnect Garmin", a repeated withdrawal or Garmin's
+    deregistration notification finishes the purge."""
+    from app.services import garmin_official
+
+    try:
+        row = await asyncio.to_thread(garmin_official.load_connection, admin_db, athlete_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("consents: Garmin connection read failed athlete_id=%s", athlete_id, exc_info=True)
+        return True
+    if not row or row.get("auth_method") != garmin_official.AUTH_METHOD_OAUTH2:
+        return True
+    try:
+        await garmin_official.disconnect(
+            admin_db, athlete_id, call_garmin=False, purge=True, reason="consent_withdrawn",
+            connection_id=row.get("connection_id"),
+        )
+        return True
+    except Exception:  # noqa: BLE001
+        logger.error("consents: Garmin purge failed; connection kept for retry athlete_id=%s", athlete_id, exc_info=True)
+        return False
+
+
 async def disconnect_providers(admin_db: Any, athlete_id: str) -> None:
     """Health-data consent withdrawn: stop every provider sync. Grants are revoked where
-    the provider supports it and the stored tokens/sessions are deleted (best effort)."""
+    the provider supports it and the stored tokens/sessions are deleted (best effort).
+    An official Garmin connection also has the data that came through Garmin's API
+    purged, as Garmin's terms require once consent is withdrawn."""
     from app.services.account_deletion import deregister_providers
 
     # Failed revocations are queued for retry (account_cleanup_jobs) before the tokens go.
     await deregister_providers(admin_db, athlete_id)
+    garmin_done = await _disconnect_official_garmin(admin_db, athlete_id)
     try:
-        await asyncio.to_thread(admin_db.table("oauth_tokens").delete().eq("athlete_id", athlete_id).execute)
+        q = admin_db.table("oauth_tokens").delete().eq("athlete_id", athlete_id)
+        if not garmin_done:
+            q = q.neq("provider", "garmin")  # kept (tokens blanked) until its purge succeeds
+        await asyncio.to_thread(q.execute)
         await asyncio.to_thread(
             admin_db.table("athletes").update({"strava_athlete_id": None}).eq("id", athlete_id).execute
         )

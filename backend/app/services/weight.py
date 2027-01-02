@@ -19,6 +19,8 @@ TABLE = "weigh_ins"
 DAILY_SOURCE_PRIORITY = ("manual", "garmin", "whoop", "healthkit", "intervals_icu")
 WEIGHT_RANGE_KG = (20.0, 350.0)
 HISTORY_DAYS = 365
+# Set on rows written from Garmin's official API (garmin_official.API_MARKER).
+GARMIN_API_MARKER = "via_garmin_api"
 
 
 def _parse_ts(value: Any) -> datetime | None:
@@ -71,7 +73,7 @@ def refresh_daily_weight(db: Any, athlete_id: str, day: date) -> float | None:
     from app.services.processing import _upsert_biometrics_sync
 
     res = (
-        db.table(TABLE).select("weight_kg, source, measured_at, deleted_at")
+        db.table(TABLE).select("weight_kg, source, measured_at, deleted_at, via_garmin_api")
         .eq("athlete_id", athlete_id).eq("date", day.isoformat()).execute()
     )
     day_rows = (res.data if res else None) or []
@@ -92,9 +94,13 @@ def refresh_daily_weight(db: Any, athlete_id: str, day: date) -> float | None:
         return None
     kg = round(float(best["weight_kg"]), 2)
     sources["weight_kg"] = best.get("source") or "manual"
-    _upsert_biometrics_sync(
-        db, {"athlete_id": athlete_id, "date": day.isoformat(), "weight_kg": kg, "metric_sources": sources}
-    )
+    daily = {"athlete_id": athlete_id, "date": day.isoformat(), "weight_kg": kg, "metric_sources": sources}
+    if best.get("source") == "garmin" and best.get(GARMIN_API_MARKER):
+        # The day's weight now comes from Garmin's official API: mark the biometrics row
+        # where the value is written, so a Garmin disconnect clears it (the purge goes by
+        # this marker only). Never unset here: other Garmin API values may share the row.
+        daily[GARMIN_API_MARKER] = True
+    _upsert_biometrics_sync(db, daily)
     return kg
 
 
@@ -236,6 +242,48 @@ def parse_garmin_weigh_ins(payload: dict[str, Any] | None) -> list[dict[str, Any
     return out
 
 
+def _reuse_stored_garmin_ids(db: Any, athlete_id: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    The same Garmin weigh-in reaches us with two ids: the Garmin Connect poll keys it by
+    ``samplePk``, the official API by ``official:<summaryId>``. An incoming row whose
+    measured instant (within a second) matches a stored Garmin weigh-in with another id takes
+    that id, so it updates the stored row instead of adding a duplicate while both paths run.
+    Best effort: on a failed read the rows go in unchanged.
+    """
+    wanted = [(r, _parse_ts(r.get("measured_at"))) for r in rows]
+    instants = [ts for _r, ts in wanted if ts is not None]
+    if not instants:
+        return rows
+    try:
+        res = (
+            db.table(TABLE).select("external_id,measured_at").eq("athlete_id", athlete_id).eq("source", "garmin")
+            .gte("measured_at", (min(instants) - timedelta(seconds=1)).isoformat())
+            .lte("measured_at", (max(instants) + timedelta(seconds=1)).isoformat())
+            .execute()
+        )
+        stored = [s for s in ((res.data if res else None) or []) if isinstance(s, dict)]
+    except Exception:  # noqa: BLE001 - dedupe is best effort; the upsert still runs
+        logger.warning("[weight] stored Garmin weigh-in read failed athlete_id=%s", athlete_id, exc_info=True)
+        return rows
+    stored_ts = [
+        (str(s["external_id"]), ts)
+        for s in stored
+        if s.get("external_id") and not str(s["external_id"]).startswith("daily:")
+        and (ts := _parse_ts(s.get("measured_at"))) is not None
+    ]
+    out: list[dict[str, Any]] = []
+    for row, ts in wanted:
+        if ts is not None:
+            match = next(
+                (ext for ext, sts in stored_ts if abs((sts - ts).total_seconds()) <= 1 and ext != row.get("external_id")),
+                None,
+            )
+            if match is not None and not any(ext == row.get("external_id") for ext, _ in stored_ts):
+                row = {**row, "external_id": match}
+        out.append(row)
+    return out
+
+
 def save_garmin_weigh_ins(db: Any, athlete_id: str, rows: list[dict[str, Any]]) -> int:
     """
     Upsert Garmin weigh-ins. deleted_at isn't in the payload, so a re-sync never
@@ -245,6 +293,7 @@ def save_garmin_weigh_ins(db: Any, athlete_id: str, rows: list[dict[str, Any]]) 
     """
     if not rows:
         return 0
+    rows = _reuse_stored_garmin_ids(db, athlete_id, rows)
     days = sorted({r["date"] for r in rows})
     gone = (
         db.table(TABLE).select("date").eq("athlete_id", athlete_id).eq("source", "garmin")

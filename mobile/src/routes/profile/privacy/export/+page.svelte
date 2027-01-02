@@ -252,6 +252,7 @@
     <div class="flex flex-col gap-2">
       <TextField
         id="export-password"
+        enterkeyhint="go"
         label="Current password"
         type="password"
         autocomplete="current-password"

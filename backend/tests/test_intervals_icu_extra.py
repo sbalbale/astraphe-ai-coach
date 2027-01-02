@@ -335,6 +335,7 @@ def test_upsert_activity_streams_updates_when_existing_row():
         result = intervals_icu._upsert_activity_streams(db, "w1", "athlete-1", {"heartrate": [1, 2]})
     assert result is True
     db.table.return_value.update.assert_called_once()
+    assert db.table.return_value.update.call_args[0][0]["source"] == "intervals_icu"
 
 
 def test_hr_zone_columns_empty_without_hr_samples():

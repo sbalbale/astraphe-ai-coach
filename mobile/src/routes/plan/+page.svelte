@@ -294,10 +294,11 @@
     removingPlanWorkout = false;
   }
 
-  /** The calendar + inspector layout needs about 1024 px: at 768 (iPad portrait) the 300 px
-   *  inspector left each day ~40 px, so narrower wide screens get the phone layout, with the
-   *  shell header's Week / Month toggle. */
-  const wide = $derived(viewport.width >= 1024);
+  /** The calendar + inspector layout needs about 1100 px: at 1024-1032 (13" iPad portrait) the
+   *  rail, 300 px inspector and TSS column left each day ~45 px of text, so every title read
+   *  "Swe…" / "Lon…". Narrower wide screens get the phone layout, with the shell header's
+   *  Week / Month toggle; 11" iPads in landscape (1180+) keep the calendar. */
+  const wide = $derived(viewport.width >= 1100);
 
   // --- Manual edit (phone sheet and wide inspector share one editor) ---
   let editingWorkout = $state<Workout | null>(null);
@@ -1168,9 +1169,9 @@
       {#each dayItems as w (w.id)}
         {@const steps = structuredSteps(w)}
         <section aria-label="Selected session" class="bg-bg2 border border-border rounded-[24px] p-5 flex flex-col gap-3.5">
-          <div class="flex justify-between items-center">
-            <span class="font-mono text-[11px]" style="color: var(--blue)">{format(w.date, 'EEE')} · {sessionLabel(w)}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class={linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}>{' · '}{#if linkStateOf(w) !== 'missed'}<UiIcon name="check" size={12} class="inline-block align-[-2px] mr-1" />{/if}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
-            <button type="button" class="min-h-8 flex items-center gap-1 border-0 bg-transparent p-0 font-mono text-[11px] text-text1 cursor-pointer" onclick={() => openWorkout(w)}>
+          <div class="flex justify-between items-center gap-3">
+            <span class="min-w-0 font-mono text-[11px]" style="color: var(--blue)">{format(w.date, 'EEE')} · {sessionLabel(w)}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class="whitespace-nowrap {linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}">{' · '}{#if linkStateOf(w) !== 'missed'}<UiIcon name="check" size={12} class="inline-block align-[-2px] mr-1" />{/if}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
+            <button type="button" class="shrink-0 min-h-11 -my-1.5 flex items-center gap-1 border-0 bg-transparent p-0 font-mono text-[11px] text-text1 whitespace-nowrap cursor-pointer" onclick={() => openWorkout(w)}>
               {Number.isFinite(Number(w.tss)) ? `${w.tss} TSS · ` : ''}Details
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
             </button>
@@ -1257,7 +1258,7 @@
         <button type="button" class="flex items-center gap-3.5 px-5 py-4 rounded-[20px] bg-bg2 border border-border text-left w-full cursor-pointer" onclick={() => openWorkout(w)}>
           <span aria-hidden="true" class="shrink-0 w-1.5 h-11 rounded-[3px]" style="background: {sessionColor(w)}"></span>
           <span class="flex-1 min-w-0 flex flex-col gap-1">
-            <span class="font-mono text-[11px] text-text2">{format(w.date, 'EEE d MMM')}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class={linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}>{' · '}{#if linkStateOf(w) !== 'missed'}<UiIcon name="check" size={12} class="inline-block align-[-2px] mr-1" />{/if}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
+            <span class="font-mono text-[11px] text-text2">{format(w.date, 'EEE d MMM')}{#if linkStateOf(w) && STATE_LABEL[linkStateOf(w)!]}<span class="whitespace-nowrap {linkStateOf(w) === 'missed' ? 'text-text2' : 'text-green'}">{' · '}{#if linkStateOf(w) !== 'missed'}<UiIcon name="check" size={12} class="inline-block align-[-2px] mr-1" />{/if}{STATE_LABEL[linkStateOf(w)!]}</span>{/if}</span>
             <span class="text-base font-medium truncate">{w.title ?? w.type ?? 'Session'}</span>
             <span class="text-xs text-text2">{[w.duration, Number.isFinite(Number(w.tss)) ? `${w.tss} TSS` : null].filter(Boolean).join(' · ')}</span>
           </span>

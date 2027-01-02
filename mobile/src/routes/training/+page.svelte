@@ -6,6 +6,8 @@
 </script>
 
 <script lang="ts">
+  import GarminSuffix from '$lib/components/GarminSuffix.svelte';
+  import { workoutFromGarmin, workoutGarminLabel } from '$lib/utils/garminConnect';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import UiIcon from '$lib/components/ui/UiIcon.svelte';
   import EmptyStateCard from '$lib/components/ui/EmptyStateCard.svelte';
@@ -1017,7 +1019,7 @@
           <div class="relative px-5 pb-10 bg-bg0 flex flex-col gap-3.5 {selHero ? '-mt-6 pt-5 rounded-t-[28px] border-t border-border' : 'pt-1'}">
             <header class="flex justify-between items-start gap-3">
               <div class="flex flex-col gap-1.5 min-w-0">
-                <span class="font-mono text-[11px] text-blue">{getWorkoutLabel(sel.sport)} · {format(new Date(sel.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'EEE d MMM · HH:mm' : 'EEE d MMM · h:mm a')}</span>
+                <span class="font-mono text-[11px] text-blue">{getWorkoutLabel(sel.sport)} · {format(new Date(sel.started_at), (athleteStore.profile as any)?.time_format === '24h' ? 'EEE d MMM · HH:mm' : 'EEE d MMM · h:mm a')}<GarminSuffix show={workoutFromGarmin(sel)} device={sel.device_name ?? null} /></span>
                 <h1 class="m-0 font-display font-normal text-[32px] leading-[1.05]">{sel.title || (getWorkoutLabel(sel.sport) + ' Session')}</h1>
               </div>
               <span class="shrink-0 flex gap-3 pt-5">
@@ -1033,9 +1035,10 @@
                 { k: 'Avg HR', v: sel.avg_hr ? String(sel.avg_hr) : '--' },
                 { k: 'Avg W', v: formatAvgPower(sel) }
               ] as stat (stat.k)}
-                <div class="p-2.5 rounded-[14px] bg-bg2 flex flex-col-reverse gap-0.5">
-                  <dt class="text-[11px] text-text2">{stat.k}</dt>
-                  <dd class="m-0 text-[15px] font-medium truncate">{stat.v}{#if 'unit' in stat && stat.unit}<span class="ml-0.5 text-[11px] font-normal text-text2">{stat.unit}</span>{/if}</dd>
+                <div class="min-w-0 py-2.5 px-2 rounded-[14px] bg-bg2 flex flex-col-reverse gap-0.5">
+                  <dt class="text-[11px] text-text2 truncate">{stat.k}</dt>
+                  <!-- The unit drops under the number rather than cutting it off ("34.50...") on a 375pt phone. -->
+                  <dd class="m-0 flex flex-wrap items-baseline gap-x-0.5 text-[15px] font-medium tabular-nums"><span class="whitespace-nowrap">{stat.v}</span>{#if 'unit' in stat && stat.unit}<span class="text-[11px] font-normal text-text2">{stat.unit}</span>{/if}</dd>
                 </div>
               {/each}
             </dl>
@@ -1249,7 +1252,7 @@
                 <span aria-hidden="true" class="shrink-0 w-10 h-10 rounded-xl flex items-center justify-center {i === 0 && isCurrentWeek ? 'bg-blue-dim text-blue' : 'bg-bg3 text-text1'}"><UiIcon name={sportIcon(w.sport)} size={18} /></span>
                 <span class="flex-1 min-w-0 flex flex-col gap-0.5">
                   <span class="text-sm font-medium truncate">{w.title || (getWorkoutLabel(w.sport) + ' Session')}</span>
-                  <span class="text-xs text-text2 tabular-nums truncate">{[activityMeta(w), rpe != null ? `RPE ${formatRpe(rpe)}` : null].filter(Boolean).join(' · ')}</span>
+                  <span class="text-xs text-text2 tabular-nums truncate">{[activityMeta(w), rpe != null ? `RPE ${formatRpe(rpe)}` : null, workoutGarminLabel(w)].filter(Boolean).join(' · ')}</span>
                 </span>
                 <span class="flex flex-col items-end gap-0.5">
                   <span class="font-mono text-[13px]">{tssVal ?? '—'}</span>

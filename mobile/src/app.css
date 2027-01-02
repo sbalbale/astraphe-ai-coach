@@ -5,6 +5,9 @@
 
 @layer base {
   :root {
+    /* Dark-only app: native controls (checkboxes, date/time pickers, selects, scrollbars) and
+       WKWebView's form accessories render in their dark variant instead of bright white. */
+    color-scheme: dark;
     /* Graphite + Sky (keep in sync with tailwind.config.js) */
     --bg0: #0E0E10;
     --bg1: #141416;
@@ -47,11 +50,67 @@
     min-height: 100dvh;
   }
 
-  /* Installed PWA: top inset only — BottomNav owns bottom safe-area padding */
-  html.pwa-standalone body {
+  /*
+   * Keep the app out of the status bar / Dynamic Island / notch (viewport-fit=cover in
+   * app.html). Applied in every display mode, with no class to wait for, so it is right from
+   * the first paint: an installed PWA and the Capacitor iOS app get the real inset, and a
+   * browser tab gets 0 (the browser chrome already sits outside the page). Left/right cover
+   * the notch in landscape. BottomNav owns the bottom inset; full-screen `fixed` overlays
+   * (sheets, the map, notices) add their own, since body padding doesn't move them.
+   * In-flow screens that want a minimum top gap use `--safe-top-gap` (see .safe-top-gap).
+   */
+  body {
     padding-top: env(safe-area-inset-top, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    /* The on-screen keyboard's height (lib/keyboard.ts): the app shrinks to the space above it,
+       so the Coach composer and the end of a form sit on the keyboard, not under it. */
+    padding-bottom: var(--keyboard-inset, 0px);
     box-sizing: border-box;
   }
+
+  /* A field scrolled into view above the keyboard keeps a little room below it. */
+  input, textarea, select, [contenteditable] {
+    scroll-margin-block: 24px;
+  }
+}
+
+/*
+ * In the app the keyboard height arrives as the keyboard starts to slide (keyboardWillShow),
+ * so ease the page up with it rather than snapping. Browsers report it frame by frame from
+ * the visual viewport and need no transition.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  html.native-keyboard body,
+  html.native-keyboard .keyboard-avoid {
+    transition-property: padding-bottom, bottom;
+    transition-duration: 0.25s;
+    transition-timing-function: cubic-bezier(0.25, 0.1, 0.25, 1);
+  }
+}
+
+/* A fixed sheet or dialog (`fixed inset-0`) that holds fields: sit above the keyboard. */
+.keyboard-avoid {
+  bottom: var(--keyboard-inset, 0px);
+}
+
+/* A sheet's panel: while the keyboard is up, no taller than the room above it. */
+html.keyboard-open .keyboard-fit {
+  max-height: calc(100dvh - var(--keyboard-inset, 0px) - env(safe-area-inset-top, 0px) - 8px);
+}
+
+/* A native tab bar is covered by the keyboard: hide ours while it is up. */
+html.keyboard-open .hide-with-keyboard {
+  display: none;
+}
+
+/*
+ * Top padding for in-flow full-page screens (AuthShell, onboarding): at least `--safe-top-gap`
+ * from the screen's top edge. The body already pads by the inset, so only the rest is added
+ * here; padding by the inset again would double it.
+ */
+.safe-top-gap {
+  padding-top: max(0px, calc(var(--safe-top-gap, 24px) - env(safe-area-inset-top, 0px)));
 }
 
 #svelte, .app-root {

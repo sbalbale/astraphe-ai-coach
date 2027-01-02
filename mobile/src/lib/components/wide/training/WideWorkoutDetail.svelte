@@ -1,4 +1,6 @@
 <script lang="ts">
+  import GarminSuffix from '$lib/components/GarminSuffix.svelte';
+  import { workoutFromGarmin } from '$lib/utils/garminConnect';
   import { workoutStrainContribution } from '$lib/utils/bodyWide';
   /**
    * Wide Training log, detail pane (design: WTraining detail, "option D"): map hero when the
@@ -185,7 +187,7 @@
   <div class="relative px-6 pb-12 flex flex-col gap-4 bg-bg0 {hasGps || heroPending ? '-mt-6 pt-6 rounded-t-[28px] border-t border-border' : 'pt-8'}">
     <header class="flex justify-between items-start gap-4">
       <div class="flex flex-col gap-1.5 min-w-0">
-        <span class="font-mono text-[11px] text-blue">{kicker}</span>
+        <span class="font-mono text-[11px] text-blue">{kicker}<GarminSuffix show={workoutFromGarmin(workout)} device={workout?.device_name ?? null} /></span>
         <h2 class="m-0 font-display font-normal text-[40px] leading-[1.05] break-words">{title}</h2>
       </div>
       <div class="flex-none flex gap-4 items-start">

@@ -55,6 +55,6 @@
     oninput={handleInput}
     onfocus={() => (focused = true)}
     onblur={() => (focused = false)}
-    class="absolute inset-0 w-full h-full bg-transparent text-transparent caret-transparent border-none outline-none selection:bg-transparent cursor-text disabled:cursor-not-allowed"
+    class="absolute inset-0 w-full h-full bg-transparent text-[16px] text-transparent caret-transparent border-none outline-none selection:bg-transparent cursor-text disabled:cursor-not-allowed"
   />
 </div>

@@ -276,6 +276,7 @@
       <div class="flex flex-col gap-2">
         <TextField
           id="name"
+          enterkeyhint="next"
           label="Full name"
           type="text"
           autocomplete="name"
@@ -291,6 +292,7 @@
       <div class="flex flex-col gap-2">
         <TextField
           id="email"
+          enterkeyhint="next"
           label="Email"
           type="email"
           autocomplete="email"
@@ -305,6 +307,7 @@
       <div class="flex flex-col gap-2">
         <TextField
           id="password"
+          enterkeyhint="done"
           label="Password"
           type="password"
           autocomplete="new-password"
@@ -346,7 +349,7 @@
 
     {#snippet footer()}
       <p class="text-[16px] text-text2">
-        Already training with us? <a href="/auth/signin" class="text-text0 font-medium no-underline hover:text-blue">Sign in</a>
+        Already training with us? <a href="/auth/signin" class="inline-block py-3 -my-3 text-text0 font-medium no-underline hover:text-blue">Sign in</a>
       </p>
     {/snippet}
   </AuthShell>
