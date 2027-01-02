@@ -1,3 +1,4 @@
+# (flux-diff preview test, do not merge)
 # Tempo 2.10, monolithic (-target=all, the default): distributor, ingester, querier,
 # query-frontend, compactor and metrics-generator in one process, local disk storage.
 # Schema: https://grafana.com/docs/tempo/v2.10.x/configuration/
