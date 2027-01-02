@@ -199,18 +199,37 @@ jobs:
           pnpm build
           pnpm exec cap sync ios
 
-      - name: Archive (signed with cloud-managed certificates)
-        working-directory: mobile/ios/App
+      - name: Write the API key
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
           printf '%s\n' "$ASC_KEY_P8" > "$KEY"
           chmod 600 "$KEY"
+
+      # Archiving on a fresh runner makes Xcode create a new "Apple Development" certificate
+      # whose private key dies with the runner. The account caps these, so after ~10 runs the
+      # archive fails ("maximum number of certificates"). Snapshot them now and revoke this
+      # run's new ones at the end. The testflight concurrency group keeps runs from overlapping.
+      - name: Snapshot development certificates
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8" \
+            python3 -I scripts/asc_dev_certs.py snapshot "$RUNNER_TEMP/dev-certs-before.json"
+
+      - name: Archive (signed with cloud-managed certificates)
+        working-directory: mobile/ios/App
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
           # Build number: UTC timestamp, always higher than the last upload.
           BUILD=$(date -u +%Y%m%d%H%M)
           echo "Build number $BUILD"
@@ -259,6 +278,16 @@ jobs:
             -authenticationKeyPath "$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Revoke this run's development certificates
+        if: always()
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          if [ ! -f "$KEY" ]; then echo "no API key; nothing to revoke"; exit 0; fi
+          ASC_KEY_PATH="$KEY" python3 -I scripts/asc_dev_certs.py revoke-new "$RUNNER_TEMP/dev-certs-before.json"
 
       - name: Remove the API key
         if: always()
