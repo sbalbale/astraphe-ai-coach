@@ -404,6 +404,8 @@ async function fillCspScriptHashes(versionConfig, publicDir) {
   console.log(`Filled ${hashes.length} index.html script hash(es) into the CSP header.`);
 }
 
+// Dotfiles are skipped, except .well-known: it holds apple-app-site-association (iCloud
+// Keychain autofill for the iOS app), which must be served from the site root.
 function shouldIgnore(relativePath) {
   const normalized = relativePath.replaceAll(path.sep, "/");
   const parts = normalized.split("/");
@@ -411,7 +413,7 @@ function shouldIgnore(relativePath) {
   return (
     normalized === "firebase.json" ||
     parts.includes("node_modules") ||
-    parts.some((part) => part.startsWith("."))
+    parts.some((part) => part.startsWith(".") && part !== ".well-known")
   );
 }
 
