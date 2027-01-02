@@ -1,0 +1,99 @@
+# astraphe-api-staging: one replica of the production API image, on Stripe TEST mode, for
+# testing web checkout with test cards (no real money). It shares the production database
+# and GoTrue, so everything that could reach real users is switched off in `env` below,
+# where it wins over both Secrets in envFrom and can't be forgotten in a Secret:
+#
+#   BACKGROUND_LOOPS_ENABLED=false  no sync, notification, retention, clean-up, billing
+#                                   reminder or Apple expiry loop runs a second time
+#   PUSH_DELIVERY_ENABLED=false     no push to real devices
+#   EMAIL_DELIVERY=off              no email (billing emails, admin notices, exports)
+#   STRIPE_REQUIRE_TEST_MODE=true   refuses to start with a live Stripe key
+#   REDIS_URL=""                    no shared Redis (NetworkPolicy allow-redis-clients only
+#                                   admits the production API and MCP server anyway)
+#
+# The Stripe test key, test webhook secret, test price ids and the staging URLs come from
+# Secret astraphe-staging-env (listed second, so its keys win over astraphe-env).
+# STRIPE_TEST_USER_IDS comes from astraphe-env, shared with production. See README.md and
+# docs/PAYMENTS_TESTING.md.
+#
+# Ingress: no new NetworkPolicy is needed. The Cloudflare tunnel pod reaches it through
+# allow-same-namespace (infrastructure/network-policies/astraphe.yaml); nothing outside the
+# namespace can (default-deny-ingress). No metrics scraping.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: astraphe-api-staging
+  namespace: astraphe
+  labels:
+    app: astraphe-api-staging
+    app.kubernetes.io/part-of: astraphe-staging
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: astraphe-api-staging }
+  template:
+    metadata:
+      labels:
+        app: astraphe-api-staging
+        app.kubernetes.io/part-of: astraphe-staging
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: astraphe-api-staging
+          # The production image; the tag is set in kustomization.yaml (`images`). CI never
+          # rolls this Deployment.
+          image: ghcr.io/sbalbale/astraphe-api
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080, protocol: TCP }
+          envFrom:
+            - secretRef: { name: astraphe-env }
+            # Required (not optional): without it the pod doesn't start, rather than
+            # starting with the production Stripe settings.
+            - secretRef: { name: astraphe-staging-env }
+          env:
+            - { name: BACKGROUND_LOOPS_ENABLED, value: "false" }
+            - { name: PUSH_DELIVERY_ENABLED, value: "false" }
+            - { name: EMAIL_DELIVERY, value: "off" }
+            - { name: STRIPE_REQUIRE_TEST_MODE, value: "true" }
+            - { name: REDIS_URL, value: "" }
+            # Same token key as production (it reads the same database). Optional, so this
+            # works before and after the astraphe-token-key Secret exists
+            # (infrastructure/app-deployments/astraphe-api.token-key.patch.yaml).
+            - name: OAUTH_TOKEN_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef: { name: astraphe-token-key, key: OAUTH_TOKEN_ENCRYPTION_KEY, optional: true }
+            - name: OAUTH_TOKEN_ENCRYPTION_KEYS_OLD
+              valueFrom:
+                secretKeyRef: { name: astraphe-token-key, key: OAUTH_TOKEN_ENCRYPTION_KEYS_OLD, optional: true }
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+            limits: { memory: 768Mi }
+          readinessProbe:
+            tcpSocket: { port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket: { port: 8080 }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+---
+# In-cluster only (ClusterIP). The Cloudflare tunnel's public hostname for staging points
+# at http://astraphe-api-staging.astraphe.svc.cluster.local:8000.
+apiVersion: v1
+kind: Service
+metadata:
+  name: astraphe-api-staging
+  namespace: astraphe
+  labels:
+    app: astraphe-api-staging
+    app.kubernetes.io/part-of: astraphe-staging
+spec:
+  type: ClusterIP
+  selector: { app: astraphe-api-staging }
+  ports:
+    - { name: http, port: 8000, targetPort: 8080, protocol: TCP }

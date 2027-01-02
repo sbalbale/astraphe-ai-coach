@@ -404,6 +404,44 @@ async function fillCspScriptHashes(versionConfig, publicDir) {
   console.log(`Filled ${hashes.length} index.html script hash(es) into the CSP header.`);
 }
 
+/**
+ * Staging only (docs/PAYMENTS_TESTING.md, "Staging web app"): FIREBASE_CSP_CONNECT_SRC_EXTRA
+ * lists extra https origins (space- or comma-separated), e.g. the staging API, to add to the
+ * CSP header's connect-src, so a build made with a staging VITE_API_URL passes the check in
+ * fillCspScriptHashes. Production never sets it, so its header is exactly firebase.json's;
+ * it is refused for the production site.
+ */
+// Sites that serve production (main.py ALLOWED_ORIGINS).
+const PRODUCTION_SITES = ["astrapheai", "astraphe-ai-coach"];
+const EXTRA_ORIGIN_RE = /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i;
+
+function addConnectSrc(versionConfig, extra, siteId) {
+  const origins = (extra ?? "").split(/[\s,]+/).filter(Boolean);
+  if (!origins.length) return 0;
+  if (PRODUCTION_SITES.includes(siteId)) {
+    throw new Error("FIREBASE_CSP_CONNECT_SRC_EXTRA is for a staging site only, never the production site.");
+  }
+  for (const o of origins) {
+    if (!EXTRA_ORIGIN_RE.test(o)) {
+      throw new Error(`FIREBASE_CSP_CONNECT_SRC_EXTRA: ${o} is not an https origin (https://host[:port]).`);
+    }
+  }
+  let changed = 0;
+  for (const entry of versionConfig.headers ?? []) {
+    for (const [key, value] of Object.entries(entry.headers)) {
+      if (key.toLowerCase() !== "content-security-policy") continue;
+      entry.headers[key] = value.replace(/(^|;\s*)connect-src\s+([^;]*)/i, (_m, pre, sources) => {
+        changed += 1;
+        const have = sources.trim().split(/\s+/);
+        return `${pre}connect-src ${[...have, ...origins.filter((o) => !have.includes(o))].join(" ")}`;
+      });
+    }
+  }
+  if (!changed) throw new Error("FIREBASE_CSP_CONNECT_SRC_EXTRA is set but no CSP header has a connect-src.");
+  console.log(`Added ${origins.join(" ")} to the CSP header's connect-src.`);
+  return changed;
+}
+
 // Dotfiles are skipped, except .well-known: it holds apple-app-site-association (iCloud
 // Keychain autofill for the iOS app), which must be served from the site root.
 function shouldIgnore(relativePath) {
@@ -504,6 +542,7 @@ async function main() {
   }
 
   const versionConfig = toVersionConfig(hostingConfig);
+  addConnectSrc(versionConfig, process.env.FIREBASE_CSP_CONNECT_SRC_EXTRA, site);
   await fillCspScriptHashes(versionConfig, publicDir);
   const { files, compressedByHash } = await collectFiles(publicDir);
   const fileCount = Object.keys(files).length;

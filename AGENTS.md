@@ -17,3 +17,13 @@ whichever tool makes it. Enable it once per clone:
 ```sh
 git config core.hooksPath .githooks
 ```
+
+## Payments: never test with real money
+
+Never suggest or run a live-money payment test (a Stripe live-mode charge, a real App
+Store purchase) unless you have first stated the exact non-refundable cost and the owner
+has explicitly approved it. Refunding doesn't make it free: Stripe keeps its processing
+fee on a refunded payment (more with Managed Payments), and a first live charge can leave
+a negative balance. Default to the free paths: TestFlight / App Store sandbox purchases
+and Stripe test mode (test cards such as `4242 4242 4242 4242`) on the staging stack or a
+local backend. See [docs/PAYMENTS_TESTING.md](docs/PAYMENTS_TESTING.md).

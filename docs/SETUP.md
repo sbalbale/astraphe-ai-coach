@@ -255,6 +255,7 @@ All settings and their defaults live in `backend/app/config.py`; `backend/.env.e
 - Push: `FCM_SERVICE_ACCOUNT_JSON`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`.
 - Coach web search: `SEARXNG_URL`.
 - Post-workout debrief: `DEBRIEF_MIN_WORKOUT_MINUTES`, `DEBRIEF_WORKOUT_MAX_AGE_HOURS`.
+- Staging switches (docs/PAYMENTS_TESTING.md): `PUSH_DELIVERY_ENABLED`, `STRIPE_REQUIRE_TEST_MODE`, `STRIPE_TEST_USER_IDS`, `CORS_EXTRA_ORIGINS`.
 - Background work: `BACKGROUND_LOOPS_ENABLED`, `NOTIFICATION_SCHEDULER_ENABLED`, `RETENTION_JOB_ENABLED` (daily retention pass; `RETENTION_AUTH_AUDIT_DAYS`, default 90, and `RETENTION_PUSH_TOKEN_STALE_DAYS`, default 270; see `docs/DATA_MODELS.md` → Retention).
 
 Use ngrok or Cloudflare Tunnel when testing OAuth callbacks or webhooks against a local backend.

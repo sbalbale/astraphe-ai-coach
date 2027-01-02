@@ -6,9 +6,10 @@ anything itself: it writes the tier here, so the existing trial and premium logi
 working unchanged:
 
 - An active, trialing or past_due subscription (any provider: 'stripe' or 'apple') makes
-  the account premium and records app_metadata.premium_source = provider. An App Store
-  Sandbox subscription (environment 'Sandbox': App Review, TestFlight) counts only for the
-  accounts listed in APPLE_IAP_SANDBOX_USER_IDS, because nobody paid for it.
+  the account premium and records app_metadata.premium_source = provider. A sandbox
+  subscription (environment 'Sandbox') counts only for allowlisted test accounts, because
+  nobody paid for it: an App Store Sandbox purchase (App Review, TestFlight) for
+  APPLE_IAP_SANDBOX_USER_IDS, a Stripe test-mode subscription for STRIPE_TEST_USER_IDS.
 - When no subscription grants access any more, only premium that billing granted
   (premium_source set) is taken away. Premium an admin approved (no premium_source) is
   never touched, so existing premium users keep exactly the access they had.
@@ -39,17 +40,30 @@ SOURCE_KEY = "premium_source"
 
 
 SANDBOX = "Sandbox"
+PRODUCTION = "Production"
 
 
 def is_sandbox(row: Optional[dict]) -> bool:
-    """An App Store Sandbox purchase (App Review, TestFlight, sandbox testers): nobody paid.
-    `environment` is null for Stripe rows and 'Production' / 'Sandbox' for Apple rows."""
+    """Nobody paid: an App Store Sandbox purchase (App Review, TestFlight, sandbox testers)
+    or a Stripe test-mode subscription. `environment` is 'Production' / 'Sandbox' for Apple
+    rows; for Stripe rows 'Sandbox' (test mode), 'Production' (live) or null (a live row
+    stored before test mode was recorded)."""
     return bool(row) and row.get("environment") == SANDBOX
 
 
-def sandbox_user_ids() -> frozenset[str]:
-    raw = settings.APPLE_IAP_SANDBOX_USER_IDS or ""
-    return frozenset(u.strip().lower() for u in raw.split(",") if u.strip())
+def _ids(raw: Optional[str]) -> frozenset[str]:
+    return frozenset(u.strip().lower() for u in (raw or "").split(",") if u.strip())
+
+
+def sandbox_user_ids(provider: str = "apple") -> frozenset[str]:
+    """Accounts whose sandbox subscriptions of `provider` grant Premium."""
+    if provider == "stripe":
+        return _ids(settings.STRIPE_TEST_USER_IDS)
+    return _ids(settings.APPLE_IAP_SANDBOX_USER_IDS)
+
+
+def is_sandbox_tester(user_id: Optional[str], provider: str) -> bool:
+    return bool(user_id) and str(user_id).lower() in sandbox_user_ids(provider)
 
 
 def has_paid_status(row: Optional[dict]) -> bool:
@@ -58,11 +72,12 @@ def has_paid_status(row: Optional[dict]) -> bool:
 
 
 def subscription_grants_premium(row: Optional[dict]) -> bool:
-    """A paying status, and, for a Sandbox row, an account on APPLE_IAP_SANDBOX_USER_IDS."""
+    """A paying status, and, for a sandbox row, an account on that provider's sandbox
+    allowlist (APPLE_IAP_SANDBOX_USER_IDS or STRIPE_TEST_USER_IDS)."""
     if not has_paid_status(row):
         return False
     if is_sandbox(row):
-        return str(row.get("user_id") or "").lower() in sandbox_user_ids()
+        return is_sandbox_tester(row.get("user_id"), str(row.get("provider") or "apple"))
     return True
 
 

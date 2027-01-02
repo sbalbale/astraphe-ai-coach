@@ -1,0 +1,22 @@
+# Staging API for testing web payments in Stripe TEST mode (docs/PAYMENTS_TESTING.md).
+# Applied by hand, never by Flux or CI:
+#
+#   kubectl apply -k infrastructure/staging      # after creating Secret astraphe-staging-env
+#   kubectl delete -k infrastructure/staging     # turn staging off
+#
+# Not listed in clusters/prod, so merging this changes nothing in the cluster.
+# astraphe-staging-env.secret.example.yaml is deliberately not a resource here: create the
+# real Secret from it by hand (README.md), so placeholder values can never be applied.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - astraphe-api-staging.yaml
+
+# Staging runs the image production runs. Before applying, set newTag (locally; don't
+# commit it) to production's commit sha:
+#   kubectl -n astraphe get deploy astraphe-api -o jsonpath='{..image}'
+# The placeholder doesn't exist, so a forgotten edit fails safe (ImagePullBackOff).
+images:
+  - name: ghcr.io/sbalbale/astraphe-api
+    newTag: set-to-production-sha

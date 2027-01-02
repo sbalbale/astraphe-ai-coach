@@ -215,7 +215,8 @@ the user ids in `APPLE_IAP_SANDBOX_USER_IDS` (comma-separated UUIDs), and they n
 founding spot (docs/BILLING.md, "Sandbox"). Before submitting, add the demo account's user
 id (and any internal testers) to `APPLE_IAP_SANDBOX_USER_IDS` and restart the API.
 Otherwise a sandbox purchase on an account not on the list succeeds in StoreKit but doesn't
-unlock Premium.
+unlock Premium. Every free way to test purchases, and why never to test with a real one:
+[PAYMENTS_TESTING.md](PAYMENTS_TESTING.md).
 
 ## 8. Demo account seed script
 

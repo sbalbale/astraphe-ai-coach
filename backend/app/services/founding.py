@@ -12,8 +12,8 @@ The limit is checked when /upgrade loads and again when checkout starts. Two peo
 buying the last spot at the same moment can both get it (Stripe Checkout and the App
 Store sheet aren't reservations); the count can end a few over, never lower.
 
-App Store Sandbox purchases (App Review, TestFlight; environment 'Sandbox') are never
-a sale: they don't take a spot, don't block a later real founding purchase, and never set
+App Store Sandbox purchases (App Review, TestFlight) and Stripe test-mode subscriptions
+(both environment 'Sandbox') are never a sale: they don't take a spot, don't block a later real founding purchase, and never set
 founding_paid_at.
 
 Apple purchases can't be refused: the App Store charges before the server hears of it,
@@ -50,7 +50,7 @@ def limit() -> int:
 
 def _counts(row: dict) -> bool:
     if entitlements.is_sandbox(row):
-        return False  # an App Store Sandbox purchase (App Review, TestFlight) isn't a sale
+        return False  # App Store Sandbox or Stripe test mode: nobody paid, so not a sale
     return bool(row.get("founding_paid_at")) or (
         row.get("plan") == PLAN and entitlements.subscription_grants_premium(row)
     )

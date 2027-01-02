@@ -110,13 +110,14 @@ def test_production_refuses_to_start_with_whoop_sig_check_off(monkeypatch):
         asyncio.run(validate_production_config())
 
 
-def _origins_for(app_env: str) -> list[str]:
+def _origins_for(app_env: str, **extra_env: str) -> list[str]:
     import os
     import subprocess
     import sys
     from pathlib import Path
 
-    env = {**os.environ, "APP_ENV": app_env, "ASTRAPHE_IGNORE_DOTENV": "1", "BACKGROUND_LOOPS_ENABLED": "false"}
+    env = {**os.environ, "APP_ENV": app_env, "ASTRAPHE_IGNORE_DOTENV": "1", "BACKGROUND_LOOPS_ENABLED": "false",
+           "CORS_EXTRA_ORIGINS": "", **extra_env}
     out = subprocess.run(
         [sys.executable, "-c", "import json, app.main as m; print(json.dumps(m.ALLOWED_ORIGINS))"],
         cwd=Path(__file__).resolve().parents[1],
@@ -135,3 +136,11 @@ def test_production_cors_has_no_plain_localhost():
     assert not [o for o in prod if o.startswith(("http://localhost", "http://127.0.0.1"))]
     dev = _origins_for("development")
     assert "http://localhost" in dev and "http://localhost:5173" in dev
+
+
+def test_cors_extra_origins_https_only():
+    prod = _origins_for("production")
+    staged = _origins_for(
+        "production", CORS_EXTRA_ORIGINS=" https://staging-app.web.app/ , http://evil.example, ,*"
+    )
+    assert staged == [*prod, "https://staging-app.web.app"]

@@ -18,9 +18,16 @@ class Settings(BaseSettings):
     # Fail closed: a deployment that forgets APP_ENV runs as production (docs, debug
     # routes and the TEST_ATHLETE_ID auth fallback off). Local dev opts in via backend/.env.
     APP_ENV: str = "production"
-    # Background loops (WHOOP token refresh, Garmin poll, startup backfills). Tests turn
-    # these off so importing the app never syncs against a real database.
+    # Every background loop and startup job main.py starts (token refresh, Garmin/Strava/WHOOP
+    # sync and backfills, notifications, retention, account clean-up, billing reminders,
+    # Apple expiry). Tests turn these off so importing the app never syncs against a real
+    # database; a staging API that shares the production database must turn them off too,
+    # or it would run every job a second time for real users (docs/PAYMENTS_TESTING.md).
     BACKGROUND_LOOPS_ENABLED: bool = True
+    # Push notifications (FCM, web push, APNs) from request paths as well as loops. false
+    # = nothing is sent (logged at debug). Staging sets it false: it shares the production
+    # push tokens.
+    PUSH_DELIVERY_ENABLED: bool = True
     # Timed notifications (readiness, digest, weekly summary, sync problems).
     NOTIFICATION_SCHEDULER_ENABLED: bool = True
     # Daily retention job (app/services/retention.py): prunes dead or stale push tokens and
@@ -51,6 +58,10 @@ class Settings(BaseSettings):
     # email's {WEB_APP_URL}/profile/privacy/export?job=<id>. APP_BASE_URL is the API's own
     # public URL (OAuth callbacks, webhooks), not the app's.
     WEB_APP_URL: str = "https://app.astrapheai.com"
+    # Comma-separated extra https origins allowed by CORS, on top of the built-in list
+    # (main.py ALLOWED_ORIGINS). Staging sets its web app's origin here; production leaves it
+    # empty.
+    CORS_EXTRA_ORIGINS: str = ""
     # "Download my data": uncompressed bytes of stored files an emailed export may hold
     # (tables are always included; files past this are listed in its manifest instead).
     # Keep it under the Storage server's upload limit (FILE_SIZE_LIMIT on storage-api,
@@ -408,6 +419,17 @@ class Settings(BaseSettings):
     BILLING_TERMS_VERSION: str = "2026-12"
     # Reminder sweep (trial ending, annual renewal, yearly notice) interval.
     BILLING_REMINDER_INTERVAL_SECONDS: int = 3600
+    # Comma-separated Astraphe AI user ids (UUIDs) whose Stripe TEST-mode subscriptions
+    # (key sk_test_ / rk_test_, test cards such as 4242 4242 4242 4242) grant Premium.
+    # Test-mode rows are stored with environment 'Sandbox' and grant nothing to anyone
+    # else; a test-mode API also refuses Checkout and the Customer Portal to everyone not
+    # listed. Set it in the shared env so production and staging agree. See
+    # docs/PAYMENTS_TESTING.md.
+    STRIPE_TEST_USER_IDS: str = ""
+    # Refuse to start unless STRIPE_SECRET_KEY is a test-mode key (sk_test_ / rk_test_) or
+    # unset. The staging Deployment sets it, so a staging pod that inherits the production
+    # (live) key from the shared env never serves.
+    STRIPE_REQUIRE_TEST_MODE: bool = False
 
     # --- Apple in-app purchase (StoreKit 2; routers/billing_apple.py, docs/BILLING.md) ---
     # Off unless APPLE_IAP_BUNDLE_ID and at least one product id are set: the iOS app then

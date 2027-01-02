@@ -286,8 +286,13 @@ def send_push_to_athlete(
     Returns the count of successful sends (0 means nothing was sent,
     which is not an error when the user has no tokens registered).
     """
+    from app.config import settings
     from app.services.text_format import markdown_to_plain_text
 
+    if not settings.PUSH_DELIVERY_ENABLED:
+        # Staging shares the production push tokens: never push to real devices from it.
+        logger.debug("push: PUSH_DELIVERY_ENABLED=false; not sending to athlete %s", athlete_id)
+        return 0
     body = markdown_to_plain_text(body)
     try:
         try:

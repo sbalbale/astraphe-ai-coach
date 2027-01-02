@@ -226,6 +226,31 @@ async def validate_production_config():
             settings.SUPABASE_URL,
         )
 
+    if not settings.BACKGROUND_LOOPS_ENABLED:
+        logger.warning(
+            "[startup] BACKGROUND_LOOPS_ENABLED=false: no background loop or startup job runs on this "
+            "instance (sync, notifications, retention, clean-up, billing reminders, Apple expiry)."
+        )
+    if not settings.PUSH_DELIVERY_ENABLED:
+        logger.warning("[startup] PUSH_DELIVERY_ENABLED=false: no push notification is sent from this instance.")
+    from app.services import stripe_client as _sc
+
+    if settings.STRIPE_REQUIRE_TEST_MODE and (settings.STRIPE_SECRET_KEY or "").strip() and not _sc.test_mode():
+        raise RuntimeError(
+            "STRIPE_REQUIRE_TEST_MODE is on but STRIPE_SECRET_KEY is not a test-mode key (sk_test_ / rk_test_); "
+            "refusing to start. A staging API must never hold the live Stripe key (docs/PAYMENTS_TESTING.md)."
+        )
+    if (settings.STRIPE_SECRET_KEY or "").strip() and _sc.key_mode() is None:
+        logger.error(
+            "[startup] STRIPE_SECRET_KEY has an unknown prefix (expected sk_/rk_ + live_/test_); "
+            "web billing stays off."
+        )
+    elif _sc.billing_enabled():
+        logger.warning(
+            "[startup] Stripe billing in %s mode%s",
+            _sc.key_mode().upper(),
+            " (test cards only, no real money; premium only for STRIPE_TEST_USER_IDS)" if _sc.test_mode() else "",
+        )
     if settings.APP_ENV == "production" and settings.TEST_ATHLETE_ID:
         raise RuntimeError(
             "TEST_ATHLETE_ID must not be set when APP_ENV=production. "
@@ -565,6 +590,13 @@ ALLOWED_ORIGINS = [
     "https://astrapheai.firebaseapp.com",
     "https://astraphe-ai-coach.web.app",
     "https://astraphe-ai-coach.firebaseapp.com",
+]
+# Extra exact origins, e.g. the staging web app's Firebase site (docs/PAYMENTS_TESTING.md).
+# Only https origins are taken; unset in production.
+ALLOWED_ORIGINS += [
+    o.strip().rstrip("/")
+    for o in (settings.CORS_EXTRA_ORIGINS or "").split(",")
+    if o.strip().startswith("https://")
 ]
 _DEV_CORS = settings.APP_ENV != "production"
 if _DEV_CORS:
