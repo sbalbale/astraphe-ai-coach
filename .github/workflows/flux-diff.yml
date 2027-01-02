@@ -1,0 +1,208 @@
+# Comment on a pull request with what merging it would change in the cluster, for the
+# stacks Flux manages (clusters/README.md). Merging to main deploys them within a minute,
+# so this is the preview.
+#
+# Trust boundary. The PR's own workflow (k8s-manifests.yml) renders the stack with no
+# credentials and uploads it as the `flux-diff-input` artifact. This workflow runs on
+# `workflow_run`, so GitHub always runs main's copy of this file, never the PR's, and
+# only main can use the `production` environment that holds the deploy key. It never
+# checks out or runs PR code; the artifact is untrusted data:
+#   - it goes to the node's dispatcher (`flux-diff observability`, see
+#     infrastructure/deploy/ci-dispatch.sh), which allows only the stack's own kinds in
+#     its namespace, refuses Secrets, and runs a server-side dry run;
+#   - text from it is shown only inside a code fence longer than any run of fence
+#     characters in it, so it can't inject markdown or @mentions.
+# Fork PRs are skipped (GitHub leaves workflow_run.pull_requests empty for them).
+name: flux diff
+
+on:
+  workflow_run:
+    workflows: ["k8s manifests"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  flux-diff:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.pull_requests[0].number
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      actions: read         # download the artifact from the PR's run
+      pull-requests: write  # post or update the comment
+    concurrency:
+      group: flux-diff-${{ github.event.workflow_run.pull_requests[0].number }}
+      cancel-in-progress: true
+    env:
+      PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER }}
+    steps:
+      - name: Decide whether to run
+        id: gate
+        run: |
+          set -euo pipefail
+          # Skip a run for a commit that is no longer the PR's head.
+          current="$(gh api "repos/$GH_REPO/pulls/$PR" -q .head.sha)"
+          if [ "$current" != "$HEAD_SHA" ]; then
+            echo "PR head moved to $current; skipping $HEAD_SHA"
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Only PRs that touch a Flux-managed path get a comment.
+          if gh api --paginate "repos/$GH_REPO/pulls/$PR/files" -q '.[].filename' \
+               | grep -qE '^(clusters/|infrastructure/observability/)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Flux-managed paths changed"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check deploy SSH user
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          # The dispatcher only exists for the non-root deploy user's forced command; this
+          # workflow has no root fallback (docs/DEPLOYMENT.md, "Deploy key hardening").
+          if ! LC_ALL=C bash -c '[[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]' _ "$DEPLOY_SSH_USER"; then
+            echo "::error::DEPLOY_SSH_USER is unset or invalid"; exit 1
+          fi
+          case "$DEPLOY_SSH_USER" in root | toor) echo "::error::flux-diff never runs as root"; exit 1 ;; esac
+
+      - name: Checkout (main, for the pinned host keys only)
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github/ssh_known_hosts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download the PR's rendered stack
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: flux-diff-input
+          path: ${{ runner.temp }}/input
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Check the artifact
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/input"
+          # Exactly the two expected regular files, nothing else, no links.
+          [ "$(find . -mindepth 1 | sort | tr '\n' ' ')" = "./observability.gitdiff ./observability.yaml " ] \
+            || { echo "::error::unexpected artifact contents"; find . -ls; exit 1; }
+          [ -z "$(find . -type l)" ] || { echo "::error::artifact contains links"; exit 1; }
+          [ "$(stat -c %s observability.yaml)" -le 8388608 ] || { echo "::error::rendered stack over 8 MiB"; exit 1; }
+
+      - name: Install cloudflared
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          # Fixed version + checksum, as in deploy.yml: this binary carries the deploy credentials.
+          CLOUDFLARED_VERSION=2026.10.7
+          CLOUDFLARED_SHA256=1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872
+          curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64" -o cloudflared
+          echo "${CLOUDFLARED_SHA256}  cloudflared" | sha256sum -c -
+          chmod +x cloudflared && sudo mv cloudflared /usr/local/bin/
+
+      - name: Dry run on the cluster
+        if: steps.gate.outputs.run == 'true'
+        id: diff
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          DEPLOY_SSH_KEY: ${{ secrets.PROXMOX_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          install -m 644 .github/ssh_known_hosts ~/.ssh/known_hosts_astraphe
+          (umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519_deploy)
+          # shellcheck disable=SC2016 # $1 belongs to the generated proxy script
+          (umask 077 && printf '#!/bin/bash\nexec cloudflared access ssh --hostname "$1" --service-token-id "%s" --service-token-secret "%s"\n' \
+            "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" > /tmp/cf-proxy.sh)
+          chmod 700 /tmp/cf-proxy.sh
+          cat >> ~/.ssh/config << EOF
+          Host ssh.astrapheai.com
+            HostName ssh.astrapheai.com
+            User ${DEPLOY_SSH_USER}
+            IdentityFile ~/.ssh/id_ed25519_deploy
+            IdentitiesOnly yes
+            ProxyCommand /tmp/cf-proxy.sh %h
+            StrictHostKeyChecking yes
+            HostKeyAlgorithms ssh-ed25519
+            UserKnownHostsFile ~/.ssh/known_hosts_astraphe
+            BatchMode yes
+            ServerAliveInterval 15
+          EOF
+          # The key's forced command runs the installed dispatcher; we only send the request.
+          rc=0
+          ssh ssh.astrapheai.com flux-diff observability \
+            < "$RUNNER_TEMP/input/observability.yaml" > "$RUNNER_TEMP/live.txt" 2>&1 || rc=$?
+          rm -f ~/.ssh/id_ed25519_deploy /tmp/cf-proxy.sh
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          tail -n 5 "$RUNNER_TEMP/live.txt"
+
+      - name: Comment on the PR
+        if: steps.gate.outputs.run == 'true'
+        env:
+          RC: ${{ steps.diff.outputs.rc }}
+        run: |
+          set -euo pipefail
+          python3 -I - "$RUNNER_TEMP/input/observability.gitdiff" "$RUNNER_TEMP/live.txt" > "$RUNNER_TEMP/body.md" <<'EOF'
+          import os, re, sys
+          gitdiff = open(sys.argv[1], errors="replace").read()
+          live = open(sys.argv[2], errors="replace").read()
+          rc, sha = os.environ["RC"], os.environ["HEAD_SHA"][:7]
+
+          def fenced(text, limit):
+              if len(text) > limit:
+                  text = text[:limit] + "\n... (truncated)"
+              runs = re.findall(r"[`~]{3,}", text)
+              fence = "~" * max(3, max((len(r) for r in runs), default=0) + 1)
+              return f"{fence}diff\n{text}\n{fence}"
+
+          lines = live.splitlines()
+          result = next((l for l in reversed(lines) if l.startswith("result: ")), "")
+          # Only strictly formatted lines become markdown; names come from the PR.
+          summary = [m.groups() for m in (re.fullmatch(r"changed: ([A-Za-z0-9._-]{1,300}) \+(\d+) -(\d+)", l) for l in lines) if m]
+          skipped = next((l for l in lines if re.fullmatch(r"skipped \(cluster-scoped, not diffed\): [A-Za-z0-9./:, -]{1,500}", l)), "")
+          if rc != "0" or result.startswith("result: error"):
+              status = "**Result: the dry run failed.** A real sync would most likely fail the same way. Details below."
+          elif result == "result: no changes":
+              status = "**Result: no changes** to live objects."
+          elif result == "result: changes":
+              status = "**Result: changes**, listed below. The dry run passed, so a sync should apply cleanly."
+          else:
+              status = "**Result: unknown**: the dispatcher didn't report a result. Output below."
+
+          out = ["<!-- flux-diff:observability -->",
+                 "### Flux diff: `observability`",
+                 f"What merging this PR (at `{sha}`) would change in the cluster: a server-side dry run as Flux (`kustomize-controller`) against the live objects. ConfigMaps renamed by a content change show up as new objects; Flux prunes the old ones.",
+                 "", status, ""]
+          if summary:
+              out += ["| Object | Lines |", "|---|---|"]
+              out += [f"| `{name}` | +{plus} -{minus} |" for name, plus, minus in summary]
+              out.append("")
+          if skipped:
+              out += [f"_{skipped}_", ""]
+          out += ["<details><summary>Config change (rendered base → this PR, ConfigMap hash suffixes ignored)</summary>", "", fenced(gitdiff or "(no change)", 25000), "", "</details>", "",
+                  "<details><summary>Live dry run output</summary>", "", fenced(live, 30000), "", "</details>"]
+          print("\n".join(out))
+          EOF
+          marker='<!-- flux-diff:observability -->'
+          id="$(gh api --paginate "repos/$GH_REPO/issues/$PR/comments" \
+                  -q ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n1)"
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$id" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
+          else
+            gh api -X POST "repos/$GH_REPO/issues/$PR/comments" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
+          fi
+          [ "$RC" = 0 ] || { echo "::warning::the flux-diff dry run failed; see the PR comment"; }

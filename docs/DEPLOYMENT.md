@@ -45,7 +45,7 @@ Because `migrate` runs before `deploy` and a failed migration skips the deploy, 
 
 Push runs share one concurrency group (`deploy-production`, `cancel-in-progress: false`), so two quick merges never migrate at the same time or roll out out of order. PR runs get a group per PR and cancel stale runs.
 
-Every remote action goes through one script, [`infrastructure/deploy/ci-dispatch.sh`](../infrastructure/deploy/ci-dispatch.sh). It accepts only `ping`, `deploy <astraphe-api|astraphe-mcp> <40-hex sha>`, `sync-migrations` and `migrate`. CI logs in as `vars.DEPLOY_SSH_USER`, which has no default and must be a non-root user (the `deploy` user from [Deploy key hardening](#deploy-key-hardening)) whose key can run nothing but this script. Every job that SSHes to the nodes starts with a "Check deploy SSH user" step that fails if the variable is unset or is `root`.
+Every remote action goes through one script, [`infrastructure/deploy/ci-dispatch.sh`](../infrastructure/deploy/ci-dispatch.sh). It accepts only `ping`, `deploy <astraphe-api|astraphe-mcp> <40-hex sha>`, `sync-migrations`, `migrate` and `flux-diff observability` (see [Flux diff on pull requests](#flux-diff-on-pull-requests)). CI logs in as `vars.DEPLOY_SSH_USER`, which has no default and must be a non-root user (the `deploy` user from [Deploy key hardening](#deploy-key-hardening)) whose key can run nothing but this script. Every job that SSHes to the nodes starts with a "Check deploy SSH user" step that fails if the variable is unset or is `root`.
 
 ### GitHub Actions secrets
 
@@ -217,6 +217,31 @@ Then, from your machine (the key works the same over the LAN, without the tunnel
 8. **Remove the old root access** on all four nodes: delete the old CI key's line from `/root/.ssh/authorized_keys`, and `rm -rf /root/ci-migrate`. Keep your own admin key. Consider `PermitRootLogin prohibit-password` (or `no`, if you reach root through your own user and sudo).
 
 **Emergency rollback only:** on the `production` environment (never at repository level), set `DEPLOY_SSH_USER` to `root`, put a root-authorized key in `PROXMOX_SSH_KEY`, *and* set the variable `ALLOW_ROOT_DEPLOY` = `true` (`gh variable set ALLOW_ROOT_DEPLOY --env production --body true`); without that last variable the workflows refuse root. Only the name `root` works here; the dispatcher refuses to run as uid 0 when it's forced by the key. The same dispatcher is then sent over the connection instead of being forced by the node, and each job logs a warning. Undo all three as soon as the `deploy` user works again, and delete `ALLOW_ROOT_DEPLOY` (`gh variable delete ALLOW_ROOT_DEPLOY --env production`); until you do, every deploy logs a warning.
+
+## Flux diff on pull requests
+
+`.github/workflows/flux-diff.yml` comments on every PR that touches a Flux-managed path (`clusters/`, `infrastructure/observability/`) with what merging it would change in the cluster. It runs a server-side dry run as Flux's field manager, so it also reports errors a real sync would hit, such as a change to an immutable field.
+
+How it stays inside the deploy key's limits:
+
+- The PR's own `k8s-manifests` job renders the stack with no credentials and uploads it as an artifact.
+- `flux-diff.yml` runs on `workflow_run`, so GitHub always runs `main`'s copy of it; fork PRs are skipped. It uses the `production` environment, sends the artifact to the dispatcher as `flux-diff observability`, and posts or updates one comment. It never checks out or runs PR code.
+- The dispatcher accepts only ConfigMaps, Services, ServiceAccounts, PVCs, Deployments and StatefulSets in `observability`, refuses Secrets and malformed names, skips cluster-scoped objects, and runs `kubectl diff` with its own `ci-differ` kubeconfig.
+- `ci-differ` (`infrastructure/deploy/ci-differ-rbac.yaml`) can get, create and patch those kinds in `observability` only: no Secrets, no deletes. A dry run needs the same verbs as a real write, so it could write there; only the dispatcher can use it, and Flux reverts anything that isn't in git.
+
+Setup, as root (already done on 2027-01-01):
+
+1. `kubectl apply -f infrastructure/deploy/ci-differ-rbac.yaml`
+2. On each of the four nodes, build the kubeconfig from the `ci-differ-token` Secret, reusing the API server address and CA from the ci-deployer kubeconfig, and install it for `deploy`:
+
+   ```bash
+   install -o deploy -g deploy -m 0600 ci-differ-config /home/deploy/.kube/ci-differ-config
+   ```
+
+3. Re-install the dispatcher on each node from `main` ([Deploy key hardening](#deploy-key-hardening), step 2).
+4. Check as `deploy`: `KUBECONFIG=~/.kube/ci-differ-config kubectl auth can-i get secrets -n observability` says `no`.
+
+To add a stack later: add it to the dispatcher's `flux_diff` case with its namespace and kinds, to the Role, to the path filter and artifact in both workflows.
 
 ## Cloudflare edge header (client IP)
 

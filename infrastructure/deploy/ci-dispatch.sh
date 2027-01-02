@@ -14,6 +14,8 @@
 #   deploy <deployment> <40-hex git sha>  roll a Deployment in `astraphe` to that image tag
 #   sync-migrations                       stdin: tar.gz of supabase/{migrations,templates,config.toml}
 #   migrate                               stdin: first line is the Postgres password
+#   flux-diff <stack>                     stdin: the stack's rendered YAML (kustomize build);
+#                                         prints what merging it would change (dry run only)
 #
 # The deploy user needs no sudo: everything below runs as that user with the narrow
 # ci-deployer kubeconfig. CI refuses to log in as root unless the emergency rollback
@@ -68,7 +70,7 @@ if [ "$#" -eq 0 ]; then
   fi
 fi
 
-[ "$#" -ge 1 ] || die "no command (expected: ping | deploy | sync-migrations | migrate)"
+[ "$#" -ge 1 ] || die "no command (expected: ping | deploy | sync-migrations | migrate | flux-diff)"
 cmd="$1"
 shift
 log "request: ${cmd} $*"
@@ -165,6 +167,129 @@ migrate() {
     --yes
 }
 
+# flux-diff: preview what Flux would change if a PR's version of a Flux-managed stack
+# were merged (.github/workflows/flux-diff.yml). The YAML on stdin comes from a pull
+# request, so it is untrusted: every object is checked against an allowlist of kinds in
+# the stack's own namespace, Secrets are refused, and cluster-scoped objects are skipped.
+# It then runs a server-side dry run as Flux's field manager (kustomize-controller),
+# which also reports errors a real sync would hit, such as a change to an immutable
+# field. It uses its own ci-differ kubeconfig, limited to that namespace
+# (infrastructure/deploy/ci-differ-rbac.yaml). Nothing is written to the cluster.
+FLUX_DIFF_MAX_BYTES=$((8 * 1024 * 1024))
+
+flux_diff() {
+  [ "$#" -eq 1 ] || die "usage: flux-diff <stack> (rendered YAML on stdin)"
+  local stack="$1" ns
+  case "$stack" in
+    observability) ns="observability" ;;
+    *) die "unknown stack: ${stack}" ;;
+  esac
+  local kubeconfig="${HOME}/.kube/ci-differ-config"
+  [ -r "$kubeconfig" ] || die "no ci-differ kubeconfig (see infrastructure/deploy/ci-differ-rbac.yaml)"
+
+  local work
+  work="$(mktemp -d "${HOME}/.ci-flux-diff.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "rm -rf '${work}'" EXIT
+
+  # One byte over the limit is enough to know it's too big.
+  head -c "$((FLUX_DIFF_MAX_BYTES + 1))" > "${work}/in.yaml"
+  [ "$(stat -c %s "${work}/in.yaml")" -le "$FLUX_DIFF_MAX_BYTES" ] || die "input over ${FLUX_DIFF_MAX_BYTES} bytes"
+
+  # Filter: keep allowed namespaced kinds in $ns, note skipped cluster-scoped objects,
+  # refuse anything else. safe_load never constructs Python objects.
+  python3 -I - "$ns" "${work}/in.yaml" "${work}/objects.yaml" <<'EOF' || die "input rejected"
+import re, sys, yaml
+ns, src, dst = sys.argv[1:4]
+allowed = {
+    ("v1", "ConfigMap"), ("v1", "Service"), ("v1", "ServiceAccount"),
+    ("v1", "PersistentVolumeClaim"), ("apps/v1", "Deployment"), ("apps/v1", "StatefulSet"),
+}
+cluster_scoped = {"Namespace", "ClusterRole", "ClusterRoleBinding"}
+keep, skipped = [], []
+try:
+    docs = [d for d in yaml.safe_load_all(open(src)) if d is not None]
+except yaml.YAMLError as e:
+    sys.exit(f"not valid YAML: {e}")
+for d in docs:
+    if not isinstance(d, dict) or not isinstance(d.get("metadata"), dict):
+        sys.exit("every document must be a Kubernetes object")
+    kind, api = str(d.get("kind")), str(d.get("apiVersion"))
+    name = str(d["metadata"].get("name", ""))
+    # Kubernetes object names (DNS-1123 subdomain); also keeps the output parseable.
+    if not re.fullmatch(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?", name):
+        sys.exit(f"invalid object name {name[:80]!r}")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,62}", kind):
+        sys.exit(f"invalid kind {kind[:80]!r}")
+    if kind == "Secret":
+        sys.exit(f"Secret {name!r}: Secrets are never diffed")
+    if kind in cluster_scoped and "namespace" not in d["metadata"]:
+        skipped.append(f"{kind}/{name}")
+        continue
+    if (api, kind) not in allowed:
+        sys.exit(f"{api!r} {kind!r}/{name!r}: kind not allowed for this stack")
+    if d["metadata"].get("namespace", ns) != ns:
+        sys.exit(f"{kind!r}/{name!r}: namespace must be {ns}")
+    d["metadata"]["namespace"] = ns
+    # kustomize-controller labels everything it applies; add them as it would, or the
+    # dry run shows them being removed from every object.
+    labels = d["metadata"].setdefault("labels", {}) or {}
+    labels["kustomize.toolkit.fluxcd.io/name"] = ns
+    labels["kustomize.toolkit.fluxcd.io/namespace"] = "flux-system"
+    d["metadata"]["labels"] = labels
+    keep.append(d)
+if not keep:
+    sys.exit("no objects to diff")
+yaml.safe_dump_all(keep, open(dst, "w"))
+print(f"objects: {len(keep)}")
+if skipped:
+    print("skipped (cluster-scoped, not diffed): " + ", ".join(skipped))
+EOF
+
+  # Exit status: 0 no changes, 1 changes, >1 error (printed, e.g. immutable field).
+  local rc=0
+  KUBECONFIG="$kubeconfig" kubectl diff --server-side --field-manager=kustomize-controller \
+    --force-conflicts -n "$ns" -f "${work}/objects.yaml" > "${work}/diff.txt" 2>&1 || rc=$?
+
+  # Drop bookkeeping lines that aren't real changes (the old client-side apply
+  # annotation, generation bumps), and objects left with no changed lines.
+  python3 -I - "${work}/diff.txt" <<'EOF'
+import re, sys
+# kubectl diff runs `diff -u -N` per object: each starts with "--- /tmp/LIVE-.../<object>".
+noise = re.compile(r"^[-+]\s*(kubectl\.kubernetes\.io/last-applied-configuration:|generation:|\{\"apiVersion\")")
+head, objects = [], []          # objects: [name, lines, plus, minus]
+for line in open(sys.argv[1], errors="replace").read().splitlines():
+    if line.startswith("--- /"):
+        objects.append([line.split()[1].rsplit("/", 1)[-1], [line], 0, 0])
+        continue
+    if not objects:
+        # Anything before the first object: errors and warnings. k3s's kubectl warns that
+        # a non-root user can't read its root-only config drop-ins; that's expected.
+        if "level=warning" in line and "/etc/rancher/k3s/config.yaml" in line:
+            continue
+        head.append(line)
+        continue
+    if noise.match(line):
+        continue
+    o = objects[-1]
+    o[1].append(line)
+    if line[:1] == "+" and not line.startswith("+++"):
+        o[2] += 1
+    elif line[:1] == "-" and not line.startswith("---"):
+        o[3] += 1
+objects = [o for o in objects if o[2] or o[3]]
+for name, _, plus, minus in objects:
+    print(f"changed: {name} +{plus} -{minus}")
+body = head + [l for o in objects for l in o[1]]
+print("\n".join(body)[:200000])
+EOF
+  case "$rc" in
+    0) echo "result: no changes" ;;
+    1) echo "result: changes" ;;
+    *) echo "result: error (exit ${rc})"; return 1 ;;
+  esac
+}
+
 case "$cmd" in
   ping)
     [ "$#" -eq 0 ] || die "usage: ping"
@@ -177,5 +302,6 @@ case "$cmd" in
   deploy) deploy "$@" ;;
   sync-migrations) sync_migrations "$@" ;;
   migrate) migrate "$@" ;;
+  flux-diff) flux_diff "$@" ;;
   *) die "command not allowed: ${cmd}" ;;
 esac
