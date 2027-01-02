@@ -111,7 +111,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/out/launch.png"
           # Fail if the app crashed right after launch.
-          xcrun simctl spawn "$UDID" launchctl list | grep -q com.astraphe.coach
+          xcrun simctl spawn "$UDID" launchctl list | grep com.astraphe.coach >/dev/null  # no -q: an early grep exit breaks the pipe under pipefail
 
       - name: Package the simulator app
         if: always()
