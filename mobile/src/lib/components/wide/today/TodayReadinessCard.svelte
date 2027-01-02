@@ -49,7 +49,7 @@
 >
   <span class="flex flex-col gap-0.5 min-w-[104px]">
     <span class="font-mono text-[11px] text-text2">Readiness</span>
-    <span class="font-display {vertical ? 'text-[96px]' : 'text-[68px]'} leading-none {score === null || stale ? 'text-text2' : 'text-text0'}">{score === null ? '--' : score}</span>
+    <span class="font-display {vertical ? 'text-[128px]' : 'text-[68px]'} leading-none {score === null || stale ? 'text-text2' : 'text-text0'}">{score === null ? '--' : score}</span>
     <span class="text-[13px] {toneClass}">{status.label}</span>
   </span>
   <span class="grid grid-cols-2 {vertical ? 'mt-auto gap-4 pt-5 border-t border-border' : 'flex-1 gap-3'}">

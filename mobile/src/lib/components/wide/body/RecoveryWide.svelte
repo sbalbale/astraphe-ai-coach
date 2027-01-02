@@ -129,7 +129,7 @@
 
 </script>
 
-<div class="flex-1 min-h-0 grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-4">
+<div class="flex-1 min-h-0 portrait:flex-none grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-4">
   <section aria-label="vs your baseline" class="bg-bg2 border border-border rounded-[24px] px-6 py-5 flex flex-col">
     <div class="flex justify-between items-baseline pb-2.5">
       <h2 class="m-0 font-display font-normal text-[26px]">vs your baseline</h2>
@@ -153,7 +153,7 @@
       <h2 class="m-0 font-display font-normal text-[26px]">7-day trend</h2>
       <span aria-live="polite" class="font-mono text-[11px] text-text1">{readout}</span>
     </div>
-    <div class="flex-1 min-h-[160px] flex items-end gap-2.5">
+    <div class="flex-1 min-h-[160px] portrait:min-h-[280px] flex items-end gap-2.5">
       {#each days as d, i (d.date)}
         {@const on = i === selected}
         <button
