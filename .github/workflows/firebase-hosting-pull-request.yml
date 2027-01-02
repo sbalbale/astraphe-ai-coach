@@ -44,6 +44,8 @@ jobs:
           name: hosting-preview-build
           path: mobile/build
           if-no-files-found: error
+          # Keep build/.well-known (apple-app-site-association); hidden files are skipped by default.
+          include-hidden-files: true
           retention-days: 3
 
   # Keeps the old job name, so an existing status check of that name still reports.
