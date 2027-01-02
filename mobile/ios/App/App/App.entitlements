@@ -12,5 +12,11 @@
 	<true/>
 	<key>com.apple.developer.healthkit.access</key>
 	<array/>
+	<!-- iCloud Keychain password autofill shared with the web app. Needs
+	     static/.well-known/apple-app-site-association live on app.astrapheai.com. -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>webcredentials:app.astrapheai.com</string>
+	</array>
 </dict>
 </plist>

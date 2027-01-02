@@ -68,7 +68,7 @@
         enterkeyhint="send"
         label="Email"
         type="email"
-        autocomplete="email"
+        autocomplete="username"
         bind:value={email}
         required
         placeholder="athlete@example.com"

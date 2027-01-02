@@ -295,7 +295,7 @@
           enterkeyhint="next"
           label="Email"
           type="email"
-          autocomplete="email"
+          autocomplete="username"
           bind:value={email}
           aria-invalid={!!fieldErrors.email}
           aria-describedby={fieldErrors.email ? 'email-error' : undefined}

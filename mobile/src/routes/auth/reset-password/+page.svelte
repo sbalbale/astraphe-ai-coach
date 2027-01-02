@@ -292,6 +292,8 @@
     {/if}
 
     <form onsubmit={handleUpdate} novalidate class="flex flex-col gap-6">
+      <!-- For password managers: the account the new password is saved under. -->
+      <input type="email" autocomplete="username" value={authStore.user?.email ?? ''} readonly hidden />
       <div>
         <TextField
           id="password"
