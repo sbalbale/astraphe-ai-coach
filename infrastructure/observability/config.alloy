@@ -89,10 +89,11 @@ loki.process "astraphe" {
 }
 
 // Kubernetes events (scheduling failures, OOM kills, probe failures, evictions, image
-// pulls) for the Astraphe namespaces. Kept around 1h by the API server; Loki keeps them
+// pulls) for the Astraphe namespaces, plus flux-system for the "Flux sync failing" alert.
+// Kept around 1h by the API server; Loki keeps them
 // 30 days. Query: {job="kubernetes-events"} | json | type="Warning"
 loki.source.kubernetes_events "cluster" {
-  namespaces = ["astraphe", "supabase", "observability"]
+  namespaces = ["astraphe", "supabase", "observability", "flux-system"]
   job_name   = "kubernetes-events"
   log_format = "json"
   forward_to = [loki.write.default.receiver]

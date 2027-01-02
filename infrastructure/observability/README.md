@@ -7,7 +7,7 @@ Self-hosted logs, traces, metrics, dashboards and alerts for the k3s cluster.
 - **Traces:** the backend's OpenTelemetry traces, kept for **7 days** in Tempo and linked both ways with the logs (see [Traces](#traces)).
 - **Metrics:** the existing `monitoring/prometheus-server` (Helm, 30-day retention, capped at 18 GB on a 20 Gi volume) is a Grafana datasource. It scrapes host node-exporter on all three nodes, cAdvisor, the kubelet, kube-state-metrics and the API server, plus the backend and MCP pods once they are annotated (see [Service metrics](#service-metrics)), the Redis and Postgres exporters and Longhorn (see [Databases and storage](#databases-and-storage)).
 - **Dashboards:** the **Astraphe service** metrics dashboard (with slow and failed traces) and the **Astraphe backend** log dashboard, plus seven vendored cluster, node and database dashboards in the **Infra** folder.
-- **Alerts:** three log-based rules on the backend and fourteen metric rules on the cluster, databases and storage, all emailed.
+- **Alerts:** three log-based rules on the backend, three security rules, fourteen metric rules on the cluster, databases and storage, and one on Flux syncs, all emailed.
 
 | Component | What it does | Kind | Memory (request / limit) |
 |---|---|---|---|
@@ -114,7 +114,8 @@ Don't expose Grafana publicly without Access in front of it.
 | PVC above 85% | `kubelet_volume_stats_used_bytes / capacity` > 0.85 | 15m |
 | Container crash looping | a container is waiting in `CrashLoopBackOff` | 5m |
 | Container OOM killed | a container restarted in the last 10 minutes and its last termination was `OOMKilled` | – |
-| Workload has unavailable replicas | a Deployment, StatefulSet or DaemonSet has unavailable replicas | 10m |
+| Workload has unavailable replicas | a Deployment, StatefulSet or DaemonSet in `astraphe`, `supabase`, `observability` or `flux-system` has unavailable replicas | 10m |
+| Flux sync failing | 3 or more `Warning` events on Flux's Kustomizations or GitRepository in 15 minutes (Loki, from Alloy's events source). Usually a sync that keeps failing, so the last merge may not be live; check `flux get all -A`. See `clusters/README.md` | – |
 | Node exporter down | `up{job="host-node-exporter"}` is 0, or the series is missing (15m covers a planned reboot, about 10 minutes) | 15m |
 | Redis down | `redis_up` is 0, the exporter target is down, or there is no data | 5m |
 | Redis memory near maxmemory | `used_memory / maxmemory` > 0.9 (only when maxmemory is set) | 15m |
