@@ -41,10 +41,10 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: astraphe-api-staging
-          # The production image. Set the tag to the commit production runs (README.md,
-          # "Image"); CI never rolls this Deployment.
-          image: ghcr.io/sbalbale/astraphe-api:latest
-          imagePullPolicy: Always
+          # The production image; the tag is set in kustomization.yaml (`images`). CI never
+          # rolls this Deployment.
+          image: ghcr.io/sbalbale/astraphe-api
+          imagePullPolicy: IfNotPresent
           ports:
             - { name: http, containerPort: 8080, protocol: TCP }
           envFrom:

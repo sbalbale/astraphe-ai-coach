@@ -1101,3 +1101,26 @@ def test_test_mode_api_refuses_deleting_an_account_with_a_live_subscription(test
     test_billing.db.rows["subscriptions"] = [_row(provider_customer_id="cus_t", environment="Sandbox")]
     test_billing.stripe.subs["sub_1"] = _sub(customer="cus_t")
     assert asyncio.run(sb.stop_renewals_for_deletion(test_billing.db, "u1")) == ["sub_1"]
+
+
+def test_staging_with_billing_off_still_refuses_deleting_a_live_subscriber(monkeypatch):
+    # STRIPE_REQUIRE_TEST_MODE (staging) with billing off (no key or no prices): the guard
+    # still runs, so a real subscriber can't be deleted through staging.
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", None)
+    monkeypatch.setattr(settings, "STRIPE_REQUIRE_TEST_MODE", True)
+    db = _Db({})
+    db.rows["subscriptions"] = [_row(environment="Production")]
+    with pytest.raises(sb.BillingError) as exc:
+        asyncio.run(sb.stop_renewals_for_deletion(db, "u1"))
+    assert exc.value.status_code == 409
+    db.rows["subscriptions"] = [_row(status="canceled"), _row(provider_subscription_id="s2", status="incomplete_expired")]
+    assert asyncio.run(sb.stop_renewals_for_deletion(db, "u1")) == []
+    monkeypatch.setattr(settings, "STRIPE_REQUIRE_TEST_MODE", False)
+    db.rows["subscriptions"] = [_row(environment="Production")]
+    assert asyncio.run(sb.stop_renewals_for_deletion(db, "u1")) == []  # production with billing off: unchanged
+
+
+def test_test_mode_allows_deleting_an_account_whose_live_subscription_ended(test_billing):
+    test_billing.db.rows["subscriptions"] = [_row(status="canceled", provider_customer_id="cus_live")]
+    assert asyncio.run(sb.stop_renewals_for_deletion(test_billing.db, "u1")) == []
+    assert not test_billing.stripe.calls

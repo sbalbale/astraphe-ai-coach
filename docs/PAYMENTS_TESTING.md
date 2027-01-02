@@ -72,7 +72,9 @@ It shares the production database and accounts. That's safe because of these gua
 | Deleting an account on staging leaves a live subscription billing | A test-mode API refuses to delete an account that has any live Stripe subscription (409) |
 
 Staging has no Redis (`REDIS_URL=""`), so rate limits are per pod and WHOOP/Strava OAuth
-connects fail closed there. Don't connect providers on staging.
+connects fail closed there. Don't connect providers on staging. It also can't clear the
+production API's cached account settings, so after a test purchase on staging the
+production apps may show the old tier for up to a minute (`USER_CONFIG_CACHE_TTL_SEC`).
 
 ### Steps
 
@@ -140,8 +142,10 @@ and password there: links in auth emails go to the production site.
 2. **Secret**: fill in a local copy of
    [`astraphe-staging-env.secret.example.yaml`](../infrastructure/staging/astraphe-staging-env.secret.example.yaml)
    and apply it. Never commit it.
-3. **Image**: set the Deployment's image tag to the one production runs
-   (`kubectl -n astraphe get deploy astraphe-api -o jsonpath='{..image}'`).
+3. **Image**: set `newTag` in `infrastructure/staging/kustomization.yaml` (a local edit,
+   not committed) to the commit sha production runs
+   (`kubectl -n astraphe get deploy astraphe-api -o jsonpath='{..image}'`). The placeholder
+   tag doesn't exist, so forgetting this fails safe (the pod can't pull an image).
 4. **Apply**: `kubectl apply -k infrastructure/staging`, then check the log for
    `Stripe billing in TEST mode` and `BACKGROUND_LOOPS_ENABLED=false`.
 5. **Hostname**: add a Cloudflare tunnel public hostname for the staging API, pointing at
@@ -175,7 +179,9 @@ subscription (Stripe test Dashboard, or the sandbox account's subscription setti
 
   ```sql
   select user_id, provider, status, plan from public.subscriptions where environment = 'Sandbox';
-  delete from public.subscriptions where environment = 'Sandbox' and user_id = '<uuid>';
+  -- Stripe test rows only; drop the provider filter to remove Apple sandbox rows too.
+  delete from public.subscriptions
+   where environment = 'Sandbox' and provider = 'stripe' and user_id = '<uuid>';
   ```
 
   Deleting a row doesn't change the tier by itself. Cancel first, or reset the account's tier

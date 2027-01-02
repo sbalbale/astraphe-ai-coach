@@ -50,7 +50,7 @@ def limit() -> int:
 
 def _counts(row: dict) -> bool:
     if entitlements.is_sandbox(row):
-        return False  # an App Store Sandbox purchase (App Review, TestFlight) isn't a sale
+        return False  # App Store Sandbox or Stripe test mode: nobody paid, so not a sale
     return bool(row.get("founding_paid_at")) or (
         row.get("plan") == PLAN and entitlements.subscription_grants_premium(row)
     )

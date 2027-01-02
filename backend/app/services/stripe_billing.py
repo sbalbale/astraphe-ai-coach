@@ -258,11 +258,6 @@ async def _email_user(
 
 # --- subscriptions table -------------------------------------------------------------------------
 
-def row_environment() -> str:
-    """The environment this API stores on its Stripe rows: 'Sandbox' in test mode."""
-    return entitlements.SANDBOX if sc.test_mode() else entitlements.PRODUCTION
-
-
 def in_mode(row: Optional[dict]) -> bool:
     """The row belongs to this API's Stripe mode: a test-mode row ('Sandbox') to a test
     API, a live one ('Production', or null from before the mode was recorded) to a live
@@ -957,9 +952,18 @@ def _deletion_rows_sync(admin_db: Any, user_id: str) -> list[dict]:
     return [r for r in _rows_sync(admin_db, user_id) if r.get("status") not in ("canceled", "incomplete_expired")]
 
 
+def _is_test_api() -> bool:
+    """A test-mode API, or one meant to be (staging with STRIPE_REQUIRE_TEST_MODE, even while
+    its billing is off): it has no live key, so it can't cancel a live subscription."""
+    return sc.test_mode() or bool(settings.STRIPE_REQUIRE_TEST_MODE)
+
+
 def _live_rows_on_test_api_sync(admin_db: Any, user_id: str) -> bool:
-    """A test-mode API can't see or cancel live subscriptions (its key can't reach them)."""
-    return sc.test_mode() and any(not entitlements.is_sandbox(r) for r in _all_rows_sync(admin_db, user_id))
+    """The user has a live subscription that may still bill, and this API can't reach it."""
+    return _is_test_api() and any(
+        not entitlements.is_sandbox(r) and r.get("status") not in ENDED_STATUSES
+        for r in _all_rows_sync(admin_db, user_id)
+    )
 
 
 async def _customer_subscription_ids(customer: str) -> list[str]:
@@ -979,14 +983,20 @@ async def stop_renewals_for_deletion(admin_db: Any, user_id: str) -> list[str]:
     fails. Raises BillingError (503) if any can't be reached; the deletion must then stop,
     or a subscription could keep billing an account that no longer exists. Returns the ids
     for finish_cancellations_after_deletion."""
-    if not sc.billing_enabled():
-        return []
-    try:
-        if await asyncio.to_thread(_live_rows_on_test_api_sync, admin_db, user_id):
+    if _is_test_api():
+        try:
+            live = await asyncio.to_thread(_live_rows_on_test_api_sync, admin_db, user_id)
+        except Exception as e:  # noqa: BLE001
+            logger.error("billing: couldn't check live subscriptions for user_id=%s: %s", user_id, e, exc_info=True)
+            raise BillingError(503, "Couldn't check your subscription, so your account wasn't deleted. Try again.")
+        if live:
             # Deleting here would leave a real subscription billing a deleted account.
             raise BillingError(
                 409, "This is a test server and your account has a real subscription. Delete it in the Astraphe AI app."
             )
+    if not sc.billing_enabled():
+        return []
+    try:
         rows = await asyncio.to_thread(_deletion_rows_sync, admin_db, user_id)
         all_rows = await stripe_rows(admin_db, user_id)
         ids = {r["provider_subscription_id"] for r in rows if r.get("provider_subscription_id")}

@@ -12,3 +12,11 @@ kind: Kustomization
 
 resources:
   - astraphe-api-staging.yaml
+
+# Staging runs the image production runs. Before applying, set newTag (locally; don't
+# commit it) to production's commit sha:
+#   kubectl -n astraphe get deploy astraphe-api -o jsonpath='{..image}'
+# The placeholder doesn't exist, so a forgotten edit fails safe (ImagePullBackOff).
+images:
+  - name: ghcr.io/sbalbale/astraphe-api
+    newTag: set-to-production-sha

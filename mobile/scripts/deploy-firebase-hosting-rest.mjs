@@ -411,13 +411,14 @@ async function fillCspScriptHashes(versionConfig, publicDir) {
  * fillCspScriptHashes. Production never sets it, so its header is exactly firebase.json's;
  * it is refused for the production site.
  */
-const PRODUCTION_SITE = "astrapheai";
+// Sites that serve production (main.py ALLOWED_ORIGINS).
+const PRODUCTION_SITES = ["astrapheai", "astraphe-ai-coach"];
 const EXTRA_ORIGIN_RE = /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i;
 
 function addConnectSrc(versionConfig, extra, siteId) {
   const origins = (extra ?? "").split(/[\s,]+/).filter(Boolean);
   if (!origins.length) return 0;
-  if (siteId === PRODUCTION_SITE) {
+  if (PRODUCTION_SITES.includes(siteId)) {
     throw new Error("FIREBASE_CSP_CONNECT_SRC_EXTRA is for a staging site only, never the production site.");
   }
   for (const o of origins) {
