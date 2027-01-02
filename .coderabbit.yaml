@@ -19,9 +19,10 @@ reviews:
   poem: false
   auto_review:
     enabled: true
-    drafts: false
+    # Review every PR: drafts too, and PRs into any branch (stacked PRs), not just main.
+    drafts: true
     base_branches:
-      - main
+      - ".*"
   path_filters:
     - "!**/pnpm-lock.yaml"
     - "!**/package-lock.json"
