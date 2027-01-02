@@ -96,7 +96,7 @@ PROFILE = {
     "threshold_hr": 168,
     "threshold_hr_source": "manual",
     "hr_zone_method": "lthr",
-    "ftp_watts": 252,
+    "ftp_watts": 350,
     "threshold_pace": "7:05",  # per mile (imperial units)
     "vo2max_est": 54.0,
     "sport_focus": ["run", "bike", "swim"],
@@ -382,7 +382,7 @@ def make_workout(aid: str, d: date, week: int, dow: int, rng: random.Random, tz:
         np_w = int(FTP * if_value)
         row["norm_power_w"] = np_w
         row["avg_power_w"] = int(np_w * rng.uniform(0.92, 0.96))
-        kph = 33.0 if kind == "sweetspot" else 28.5 * rng.uniform(0.95, 1.05)
+        kph = 36.0 if kind == "sweetspot" else 32.0 * rng.uniform(0.95, 1.05)
         row["distance_m"] = round(kph * hours * 1000)
         row["elevation_gain_m"] = 0 if kind == "sweetspot" else round(row["distance_m"] / 1000 * rng.uniform(5, 9))
         row["calories"] = round(row["avg_power_w"] * secs / 1000 * 1.05)
