@@ -56,13 +56,18 @@ jobs:
             echo "PR head moved to $current; skipping $HEAD_SHA"
             echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          # Only PRs that touch a Flux-managed path get a comment.
-          if gh api --paginate "repos/$GH_REPO/pulls/$PR/files" -q '.[].filename' \
-               | grep -qE '^(clusters/|infrastructure/observability/)'; then
+          # Only PRs that touch a Flux-managed path get a comment. Fetch the whole list
+          # first: a failed `gh` call fails the step instead of looking like "no match".
+          files="$(gh api --paginate "repos/$GH_REPO/pulls/$PR/files" -q '.[].filename')"
+          if grep -qE '^(clusters/|infrastructure/observability/)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "No Flux-managed paths changed"
             echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+          # The preview renders infrastructure/observability only, not Flux's own settings.
+          if grep -qE '^clusters/' <<< "$files"; then
+            echo "clusters_changed=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Check deploy SSH user
@@ -85,6 +90,7 @@ jobs:
 
       - name: Download the PR's rendered stack
         if: steps.gate.outputs.run == 'true'
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: flux-diff-input
@@ -98,7 +104,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/input"
           # Exactly the two expected regular files, nothing else, no links.
-          [ "$(find . -mindepth 1 | sort | tr '\n' ' ')" = "./observability.gitdiff ./observability.yaml " ] \
+          [ "$(find . -mindepth 1 | sort | tr '\n' ' ')" = "./observability.gitdiff ./observability.removed ./observability.yaml " ] \
             || { echo "::error::unexpected artifact contents"; find . -ls; exit 1; }
           [ -z "$(find . -type l)" ] || { echo "::error::artifact contains links"; exit 1; }
           [ "$(stat -c %s observability.yaml)" -le 8388608 ] || { echo "::error::rendered stack over 8 MiB"; exit 1; }
@@ -116,6 +122,7 @@ jobs:
       - name: Dry run on the cluster
         if: steps.gate.outputs.run == 'true'
         id: diff
+        timeout-minutes: 6
         env:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
@@ -140,11 +147,14 @@ jobs:
             HostKeyAlgorithms ssh-ed25519
             UserKnownHostsFile ~/.ssh/known_hosts_astraphe
             BatchMode yes
+            ConnectTimeout 30
             ServerAliveInterval 15
+            ServerAliveCountMax 4
           EOF
           # The key's forced command runs the installed dispatcher; we only send the request.
           rc=0
-          ssh ssh.astrapheai.com flux-diff observability \
+          # 5-minute deadline, inside the step's 6, so the comment still gets posted.
+          timeout 300 ssh ssh.astrapheai.com flux-diff observability \
             < "$RUNNER_TEMP/input/observability.yaml" > "$RUNNER_TEMP/live.txt" 2>&1 || rc=$?
           rm -f ~/.ssh/id_ed25519_deploy /tmp/cf-proxy.sh
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
@@ -154,12 +164,15 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         env:
           RC: ${{ steps.diff.outputs.rc }}
+          CLUSTERS_CHANGED: ${{ steps.gate.outputs.clusters_changed }}
         run: |
           set -euo pipefail
-          python3 -I - "$RUNNER_TEMP/input/observability.gitdiff" "$RUNNER_TEMP/live.txt" > "$RUNNER_TEMP/body.md" <<'EOF'
+          python3 -I - "$RUNNER_TEMP/input/observability.gitdiff" "$RUNNER_TEMP/live.txt" "$RUNNER_TEMP/input/observability.removed" > "$RUNNER_TEMP/body.md" <<'EOF'
           import os, re, sys
           gitdiff = open(sys.argv[1], errors="replace").read()
           live = open(sys.argv[2], errors="replace").read()
+          removed = [l for l in open(sys.argv[3], errors="replace").read().splitlines()
+                     if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,62}/[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?", l)]
           rc, sha = os.environ["RC"], os.environ["HEAD_SHA"][:7]
 
           def fenced(text, limit):
@@ -174,19 +187,30 @@ jobs:
           # Only strictly formatted lines become markdown; names come from the PR.
           summary = [m.groups() for m in (re.fullmatch(r"changed: ([A-Za-z0-9._-]{1,300}) \+(\d+) -(\d+)", l) for l in lines) if m]
           skipped = next((l for l in lines if re.fullmatch(r"skipped \(cluster-scoped, not diffed\): [A-Za-z0-9./:, -]{1,500}", l)), "")
-          if rc != "0" or result.startswith("result: error"):
-              status = "**Result: the dry run failed.** A real sync would most likely fail the same way. Details below."
-          elif result == "result: no changes":
-              status = "**Result: no changes** to live objects."
-          elif result == "result: changes":
-              status = "**Result: changes**, listed below. The dry run passed, so a sync should apply cleanly."
+          # Only "result: error" is the API server rejecting the dry run. No result line
+          # means the preview itself didn't run: SSH failure, timeout, or the dispatcher
+          # refusing the input (an object kind or namespace it doesn't preview).
+          if result.startswith("result: error"):
+              status = "**Result: the dry run failed.** The API server rejected the change, so a real sync would most likely fail the same way. Details below."
+          elif result == "result: timeout":
+              status = "**Result: preview unavailable** (the dry run timed out). This says nothing about the change itself."
+          elif result == "result: no changes" and rc == "0":
+              status = "**Result: no changes** to objects that remain in the stack."
+          elif result == "result: changes" and rc == "0":
+              status = "**Result: changes**, listed below. The dry run passed, so they should apply cleanly."
           else:
-              status = "**Result: unknown**: the dispatcher didn't report a result. Output below."
+              status = "**Result: preview unavailable.** The dry run didn't run: the cluster couldn't be reached, or the dispatcher doesn't preview something in this change (see the output below). This says nothing about whether a sync would fail."
 
           out = ["<!-- flux-diff:observability -->",
                  "### Flux diff: `observability`",
                  f"What merging this PR (at `{sha}`) would change in the cluster: a server-side dry run as Flux (`kustomize-controller`) against the live objects. ConfigMaps renamed by a content change show up as new objects; Flux prunes the old ones.",
                  "", status, ""]
+          if removed:
+              out += ["**Flux would delete** these objects, which this PR removes from the stack (`prune: true`). The dry run doesn't cover deletions:", ""]
+              out += [f"- `{r}`" for r in removed]
+              out.append("")
+          if os.environ.get("CLUSTERS_CHANGED") == "true":
+              out += ["**Not previewed:** this PR changes Flux's own configuration under `clusters/` (for example a Kustomization's `patches`, `prune` or `path`). The preview renders `infrastructure/observability` as it is and doesn't apply those settings.", ""]
           if summary:
               out += ["| Object | Lines |", "|---|---|"]
               out += [f"| `{name}` | +{plus} -{minus} |" for name, plus, minus in summary]

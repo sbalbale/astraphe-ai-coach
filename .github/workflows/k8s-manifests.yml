@@ -76,6 +76,12 @@ jobs:
           diff -u --label "base (${BASE_SHA:0:7})" --label "this PR" \
             <(strip "$RUNNER_TEMP/base.yaml") <(strip "$out/observability.yaml") \
             > "$out/observability.gitdiff" || true
+          # Objects in the base render but not the PR's: Flux (prune: true) deletes them.
+          # The dry run only covers objects that remain, so list these separately.
+          ids() { python3 -I -c 'import sys, yaml
+          for d in yaml.safe_load_all(open(sys.argv[1])):
+              if d: print(d["kind"] + "/" + d["metadata"]["name"])' "$1" | sed -E 's/-[bcdfghkmt2-9]{10}$//' | sort -u; }
+          comm -23 <(ids "$RUNNER_TEMP/base.yaml") <(ids "$out/observability.yaml") > "$out/observability.removed"
           ls -la "$out"
 
       - name: Upload flux-diff input

@@ -173,7 +173,8 @@ migrate() {
 # the stack's own namespace, Secrets are refused, and cluster-scoped objects are skipped.
 # It then runs a server-side dry run as Flux's field manager (kustomize-controller),
 # which also reports errors a real sync would hit, such as a change to an immutable
-# field. It uses its own ci-differ kubeconfig, limited to that namespace
+# field. Only "result: error" means the API server rejected the dry run; a policy
+# rejection exits 64 with no result line. It uses its own ci-differ kubeconfig, limited to that namespace
 # (infrastructure/deploy/ci-differ-rbac.yaml). Nothing is written to the cluster.
 FLUX_DIFF_MAX_BYTES=$((8 * 1024 * 1024))
 
@@ -248,8 +249,9 @@ EOF
 
   # Exit status: 0 no changes, 1 changes, >1 error (printed, e.g. immutable field).
   local rc=0
-  KUBECONFIG="$kubeconfig" kubectl diff --server-side --field-manager=kustomize-controller \
-    --force-conflicts -n "$ns" -f "${work}/objects.yaml" > "${work}/diff.txt" 2>&1 || rc=$?
+  # Deadlines: 60 s per API request, 4 minutes overall (timeout exits 124).
+  KUBECONFIG="$kubeconfig" timeout 240 kubectl diff --server-side --field-manager=kustomize-controller \
+    --force-conflicts --request-timeout=60s -n "$ns" -f "${work}/objects.yaml" > "${work}/diff.txt" 2>&1 || rc=$?
 
   # Drop bookkeeping lines that aren't real changes (the old client-side apply
   # annotation, generation bumps), and objects left with no changed lines.
@@ -286,6 +288,7 @@ EOF
   case "$rc" in
     0) echo "result: no changes" ;;
     1) echo "result: changes" ;;
+    124) echo "result: timeout"; return 1 ;;
     *) echo "result: error (exit ${rc})"; return 1 ;;
   esac
 }

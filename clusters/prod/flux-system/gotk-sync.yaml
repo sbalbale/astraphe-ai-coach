@@ -24,6 +24,9 @@ metadata:
   namespace: flux-system
 spec:
   interval: 10m0s
+  # Without this a failed reconcile waits the full 10m to retry, too rare for the
+  # "Flux sync failing" alert (3 failures in 15 minutes) to ever fire.
+  retryInterval: 2m0s
   path: ./clusters/prod
   prune: true
   sourceRef:

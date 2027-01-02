@@ -115,7 +115,7 @@ Don't expose Grafana publicly without Access in front of it.
 | Container crash looping | a container is waiting in `CrashLoopBackOff` | 5m |
 | Container OOM killed | a container restarted in the last 10 minutes and its last termination was `OOMKilled` | – |
 | Workload has unavailable replicas | a Deployment, StatefulSet or DaemonSet in `astraphe`, `supabase`, `observability` or `flux-system` has unavailable replicas | 10m |
-| Flux sync failing | 3 or more `Warning` events in `flux-system` in 15 minutes (Loki, from Alloy's events source): a Kustomization or the GitRepository keeps failing, so the last merge isn't live. See `clusters/README.md` | – |
+| Flux sync failing | 3 or more `Warning` events on Flux's Kustomizations or GitRepository in 15 minutes (Loki, from Alloy's events source). Usually a sync that keeps failing, so the last merge may not be live; check `flux get all -A`. See `clusters/README.md` | – |
 | Node exporter down | `up{job="host-node-exporter"}` is 0, or the series is missing (15m covers a planned reboot, about 10 minutes) | 15m |
 | Redis down | `redis_up` is 0, the exporter target is down, or there is no data | 5m |
 | Redis memory near maxmemory | `used_memory / maxmemory` > 0.9 (only when maxmemory is set) | 15m |

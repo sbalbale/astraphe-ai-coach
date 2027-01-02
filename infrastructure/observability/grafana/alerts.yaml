@@ -493,10 +493,12 @@ groups:
               expression: B
               conditions:
                 - evaluator: { type: gt, params: [0] }
-      # Flux (clusters/README.md) emits a Warning event on every failed reconcile:
-      # kustomize-controller (build, dry-run, apply, health check) and source-controller
-      # (git fetch). A failing sync retries every 2 minutes, so a real failure gives ~7 in
-      # 15 minutes; 3 skips a single GitHub blip. Needs flux-system in Alloy's events list.
+      # Flux (clusters/README.md) emits a Warning event on its Kustomization or
+      # GitRepository for every failed reconcile: build, dry-run, apply, health check, git
+      # fetch. Both Kustomizations retry every 2 minutes, so a real failure gives ~7 in 15
+      # minutes; 3 skips a single GitHub blip. Only events about those two kinds count, so
+      # pod warnings in flux-system (probes, scheduling) don't. Needs flux-system in
+      # Alloy's events list.
       - uid: infra-flux-sync-failing
         title: Flux sync failing
         condition: C
@@ -504,8 +506,8 @@ groups:
         noDataState: OK
         execErrState: KeepLast
         annotations:
-          summary: "Flux logged {{ $values.B.Value }} failed syncs in 15 minutes. Whatever was merged to main last isn't live, and hand changes aren't being reverted."
-          description: "On a k3s node: flux get all -A shows which object failed and why; kubectl -n flux-system logs deploy/kustomize-controller for detail. Fix it in git and merge, or flux suspend kustomization <name> to stop retries. Grafana Explore, Loki: {job=\"kubernetes-events\", namespace=\"flux-system\"} | json | type=\"Warning\""
+          summary: "Flux logged {{ $values.B.Value }} Warning events on its Kustomizations or GitRepository in 15 minutes, which usually means a sync keeps failing: the last merge to main may not be live, and hand changes may not be reverted."
+          description: "Check first: on a k3s node, flux get all -A shows whether anything is not Ready, and why; kubectl -n flux-system logs deploy/kustomize-controller for detail. Fix it in git and merge, or flux suspend kustomization <name> to stop retries. Grafana Explore, Loki: {job=\"kubernetes-events\", namespace=\"flux-system\"} | json | type=\"Warning\" and kind=~\"Kustomization|GitRepository\""
         labels:
           team: astraphe
         data:
@@ -515,7 +517,7 @@ groups:
             model:
               refId: A
               queryType: instant
-              expr: "sum(count_over_time({job=\"kubernetes-events\", namespace=\"flux-system\"} | json | type=\"Warning\" [15m]))"
+              expr: "sum(count_over_time({job=\"kubernetes-events\", namespace=\"flux-system\"} | json | type=\"Warning\" and kind=~\"Kustomization|GitRepository\" [15m]))"
           - refId: B
             datasourceUid: __expr__
             model:
