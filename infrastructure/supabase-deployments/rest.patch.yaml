@@ -1,0 +1,18 @@
+# Strategic-merge patch for Deployment supabase/rest (PostgREST; the manifest itself is
+# not in the repo). See README.md.
+spec:
+  template:
+    spec:
+      containers:
+        - name: rest
+          env:
+            # Admin server: /live and /ready on a separate port. /ready returns 503 until
+            # PostgREST has a working DB connection and a loaded schema cache.
+            - { name: PGRST_ADMIN_SERVER_PORT, value: "3001" }
+          readinessProbe:
+            $patch: replace
+            httpGet: { path: /ready, port: 3001 }
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+            successThreshold: 1

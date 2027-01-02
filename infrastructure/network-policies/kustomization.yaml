@@ -14,3 +14,4 @@ resources:
   - astraphe.yaml
   - observability.yaml
   - monitoring.yaml
+  - portainer.yaml

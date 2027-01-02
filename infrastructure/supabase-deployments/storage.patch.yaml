@@ -1,0 +1,15 @@
+# Strategic-merge patch for Deployment supabase/storage (storage-api). See README.md.
+spec:
+  template:
+    spec:
+      containers:
+        - name: storage
+          readinessProbe:
+            $patch: replace
+            # /status answers once the HTTP server is up (storage-api connects to the DB
+            # and runs migrations first); it doesn't query Postgres per request.
+            httpGet: { path: /status, port: 5000 }
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+            successThreshold: 1

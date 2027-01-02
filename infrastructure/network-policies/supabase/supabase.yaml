@@ -1,22 +1,37 @@
 # Ingress policies for namespace supabase (self-hosted Supabase: Kong, GoTrue, PostgREST,
-# Realtime, Storage, Meta, Studio, Postgres supabase-db-0, ...). None of those manifests
-# are in this repo, so these policies select by port, not by label:
+# Realtime, Storage, Meta, Studio, Postgres supabase-db-0, ...). Those manifests aren't
+# in this repo; the `app=<name>` labels below were checked live on 2027-01-01
+# (`kubectl -n supabase get pods --show-labels`).
 #
 #   - Kong's proxy ports (8000 HTTP, 8443 HTTPS) are open to anyone. Kong is the public
-#     entry point (api clients, the app, astraphe-api, astraphe-mcp) and does its own
-#     key-auth / ACL.
-#   - Postgres (5432) is open to Supabase's own pods and to observability/postgres-exporter,
-#     nothing else. Not to astraphe: the API and MCP server use Kong (PostgREST), never
-#     Postgres directly.
-#   - Every other port (GoTrue 9999, PostgREST 3000, Meta 8080, Storage 5000, Studio
-#     3000, ...) is reachable only from inside the namespace, i.e. through Kong.
+#     entry point (supabase.astrapheai.com -> Nginx Proxy Manager -> kong-lb:8001, and
+#     astraphe-api / astraphe-mcp via kong.supabase.svc:8000) and does its own key-auth.
+#   - Postgres (supabase-db-0, 5432) is open to Supabase's own pods and to
+#     observability/postgres-exporter, nothing else.
+#   - Studio (3000) is open to the studio-lb LoadBalancer path: studio.astrapheai.com ->
+#     Nginx Proxy Manager (hostNetwork on the VIP node) -> 10.1.1.60:8012, and Uptime
+#     Kuma's http://10.1.1.60:8012 monitor. Who may reach that port on the LAN is set by
+#     studio-lb's loadBalancerSourceRanges, not here.
+#   - Supavisor (5432 session, 6543 transaction) is open to the supavisor-lb path and to
+#     astraphe-api / astraphe-mcp, whose SUPABASE_DB_URL points at
+#     supavisor.supabase.svc:5432 (unused by the code today, but configured).
+#   - Every other port (GoTrue 9999, PostgREST 3000, Meta 8080, Storage 5000, Realtime
+#     4000, Functions 9000, ...) is reachable only from inside the namespace, i.e.
+#     through Kong.
+#
+# How LoadBalancer traffic arrives at the pod (why the LB rules need these sources):
+#   - via a node's klipper-lb hostPort (e.g. 10.1.1.60:8012 on the VIP node): the svclb
+#     pod in kube-system DNATs to the ClusterIP and masquerades, so the source is that
+#     svclb pod (selected by svccontroller.k3s.cattle.io/svcname).
+#   - via kube-proxy's LoadBalancer-IP rules (10.1.1.200-203:<port>): masqueraded to the
+#     receiving node's flannel.1 (10.42.N.0) or cni0 (10.42.N.1) address, or the node IP.
 #
 # CI migrations reach Postgres with `kubectl port-forward` (infrastructure/deploy), which
 # enters the pod's network namespace and isn't subject to NetworkPolicy. Kubelet probes
 # come from the pod's own node, which kube-router always allows.
 #
-# Ingress only: Supabase's egress (SMTP for auth mail, OAuth providers, webhooks) is left
-# open.
+# Ingress only: Supabase's egress (SMTP for auth mail, OAuth providers, webhooks,
+# pg_net) is left open.
 
 # 1. Deny all ingress unless a policy below allows it.
 apiVersion: networking.k8s.io/v1
@@ -29,8 +44,8 @@ spec:
   podSelector: {}
   policyTypes: [Ingress]
 ---
-# 2. Supabase's components talk to each other freely (Kong -> GoTrue/PostgREST/...,
-#    everything -> Postgres).
+# 2. Supabase's components talk to each other freely (Kong -> GoTrue/PostgREST/Studio/...,
+#    Realtime/Storage/PostgREST/Supavisor/Analytics/Meta -> Postgres).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -44,9 +59,7 @@ spec:
     - from:
         - podSelector: {}
 ---
-# 3. Kong's proxy, from anywhere. Selects by port because the Kong pod's labels aren't in
-#    the repo; only Kong listens on 8000/8443 in a standard self-hosted Supabase (check
-#    with the container-port listing in ../README.md, "Supabase").
+# 3. Kong's proxy, from anywhere.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -54,7 +67,8 @@ metadata:
   namespace: supabase
   labels: { app.kubernetes.io/part-of: astraphe-network-policies }
 spec:
-  podSelector: {}
+  podSelector:
+    matchLabels: { app: kong }
   policyTypes: [Ingress]
   ingress:
     - ports:
@@ -69,7 +83,8 @@ metadata:
   namespace: supabase
   labels: { app.kubernetes.io/part-of: astraphe-network-policies }
 spec:
-  podSelector: {}
+  podSelector:
+    matchLabels: { app: supabase-db }
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -79,3 +94,64 @@ spec:
             matchLabels: { app: postgres-exporter }
       ports:
         - { protocol: TCP, port: 5432 }
+---
+# 5. Studio through studio-lb (8012 -> 3000): the svclb pods and node-masqueraded
+#    sources. Selects the studio pod by label, not port 3000, because PostgREST also
+#    listens on 3000.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-studio-lb
+  namespace: supabase
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchLabels: { app: studio }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { svccontroller.k3s.cattle.io/svcname: studio-lb }
+        - ipBlock: { cidr: 10.1.1.200/31 }   # k3s-5h03, k3s-5082
+        - ipBlock: { cidr: 10.1.1.202/31 }   # k3s-4ls2, k3s-vcv2
+        - ipBlock: { cidr: 10.42.0.0/31 }    # k3s-5h03 flannel.1 / cni0
+        - ipBlock: { cidr: 10.42.1.0/31 }    # k3s-5082
+        - ipBlock: { cidr: 10.42.2.0/31 }    # k3s-4ls2
+        - ipBlock: { cidr: 10.42.3.0/31 }    # k3s-vcv2
+      ports:
+        - { protocol: TCP, port: 3000 }
+---
+# 6. Supavisor through supavisor-lb (5432) and from astraphe-api / astraphe-mcp
+#    (SUPABASE_DB_URL). Same LB sources as policy 5.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-supavisor-clients
+  namespace: supabase
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector:
+    matchLabels: { app: supavisor }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: astraphe }
+          podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [astraphe-api, astraphe-mcp] }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { svccontroller.k3s.cattle.io/svcname: supavisor-lb }
+        - ipBlock: { cidr: 10.1.1.200/31 }
+        - ipBlock: { cidr: 10.1.1.202/31 }
+        - ipBlock: { cidr: 10.42.0.0/31 }
+        - ipBlock: { cidr: 10.42.1.0/31 }
+        - ipBlock: { cidr: 10.42.2.0/31 }
+        - ipBlock: { cidr: 10.42.3.0/31 }
+      ports:
+        - { protocol: TCP, port: 5432 }
+        - { protocol: TCP, port: 6543 }

@@ -1,0 +1,23 @@
+# Strategic-merge patch for Deployment supabase/auth (GoTrue). See README.md.
+spec:
+  template:
+    spec:
+      # GoTrue exits (fatal) if its first DB connection fails. A new pod's first
+      # connection can be refused for ~1 s while kube-router adds its IP to the
+      # supabase NetworkPolicy sets, which cost one crash-restart per rollout. Wait for
+      # Postgres first, using the GoTrue image's own busybox nc (already on the node).
+      initContainers:
+        - name: wait-for-db
+          image: supabase/gotrue:v2.186.0
+          command: ["sh", "-c", "i=0; until nc -z -w 1 supabase-db 5432; do i=$((i+1)); [ $i -ge 120 ] && exit 1; sleep 0.5; done"]
+      containers:
+        - name: auth
+          readinessProbe:
+            $patch: replace
+            # /health doesn't query Postgres, but GoTrue runs its migrations before it
+            # binds 9999, so an answer means it reached the DB at start.
+            httpGet: { path: /health, port: 9999 }
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+            successThreshold: 1

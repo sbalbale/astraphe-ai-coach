@@ -1,0 +1,32 @@
+# Ingress policy for the Portainer agent (namespace portainer; portainer/agent, runs as
+# cluster-admin). The Portainer server is at 10.1.1.100 (LAN host, reached as
+# https://portainer.cherrybrooknetworks.dev through Nginx Proxy Manager) and calls the
+# agent on NodePort 10.1.1.60:30778 -> pod 9001.
+#
+# The NodePort Service uses externalTrafficPolicy: Cluster, so kube-proxy SNATs the
+# server's connection to the receiving node's flannel.1 (10.42.N.0) or cni0 (10.42.N.1)
+# address before it reaches the pod: the policy can't see 10.1.1.100 and has to allow
+# the node addresses. What this policy does stop is every pod in the cluster (a
+# compromised astraphe-api, say) calling the cluster-admin agent directly on
+# portainer-agent.portainer.svc:9001 or the pod IP. LAN hosts other than 10.1.1.100 can
+# still reach the NodePort; closing that needs AGENT_SECRET on agent and server, or a
+# host firewall rule (see README.md, "Portainer agent").
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: portainer-agent-ingress
+  namespace: portainer
+  labels: { app.kubernetes.io/part-of: astraphe-network-policies }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock: { cidr: 10.1.1.100/32 }   # Portainer server, if its source is ever kept
+        - ipBlock: { cidr: 10.1.1.200/31 }   # node IPs: k3s-5h03, k3s-5082
+        - ipBlock: { cidr: 10.1.1.202/31 }   # k3s-4ls2, k3s-vcv2
+        - ipBlock: { cidr: 10.42.0.0/31 }    # k3s-5h03 flannel.1 / cni0 (NodePort SNAT)
+        - ipBlock: { cidr: 10.42.1.0/31 }    # k3s-5082
+        - ipBlock: { cidr: 10.42.2.0/31 }    # k3s-4ls2
+        - ipBlock: { cidr: 10.42.3.0/31 }    # k3s-vcv2
+        - podSelector: {}                    # agent-to-agent (serf) if ever scaled out
